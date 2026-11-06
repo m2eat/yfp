@@ -63,6 +63,14 @@ export const assistantApi = {
     method: 'POST',
     csrfToken,
   }),
+  deleteModel: (modelId: string, csrfToken: string) => request<void>(`/admin/assistant-models/${modelId}`, {
+    method: 'DELETE',
+    csrfToken,
+  }),
+  deleteProvider: (providerId: string, csrfToken: string) => request<void>(`/admin/assistant-providers/${providerId}`, {
+    method: 'DELETE',
+    csrfToken,
+  }),
   checkAdminModel: (modelId: string, csrfToken: string) => request<AssistantModelCheckView>(`/admin/assistant-models/${modelId}/check`, {
     method: 'POST',
     csrfToken,

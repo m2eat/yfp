@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, Patch, Post, Req } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, Param, Patch, Post, Req } from '@nestjs/common';
 import { assistantModelInputSchema, assistantProviderInputSchema, assistantProviderModelsInputSchema, idSchema } from '@yfp/contracts';
 import { AuthService } from '@yfp/backend/auth';
 import { ModelRegistryService } from '@yfp/backend/model-registry';
@@ -36,6 +36,12 @@ export class AssistantModelsController {
     return this.models.updateProvider(this.auth.requireActor(request), idSchema.parse(id), assistantProviderInputSchema.parse(body));
   }
 
+  @Delete('admin/assistant-providers/:id')
+  @HttpCode(204)
+  deleteProvider(@Req() request: Request, @Param('id') id: unknown) {
+    return this.models.deleteProvider(this.auth.requireActor(request), idSchema.parse(id));
+  }
+
   @Post('admin/assistant-providers/:id/discover')
   discover(@Req() request: Request, @Param('id') id: unknown) {
     return this.models.discover(this.auth.requireActor(request), idSchema.parse(id));
@@ -54,6 +60,12 @@ export class AssistantModelsController {
   @Post('admin/assistant-models/:id/sync-catalog')
   syncCatalog(@Req() request: Request, @Param('id') id: unknown) {
     return this.models.syncCatalog(this.auth.requireActor(request), idSchema.parse(id));
+  }
+
+  @Delete('admin/assistant-models/:id')
+  @HttpCode(204)
+  deleteModel(@Req() request: Request, @Param('id') id: unknown) {
+    return this.models.deleteModel(this.auth.requireActor(request), idSchema.parse(id));
   }
 
   @Patch('admin/assistant-models/:id')

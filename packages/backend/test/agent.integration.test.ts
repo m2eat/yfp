@@ -3,6 +3,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import { and, eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import {
+  agentSessionCompactions,
   assistantModelProviders, assistantModels,
   closeRuntime,
   createModuleManifest,
@@ -392,6 +393,21 @@ describe('Pi-backed persistent agent runtime', () => {
       eq(roleGrants.personId, f.manager.personId),
     ));
     await expect(agent.compactSession(f.manager, session.id)).rejects.toMatchObject({ status: 403 });
+  });
+  it('falls back to a text summary when the model protocol has no native compaction', async () => {
+    const f = await fixture();
+    await runtime.db.update(assistantModels).set({ contextStrategy: 'native' }).where(eq(assistantModels.tenantId, f.tenantId));
+    const agent = createBackend(runtime).get('agent');
+    const session = await agent.createSession(f.manager, { scope: workScope(f.projectId), title: '原生压缩回退' });
+    const submitted = await agent.sendMessage(f.manager, session.id, {
+      content: '留下可压缩历史。', clientMessageId: randomUUID(), expectedScopeVersion: session.scopeVersion,
+    });
+    await runAgentJob(agent, submitted.run.id);
+    const compacted = await agent.compactSession(f.manager, session.id);
+    expect(compacted.summary).toContain('本地 Pi 兼容提供方');
+    const [stored] = await runtime.db.select({ native: agentSessionCompactions.native }).from(agentSessionCompactions)
+      .where(eq(agentSessionCompactions.sessionId, session.id));
+    expect(stored!.native).toBeNull();
   });
   it('keeps completed Work history readable after archival while rejecting new execution', async () => {
     const f = await fixture();

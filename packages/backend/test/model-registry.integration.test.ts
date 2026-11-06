@@ -222,6 +222,35 @@ describe('tenant assistant model registry', () => {
     await expect(models.syncCatalog(actors.admin, second!.id)).rejects.toMatchObject({ code: 'model_catalog_entry_not_found' });
   });
 
+  it('deletes a default model by moving the default and deletes a provider with its models', async () => {
+    const actors = await fixture();
+    const models = registry();
+    const provider = await models.createProvider(actors.admin, {
+      name: 'Hub', kind: 'openai-compatible', catalogId: 'fixturehub', baseUrl: `${baseUrl}/v1`, apiKey: 'provider-key',
+    });
+    const [first, second] = (await models.addModels(actors.admin, provider.id, { models: [{ modelId: 'deepseek-chat' }, { modelId: 'brand-new-model' }] })).models;
+    expect(first!.isDefault).toBe(true);
+    await expect(models.deleteModel(actors.member, first!.id)).rejects.toMatchObject({ code: 'ADMIN_REQUIRED' });
+    await models.deleteModel(actors.admin, first!.id);
+    expect((await models.listProviders(actors.admin))[0]!.models.map(model => [model.id, model.isDefault])).toEqual([[second!.id, true]]);
+
+    await models.deleteProvider(actors.admin, provider.id);
+    expect(await models.listProviders(actors.admin)).toEqual([]);
+    await expect(models.resolveEnabledModel(actors.admin.tenantId)).rejects.toMatchObject({ code: 'model_not_configured' });
+  });
+
+  it('allows native compaction only for protocols that support it', async () => {
+    const actors = await fixture();
+    const models = registry();
+    const provider = await models.createProvider(actors.admin, {
+      name: 'Hub', kind: 'openai-compatible', catalogId: 'fixturehub', baseUrl: `${baseUrl}/v1`, apiKey: 'provider-key',
+    });
+    const [model] = (await models.addModels(actors.admin, provider.id, { models: [{ modelId: 'deepseek-chat' }] })).models;
+    await expect(models.update(actors.admin, model!.id, {
+      name: model!.name, modelId: model!.modelId, supportsImages: false, contextStrategy: 'native', enabled: true, isDefault: true, version: model!.version,
+    })).rejects.toMatchObject({ code: 'assistant_model_capability_unsupported' });
+  });
+
   it('denies non-admin configuration access and isolates providers by tenant', async () => {
     const actors = await fixture();
     const models = registry();

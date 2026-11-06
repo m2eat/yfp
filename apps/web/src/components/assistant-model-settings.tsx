@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { IconEditStroked, IconPlus, IconRefresh, IconSearch } from '@douyinfe/semi-icons';
-import { Banner, Button, Form, Input, Modal, Table, Tag, Toast } from '@douyinfe/semi-ui';
+import { IconDeleteStroked, IconEditStroked, IconPlus, IconRefresh, IconSearch } from '@douyinfe/semi-icons';
+import { Banner, Button, Form, Input, Modal, Popconfirm, Table, Tag, Toast } from '@douyinfe/semi-ui';
 import type { ColumnProps } from '@douyinfe/semi-ui/lib/es/table/interface';
 import type {
   AssistantModelAdminView, AssistantModelCheckView, AssistantModelInput, AssistantProviderInput, AssistantProviderView,
@@ -59,6 +59,7 @@ const contextStrategyOptions: { label: string; value: NonNullable<AssistantModel
   { label: '使用服务端默认', value: '' },
   { label: '总结压缩（保留摘要）', value: 'summary' },
   { label: '截断较早上下文（会省略历史）', value: 'truncate' },
+  { label: '供应商原生压缩（失败时退回总结压缩）', value: 'native' },
 ];
 
 function numberOrUndefined(value: unknown) {
@@ -182,6 +183,7 @@ function ModelForm({ error, initialValues, model, pending, onCancel, onSubmit }:
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [live, setLive] = useState(initialValues);
   const levels = model.reasoningLevels;
+  const nativeCompaction = model.api === 'openai-responses' || model.api === 'anthropic-messages';
   const reasoningChoices = reasoningOptions.filter(option => option.value === 'default' || (option.value !== '' && (!levels || levels.includes(option.value))));
   const modeChoices = [
     { label: `标准${model.costInputPerMtok === null ? '' : `（${price(model.costInputPerMtok, model.costOutputPerMtok)}）`}`, value: '' },
@@ -229,7 +231,7 @@ function ModelForm({ error, initialValues, model, pending, onCancel, onSubmit }:
         <Form.Input disabled={pending} extraText="供应商限制输入时填写；留空表示不单独限制。" field="maxInputTokens" label="最大输入（tokens）" type="number" validator={optionalIntegerValidator(1_024, 2_000_000, '最大输入')} />
         <Form.Input disabled={pending} extraText="单次回复的上限，不足时自动按剩余上下文收紧。" field="maxOutputTokens" label="最大输出（tokens）" type="number" validator={optionalIntegerValidator(1, 2_000_000, '最大输出')} />
         <Form.Input disabled={pending} extraText="占输入预算的比例，0.1–0.95。" field="compressionThreshold" label="压缩阈值" type="number" validator={optionalNumberValidator(0.1, 0.95, '压缩阈值')} />
-        <Form.Select disabled={pending} field="contextStrategy" label="压缩方式" optionList={contextStrategyOptions.filter(option => option.value !== '')} style={{ width: '100%' }} />
+        <Form.Select disabled={pending} extraText={nativeCompaction ? '原生压缩由模型供应商生成加密的上下文，只在同一模型上复用。' : undefined} field="contextStrategy" label="压缩方式" optionList={contextStrategyOptions.filter(option => option.value !== '' && (option.value !== 'native' || nativeCompaction))} style={{ width: '100%' }} />
       </div>
     </section>
     <details className="administration-models__advanced" onToggle={event => setAdvancedOpen(event.currentTarget.open)} open={advancedOpen}>
@@ -283,6 +285,50 @@ function EditModelDialog({ model }: { model: AssistantModelAdminView }) {
       </div>
     </Modal>
   </>;
+}
+
+function DeleteModelButton({ model }: { model: AssistantModelAdminView }) {
+  const { session } = useWorkspace();
+  const invalidate = useInvalidateModels();
+  const remove = useMutation({
+    mutationFn: () => assistantApi.deleteModel(model.id, session.csrfToken),
+    onSuccess: () => {
+      invalidate();
+      Toast.success({ content: `已删除模型“${model.name}”。`, stack: true });
+    },
+    onError: error => Toast.error({ content: errorText(error, '删除模型失败'), stack: true }),
+  });
+  return <Popconfirm
+    content={model.isDefault ? '它是默认模型，删除后默认模型会改为另一个已启用模型。使用它的会话将改用默认模型。' : '使用它的会话将改用默认模型，历史运行记录保留。'}
+    okButtonProps={{ type: 'danger' }}
+    okText="删除"
+    onConfirm={() => remove.mutate()}
+    title={`删除“${model.name}”？`}
+  >
+    <Button aria-label={`删除 ${model.name}`} icon={<IconDeleteStroked />} loading={remove.isPending} size="small" theme="borderless" type="danger" />
+  </Popconfirm>;
+}
+
+function DeleteProviderButton({ provider }: { provider: AssistantProviderView }) {
+  const { session } = useWorkspace();
+  const invalidate = useInvalidateModels();
+  const remove = useMutation({
+    mutationFn: () => assistantApi.deleteProvider(provider.id, session.csrfToken),
+    onSuccess: () => {
+      invalidate();
+      Toast.success({ content: `已删除供应商“${provider.name}”。`, stack: true });
+    },
+    onError: error => Toast.error({ content: errorText(error, '删除供应商失败'), stack: true }),
+  });
+  return <Popconfirm
+    content={provider.models.length > 0 ? `将一并删除它的 ${provider.models.length} 个模型和保存的密钥。使用这些模型的会话将改用默认模型。` : '将删除保存的密钥。'}
+    okButtonProps={{ type: 'danger' }}
+    okText="删除"
+    onConfirm={() => remove.mutate()}
+    title={`删除供应商“${provider.name}”？`}
+  >
+    <Button icon={<IconDeleteStroked />} loading={remove.isPending} size="small" theme="borderless" type="danger">删除</Button>
+  </Popconfirm>;
 }
 
 function ModelCheck({ model }: { model: AssistantModelAdminView }) {
@@ -504,7 +550,7 @@ function ProviderCard({ provider, syncOpen, onSync, onSyncClose }: { provider: A
         {model.mode ? <Tag color="orange" size="small" type="light">{modeLabels[model.mode] ?? model.mode}</Tag> : null}
       </div>,
     },
-    { title: '操作', align: 'right', width: 250, render: (_value: unknown, model: AssistantModelAdminView) => <div className="administration-models__row-actions"><ModelCheck key={model.version} model={model} /><EditModelDialog model={model} /></div> },
+    { title: '操作', align: 'right', width: 290, render: (_value: unknown, model: AssistantModelAdminView) => <div className="administration-models__row-actions"><ModelCheck key={model.version} model={model} /><EditModelDialog model={model} /><DeleteModelButton model={model} /></div> },
   ], []);
   return <article className="administration-models__provider">
     <header className="administration-models__provider-header">
@@ -515,6 +561,7 @@ function ProviderCard({ provider, syncOpen, onSync, onSyncClose }: { provider: A
       <div className="administration-models__provider-actions">
         <Tag color={provider.hasApiKey ? 'green' : 'red'} size="small" type="light">{provider.hasApiKey ? '密钥已保存' : '缺少密钥'}</Tag>
         <EditProviderDialog provider={provider} />
+        <DeleteProviderButton provider={provider} />
         <Button icon={<IconRefresh />} onClick={onSync} size="small" theme="solid">同步模型</Button>
       </div>
     </header>

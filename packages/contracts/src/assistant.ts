@@ -70,7 +70,8 @@ export const assistantModelApiSchema = z.enum([
   'google-generative-ai',
 ]);
 export const assistantReasoningSchema = z.enum(['default', 'off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
-export const assistantContextStrategySchema = z.enum(['summary', 'truncate']);
+/** `native` asks the model provider to compact history and falls back to `summary` when it cannot. */
+export const assistantContextStrategySchema = z.enum(['summary', 'truncate', 'native']);
 export const assistantRunInputKindSchema = z.enum(['steer', 'follow_up']);
 export const assistantRunInputStatusSchema = z.enum(['queued', 'consumed', 'cancelled']);
 export const assistantImageMimeTypeSchema = z.enum(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);

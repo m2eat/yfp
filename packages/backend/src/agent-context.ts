@@ -72,15 +72,23 @@ export function compressionBudget(config: AssistantRunModelConfig): number {
 }
 
 /**
- * Applies the configured catalog mode (e.g. `service_tier: priority`) to each request. Headers are appended at the
- * transport so library-managed values such as `anthropic-beta` keep their own features.
+ * Applies the configured catalog mode (e.g. `service_tier: priority`) and any extra request patch, such as replaying a
+ * provider-native compaction. Headers are appended at the transport so library-managed values such as
+ * `anthropic-beta` keep their own features.
  */
-export function modeRequestOptions(config: AssistantRunModelConfig): Pick<SimpleStreamOptions, 'onPayload' | 'fetch'> {
+export function modeRequestOptions(
+  config: AssistantRunModelConfig,
+  extra?: { transform: (payload: Record<string, unknown>) => Record<string, unknown> | undefined; headers: Record<string, string> },
+): Pick<SimpleStreamOptions, 'onPayload' | 'fetch'> {
   const mode = config.mode;
-  if (!mode) return {};
-  const headerEntries = Object.entries(mode.headers);
+  if (!mode && !extra) return {};
+  const headerEntries = [...Object.entries(mode?.headers ?? {}), ...Object.entries(extra?.headers ?? {})];
   return {
-    onPayload: payload => payload && typeof payload === 'object' && !Array.isArray(payload) ? { ...payload, ...mode.body } : undefined,
+    onPayload: payload => {
+      if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return undefined;
+      const withMode = mode ? { ...payload as Record<string, unknown>, ...mode.body } : payload as Record<string, unknown>;
+      return extra?.transform(withMode) ?? (mode ? withMode : undefined);
+    },
     ...(headerEntries.length === 0 ? {} : {
       fetch: (input: RequestInfo | URL, init?: RequestInit) => {
         const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));

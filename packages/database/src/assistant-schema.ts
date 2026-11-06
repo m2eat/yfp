@@ -62,6 +62,9 @@ export type AssistantModelCost = { input: number; output: number; cacheRead: num
 /** Request changes for a catalog mode (e.g. `fast` → `service_tier: priority`), limited to known fields. */
 export type AssistantModelMode = { body: Record<string, unknown>; headers: Record<string, string>; cost: AssistantModelCost | null };
 
+/** Opaque compacted history from the provider, replayed only to the same model at the same endpoint. */
+export type NativeCompaction = { api: 'openai-responses' | 'anthropic-messages'; modelId: string; baseUrl: string; items: unknown[] };
+
 /** Endpoint and credential shared by a provider's models. */
 export const assistantModelProviders = pgTable('assistant_model_providers', {
   id: uuid().defaultRandom().primaryKey(),
@@ -123,7 +126,7 @@ export const assistantModels = pgTable('assistant_models', {
   check('assistant_models_reasoning', sql`${table.reasoning} in ('default','off','minimal','low','medium','high','xhigh','max')`),
   check('assistant_models_max_steps', sql`${table.maxSteps} between 1 and 100`),
   check('assistant_models_timeout', sql`${table.timeoutMs} between 1000 and 600000`),
-  check('assistant_models_context_strategy', sql`${table.contextStrategy} in ('summary','truncate')`),
+  check('assistant_models_context_strategy', sql`${table.contextStrategy} in ('summary','truncate','native')`),
   check('assistant_models_compression_threshold', sql`${table.compressionThreshold} between 0.1 and 0.95`),
   check('assistant_models_max_cost', sql`${table.maxCostUsd} is null or ${table.maxCostUsd} > 0 and ${table.maxCostUsd} <= 10000`),
   check('assistant_models_version', sql`${table.version} > 0`),
@@ -249,6 +252,7 @@ export const agentSessionCompactions = pgTable('agent_session_compactions', {
   sourceMessageCount: integer('source_message_count').notNull(),
   sourceRefs: jsonb('source_refs').$type<AssistantSourceRef[]>().notNull(),
   summary: text().notNull(),
+  native: jsonb().$type<NativeCompaction>(),
   tokenCount: integer('token_count').notNull(),
   createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' }).notNull().defaultNow(),
 }, table => [

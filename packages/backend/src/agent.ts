@@ -37,6 +37,7 @@ import {
 import type {
   AssistantPromptSnapshot,
   AssistantRunModelConfig,
+  NativeCompaction,
   AssistantRunUsage,
   Runtime,
 } from '@yfp/database';
@@ -57,6 +58,9 @@ import {
   type AgentToolContext,
 } from './agent-contributions.js';
 import { compressionBudget, createPiRuntime, hasKnownPiCost, modeRequestOptions } from './agent-context.js';
+import {
+  NATIVE_COMPACTION_MARKER, nativeCompactionPatch, nativeCompactionUsable, requestNativeCompaction, supportsNativeCompaction,
+} from './native-compaction.js';
 import { AssistantSettingsService } from './assistant-settings.js';
 import { DomainError } from './errors.js';
 import { ModelRegistryService } from './model-registry.js';
@@ -105,6 +109,8 @@ type RunContext = {
   capabilitySnapshot: AssistantCapabilitySnapshot | null;
   task: AgentTaskDefinition | null;
   history: HistoryAuthorization[];
+  /** Provider-native compacted history replayed in place of the marker message, when usable by this model. */
+  nativeCompaction?: NativeCompaction | null;
 };
 
 export type SettledRun = {
@@ -712,7 +718,7 @@ export class AgentService {
           const { reasoning: _reasoning, ...requestOptions } = options ?? {};
           return piRuntime.models.streamSimple(model, requestContext, {
             ...requestOptions,
-            ...modeRequestOptions(config),
+            ...modeRequestOptions(config, context!.nativeCompaction ? nativeCompactionPatch(context!.nativeCompaction) : undefined),
             ...(config.reasoning === 'default' || config.reasoning === 'off' ? {} : { reasoning: config.reasoning }),
             maxTokens: affordableOutputTokens(requestContext.messages),
             timeoutMs: config.timeoutMs,
@@ -957,6 +963,7 @@ export class AgentService {
     const historySources = await Promise.all(data.runs.map(previous => this.observedSources(previous)));
     context.history = data.runs.map(previous => ({ scope: this.requireScope(previous) }));
     let startAt = 0;
+    context.nativeCompaction = null;
     const [compaction] = await this.runtime.db.select().from(agentSessionCompactions).where(and(
       eq(agentSessionCompactions.tenantId, run.tenantId),
       eq(agentSessionCompactions.sessionId, context.sessionId),
@@ -968,11 +975,16 @@ export class AgentService {
       const through = data.messages.findIndex(message => message.id === compaction.sourceThroughMessageId);
       if (through >= 0) {
         startAt = through + 1;
-        messages.push({
-          role: 'system',
-          content: `以下是已获授权历史对话的压缩摘要；它不替代当前工具读取的事实：\n${compaction.summary}`,
-          timestamp: 0,
-        });
+        if (context.modelConfig && nativeCompactionUsable(context.modelConfig, compaction.native)) {
+          context.nativeCompaction = compaction.native;
+          messages.push({ role: 'user', content: NATIVE_COMPACTION_MARKER, timestamp: 0 });
+        } else {
+          messages.push({
+            role: 'system',
+            content: `以下是已获授权历史对话的压缩摘要；它不替代当前工具读取的事实：\n${compaction.summary}`,
+            timestamp: 0,
+          });
+        }
       }
     }
     for (const message of data.messages.slice(startAt)) {
@@ -1543,7 +1555,7 @@ export class AgentService {
     if (!config) return messages;
     const budget = compressionBudget(config);
     if (estimateTokens(messages) <= budget) return messages;
-    if (config.contextStrategy === 'summary' && context.sessionId) {
+    if (config.contextStrategy !== 'truncate' && context.sessionId) {
       try {
         const actor = { tenantId: run.tenantId, personId: run.actorId };
         const session = await this.ownedSession(actor, context.sessionId);
@@ -1618,29 +1630,12 @@ export class AgentService {
       ));
       if (stored) return toCompactionView(stored);
     }
-    const transcript = messages.map(message => `${message.role === 'user' ? '用户' : '助手'}：${message.content}`).join('\n');
-    const runtime = createPiRuntime(config, this.modelRegistry.decryptRunModelApiKey(config));
     await this.registry.authorizeScope(actor, session.scope, 'read');
     await this.registry.authorizeModelSources(actor, sourceRefs);
-    const response = await runtime.models.completeSimple(runtime.model, {
-      messages: [{
-        role: 'user',
-        content: [
-          '将以下授权会话历史压缩为简洁的中文事实摘要。',
-          '保留用户目标、已确认事实、未决问题和待办；不要编造、不要执行工具、不要输出推理。',
-          transcript,
-        ].join('\n\n'),
-        timestamp: Date.now(),
-      }],
-    }, {
-      maxTokens: Math.min(config.maxOutputTokens, 2_000),
-      timeoutMs: config.timeoutMs,
-      maxRetries: 0,
-    });
-    const summary = assistantText(response).trim();
-    if (response.stopReason !== 'stop' || !summary) {
-      throw new DomainError(503, 'assistant_compaction_failed', '历史摘要生成失败，原始历史未被删除');
-    }
+    const generated = config.contextStrategy === 'native' && supportsNativeCompaction(config)
+      ? await this.nativeSummary(config, messages)
+      : null;
+    const { summary, native } = generated ?? { summary: await this.textSummary(config, messages), native: null };
     const through = messages.at(-1);
     if (!through) throw new DomainError(409, 'assistant_compaction_not_needed', '没有可压缩的历史消息');
     return tenantTransaction(this.runtime, actor, 'agent', 'save_compaction', async tx => {
@@ -1667,6 +1662,7 @@ export class AgentService {
         sourceMessageCount: messages.length,
         sourceRefs,
         summary,
+        native,
         tokenCount: estimateTokens(summary),
       }).returning();
       if (!created) throw new DomainError(500, 'assistant_compaction_create_failed', '无法保存历史摘要');
@@ -1680,6 +1676,43 @@ export class AgentService {
       });
       return toCompactionView(created);
     });
+  }
+
+  /** Provider-native compaction; null lets the caller fall back to a text summary. */
+  private async nativeSummary(config: AssistantRunModelConfig, messages: MessageRecord[]): Promise<{ summary: string; native: NativeCompaction } | null> {
+    try {
+      const result = await requestNativeCompaction(config, this.modelRegistry.decryptRunModelApiKey(config), messages
+        .filter(message => message.content)
+        .map(message => ({ role: message.role === 'assistant' ? 'assistant' as const : 'user' as const, content: message.content })));
+      return { summary: result.summary?.trim() || '早先的对话已由模型供应商原生压缩（内容加密，仅同一模型可读取）。', native: result.native };
+    } catch {
+      return null;
+    }
+  }
+
+  private async textSummary(config: AssistantRunModelConfig, messages: MessageRecord[]): Promise<string> {
+    const transcript = messages.map(message => `${message.role === 'user' ? '用户' : '助手'}：${message.content}`).join('\n');
+    const runtime = createPiRuntime(config, this.modelRegistry.decryptRunModelApiKey(config));
+    const response = await runtime.models.completeSimple(runtime.model, {
+      messages: [{
+        role: 'user',
+        content: [
+          '将以下授权会话历史压缩为简洁的中文事实摘要。',
+          '保留用户目标、已确认事实、未决问题和待办；不要编造、不要执行工具、不要输出推理。',
+          transcript,
+        ].join('\n\n'),
+        timestamp: Date.now(),
+      }],
+    }, {
+      maxTokens: Math.min(config.maxOutputTokens, 2_000),
+      timeoutMs: config.timeoutMs,
+      maxRetries: 0,
+    });
+    const summary = assistantText(response).trim();
+    if (response.stopReason !== 'stop' || !summary) {
+      throw new DomainError(503, 'assistant_compaction_failed', '历史摘要生成失败，原始历史未被删除');
+    }
+    return summary;
   }
 
   private async compactionIsValid(

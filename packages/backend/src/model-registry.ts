@@ -17,6 +17,9 @@ import {
   type ModelDiscoveryView,
 } from '@yfp/contracts';
 import {
+  agentMessages,
+  agentRunLinks,
+  agentSessions,
   assistantModelProviders,
   assistantModels,
   auditEvents,
@@ -203,6 +206,9 @@ export class ModelRegistryService {
       const mode = parsed.mode === undefined ? current.mode : parsed.mode;
       if (mode !== null && !current.modes[mode]) throw new DomainError(400, 'assistant_model_mode_unsupported', '该模型不支持所选模式');
       const effective = effectiveModelSettings(provider, parsed);
+      if (effective.contextStrategy === 'native' && effective.api !== 'openai-responses' && effective.api !== 'anthropic-messages') {
+        throw new DomainError(400, 'assistant_model_capability_unsupported', '只有 OpenAI 与 Anthropic 官方接口支持供应商原生压缩');
+      }
       if (effective.reasoning !== 'default' && current.reasoningLevels && !current.reasoningLevels.includes(effective.reasoning)) {
         throw new DomainError(400, 'assistant_model_capability_unsupported', '该模型不支持所选思考等级');
       }
@@ -216,6 +222,48 @@ export class ModelRegistryService {
       await this.audit(tx, actor, 'assistant_model.update', updated.id, modelAuditDetails(updated, provider));
       return toAdminView({ model: updated, provider });
     });
+  }
+
+  /** Removes a model; sessions that chose it fall back to the default, and the default moves to another enabled model. */
+  async deleteModel(actor: Actor, id: string): Promise<void> {
+    await tenantTransaction(this.runtime, actor, 'models', 'delete', async tx => {
+      await this.requireAdmin(actor, tx);
+      const [model] = await tx.select().from(assistantModels)
+        .where(and(eq(assistantModels.tenantId, actor.tenantId), eq(assistantModels.id, id))).for('update');
+      if (!model) throw new DomainError(404, 'assistant_model_not_found', '未找到模型配置');
+      await this.removeModels(tx, actor, [model]);
+    });
+  }
+
+  /** Removes a provider together with its models. */
+  async deleteProvider(actor: Actor, id: string): Promise<void> {
+    await tenantTransaction(this.runtime, actor, 'models', 'provider.delete', async tx => {
+      await this.requireAdmin(actor, tx);
+      const provider = await this.lockProvider(tx, actor.tenantId, id);
+      const models = await tx.select().from(assistantModels)
+        .where(and(eq(assistantModels.tenantId, actor.tenantId), eq(assistantModels.providerId, id))).for('update');
+      await this.removeModels(tx, actor, models);
+      await tx.delete(assistantModelProviders).where(eq(assistantModelProviders.id, id));
+      await this.audit(tx, actor, 'assistant_provider.delete', id, providerAuditDetails(provider));
+    });
+  }
+
+  private async removeModels(tx: Transaction, actor: Actor, models: ModelRecord[]): Promise<void> {
+    if (models.length === 0) return;
+    const ids = models.map(model => model.id);
+    const tenant = actor.tenantId;
+    // Past runs keep their own model snapshot; only the references are cleared.
+    await tx.update(agentSessions).set({ modelId: null }).where(and(eq(agentSessions.tenantId, tenant), inArray(agentSessions.modelId, ids)));
+    await tx.update(agentRunLinks).set({ modelId: null }).where(and(eq(agentRunLinks.tenantId, tenant), inArray(agentRunLinks.modelId, ids)));
+    await tx.update(agentMessages).set({ modelId: null }).where(and(eq(agentMessages.tenantId, tenant), inArray(agentMessages.modelId, ids)));
+    await tx.delete(assistantModels).where(and(eq(assistantModels.tenantId, tenant), inArray(assistantModels.id, ids)));
+    for (const model of models) await this.audit(tx, actor, 'assistant_model.delete', model.id, { name: model.name, modelId: model.modelId, providerId: model.providerId });
+    if (models.some(model => model.isDefault)) {
+      const [next] = await tx.select({ id: assistantModels.id }).from(assistantModels)
+        .where(and(eq(assistantModels.tenantId, tenant), eq(assistantModels.enabled, true)))
+        .orderBy(asc(assistantModels.name), asc(assistantModels.id)).limit(1);
+      if (next) await tx.update(assistantModels).set({ isDefault: true, updatedAt: new Date().toISOString() }).where(eq(assistantModels.id, next.id));
+    }
   }
 
   /** Re-reads the catalog entry and replaces the model's capability parameters, keeping run settings. */

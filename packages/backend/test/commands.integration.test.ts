@@ -12,7 +12,7 @@ let backend: BackendAssembly;
 const fixtureTenants = new Set<string>();
 const cleanupTables = [
   'command_activities', 'collaboration_audit_events', 'thread_comment_revisions', 'thread_subscriptions', 'thread_comments', 'threads',
-  'notification_deliveries', 'notifications', 'plan_changes', 'audit_events', 'issues', 'role_grants', 'memberships', 'projects', 'people', 'teams',
+  'notification_deliveries', 'notifications', 'plan_changes', 'audit_events', 'issue_dependencies', 'issues', 'role_grants', 'memberships', 'projects', 'people', 'teams',
 ];
 
 beforeAll(async () => {
@@ -156,6 +156,31 @@ describe('confirmation commands', () => {
     expect(activity).toMatchObject({ id: pending.id, status: 'executed', undoable: false, decidedAt: expect.any(String) });
     expect(await work().getIssue(f.manager, issue.id)).toMatchObject({ assigneeId: f.member.personId, assignmentStatus: 'pending_ack' });
     await expect(commands().confirm(f.manager, pending.id)).rejects.toMatchObject({ code: 'COMMAND_NOT_PENDING' });
+  });
+
+  it('sets dependencies and messages project members only after confirmation', async () => {
+    const f = await simpleFixture();
+    const issue = await f.create('上线');
+    const before = await f.create('压测');
+    const dependency = await commands().prepare(f.manager, 'work.set_dependencies', {
+      issueId: issue.id, dependencies: { version: issue.rowVersion, dependencies: [{ dependsOnIssueId: before.id, kind: 'blocks' }] },
+    }, agent());
+    expect(dependency.summary).toBe('设置「上线」的依赖：依赖「压测」');
+    expect((await work().getIssue(f.manager, issue.id)).dependencyIds).toEqual([]);
+    await commands().confirm(f.manager, dependency.id);
+    expect((await work().getIssue(f.manager, issue.id)).dependencyIds).toEqual([before.id]);
+
+    const sent = () => runtime.pool.query("select person_id, kind, message from notifications where tenant_id=$1 and kind='issue_message'", [f.manager.tenantId]);
+    const message = await commands().prepare(f.manager, 'work.message_people', {
+      issueId: issue.id, personIds: [f.member.personId], message: '压测结果今天能出吗？',
+    }, agent());
+    expect(message.summary).toBe('就「上线」给执行成员发消息：压测结果今天能出吗？');
+    expect((await sent()).rows).toEqual([]);
+    const { result } = await commands().confirm(f.manager, message.id);
+    expect(result).toEqual({ recipientNames: ['执行成员'] });
+    expect((await sent()).rows).toEqual([expect.objectContaining({ person_id: f.member.personId, kind: 'issue_message', message: expect.stringContaining('压测结果今天能出吗？') })]);
+    await expect(commands().prepare(f.manager, 'work.message_people', { issueId: issue.id, personIds: [randomUUID()], message: 'x' }, agent()))
+      .rejects.toMatchObject({ code: 'RECIPIENT_NOT_MEMBER' });
   });
 
   it('rejects, expires and refuses agent-side execution without touching the issue', async () => {

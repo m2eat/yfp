@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import {
   createThreadCommentInputSchema,
+  dependencySetInputSchema,
   issueInputSchema,
   issueUpdateInputSchema,
   markdownContentSchema,
@@ -31,6 +32,10 @@ export const assignSimpleIssueCommandInput = z.object({ issueId: id, assignment:
 export const batchUpdateIssuesCommandInput = z.object({
   items: z.array(z.object({ issueId: id, changes: issueUpdateInputSchema }).strict()).min(1).max(20)
     .refine(items => new Set(items.map(item => item.issueId)).size === items.length, '同一工作项不能重复出现'),
+}).strict();
+export const setDependenciesCommandInput = z.object({ issueId: id, dependencies: dependencySetInputSchema }).strict();
+export const messagePeopleCommandInput = z.object({
+  issueId: id, personIds: z.array(id).min(1).max(20), message: z.string().trim().min(1).max(500),
 }).strict();
 export const publishCommentCommandInput = z.object({
   resource: resourceRefSchema,
@@ -180,7 +185,46 @@ export function createWorkCommands(runtime: Runtime, work: WorkService, collabor
     },
   };
 
-  return [createIssue, updateIssue, transitionIssue, publishComment, assignSimpleIssue, batchUpdateIssues];
+  const setDependencies: CommandDefinition<z.output<typeof setDependenciesCommandInput>, IssueView> = {
+    name: 'work.set_dependencies',
+    owner: 'work',
+    risk: 'confirm',
+    input: setDependenciesCommandInput,
+    async preview(actor, input) {
+      const issue = await work.getIssue(actor, input.issueId);
+      if (issue.rowVersion !== input.dependencies.version) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '工作项已变更，请刷新后重试');
+      const targets = await Promise.all(input.dependencies.dependencies.map(async dependency => {
+        const target = await work.getIssue(actor, dependency.dependsOnIssueId);
+        return `${dependency.kind === 'blocks' ? '依赖' : '关联'}「${target.title}」`;
+      }));
+      return { subject: issueRef(issue.id), summary: targets.length === 0 ? `清空「${issue.title}」的依赖` : `设置「${issue.title}」的依赖：${targets.join('、')}` };
+    },
+    async execute(actor, input) {
+      const issue = await work.setDependencies(actor, input.issueId, input.dependencies);
+      return { result: issue, subject: issueRef(issue.id), summary: `已更新「${issue.title}」的依赖（${issue.dependencySummaries.length} 项）` };
+    },
+  };
+
+  const messagePeople: CommandDefinition<z.output<typeof messagePeopleCommandInput>, { recipientNames: string[] }> = {
+    name: 'work.message_people',
+    owner: 'work',
+    risk: 'confirm',
+    input: messagePeopleCommandInput,
+    async preview(actor, input) {
+      const issue = await work.getIssue(actor, input.issueId);
+      const people = new Map((await work.listPeople(actor, issue.projectId)).map(person => [person.id, person.name]));
+      const missing = input.personIds.filter(personId => !people.has(personId));
+      if (missing.length > 0) throw new DomainError(409, 'RECIPIENT_NOT_MEMBER', '收件人必须是该项目的成员');
+      const names = input.personIds.map(personId => people.get(personId)!).join('、');
+      return { subject: issueRef(issue.id), summary: `就「${issue.title}」给${names}发消息：${input.message.slice(0, 80)}` };
+    },
+    async execute(actor, input) {
+      const { issue, recipientNames } = await work.messageAboutIssue(actor, input.issueId, input.personIds, input.message);
+      return { result: { recipientNames }, subject: issueRef(issue.id), summary: `已就「${issue.title}」通知 ${recipientNames.join('、')}` };
+    },
+  };
+
+  return [createIssue, updateIssue, transitionIssue, publishComment, assignSimpleIssue, batchUpdateIssues, setDependencies, messagePeople];
 }
 
 function batchSummary(issues: readonly IssueView[]): string {

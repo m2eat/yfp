@@ -1418,6 +1418,28 @@ export class WorkService {
     });
   }
 
+  /** A message from the actor to people about a work item they can all see; recipients outside the project are refused. */
+  async messageAboutIssue(actor: Actor, issueId: string, personIds: string[], message: string): Promise<{ issue: IssueView; recipientNames: string[] }> {
+    const issue = await this.getIssue(actor, issueId);
+    const members = new Map((await this.listPeople(actor, issue.projectId)).map(person => [person.id, person.name]));
+    const outside = personIds.filter(personId => !members.has(personId));
+    if (outside.length > 0) throw new DomainError(409, 'RECIPIENT_NOT_MEMBER', '收件人必须是该项目的成员');
+    const recipients = [...new Set(personIds)].filter(personId => personId !== actor.personId);
+    if (recipients.length === 0) throw new DomainError(400, 'RECIPIENT_REQUIRED', '请至少选择一位其他成员');
+    const sender = (await this.listPeople(actor, issue.projectId)).find(person => person.id === actor.personId)?.name ?? '同事';
+    await tenantTransaction(this.runtime, actor, 'work', 'work.issue_message', async tx => {
+      await this.enqueueNotification(tx, {
+        actor,
+        source: issueNotificationSource(issue.id, issue.rowVersion),
+        eventKey: `issue-message:${randomUUID()}`,
+        kind: 'issue_message',
+        message: `${sender}：${message}（${issue.key} ${issue.title}）`.slice(0, 2000),
+        personIds: recipients,
+      });
+    });
+    return { issue, recipientNames: recipients.map(personId => members.get(personId)!) };
+  }
+
   /** Labels used in a project, most used first, for suggestions and filters. */
   async listLabels(actor: Actor, projectId: string): Promise<Array<{ label: string; count: number }>> {
     await this.requireProject(actor, projectId);

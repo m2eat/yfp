@@ -82,6 +82,18 @@ const scopedIssueQueryInputSchema = z.object({
   includeDescendants: z.boolean().default(false),
   label: z.string().trim().min(1).max(30).optional().describe('只看带此标签的工作项'),
 }).strict();
+const setDependenciesToolInputSchema = z.object({
+  issueId: idSchema,
+  version: z.number().int().positive().describe('最近读取到的工作项 version'),
+  dependencies: z.array(z.object({
+    dependsOnIssueId: idSchema, kind: z.enum(['blocks', 'relates']).describe('blocks：必须等它完成；relates：仅相关'),
+  }).strict()).max(20).describe('完整的依赖列表，会替换现有依赖'),
+}).strict();
+const messagePeopleToolInputSchema = z.object({
+  issueId: idSchema,
+  personIds: z.array(idSchema).min(1).max(20).describe('项目成员的 personId'),
+  message: z.string().trim().min(1).max(500),
+}).strict();
 const codeReviewToolInputSchema = z.object({ issueId: idSchema }).strict();
 const analysisToolInputSchema = z.object({
   weekStart: z.iso.date().describe('统计周的周一'),
@@ -653,6 +665,40 @@ export function createWorkAgentContribution(runtime: Runtime, work: WorkService,
           await context.recordSources([projectSource(authorization.project, { manager: true })]);
           await context.checkpoint();
           return people.slice(0, MAX_READ_ITEMS);
+        },
+      },
+      {
+        name: 'work_set_dependencies',
+        contractVersion: CONTRACT_VERSION,
+        risk: 'confirm',
+        action: 'set_dependencies',
+        scopes: [PROJECT_SCOPE],
+        description: '为当前项目中的一个工作项准备“设置依赖”的待确认操作（仅项目负责人）：给出完整依赖列表，替换现有依赖；需用户确认后生效。',
+        inputSchema: setDependenciesToolInputSchema,
+        available: (actor, scope) => projectAvailable(work, actor, scope, true),
+        execute: async (context, input) => {
+          const { data } = await requireToolProject(work, context, true);
+          const { issueId, version, dependencies } = setDependenciesToolInputSchema.parse(input);
+          await requireScopedIssue(work, context, data.projectId, issueId);
+          await context.bindTarget(workResourceRef('project', data.projectId));
+          return prepareAgentCommand(commands, context, 'work.set_dependencies', { issueId, dependencies: { version, dependencies } });
+        },
+      },
+      {
+        name: 'work_message_people',
+        contractVersion: CONTRACT_VERSION,
+        risk: 'confirm',
+        action: 'message_people',
+        scopes: [PROJECT_SCOPE],
+        description: '就当前项目中的一个工作项，以用户本人名义给指定项目成员发站内与飞书消息；准备后需用户确认才发送。适合提醒、请求协助或同步进展。',
+        inputSchema: messagePeopleToolInputSchema,
+        available: (actor, scope) => projectAvailable(work, actor, scope, false),
+        execute: async (context, input) => {
+          const { data } = await requireToolProject(work, context, false);
+          const { issueId, personIds, message } = messagePeopleToolInputSchema.parse(input);
+          await requireScopedIssue(work, context, data.projectId, issueId);
+          await context.bindTarget(workResourceRef('project', data.projectId));
+          return prepareAgentCommand(commands, context, 'work.message_people', { issueId, personIds, message });
         },
       },
       {

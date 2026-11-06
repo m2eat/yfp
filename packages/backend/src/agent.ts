@@ -16,6 +16,7 @@ import {
   type AssistantCapabilitiesView,
   type AssistantCapabilitySnapshot,
   type AssistantCommandView,
+  type AssistantMentionView,
   type AssistantCompactionView,
   type AssistantImageInput,
   type AssistantMessageInput,
@@ -208,6 +209,17 @@ export class AgentService {
     });
   }
 
+  private mentionSearch: { search(actor: Actor, input: unknown): Promise<AssistantMentionView[]> } | null = null;
+
+  setMentionSearch(search: { search(actor: Actor, input: unknown): Promise<AssistantMentionView[]> }): void {
+    this.mentionSearch = search;
+  }
+
+  /** `@` candidates for the composer in the given scope. */
+  async mentions(actor: Actor, input: unknown): Promise<AssistantMentionView[]> {
+    return this.mentionSearch ? this.mentionSearch.search(actor, input) : [];
+  }
+
   /** Commands the person can add with `/` in the given scope. */
   async commands(actor: Actor, scope: AssistantScopeInput): Promise<AssistantCommandView[]> {
     const commands = await this.registry.commands(actor, scope);
@@ -260,7 +272,9 @@ export class AgentService {
       if (current.scopeVersion !== parsed.expectedScopeVersion) {
         throw new DomainError(409, 'assistant_scope_conflict', '会话版本已更新，请刷新后再发送');
       }
-      const modelConfig = await this.modelRegistry.resolveEnabledModel(actor.tenantId, parsed.modelId);
+      const modelConfig = await this.modelRegistry.resolveEnabledModel(actor.tenantId, parsed.modelId, {
+        reasoning: parsed.reasoning, mode: parsed.mode,
+      });
       if (images.length > 0 && !modelConfig.supportsImages) {
         throw new DomainError(409, 'assistant_model_images_unsupported', '所选模型不支持图片输入');
       }

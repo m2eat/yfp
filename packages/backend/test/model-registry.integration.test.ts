@@ -179,7 +179,10 @@ describe('tenant assistant model registry', () => {
     const resolved = await models.resolveEnabledModel(actors.admin.tenantId);
     expect(resolved).toMatchObject({ provider: 'openai-compatible', api: 'openai-completions', modelId: 'deepseek-chat', baseUrl: `${baseUrl}/v1` });
     expect(models.decryptRunModelApiKey(resolved)).toBe('provider-key');
-    expect((await models.listPublic(actors.admin)).map(model => model.modelId)).toEqual(['deepseek-chat', 'vendor/fixture-reasoner']);
+    expect((await models.listPublic(actors.admin)).map(model => [model.providerName, model.modelId, model.modes.map(mode => mode.name)])).toEqual([
+      ['Fixture Hub', 'deepseek-chat', []],
+      ['Fixture Hub', 'vendor/fixture-reasoner', ['fast']],
+    ]);
   });
 
   it('falls back to the catalog section when the provider rejects the key, and keeps the key on blank update', async () => {

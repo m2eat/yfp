@@ -1,6 +1,7 @@
 import type {
   AssistantCapabilitiesView,
   AssistantCommandView,
+  AssistantMentionView,
   AssistantScopeInput,
   AssistantCompactionView,
   AssistantMessageInput,
@@ -76,6 +77,11 @@ export const assistantApi = {
   checkAdminModel: (modelId: string, csrfToken: string) => request<AssistantModelCheckView>(`/admin/assistant-models/${modelId}/check`, {
     method: 'POST',
     csrfToken,
+  }),
+  mentions: (csrfToken: string, input: { query: string; scope: AssistantScopeInput }) => request<AssistantMentionView[]>('/assistant/mentions', {
+    method: 'POST',
+    csrfToken,
+    body: input,
   }),
   commands: (csrfToken: string, scope: AssistantScopeInput) => request<AssistantCommandView[]>('/assistant/commands', {
     method: 'POST',

@@ -8,6 +8,7 @@ import {
   type AssistantModelCheckView,
   type AssistantModelInput,
   type AssistantModelProvider,
+  type AssistantReasoning,
   type AssistantModelView,
   type AssistantProviderInput,
   type AssistantProviderModelsInput,
@@ -42,6 +43,7 @@ import { organizationAdminPredicate } from './grants.js';
 type ModelRecord = typeof assistantModels.$inferSelect;
 type ProviderRecord = typeof assistantModelProviders.$inferSelect;
 type ModelWithProvider = { model: ModelRecord; provider: ProviderRecord };
+type RunOverrides = { reasoning?: AssistantReasoning; mode?: string | null };
 type Transaction = Parameters<Parameters<Runtime['db']['transaction']>[0]>[0];
 
 const LIST_TIMEOUT_MS = 15_000;
@@ -316,14 +318,25 @@ export class ModelRegistryService {
     });
   }
 
-  async resolveEnabledModel(tenantId: string, requestedModelId?: string): Promise<AssistantRunModelConfig> {
+  /** The model's run settings, with the person's per-message reasoning and speed choices when the model supports them. */
+  async resolveEnabledModel(tenantId: string, requestedModelId?: string, overrides: RunOverrides = {}): Promise<AssistantRunModelConfig> {
     const rows = await this.modelsWithProvider(tenantId, true, requestedModelId);
     const row = requestedModelId ? rows[0] : rows.find(candidate => candidate.model.isDefault);
     if (!row) {
       if (requestedModelId) throw new DomainError(409, 'assistant_model_unavailable', '所选模型不可用或已停用');
       throw new DomainError(503, 'model_not_configured', '尚未配置可用的默认模型');
     }
-    return toRunModelConfig(row);
+    const { reasoning, mode } = overrides;
+    if (reasoning && reasoning !== 'default' && row.model.reasoningLevels && !row.model.reasoningLevels.includes(reasoning)) {
+      throw new DomainError(400, 'assistant_model_capability_unsupported', '所选模型不支持该思考等级');
+    }
+    if (typeof mode === 'string' && !row.model.modes[mode]) {
+      throw new DomainError(400, 'assistant_model_mode_unsupported', '所选模型不支持该速度模式');
+    }
+    return toRunModelConfig({
+      provider: row.provider,
+      model: { ...row.model, reasoning: reasoning ?? row.model.reasoning, mode: mode === undefined ? row.model.mode : mode },
+    });
   }
 
   decryptRunModelApiKey(config: AssistantRunModelConfig): string {
@@ -577,6 +590,10 @@ function toPublicView({ model, provider }: ModelWithProvider): AssistantModelVie
     id: model.id,
     name: model.name,
     provider: provider.kind,
+    providerId: provider.id,
+    providerName: provider.name,
+    reasoningLevels: model.reasoningLevels,
+    modes: Object.entries(model.modes).map(([name, mode]) => ({ name, costInputPerMtok: mode.cost?.input ?? null, costOutputPerMtok: mode.cost?.output ?? null })),
     modelId: model.modelId,
     supportsImages: model.supportsImages,
     isDefault: model.isDefault,
@@ -597,11 +614,7 @@ function toAdminView(row: ModelWithProvider): AssistantModelAdminView {
   return {
     ...toPublicView(row),
     api: row.model.api,
-    providerId: row.provider.id,
-    providerName: row.provider.name,
     catalogModelId: row.model.catalogModelId,
-    reasoningLevels: row.model.reasoningLevels,
-    modes: Object.entries(row.model.modes).map(([name, mode]) => ({ name, costInputPerMtok: mode.cost?.input ?? null, costOutputPerMtok: mode.cost?.output ?? null })),
     costInputPerMtok: row.model.cost?.input ?? null,
     costOutputPerMtok: row.model.cost?.output ?? null,
     compressionAtTokens: compressionBudget(toRunModelConfig(row)),

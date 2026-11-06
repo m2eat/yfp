@@ -53,6 +53,11 @@ export class AgentController {
     );
   }
 
+  @Post('assistant/mentions')
+  searchMentions(@Req() request: Request, @Body() body: unknown) {
+    return this.agent.mentions(this.auth.requireActor(request), body);
+  }
+
   @Post('assistant/commands')
   listCommands(@Req() request: Request, @Body() body: unknown) {
     return this.agent.commands(this.auth.requireActor(request), assistantScopeInputSchema.parse((body as { scope?: unknown } | null)?.scope));

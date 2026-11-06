@@ -26,6 +26,8 @@ import {
   IconArrowRight,
   IconArrowUp,
   IconAt,
+  IconBolt,
+  IconBulb,
   IconCommand,
   IconHash,
   IconListView,
@@ -43,6 +45,7 @@ import type {
   AssistantCompactionView,
   AssistantImageInput,
   AssistantModelView,
+  AssistantReasoning,
   AssistantRunInputView,
   AssistantScope,
   AssistantScopeInput,
@@ -68,7 +71,7 @@ import { invalidateWorkData } from '@/components/work-view';
 import { AgentWorkContext } from '@/components/agent-work-context';
 import { AgentManagement } from '@/components/agent-management';
 import { ToolActivity } from '@/components/agent-chat/tool-activity';
-import { useMentionExtension, useMentionSources } from '@/components/agent-chat/mentions';
+import { useMentionExtension, useMentionSearch } from '@/components/agent-chat/mentions';
 import {
   isPersonalScope,
   isReportsRef,
@@ -152,6 +155,41 @@ function applyStreamEvent(stream: RunStream | undefined, event: RunEventView): R
   return next;
 }
 
+const reasoningNames: Record<AssistantReasoning, string> = {
+  default: '默认', off: '关闭', minimal: '极低', low: '低', medium: '中', high: '高', xhigh: '极高', max: '最大',
+};
+const speedModeNames: Record<string, string> = {
+  fast: '快速', priority: '优先', flex: '弹性（更便宜、更慢）', pro: '专业', ultrafast: '极速',
+};
+
+function modeLabel(name: string): string {
+  return speedModeNames[name] ?? name;
+}
+
+/** Thinking levels offered for a model: the catalog's levels, or the common ones when the catalog does not say. */
+function reasoningChoices(model: AssistantModelView): Array<{ label: string; value: AssistantReasoning }> {
+  const levels = model.reasoningLevels ?? (model.reasoning === 'off' ? [] : ['off', 'low', 'medium', 'high'] as AssistantReasoning[]);
+  if (levels.length === 0 || (levels.length === 1 && levels[0] === 'off')) return [];
+  return [
+    { label: `默认${model.reasoning !== 'default' ? `（${reasoningNames[model.reasoning]}）` : ''}`, value: 'default' as const },
+    ...levels.filter(level => level !== 'default').map(level => ({ label: reasoningNames[level], value: level })),
+  ].filter((choice, index, all) => all.findIndex(other => other.value === choice.value) === index);
+}
+
+function reasoningShortLabel(value: AssistantReasoning | undefined, model: AssistantModelView): string {
+  const effective = !value || value === 'default' ? model.reasoning : value;
+  return `思考 ${effective === 'default' ? '默认' : reasoningNames[effective]}`;
+}
+
+/** Models grouped by provider, providers and models in name order. */
+function modelGroups(models: AssistantModelView[]): Array<[string, AssistantModelView[]]> {
+  const groups = new Map<string, AssistantModelView[]>();
+  for (const model of [...models].sort((left, right) => left.providerName.localeCompare(right.providerName) || left.name.localeCompare(right.name))) {
+    groups.set(model.providerName, [...groups.get(model.providerName) ?? [], model]);
+  }
+  return [...groups];
+}
+
 /** Turns `@` mention nodes and the chosen `/` command into the tokens the server understands. */
 function serializeInput(contents: Array<{ type: string; [key: string]: unknown }>): string {
   return contents.map(content => {
@@ -200,6 +238,8 @@ type PendingMessage = {
   draftRevision: number;
   images: AssistantImageInput[];
   modelId: string;
+  reasoning?: AssistantReasoning;
+  mode?: string | null;
   workAuthorizationEpoch: number;
 };
 
@@ -234,6 +274,9 @@ export function AgentAssistant({ open, suggestedScope, presentation = 'panel', i
   const [runInputs, setRunInputs] = useState<Record<string, AssistantRunInputView>>({});
   const [runInputErrors, setRunInputErrors] = useState<Record<string, string>>({});
   const [steerKind, setSteerKind] = useState<AssistantRunInputView['kind']>('steer');
+  // Per-message choices; null/undefined fall back to the model's configured reasoning and speed.
+  const [reasoningChoice, setReasoningChoice] = useState<AssistantReasoning | null>(null);
+  const [modeChoice, setModeChoice] = useState<string | null | undefined>(undefined);
   const draftRef = useRef('');
   const draftImagesRef = useRef<DraftImage[]>([]);
   const draftRevisionRef = useRef(0);
@@ -322,7 +365,7 @@ export function AgentAssistant({ open, suggestedScope, presentation = 'panel', i
   }
 
   const sendMessage = useMutation({
-    mutationFn: ({ sessionId, scopeVersion, content, clientMessageId, draftRevision, images, modelId, workAuthorizationEpoch: _workAuthorizationEpoch }: PendingMessage & {
+    mutationFn: ({ sessionId, scopeVersion, content, clientMessageId, draftRevision, images, modelId, reasoning, mode, workAuthorizationEpoch: _workAuthorizationEpoch }: PendingMessage & {
       originSessionId: string | null;
       scopeVersion: number;
       sessionId: string;
@@ -332,6 +375,8 @@ export function AgentAssistant({ open, suggestedScope, presentation = 'panel', i
       expectedScopeVersion: scopeVersion,
       images,
       modelId,
+      ...(reasoning ? { reasoning } : {}),
+      ...(mode !== undefined ? { mode } : {}),
     }),
     onSuccess: (submitted, input) => {
       const stillInOriginSession = selectedSessionIdRef.current === input.sessionId;
@@ -559,7 +604,11 @@ export function AgentAssistant({ open, suggestedScope, presentation = 'panel', i
       setFormError(`当前会话包含已发送图片，不能切换到不支持图片输入的“${nextModel.name}”。`);
       return;
     }
-    if (modelId !== selectedModelId) markDraftChanged();
+    if (modelId !== selectedModelId) {
+      markDraftChanged();
+      setReasoningChoice(null);
+      setModeChoice(undefined);
+    }
     setSelectedModelId(modelId);
     if (formError) setFormError(null);
   }
@@ -667,6 +716,8 @@ export function AgentAssistant({ open, suggestedScope, presentation = 'panel', i
       draftRevision: draftRevisionRef.current,
       images: draftImagesRef.current.map(({ bytes: _bytes, id: _id, ...image }) => image),
       modelId: selectedModelId,
+      ...(reasoningChoice ? { reasoning: reasoningChoice } : {}),
+      ...(modeChoice !== undefined ? { mode: modeChoice } : {}),
       workAuthorizationEpoch: draftWorkAuthorizationEpoch,
     };
     setDraftClientMessageId(clientMessageId);
@@ -700,6 +751,10 @@ export function AgentAssistant({ open, suggestedScope, presentation = 'panel', i
     runStreams={runStreams}
     steerKind={steerKind}
     onSteerKindChange={setSteerKind}
+    reasoningChoice={reasoningChoice}
+    onReasoningChange={setReasoningChoice}
+    modeChoice={modeChoice}
+    onModeChange={setModeChoice}
     detail={detail}
     detailError={selectedSessionQuery.isError ? selectedSessionQuery.error : null}
     compaction={compaction?.sessionId === detail?.id ? compaction : null}
@@ -805,6 +860,10 @@ type AssistantPanelProps = {
   onSelectSession: (id: string) => void;
   onSend: () => void;
   onSteerKindChange: (kind: AssistantRunInputView['kind']) => void;
+  reasoningChoice: AssistantReasoning | null;
+  onReasoningChange: (reasoning: AssistantReasoning | null) => void;
+  modeChoice: string | null | undefined;
+  onModeChange: (mode: string | null | undefined) => void;
   runEvents: Record<string, RunEventView>;
   runInputPending: boolean;
   runStreams: Record<string, RunStream>;
@@ -874,6 +933,10 @@ function AssistantPanel({
   onSelectSession,
   onSend,
   onSteerKindChange,
+  reasoningChoice,
+  onReasoningChange,
+  modeChoice,
+  onModeChange,
   runEvents,
   runInputPending,
   runStreams,
@@ -923,8 +986,8 @@ function AssistantPanel({
   const scopeManager = Boolean(promptWorkScope && projects.some(project => project.id === promptWorkScope.projectId && project.role === 'manager'));
   const managementProjectId = scopeManager ? promptWorkScope?.projectId ?? null : null;
   const capabilityUnavailable = Boolean(promptScope) && !reportsExecutionDisabled && !capabilitiesLoading && !capabilitiesError && !executionAvailable;
-  const mentionSources = useMentionSources(promptScope ?? null, projects);
-  const mention = useMentionExtension(mentionSources);
+  const mentionSearch = useMentionSearch(promptScope ?? null, workspaceCsrfToken);
+  const mention = useMentionExtension(mentionSearch);
   const skills = useMemo(() => commands.map(command => ({ value: command.key, label: command.label, description: command.description })), [commands]);
   useEffect(() => {
     if (!managementProjectId && workspaceContextTab === 'management') setWorkspaceContextTab('activity');
@@ -1095,22 +1158,69 @@ function AssistantPanel({
               className="agent-chat__model"
               disabled={draftStale || modelsLoading || Boolean(modelsError) || models.length === 0 || running}
               dropdownMatchSelectWidth={false}
-              optionList={models.map(model => ({
-                disabled: hasImageHistory && !model.supportsImages,
-                label: <span className="agent-assistant-model-option">
-                  <strong>{model.name}{model.isDefault ? ' · 默认' : ''}</strong>
-                  <small>{model.modelId}{hasImageHistory && !model.supportsImages ? ' · 不支持此会话的图片' : model.supportsImages ? ' · 支持图片' : ' · 仅文字'}</small>
-                </span>,
-                selectedLabel: model.name,
-                value: model.id,
-              }))}
+              filter={models.length > 8}
               prefix={<IconAIStrokedLevel3 />}
               renderSelectedItem={(option: { selectedLabel?: string }) => option.selectedLabel}
               placeholder={modelsLoading ? '正在加载模型' : '选择模型'}
               size="small"
               value={selectedModelId ?? undefined}
               onChange={value => onModelChange(typeof value === 'string' ? value : null)}
-            />
+            >
+              {modelGroups(models).map(([providerName, providerModels]) => <Select.OptGroup key={providerName} label={providerName}>
+                {providerModels.map(model => <Select.Option
+                  disabled={hasImageHistory && !model.supportsImages}
+                  key={model.id}
+                  selectedLabel={model.name}
+                  value={model.id}
+                >
+                  <span className="agent-assistant-model-option">
+                    <strong>{model.name}{model.isDefault ? ' · 默认' : ''}</strong>
+                    <small>{model.modelId}{hasImageHistory && !model.supportsImages ? ' · 不支持此会话的图片' : model.supportsImages ? ' · 支持图片' : ' · 仅文字'}</small>
+                  </span>
+                </Select.Option>)}
+              </Select.OptGroup>)}
+            </Select>
+            {selectedModel && !running && reasoningChoices(selectedModel).length > 0 ? <Tooltip content="思考等级：越高越深入，也越慢、越贵">
+              <Select
+                aria-label="思考等级"
+                borderless
+                className="agent-chat__reasoning"
+                dropdownMatchSelectWidth={false}
+                optionList={reasoningChoices(selectedModel)}
+                prefix={<IconBulb />}
+                renderSelectedItem={(option: { value?: string }) => reasoningShortLabel(option.value as AssistantReasoning, selectedModel)}
+                size="small"
+                value={reasoningChoice ?? selectedModel.reasoning}
+                onChange={value => onReasoningChange(value === selectedModel.reasoning ? null : value as AssistantReasoning)}
+              />
+            </Tooltip> : null}
+            {selectedModel && !running && selectedModel.modes.length === 1 ? (() => {
+              const mode = selectedModel.modes[0]!;
+              const active = (modeChoice === undefined ? selectedModel.mode : modeChoice) === mode.name;
+              return <Tooltip content={`${modeLabel(mode.name)}${mode.costInputPerMtok === null ? '' : `：$${mode.costInputPerMtok} / $${mode.costOutputPerMtok ?? '—'} 每百万 tokens`}`}>
+                <Button
+                  aria-label={modeLabel(mode.name)}
+                  aria-pressed={active}
+                  className={`agent-chat__fast${active ? ' is-on' : ''}`}
+                  icon={<IconBolt />}
+                  onClick={() => onModeChange(active ? null : mode.name)}
+                  size="small"
+                  theme={active ? 'light' : 'borderless'}
+                  type={active ? 'warning' : 'tertiary'}
+                >{modeLabel(mode.name).replace(/（.*）/, '')}</Button>
+              </Tooltip>;
+            })() : null}
+            {selectedModel && !running && selectedModel.modes.length > 1 ? <Select
+              aria-label="速度模式"
+              borderless
+              className="agent-chat__reasoning"
+              dropdownMatchSelectWidth={false}
+              optionList={[{ label: '标准', value: '' }, ...selectedModel.modes.map(mode => ({ label: modeLabel(mode.name), value: mode.name }))]}
+              prefix={<IconBolt />}
+              size="small"
+              value={(modeChoice === undefined ? selectedModel.mode : modeChoice) ?? ''}
+              onChange={value => onModeChange(value ? String(value) : null)}
+            /> : null}
             {running ? <Select
               aria-label="补充方式"
               borderless

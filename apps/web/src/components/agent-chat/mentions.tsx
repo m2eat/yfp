@@ -3,36 +3,55 @@ import type { ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import Mention from '@tiptap/extension-mention';
 import type { SuggestionKeyDownProps, SuggestionProps } from '@tiptap/suggestion';
-import { IconFolder, IconListView, IconUser } from '@douyinfe/semi-icons';
-import type { AssistantScope, AssistantScopeInput } from '@yfp/contracts';
-import { api } from '@/lib/api';
-import { workApi } from '@/lib/work-api';
-import { workProjectScopeData } from '@/lib/assistant-scope';
+import { IconFolder, IconGit, IconGithubLogo, IconGitlabLogo, IconListView, IconUser } from '@douyinfe/semi-icons';
+import type { AssistantMentionGroup, AssistantMentionView, AssistantScope, AssistantScopeInput } from '@yfp/contracts';
+import { assistantApi } from '@/lib/assistant-api';
 import './mentions.css';
 
 /** Something the person can reference with `@`; `type` is the resource kind, e.g. `work.issue`. */
-export type MentionItem = { id: string; type: string; label: string; detail?: string };
+export type MentionItem = AssistantMentionView;
 
-/**
- * A source of `@` candidates. Built-in sources cover projects, work items and people; further sources
- * (Feishu documents and attachments, MCP resources) plug in through the same shape.
- */
-export type MentionSource = {
-  key: string;
-  title: string;
-  icon: ReactNode;
-  search: (query: string, signal: AbortSignal) => Promise<MentionItem[]>;
+const groupTitles: Record<AssistantMentionGroup, string> = {
+  people: '成员',
+  projects: '项目',
+  issues: '工作项',
+  repositories: '代码仓库',
 };
 
+function itemIcon(item: MentionItem): ReactNode {
+  if (item.group === 'people') return <IconUser />;
+  if (item.group === 'projects') return <IconFolder />;
+  if (item.group === 'repositories') {
+    const detail = item.detail?.toLowerCase() ?? '';
+    if (detail.startsWith('github')) return <IconGithubLogo />;
+    if (detail.startsWith('gitlab')) return <IconGitlabLogo />;
+    return <IconGit />;
+  }
+  return <IconListView />;
+}
+
+/**
+ * Searches `@` candidates on the server, which checks access per resource owner. New kinds of resources
+ * (Feishu documents, attachments, MCP resources) arrive as new groups without changes here.
+ */
+export function useMentionSearch(scope: AssistantScope | AssistantScopeInput | null, csrfToken: string) {
+  const scopeRef = useRef(scope);
+  scopeRef.current = scope;
+  return useMemo(() => async (query: string): Promise<MentionItem[]> => {
+    const current = scopeRef.current;
+    if (!current) return [];
+    return assistantApi.mentions(csrfToken, { query, scope: current });
+  }, [csrfToken]);
+}
+
 type MenuState = {
-  items: Array<MentionItem & { source: MentionSource }>;
+  items: MentionItem[];
   selected: number;
   rect: DOMRect | null;
   command: ((item: { id: string; label: string }) => void) | null;
   loading: boolean;
 } | null;
 
-const PER_SOURCE = 5;
 
 /** Bridges the editor's suggestion plugin and the React menu without re-creating the editor. */
 class MentionMenuStore {
@@ -60,57 +79,14 @@ class MentionMenuStore {
   }
 }
 
-function matches(text: string, query: string) {
-  return text.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase());
-}
-
-/** The built-in `@` sources for a scope: projects everywhere, plus the project's work items and people. */
-export function useMentionSources(scope: AssistantScope | AssistantScopeInput | null, projects: Array<{ id: string; name: string; archived?: boolean }>): MentionSource[] {
-  const projectId = workProjectScopeData(scope)?.projectId ?? null;
-  return useMemo(() => {
-    const sources: MentionSource[] = [{
-      key: 'projects',
-      title: '项目',
-      icon: <IconFolder />,
-      search: async query => projects.filter(project => !project.archived && matches(project.name, query))
-        .map(project => ({ id: project.id, type: 'work.project', label: project.name })),
-    }];
-    if (projectId) {
-      sources.push({
-        key: 'issues',
-        title: '工作项',
-        icon: <IconListView />,
-        search: async query => (await workApi.workItems({
-          projectId, mode: 'project', includeDescendants: true, status: [], assigneeId: null, assignmentStatus: null,
-          overdue: false, priority: null, kind: null, search: query, schedule: 'all', page: 1, pageSize: PER_SOURCE,
-        })).items.map(item => ({ id: item.id, type: 'work.issue', label: item.title, detail: item.assignee?.name })),
-      }, {
-        key: 'people',
-        title: '成员',
-        icon: <IconUser />,
-        search: async query => (await api.people(projectId)).filter(person => matches(person.name, query))
-          .map(person => ({ id: person.id, type: 'identity.person', label: person.name })),
-      });
-    } else {
-      sources.push({
-        key: 'my-work',
-        title: '我的工作',
-        icon: <IconListView />,
-        search: async query => (await workApi.personalWork({})).items.filter(item => matches(item.title, query))
-          .map(item => ({ id: item.id, type: 'work.issue', label: item.title, detail: projects.find(project => project.id === item.projectId)?.name })),
-      });
-    }
-    return sources;
-  }, [projectId, projects]);
-}
 
 /**
  * A tiptap mention node driven by `sources`. Returns the extension, a Semi content transformer and the menu to
  * render next to the input.
  */
-export function useMentionExtension(sources: MentionSource[]) {
-  const sourcesRef = useRef(sources);
-  sourcesRef.current = sources;
+export function useMentionExtension(search: (query: string) => Promise<MentionItem[]>) {
+  const searchRef = useRef(search);
+  searchRef.current = search;
   const store = useMemo(() => new MentionMenuStore(), []);
   const extension = useMemo(() => Mention.configure({
     HTMLAttributes: { class: 'agent-mention' },
@@ -119,22 +95,19 @@ export function useMentionExtension(sources: MentionSource[]) {
     suggestion: {
       char: '@',
       allowSpaces: false,
-      items: async ({ query, signal }) => {
-        const results = await Promise.all(sourcesRef.current.map(async source => {
-          try {
-            return (await source.search(query, signal)).slice(0, PER_SOURCE).map(item => ({ ...item, source }));
-          } catch {
-            return [];
-          }
-        }));
-        return results.flat();
+      items: async ({ query }) => {
+        try {
+          return await searchRef.current(query);
+        } catch {
+          return [];
+        }
       },
       render: () => ({
         onBeforeStart: () => store.set({ items: [], selected: 0, rect: null, command: null, loading: true }),
-        onStart: (props: SuggestionProps<MentionItem & { source: MentionSource }>) => store.set({
+        onStart: (props: SuggestionProps<MentionItem>) => store.set({
           items: props.items, selected: 0, rect: props.clientRect?.() ?? null, command: props.command, loading: false,
         }),
-        onUpdate: (props: SuggestionProps<MentionItem & { source: MentionSource }>) => store.set({
+        onUpdate: (props: SuggestionProps<MentionItem>) => store.set({
           items: props.items, selected: 0, rect: props.clientRect?.() ?? null, command: props.command, loading: false,
         }),
         onKeyDown: ({ event }: SuggestionKeyDownProps) => {
@@ -173,8 +146,8 @@ function MentionMenu({ store }: { store: MentionMenuStore }) {
     {state.items.length === 0
       ? <div className="agent-mention-menu__empty">{state.loading ? '正在查找…' : '没有匹配的对象'}</div>
       : state.items.map((item, index) => {
-        const heading = item.source.key !== lastSource ? item.source.title : null;
-        lastSource = item.source.key;
+        const heading = item.group !== lastSource ? groupTitles[item.group] ?? item.group : null;
+        lastSource = item.group;
         return <div key={`${item.type}:${item.id}`}>
           {heading ? <div className="agent-mention-menu__group">{heading}</div> : null}
           <div
@@ -184,7 +157,7 @@ function MentionMenu({ store }: { store: MentionMenuStore }) {
             onMouseEnter={() => store.set({ ...state, selected: index })}
             role="option"
           >
-            <span className="agent-mention-menu__icon">{item.source.icon}</span>
+            <span className="agent-mention-menu__icon">{itemIcon(item)}</span>
             <span className="agent-mention-menu__label">{item.label}</span>
             {item.detail ? <span className="agent-mention-menu__detail">{item.detail}</span> : null}
           </div>

@@ -1100,6 +1100,7 @@
 }
 
 .agent-chat__model.semi-select,
+.agent-chat__reasoning.semi-select,
 .agent-chat__steer.semi-select {
   max-width: 220px;
   border-radius: 999px;
@@ -1282,4 +1283,22 @@
 
 @container (max-width: 1080px) {
   .agent-workspace .agent-chat__panel-toggle { display: none; }
+}
+
+.agent-chat__configure {
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+
+.agent-chat__reasoning .semi-select-prefix {
+  color: var(--semi-color-warning);
+}
+
+.agent-chat__fast.semi-button {
+  border-radius: 999px;
+  font-weight: 400;
+}
+
+.agent-chat__fast.semi-button:not(.is-on) {
+  color: var(--semi-color-text-2);
 }

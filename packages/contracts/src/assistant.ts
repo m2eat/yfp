@@ -86,6 +86,9 @@ export const assistantImageInputSchema = z.object({
 export const assistantMessageInputSchema = z.object({
   content: z.string().trim().max(8_000),
   modelId: id.optional(),
+  /** Per-message overrides of the model's reasoning level and speed mode; null mode means the standard mode. */
+  reasoning: assistantReasoningSchema.optional(),
+  mode: z.string().trim().min(1).max(40).nullable().optional(),
   images: z.array(assistantImageInputSchema).max(4).optional(),
   clientMessageId: id,
   expectedScopeVersion: z.number().int().positive(),
@@ -197,6 +200,11 @@ export type AssistantModelView = {
   id: string;
   name: string;
   provider: AssistantModelProvider;
+  providerId: string;
+  providerName: string;
+  /** Reasoning levels the catalog lists for the model; null when unknown. */
+  reasoningLevels: AssistantReasoning[] | null;
+  modes: AssistantModelModeView[];
   modelId: string;
   supportsImages: boolean;
   isDefault: boolean;
@@ -215,12 +223,7 @@ export type AssistantModelView = {
 export type AssistantModelModeView = { name: string; costInputPerMtok: number | null; costOutputPerMtok: number | null };
 export type AssistantModelAdminView = AssistantModelView & {
   api: AssistantModelApi;
-  providerId: string;
-  providerName: string;
   catalogModelId: string | null;
-  /** Reasoning levels the catalog lists for the model; null when unknown. */
-  reasoningLevels: AssistantReasoning[] | null;
-  modes: AssistantModelModeView[];
   costInputPerMtok: number | null;
   costOutputPerMtok: number | null;
   /** Tokens at which history is compressed: the threshold applied to the input budget. */
@@ -321,6 +324,13 @@ export type AssistantSessionView = {
   createdAt: string;
   updatedAt: string;
 };
+/** `@` candidates for the composer, searched on the server with each owner's own access checks. */
+export const assistantMentionSearchSchema = z.object({
+  query: z.string().max(100).default(''),
+  scope: assistantScopeInputSchema,
+}).strict();
+export type AssistantMentionGroup = 'people' | 'projects' | 'issues' | 'repositories';
+export type AssistantMentionView = { id: string; type: string; label: string; detail: string | null; group: AssistantMentionGroup };
 /** A `/` command the person can add to a message; the server expands it into an instruction for the model. */
 export type AssistantCommandView = { key: string; label: string; description: string; owner: string };
 /** `[@名称](mention:owner.type/uuid)` references an object; `[/名称](command:key)` invokes a command. */

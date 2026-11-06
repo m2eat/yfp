@@ -526,6 +526,41 @@ describe('Pi-backed persistent agent runtime', () => {
     expect(detail.messages[0]!.content).toContain('command:create-issue');
   });
 
+  it('searches @ candidates across people, projects and work items within the person\'s access', async () => {
+    const f = await fixture();
+    const backend = createBackend(runtime);
+    const agent = backend.get('agent');
+    const issue = await backend.get('work').createIssue(f.manager, f.projectId, { title: '支付对账改造', priority: 'high' });
+    const personal = await agent.mentions(f.manager, { query: '', scope: personalScope });
+    expect(personal.filter(item => item.group === 'projects').map(item => item.label).sort()).toEqual(['项目 A', '项目 B']);
+    expect(personal.filter(item => item.group === 'people').map(item => item.label)).toEqual(expect.arrayContaining(['管理者', '成员']));
+
+    const scoped = await agent.mentions(f.manager, { query: '对账', scope: workScope(f.projectId) });
+    expect(scoped.filter(item => item.group === 'issues')).toEqual([expect.objectContaining({ id: issue.id, type: 'work.issue', label: '支付对账改造' })]);
+    expect((await agent.mentions(f.employee, { query: '', scope: personalScope })).filter(item => item.group === 'projects').map(item => item.label))
+      .toEqual(['项目 A']);
+  });
+
+  it('applies per-message reasoning and speed choices and rejects ones the model does not offer', async () => {
+    const f = await fixture();
+    const agent = createBackend(runtime).get('agent');
+    await runtime.db.update(assistantModels).set({ reasoningLevels: ['off', 'low', 'high'], modes: { fast: { body: { service_tier: 'priority' }, headers: {}, cost: null } } })
+      .where(eq(assistantModels.tenantId, f.tenantId));
+    const session = await agent.createSession(f.manager, { scope: workScope(f.projectId), title: '模型选择' });
+    await expect(agent.sendMessage(f.manager, session.id, {
+      content: '快一点', clientMessageId: randomUUID(), expectedScopeVersion: session.scopeVersion, reasoning: 'max',
+    })).rejects.toMatchObject({ code: 'assistant_model_capability_unsupported' });
+    await expect(agent.sendMessage(f.manager, session.id, {
+      content: '快一点', clientMessageId: randomUUID(), expectedScopeVersion: session.scopeVersion, mode: 'flex',
+    })).rejects.toMatchObject({ code: 'assistant_model_mode_unsupported' });
+    provider.queueText('好的');
+    const submitted = await agent.sendMessage(f.manager, session.id, {
+      content: '快一点', clientMessageId: randomUUID(), expectedScopeVersion: session.scopeVersion, reasoning: 'high', mode: 'fast',
+    });
+    await runAgentJob(agent, submitted.run.id);
+    expect(provider.requests.at(-1)).toMatchObject({ service_tier: 'priority' });
+  });
+
   it('prepares an assignment for confirmation without changing the issue until the user confirms', async () => {
     const f = await fixture();
     const backend = createBackend(runtime);

@@ -15,6 +15,7 @@ import {
   createIdentityAgentContribution,
   type AgentContribution,
 } from './agent-contributions.js';
+import { MentionSearchService } from './mention-search.js';
 import { AgentService } from './agent.js';
 import { AgentManagementService } from './agent-management.js';
 import { createWorkManagementCheckingContribution } from './agent-management-work.js';
@@ -260,6 +261,7 @@ export function createBackend(runtime: Runtime, options: BackendOptions = {}): B
   const reports = new ReportService(runtime, work);
   const reportNotifications = new ReportNotificationService(runtime, reports, feishuCapabilities);
   const agent = new AgentService(runtime, agentRegistry, modelRegistry);
+  agent.setMentionSearch(new MentionSearchService(work));
   const management = new AgentManagementService(runtime);
   management.setWorkCheckingContribution(createWorkManagementCheckingContribution(runtime, work, { reports, collaboration }));
   management.setAnalysisDispatcher({

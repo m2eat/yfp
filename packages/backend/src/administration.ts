@@ -12,6 +12,7 @@ import {
   type AdminPersonCreateInput,
   type AdminPersonUpdateInput,
   type AdminPersonView,
+  type DepartmentView,
   type DirectoryPage,
   type MembershipInput,
   type PersonView,
@@ -29,6 +30,7 @@ import {
 import {
   auditEvents,
   baselineItems,
+  departments,
   planBaselines,
   externalIdentities,
   issues,
@@ -64,6 +66,7 @@ import {
   workRoleKey,
 } from './work-memberships.js';
 import { WorkService } from './work.js';
+import { directoryManager } from './directory.js';
 import { recordPlanChange } from './plan-baseline.js';
 
 type Transaction = Parameters<Parameters<Runtime['db']['transaction']>[0]>[0];
@@ -122,18 +125,29 @@ const toMemberView = (
   };
 };
 
+type ReportingNames = { departments: Map<string, string>; people: Map<string, string> };
+
 const toAdminPersonView = (
   person: PersonRecord,
   isAdmin: boolean,
   openId: string | null,
   outstandingIssueCount: number,
+  names: ReportingNames,
 ): AdminPersonView => ({
   ...toPersonView(person),
   isAdmin,
   rowVersion: person.rowVersion,
   openId,
   outstandingIssueCount,
+  departmentId: person.departmentId,
+  departmentName: person.departmentId ? names.departments.get(person.departmentId) ?? null : null,
+  managerId: person.managerId,
+  managerName: person.managerId ? names.people.get(person.managerId) ?? null : null,
+  managerSource: person.managerSource,
 });
+
+/** How far a reporting chain is followed before it is treated as a cycle. */
+const MAX_REPORTING_DEPTH = 64;
 
 
 export class AdministrationService {
@@ -656,12 +670,14 @@ export class AdministrationService {
       if (row.personId) outstanding.set(row.personId, Number(row.total));
     }
     const adminPersonIds = new Set(adminGrantRows.map(grant => grant.personId));
+    const names = await this.reportingNames(moduleReadDatabase(this.runtime), actor.tenantId, personRows);
     return {
       items: personRows.map(person => toAdminPersonView(
         person,
         adminPersonIds.has(person.id),
         openIds.get(person.id) ?? null,
         outstanding.get(person.id) ?? 0,
+        names,
       )),
       total: Number(totalRow?.total ?? 0),
     };
@@ -709,7 +725,7 @@ export class AdministrationService {
         await advanceAuthorizationVersion(tx, actor.tenantId);
       }
       await this.audit(tx, actor, 'person.provisioned', personId, { isAdmin: parsed.isAdmin });
-      return toAdminPersonView(person, parsed.isAdmin, parsed.openId, 0);
+      return toAdminPersonView(person, parsed.isAdmin, parsed.openId, 0, { departments: new Map(), people: new Map() });
     }, { authorization: 'write' });
   }
 
@@ -752,7 +768,13 @@ export class AdministrationService {
       }
 
       const adminGrantChanged = await setOrganizationAdminGrant(tx, actor, personId, parsed.isAdmin);
+      const manager = parsed.manager === undefined
+        ? {}
+        : parsed.manager.mode === 'directory'
+          ? { managerId: await directoryManager(tx, actor.tenantId, personId), managerSource: 'directory' as const }
+          : { managerId: await this.assertManagerChoice(tx, actor.tenantId, personId, parsed.manager.personId), managerSource: 'manual' as const };
       const [updated] = await tx.update(people).set({
+        ...manager,
         name: parsed.name,
         jobTitle: parsed.jobTitle,
         skills: parsed.skills,
@@ -775,10 +797,11 @@ export class AdministrationService {
         version: parsed.version,
         active: parsed.active,
         isAdmin: parsed.isAdmin,
+        ...(parsed.manager ? { manager: { source: manager.managerSource, personId: manager.managerId } } : {}),
       });
       const openId = await this.openIdForPerson(tx, actor.tenantId, personId);
       const outstandingIssueCount = await this.countOutstandingIssues(tx, actor.tenantId, personId);
-      return toAdminPersonView(updated, parsed.isAdmin, openId, outstandingIssueCount);
+      return toAdminPersonView(updated, parsed.isAdmin, openId, outstandingIssueCount, await this.reportingNames(tx, actor.tenantId, [updated]));
     }, { authorization: 'write' });
   }
 
@@ -1050,6 +1073,67 @@ export class AdministrationService {
       sql`${issues.status} not in ('done', 'cancelled')`,
     ));
     return Number(result?.total ?? 0);
+  }
+
+  /** Department tree synced from Feishu, including departments that have left the authorized scope. */
+  async listDepartments(actor: Actor): Promise<DepartmentView[]> {
+    const db = moduleReadDatabase(this.runtime);
+    await this.requireAdmin(actor, db);
+    const rows = await db.select().from(departments).where(eq(departments.tenantId, actor.tenantId))
+      .orderBy(asc(departments.sortOrder), asc(departments.name), asc(departments.id));
+    const counts = await db.select({ departmentId: people.departmentId, total: sql<number>`count(*)` }).from(people)
+      .where(and(eq(people.tenantId, actor.tenantId), eq(people.active, true)))
+      .groupBy(people.departmentId);
+    const memberCount = new Map(counts.map(row => [row.departmentId, Number(row.total)]));
+    const leaderIds = [...new Set(rows.flatMap(row => row.leaderId ? [row.leaderId] : []))];
+    const leaders = leaderIds.length === 0 ? [] : await db.select({ id: people.id, name: people.name }).from(people)
+      .where(and(eq(people.tenantId, actor.tenantId), inArray(people.id, leaderIds)));
+    const leaderNames = new Map(leaders.map(leader => [leader.id, leader.name]));
+    return rows.map(row => ({
+      id: row.id,
+      name: row.name,
+      parentId: row.parentId,
+      leaderId: row.leaderId,
+      leaderName: row.leaderId ? leaderNames.get(row.leaderId) ?? null : null,
+      memberCount: memberCount.get(row.id) ?? 0,
+      active: row.active,
+    }));
+  }
+
+  private async reportingNames(
+    db: Executor,
+    tenantId: string,
+    rows: Array<Pick<PersonRecord, 'departmentId' | 'managerId'>>,
+  ): Promise<ReportingNames> {
+    const departmentIds = [...new Set(rows.flatMap(row => row.departmentId ? [row.departmentId] : []))];
+    const managerIds = [...new Set(rows.flatMap(row => row.managerId ? [row.managerId] : []))];
+    const [departmentRows, managerRows] = await Promise.all([
+      departmentIds.length === 0 ? [] : db.select({ id: departments.id, name: departments.name }).from(departments)
+        .where(and(eq(departments.tenantId, tenantId), inArray(departments.id, departmentIds))),
+      managerIds.length === 0 ? [] : db.select({ id: people.id, name: people.name }).from(people)
+        .where(and(eq(people.tenantId, tenantId), inArray(people.id, managerIds))),
+    ]);
+    return {
+      departments: new Map(departmentRows.map(row => [row.id, row.name])),
+      people: new Map(managerRows.map(row => [row.id, row.name])),
+    };
+  }
+
+  /** A hand-picked manager must be an active colleague who does not already report to this person. */
+  private async assertManagerChoice(tx: Transaction, tenantId: string, personId: string, managerId: string | null): Promise<string | null> {
+    if (managerId === null) return null;
+    if (managerId === personId) throw new DomainError(400, 'INVALID_MANAGER', '不能把本人设为直属上级');
+    const [manager] = await tx.select({ active: people.active }).from(people)
+      .where(and(eq(people.tenantId, tenantId), eq(people.id, managerId)));
+    if (!manager?.active) throw new DomainError(400, 'INVALID_MANAGER', '直属上级必须是在职人员');
+    let current: string | null = managerId;
+    for (let depth = 0; current && depth < MAX_REPORTING_DEPTH; depth += 1) {
+      const [row] = await tx.select({ managerId: people.managerId }).from(people)
+        .where(and(eq(people.tenantId, tenantId), eq(people.id, current)));
+      current = row?.managerId ?? null;
+      if (current === personId) throw new DomainError(409, 'MANAGER_CYCLE', '该人员已直接或间接向此人汇报，不能互为上级');
+    }
+    return managerId;
   }
 
   private async openIdForPerson(db: Executor, tenantId: string, personId: string): Promise<string | null> {

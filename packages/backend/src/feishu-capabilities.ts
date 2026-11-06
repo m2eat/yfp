@@ -61,13 +61,14 @@ const capabilities: FeishuCapabilityDefinition[] = [
     documentationUrl: 'https://open.feishu.cn/document/server-docs/docs/docx-v1/document/get',
   },
   {
-    id: 'directory', title: '授权员工目录', description: '按应用通讯录数据范围发现部门和员工。',
+    id: 'directory', title: '授权员工目录', description: '按应用通讯录数据范围发现部门树、部门负责人、员工与直属上级。',
     scopeGroups: [
       ['contact:contact.base:readonly', ...contactAlternatives],
       ['contact:user.employee_id:readonly'],
       ['contact:user.base:readonly', ...contactAlternatives],
       ['contact:user.employee:readonly', ...contactAlternatives],
       ['contact:user.department:readonly', ...contactAlternatives],
+      ['contact:department.base:readonly', ...contactAlternatives],
     ], userAuthorization: false,
     resourceHint: '先读取一页授权范围，再取一个授权部门或直属员工样本。不会同步、修改或停用人员，也不证明已覆盖全员；完整同步使用下方通讯录功能。',
     documentationUrl: 'https://open.feishu.cn/document/server-docs/contact-v3/scope/list',

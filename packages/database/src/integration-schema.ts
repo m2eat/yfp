@@ -32,6 +32,7 @@ export const directoryProfiles = pgTable('directory_profiles', {
   jobTitle: text('job_title').notNull().default(''),
   avatarUrl: text('avatar_url'),
   departmentIds: text('department_ids').array().notNull().default(sql`'{}'::text[]`),
+  leaderUserId: text('leader_user_id'),
   employmentStatus: text('employment_status').$type<'active' | 'inactive' | 'unknown'>().notNull().default('unknown'),
   sourceUpdatedAt: timestamp('source_updated_at', { withTimezone: true, mode: 'string' }),
   lastSeenAt: timestamp('last_seen_at', { withTimezone: true, mode: 'string' }).notNull().defaultNow(),

@@ -309,6 +309,13 @@
       "when": 1793955333945,
       "tag": "0043_native_compaction",
       "breakpoints": true
+    },
+    {
+      "idx": 44,
+      "version": "7",
+      "when": 1793972244740,
+      "tag": "0044_m1_1_departments",
+      "breakpoints": true
     }
   ]
 }

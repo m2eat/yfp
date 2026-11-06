@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import * as lark from '@larksuiteoapi/node-sdk';
-import { and, asc, desc, eq, inArray, not } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, not, sql } from 'drizzle-orm';
 import type {
   Actor,
   DirectorySyncView,
@@ -12,6 +12,7 @@ import type {
 } from '@yfp/contracts';
 import type { Runtime } from '@yfp/database';
 import {
+  departments,
   directoryProfiles,
   directorySyncStates,
   externalIdentities,
@@ -35,6 +36,10 @@ type JobRecord = { id: string; tenantId: string; payload: Record<string, unknown
 type DirectorySdk = {
   contact: {
     scope: { list(request: { params: Record<string, unknown> }): Promise<unknown> };
+    department: {
+      get(request: { path: Record<string, unknown>; params: Record<string, unknown> }): Promise<unknown>;
+      children(request: { path: Record<string, unknown>; params: Record<string, unknown> }): Promise<unknown>;
+    };
     user: {
       findByDepartment(request: { params: Record<string, unknown> }): Promise<unknown>;
       get(request: { path: Record<string, unknown>; params: Record<string, unknown> }): Promise<unknown>;
@@ -46,10 +51,20 @@ type DirectoryUser = {
   departmentIds: string[];
   employmentStatus: 'active' | 'inactive' | 'unknown';
   jobTitle: string;
+  leaderUserId: string | null;
   name: string;
   openId: string;
   userId: string;
 };
+type DirectoryDepartment = {
+  feishuId: string;
+  leaderUserId: string | null;
+  name: string;
+  order: number;
+  parentFeishuId: string | null;
+};
+/** The department tree when it could be read; `null` keeps the previous tree and syncs direct members only. */
+type DepartmentSnapshot = { departments: DirectoryDepartment[] } | { departments: null; warning: string };
 
 const directoryPageSize = 50;
 const chatPageSize = 50;
@@ -159,11 +174,20 @@ export class DirectoryService {
 
     let scope: { departmentIds: string[]; userIds: string[] };
     let directoryUsers: DirectoryUser[];
+    let tree: DepartmentSnapshot;
     try {
       const client = this.clientFor(config);
       scope = await this.loadAuthorizedScope(client);
+      tree = await this.loadDepartmentTree(client, scope.departmentIds).then(
+        departments => ({ departments }),
+        (error: unknown) => ({
+          departments: null,
+          warning: `未能读取部门结构，仅同步了授权部门的直属成员。${diagnostic(error, '请在飞书开放平台为应用开通部门信息读取权限。')}`,
+        }),
+      );
+      const departmentIds = tree.departments ? tree.departments.map(department => department.feishuId) : scope.departmentIds;
       const discovered = new Map<string, DirectoryUser>();
-      for (const departmentId of scope.departmentIds) {
+      for (const departmentId of departmentIds) {
         const users = await this.loadDepartmentUsers(client, departmentId);
         for (const user of users) discovered.set(user.userId, user);
       }
@@ -180,7 +204,7 @@ export class DirectoryService {
       );
       return;
     }
-    await this.applyDirectorySnapshot(execution, actor, config, scope.departmentIds, scope.userIds, directoryUsers);
+    await this.applyDirectorySnapshot(execution, actor, config, scope.departmentIds, scope.userIds, directoryUsers, tree);
   }
 
   async getProjectIntegration(actor: Actor, projectId: string): Promise<ProjectIntegrationView> {
@@ -476,6 +500,36 @@ export class DirectoryService {
     return { departmentIds: [...departments], userIds: [...users] };
   }
 
+  /** The authorized departments and all of their descendants. */
+  private async loadDepartmentTree(client: DirectorySdk, scopeDepartmentIds: string[]): Promise<DirectoryDepartment[]> {
+    const found = new Map<string, DirectoryDepartment>();
+    const params = { department_id_type: 'open_department_id', user_id_type: 'user_id' };
+    for (const departmentId of scopeDepartmentIds) {
+      const payload = await client.contact.department.get({ path: { department_id: departmentId }, params });
+      const root = readDirectoryDepartment(successfulData(payload, '飞书拒绝了部门信息请求').department, departmentId);
+      if (!root) throw new DomainError(502, 'FEISHU_DIRECTORY_INCOMPLETE', '飞书部门记录缺少名称，未采用不完整结果');
+      found.set(root.feishuId, root);
+      let pageToken: string | undefined;
+      do {
+        const children = await client.contact.department.children({
+          path: { department_id: departmentId },
+          params: { ...params, fetch_child: true, page_size: directoryPageSize, page_token: pageToken },
+        });
+        const data = successfulData(children, '飞书拒绝了子部门请求');
+        for (const item of Array.isArray(data.items) ? data.items : []) {
+          if (objectValue(objectValue(item)?.status)?.is_deleted === true) continue;
+          const department = readDirectoryDepartment(item);
+          if (!department) throw new DomainError(502, 'FEISHU_DIRECTORY_INCOMPLETE', '飞书子部门记录缺少标识或名称，未采用不完整结果');
+          found.set(department.feishuId, department);
+        }
+        const next = stringValue(data.page_token);
+        if (data.has_more === true && !next) throw new DomainError(502, 'FEISHU_DIRECTORY_INCOMPLETE', '飞书子部门分页缺少下一页标识，未采用不完整结果');
+        pageToken = data.has_more === true ? next : undefined;
+      } while (pageToken);
+    }
+    return [...found.values()];
+  }
+
   private async loadDepartmentUsers(client: DirectorySdk, departmentId: string): Promise<DirectoryUser[]> {
     const users: DirectoryUser[] = [];
     let pageToken: string | undefined;
@@ -544,6 +598,7 @@ export class DirectoryService {
     departmentIds: string[],
     userIds: string[],
     directoryUsers: DirectoryUser[],
+    tree: DepartmentSnapshot,
   ): Promise<void> {
     const tenantId = execution.tenantId;
     await tenantTransaction(
@@ -601,6 +656,7 @@ export class DirectoryService {
           }
           await tx.update(directoryProfiles).set({
             departmentIds: source.departmentIds,
+            leaderUserId: source.leaderUserId,
             displayName: source.name,
             employmentStatus: source.employmentStatus,
             jobTitle: source.jobTitle,
@@ -664,16 +720,19 @@ export class DirectoryService {
           displayName: source.name,
           jobTitle: source.jobTitle,
           departmentIds: source.departmentIds,
+          leaderUserId: source.leaderUserId,
           employmentStatus: source.employmentStatus,
           lastSeenAt: now,
         });
       }
+        if (tree.departments) await applyDepartmentTree(tx, tenantId, config.appId, tree.departments, now);
+        await applyDirectoryReporting(tx, tenantId, config.appId, Boolean(tree.departments));
         await this.updateDirectoryJobState(execution, {
           appId: config.appId,
           coverageComplete: true,
-          error: null,
+          error: tree.departments ? null : tree.warning,
           lastSuccessAt: now,
-          observedDepartments: departmentIds.length,
+          observedDepartments: tree.departments?.length ?? departmentIds.length,
           observedUsers: directoryUsers.length,
           scopeDepartmentIds: departmentIds,
           scopeUserIds: userIds,
@@ -964,9 +1023,116 @@ function readDirectoryUser(value: unknown): DirectoryUser | null {
     openId,
     name,
     jobTitle: stringValue(record?.job_title) ?? '',
+    leaderUserId: stringValue(record?.leader_user_id) ?? null,
     departmentIds: stringArray(record?.department_ids),
     employmentStatus: inactive ? 'inactive' : status?.is_activated === true ? 'active' : 'unknown',
   };
+}
+
+function readDirectoryDepartment(value: unknown, fallbackId?: string): DirectoryDepartment | null {
+  const record = objectValue(value);
+  const feishuId = stringValue(record?.open_department_id) ?? fallbackId;
+  const name = stringValue(record?.name);
+  if (!feishuId || !name) return null;
+  const parent = stringValue(record?.parent_department_id);
+  const order = Number(stringValue(record?.order) ?? 0);
+  return {
+    feishuId,
+    name,
+    parentFeishuId: parent && parent !== feishuId ? parent : null,
+    leaderUserId: stringValue(record?.leader_user_id) ?? null,
+    order: Number.isSafeInteger(order) ? order : 0,
+  };
+}
+
+/** Upserts the department tree; departments that left the authorized scope stay as inactive history. */
+async function applyDepartmentTree(
+  tx: Transaction,
+  tenantId: string,
+  appId: string,
+  tree: DirectoryDepartment[],
+  now: string,
+): Promise<void> {
+  const ids = new Map<string, string>();
+  for (const department of tree) {
+    const [row] = await tx.insert(departments).values({
+      tenantId, appId, feishuDepartmentId: department.feishuId, name: department.name,
+      sortOrder: department.order, active: true, lastSeenAt: now,
+    }).onConflictDoUpdate({
+      target: [departments.tenantId, departments.appId, departments.feishuDepartmentId],
+      set: { name: department.name, sortOrder: department.order, active: true, lastSeenAt: now },
+    }).returning({ id: departments.id });
+    ids.set(department.feishuId, row!.id);
+  }
+  const leaders = await profilePeople(tx, tenantId, appId);
+  for (const department of tree) {
+    await tx.update(departments).set({
+      parentId: department.parentFeishuId ? ids.get(department.parentFeishuId) ?? null : null,
+      leaderId: department.leaderUserId ? leaders.get(department.leaderUserId) ?? null : null,
+    }).where(and(eq(departments.tenantId, tenantId), eq(departments.id, ids.get(department.feishuId)!)));
+  }
+  await tx.update(departments).set({ active: false }).where(and(
+    eq(departments.tenantId, tenantId),
+    eq(departments.appId, appId),
+    tree.length > 0 ? not(inArray(departments.feishuDepartmentId, tree.map(department => department.feishuId))) : undefined,
+  ));
+}
+
+/** Directory user id → person id for this app's synced profiles. */
+async function profilePeople(tx: Transaction, tenantId: string, appId: string): Promise<Map<string, string>> {
+  const rows = await tx.select({ userId: directoryProfiles.feishuUserId, personId: directoryProfiles.personId })
+    .from(directoryProfiles)
+    .where(and(eq(directoryProfiles.tenantId, tenantId), eq(directoryProfiles.appId, appId)));
+  return new Map(rows.map(row => [row.userId, row.personId]));
+}
+
+/**
+ * Points each synced person at their Feishu leader and primary department. People whose manager an
+ * administrator set by hand keep it.
+ */
+async function applyDirectoryReporting(tx: Transaction, tenantId: string, appId: string, withDepartments: boolean): Promise<void> {
+  const profiles = await tx.select({
+    personId: directoryProfiles.personId,
+    userId: directoryProfiles.feishuUserId,
+    leaderUserId: directoryProfiles.leaderUserId,
+    departmentIds: directoryProfiles.departmentIds,
+  }).from(directoryProfiles).where(and(eq(directoryProfiles.tenantId, tenantId), eq(directoryProfiles.appId, appId)));
+  const personByUser = new Map(profiles.map(profile => [profile.userId, profile.personId]));
+  const departmentRows = withDepartments
+    ? await tx.select({ id: departments.id, feishuId: departments.feishuDepartmentId }).from(departments).where(and(
+      eq(departments.tenantId, tenantId), eq(departments.appId, appId), eq(departments.active, true),
+    ))
+    : [];
+  const departmentByFeishu = new Map(departmentRows.map(row => [row.feishuId, row.id]));
+  for (const profile of profiles) {
+    const leader = profile.leaderUserId ? personByUser.get(profile.leaderUserId) : undefined;
+    const managerId = leader && leader !== profile.personId ? leader : null;
+    await tx.update(people).set({ managerId, managerSource: 'directory' }).where(and(
+      eq(people.tenantId, tenantId),
+      eq(people.id, profile.personId),
+      sql`${people.managerSource} is distinct from 'manual'`,
+    ));
+    if (withDepartments) {
+      const departmentId = profile.departmentIds.map(id => departmentByFeishu.get(id)).find(Boolean) ?? null;
+      await tx.update(people).set({ departmentId }).where(and(eq(people.tenantId, tenantId), eq(people.id, profile.personId)));
+    }
+  }
+}
+
+/** The Feishu leader a person follows when their manager is not set by hand. */
+export async function directoryManager(tx: Transaction, tenantId: string, personId: string): Promise<string | null> {
+  const [profile] = await tx.select({ appId: directoryProfiles.appId, leaderUserId: directoryProfiles.leaderUserId })
+    .from(directoryProfiles)
+    .where(and(eq(directoryProfiles.tenantId, tenantId), eq(directoryProfiles.personId, personId)))
+    .orderBy(desc(directoryProfiles.lastSeenAt))
+    .limit(1);
+  if (!profile?.leaderUserId) return null;
+  const [leader] = await tx.select({ personId: directoryProfiles.personId }).from(directoryProfiles).where(and(
+    eq(directoryProfiles.tenantId, tenantId),
+    eq(directoryProfiles.appId, profile.appId),
+    eq(directoryProfiles.feishuUserId, profile.leaderUserId),
+  ));
+  return leader && leader.personId !== personId ? leader.personId : null;
 }
 
 function diagnostic(error: unknown, fallback: string): string {

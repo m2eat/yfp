@@ -21,6 +21,7 @@ type PersonUpdateValues = {
   active?: "active" | "inactive";
   isAdmin?: "admin" | "member";
   jobTitle?: string;
+  manager?: string;
   name?: string;
   responsibilities?: string;
   skills?: string;
@@ -44,6 +45,46 @@ function PersonStatus({ person }: { person: AdminPersonView }) {
   );
 }
 
+/** Manager choices besides a specific person. */
+const FOLLOW_DIRECTORY = "__directory__";
+const NO_MANAGER = "__none__";
+
+function managerValue(person: AdminPersonView) {
+  if (person.managerSource !== "manual") return FOLLOW_DIRECTORY;
+  return person.managerId ?? NO_MANAGER;
+}
+
+function managerInput(value: string | undefined): AdminPersonUpdateInput["manager"] {
+  if (!value || value === FOLLOW_DIRECTORY) return { mode: "directory" };
+  return { mode: "manual", personId: value === NO_MANAGER ? null : value };
+}
+
+/** Searches active colleagues for the manager field; the current manager stays selectable before any search. */
+function useManagerOptions(person: AdminPersonView) {
+  const [query, setQuery] = useState("");
+  const candidates = useQuery({
+    queryKey: ["adminPeopleManagerSearch", person.id, query],
+    queryFn: () => api.adminPeople(1, query),
+    staleTime: 30_000,
+  });
+  const followLabel = person.managerSource === "manual" ? "跟随飞书直属上级" : `跟随飞书直属上级${person.managerName ? `（${person.managerName}）` : "（无）"}`;
+  const options = [
+    { label: followLabel, value: FOLLOW_DIRECTORY },
+    { label: "无直属上级", value: NO_MANAGER },
+  ];
+  const seen = new Set<string>();
+  if (person.managerSource === "manual" && person.managerId && person.managerName) {
+    options.push({ label: person.managerName, value: person.managerId });
+    seen.add(person.managerId);
+  }
+  for (const candidate of candidates.data?.items ?? []) {
+    if (candidate.id === person.id || !candidate.active || seen.has(candidate.id)) continue;
+    seen.add(candidate.id);
+    options.push({ label: candidate.jobTitle ? `${candidate.name} · ${candidate.jobTitle}` : candidate.name, value: candidate.id });
+  }
+  return { options, loading: candidates.isFetching, search: setQuery };
+}
+
 function EditAdminPersonDialog({ person }: { person: AdminPersonView }) {
   const { refreshSession, session } = useWorkspace();
   const queryClient = useQueryClient();
@@ -63,6 +104,7 @@ function EditAdminPersonDialog({ person }: { person: AdminPersonView }) {
     },
     onError: (error) => setFormError(errorMessage(error, "更新人员失败")),
   });
+  const managerOptions = useManagerOptions(person);
 
   function submit(values: PersonUpdateValues) {
     const active = values.active !== "inactive";
@@ -72,7 +114,9 @@ function EditAdminPersonDialog({ person }: { person: AdminPersonView }) {
       return;
     }
     setFormError(null);
+    const managerChanged = (values.manager ?? FOLLOW_DIRECTORY) !== managerValue(person);
     updatePerson.mutate({
+      ...(managerChanged ? { manager: managerInput(values.manager) } : {}),
       acknowledgeOutstanding: acknowledged,
       active,
       isAdmin: values.isAdmin === "admin",
@@ -107,6 +151,7 @@ function EditAdminPersonDialog({ person }: { person: AdminPersonView }) {
             active: person.active ? "active" : "inactive",
             isAdmin: person.isAdmin ? "admin" : "member",
             jobTitle: person.jobTitle,
+            manager: managerValue(person),
             name: person.name,
             responsibilities: person.responsibilities,
             skills: person.skills.join("，"),
@@ -120,6 +165,15 @@ function EditAdminPersonDialog({ person }: { person: AdminPersonView }) {
             <Form.Input field="jobTitle" label="职位" maxLength={100} />
             <Form.Select field="isAdmin" label="组织角色" optionList={[{ label: "普通成员", value: "member" }, { label: "组织管理员", value: "admin" }]} />
             <Form.Select field="active" label="账号状态" optionList={[{ label: "在职", value: "active" }, { label: "停用", value: "inactive" }]} />
+            <Form.Select
+              extraText="默认随飞书同步；指定后不再被同步覆盖。"
+              field="manager"
+              filter
+              label="直属上级"
+              loading={managerOptions.loading}
+              onSearch={managerOptions.search}
+              optionList={managerOptions.options}
+            />
           </div>
           <Form.Input extraText="用逗号或换行分隔多个技能。" field="skills" label="技能" maxLength={2400} />
           <Form.TextArea field="responsibilities" label="职责与经验" maxLength={2000} rows={4} />
@@ -153,6 +207,15 @@ function DirectoryPanel() {
       dataIndex: "name",
       render: (_value: unknown, person: AdminPersonView) => <div className="flex flex-col"><span className="font-medium">{person.name}</span><span className="text-xs text-muted-foreground">{person.jobTitle || "未填写职位"}</span></div>,
       title: "人员",
+      width: 180,
+    },
+    {
+      dataIndex: "departmentName",
+      render: (_value: unknown, person: AdminPersonView) => <div className="flex flex-col text-sm">
+        <span>{person.departmentName ?? <span className="text-muted-foreground">未分配部门</span>}</span>
+        <span className="text-xs text-muted-foreground">{person.managerName ? `上级：${person.managerName}${person.managerSource === "manual" ? "（手动）" : ""}` : "无直属上级"}</span>
+      </div>,
+      title: "部门与上级",
       width: 180,
     },
     {
@@ -208,11 +271,11 @@ function DirectoryPanel() {
       </div>
     </header>
     {items.length === 0 ? <div className="administration-directory__empty"><strong>{search ? "没有匹配的人员" : "没有人员"}</strong><p>{search ? "可调整搜索条件后重试。" : "可使用上方飞书同步导入通讯录授权范围内的人员。"}</p></div> : <>
-      <div className="administration-directory__table hidden md:block"><Table key={`${page}:${search}`} columns={columns} dataSource={items} pagination={false} rowKey="id" scroll={{ x: 900, y: "var(--yfp-table-body-max-height)" }} /></div>
+      <div className="administration-directory__table hidden md:block"><Table key={`${page}:${search}`} columns={columns} dataSource={items} pagination={false} rowKey="id" scroll={{ x: 1080, y: "var(--yfp-table-body-max-height)" }} /></div>
       <div className="administration-directory__mobile-list grid gap-3 md:hidden">
         {items.map((person) => <article className="administration-directory__mobile-item" key={person.id}>
           <div className="administration-directory__mobile-heading">
-            <div><h3>{person.name}</h3><p>{person.jobTitle || "未填写职位"}</p></div>
+            <div><h3>{person.name}</h3><p>{[person.jobTitle || "未填写职位", person.departmentName, person.managerName ? `上级：${person.managerName}` : null].filter(Boolean).join(" · ")}</p></div>
             <PersonStatus person={person} />
           </div>
           {person.skills.length > 0 ? <div className="flex flex-wrap gap-1">{person.skills.map((skill) => <Tag color="grey" key={skill} size="small" type="ghost">{skill}</Tag>)}</div> : null}

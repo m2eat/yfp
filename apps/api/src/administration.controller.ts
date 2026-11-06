@@ -110,6 +110,11 @@ export class AdministrationController {
       this.administration.updateTeam(actor, idSchema.parse(teamId), teamUpdateInputSchema.parse(body)));
   }
 
+  @Get('admin/departments')
+  listDepartments(@Req() request: Request) {
+    return this.administration.listDepartments(this.auth.requireActor(request));
+  }
+
   @Get('admin/people')
   listPeople(
     @Req() request: Request,

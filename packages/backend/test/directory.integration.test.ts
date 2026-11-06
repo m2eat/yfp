@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { eq } from 'drizzle-orm';
 import {
-  closeRuntime, createRuntime, directoryProfiles, directorySyncStates, externalIdentities,
+  auditEvents, closeRuntime, createRuntime, departments, directoryProfiles, directorySyncStates, externalIdentities,
   people, roleGrants, tenants, type Runtime,
 } from '@yfp/database';
 import type { Actor } from '@yfp/contracts';
@@ -14,13 +14,17 @@ import { organizationAdminGrant } from '../../../test/authorization-fixtures.js'
 import { clearTestModuleState } from './module-fixtures.js';
 import { runModuleJobForTest } from './module-job-fixtures.js';
 
-const sdk = vi.hoisted(() => ({ scope: vi.fn(), departmentUsers: vi.fn(), user: vi.fn() }));
+const sdk = vi.hoisted(() => ({ scope: vi.fn(), departmentUsers: vi.fn(), user: vi.fn(), department: vi.fn(), children: vi.fn() }));
 vi.mock('@larksuiteoapi/node-sdk', async importOriginal => {
   const actual = await importOriginal<typeof import('@larksuiteoapi/node-sdk')>();
   return {
     ...actual,
     Client: class {
-      contact = { scope: { list: sdk.scope }, user: { findByDepartment: sdk.departmentUsers, get: sdk.user } };
+      contact = {
+        scope: { list: sdk.scope },
+        department: { get: sdk.department, children: sdk.children },
+        user: { findByDepartment: sdk.departmentUsers, get: sdk.user },
+      };
     },
   };
 });
@@ -54,6 +58,9 @@ beforeEach(async () => {
 
 afterEach(async () => {
   if (actor && runtime) {
+    await runtime.db.update(people).set({ departmentId: null, managerId: null }).where(eq(people.tenantId, actor.tenantId));
+    await runtime.db.delete(departments).where(eq(departments.tenantId, actor.tenantId));
+    await runtime.db.delete(auditEvents).where(eq(auditEvents.tenantId, actor.tenantId));
     await runtime.db.delete(directoryProfiles).where(eq(directoryProfiles.tenantId, actor.tenantId));
     await runtime.db.delete(directorySyncStates).where(eq(directorySyncStates.tenantId, actor.tenantId));
     await runtime.db.delete(externalIdentities).where(eq(externalIdentities.tenantId, actor.tenantId));
@@ -152,4 +159,97 @@ describe('Feishu directory imports', () => {
     }).from(people).where(eq(people.id, beforeProfile.personId))).toEqual([beforePerson]);
   });
 
+
+  describe('department tree and reporting line', () => {
+    const user = (userId: string, name: string, departmentIds: string[], leaderUserId?: string) => ({
+      user_id: userId, open_id: `ou_${userId}_${randomUUID().replaceAll('-', '')}`, name, job_title: '',
+      department_ids: departmentIds, status: { is_activated: true }, ...(leaderUserId ? { leader_user_id: leaderUserId } : {}),
+    });
+    const head = user('head', 'Head of R&D', ['od-root']);
+    const lead = user('lead', 'Frontend lead', ['od-fe'], 'head');
+    const dev = user('dev', 'Frontend developer', ['od-fe'], 'lead');
+
+    function mockTree(withChildren: boolean) {
+      sdk.scope.mockResolvedValue({ code: 0, data: { department_ids: ['od-root'], user_ids: [], has_more: false } });
+      sdk.department.mockResolvedValue({ code: 0, data: { department: { open_department_id: 'od-root', name: 'R&D', leader_user_id: 'head' } } });
+      sdk.children.mockResolvedValue({ code: 0, data: { has_more: false, items: withChildren
+        ? [{ open_department_id: 'od-fe', name: 'Frontend', parent_department_id: 'od-root', leader_user_id: 'lead', order: '2' }]
+        : [] } });
+      sdk.departmentUsers.mockImplementation(async ({ params }: { params: { department_id: string } }) => ({
+        code: 0,
+        data: { has_more: false, items: params.department_id === 'od-root' ? [head] : withChildren ? [lead, dev] : [] },
+      }));
+    }
+
+    async function sync() {
+      await directory.requestSync(actor);
+      await runRequestedDirectoryJob();
+    }
+
+    async function person(name: string) {
+      const page = await administration.listPeople(actor, 1, name);
+      const found = page.items.find(item => item.name === name);
+      if (!found) throw new Error(`${name} was not imported`);
+      return found;
+    }
+
+    function updateInput(view: Awaited<ReturnType<typeof person>>, manager: { mode: 'directory' } | { mode: 'manual'; personId: string | null }) {
+      return {
+        version: view.rowVersion, name: view.name, jobTitle: view.jobTitle, skills: view.skills,
+        responsibilities: view.responsibilities, isAdmin: view.isAdmin, active: view.active, acknowledgeOutstanding: false, manager,
+      };
+    }
+
+    it('imports sub-departments, their leaders and each person\'s direct manager', async () => {
+      mockTree(true);
+      await sync();
+      expect(await directory.getStatus(actor)).toMatchObject({ status: 'succeeded', error: null, observedDepartments: 2, observedUsers: 3 });
+
+      const tree = await administration.listDepartments(actor);
+      const root = tree.find(department => department.name === 'R&D');
+      expect(tree.find(department => department.name === 'Frontend')).toMatchObject({
+        parentId: root?.id, leaderName: 'Frontend lead', memberCount: 2, active: true,
+      });
+      expect(root).toMatchObject({ parentId: null, leaderName: 'Head of R&D', memberCount: 1 });
+      expect(await person('Frontend developer')).toMatchObject({
+        departmentName: 'Frontend', managerName: 'Frontend lead', managerSource: 'directory',
+      });
+      expect(await person('Frontend lead')).toMatchObject({ managerName: 'Head of R&D' });
+
+      mockTree(false);
+      await sync();
+      expect((await administration.listDepartments(actor)).find(department => department.name === 'Frontend')?.active).toBe(false);
+    });
+
+    it('keeps a hand-picked manager across syncs, refuses cycles and can follow Feishu again', async () => {
+      mockTree(true);
+      await sync();
+      const head = await person('Head of R&D');
+      const developer = await administration.updatePerson(
+        actor, (await person('Frontend developer')).id, updateInput(await person('Frontend developer'), { mode: 'manual', personId: head.id }),
+      );
+      expect(developer).toMatchObject({ managerName: 'Head of R&D', managerSource: 'manual' });
+
+      await sync();
+      expect(await person('Frontend developer')).toMatchObject({ managerName: 'Head of R&D', managerSource: 'manual' });
+
+      await expect(administration.updatePerson(actor, head.id, updateInput(head, { mode: 'manual', personId: developer.id })))
+        .rejects.toMatchObject({ code: 'MANAGER_CYCLE' });
+      await expect(administration.updatePerson(actor, head.id, updateInput(head, { mode: 'manual', personId: head.id })))
+        .rejects.toMatchObject({ code: 'INVALID_MANAGER' });
+
+      const restored = await administration.updatePerson(actor, developer.id, updateInput(await person('Frontend developer'), { mode: 'directory' }));
+      expect(restored).toMatchObject({ managerName: 'Frontend lead', managerSource: 'directory' });
+    });
+
+    it('still syncs direct members when the department tree cannot be read', async () => {
+      mockTree(true);
+      sdk.department.mockRejectedValue(new Error('no department scope'));
+      await sync();
+      expect(await directory.getStatus(actor)).toMatchObject({ status: 'succeeded', observedUsers: 1 });
+      expect((await directory.getStatus(actor)).error).toContain('未能读取部门结构');
+      expect(await administration.listDepartments(actor)).toEqual([]);
+      expect(await person('Head of R&D')).toMatchObject({ departmentName: null, managerName: null });
+    });
+  });
 });

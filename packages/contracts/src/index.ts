@@ -110,6 +110,11 @@ export const adminPersonUpdateInputSchema = z.object({
   version: z.number().int().positive(), name: text(100).min(1), jobTitle: text(100),
   skills: z.array(text(80).min(1)).max(30), responsibilities: text(2000),
   isAdmin: z.boolean(), active: z.boolean(), acknowledgeOutstanding: z.boolean(),
+  /** Omitted keeps the current manager; `directory` follows the Feishu leader again. */
+  manager: z.discriminatedUnion('mode', [
+    z.object({ mode: z.literal('directory') }).strict(),
+    z.object({ mode: z.literal('manual'), personId: idSchema.nullable() }).strict(),
+  ]).optional(),
 }).strict();
 export const profileUpdateInputSchema = z.object({
   version: z.number().int().positive(), name: text(100).min(1), jobTitle: text(100),
@@ -169,6 +174,12 @@ export type ProjectMemberView = PersonView & {
 };
 export type AdminPersonView = PersonView & {
   isAdmin: boolean; rowVersion: number; openId: string | null; outstandingIssueCount: number;
+  departmentId: string | null; departmentName: string | null;
+  managerId: string | null; managerName: string | null; managerSource: 'directory' | 'manual' | null;
+};
+export type DepartmentView = {
+  id: string; name: string; parentId: string | null; leaderId: string | null; leaderName: string | null;
+  memberCount: number; active: boolean;
 };
 export type ProfileSettingsView = {
   person: PersonView; rowVersion: number; defaultPage: 'agent' | 'home' | 'projects' | 'tasks';

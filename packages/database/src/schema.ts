@@ -14,7 +14,31 @@ export const people = pgTable('people', {
   responsibilities: text().notNull().default(''), active: boolean().notNull().default(true),
   rowVersion: integer('row_version').notNull().default(1),
   defaultPage: text('default_page').$type<'agent' | 'home' | 'projects' | 'tasks'>().notNull().default('agent'),
-}, t => [unique().on(t.tenantId, t.id), check('people_default_page', sql`${t.defaultPage} in ('agent', 'home', 'projects', 'tasks')`)]);
+  /** Primary department, taken from the directory. */
+  departmentId: uuid('department_id'),
+  /** Direct manager; `directory` follows the Feishu leader on every sync, `manual` keeps an administrator's choice. */
+  managerId: uuid('manager_id'),
+  managerSource: text('manager_source').$type<'directory' | 'manual'>(),
+}, (t): PgTableExtraConfigValue[] => [unique().on(t.tenantId, t.id), check('people_default_page', sql`${t.defaultPage} in ('agent', 'home', 'projects', 'tasks')`),
+  foreignKey({ columns: [t.tenantId, t.managerId], foreignColumns: [t.tenantId, t.id] }),
+  foreignKey({ columns: [t.tenantId, t.departmentId], foreignColumns: [departments.tenantId, departments.id] }),
+  check('people_manager_not_self', sql`${t.managerId} is null or ${t.managerId} <> ${t.id}`),
+  check('people_manager_source', sql`${t.managerSource} is null or ${t.managerSource} in ('directory', 'manual')`),
+  index('people_manager_idx').on(t.tenantId, t.managerId),
+]);
+/** Feishu department tree, read-only here; a department leaves the tree as inactive rather than being deleted. */
+export const departments = pgTable('departments', {
+  id: uuid().defaultRandom().primaryKey(), tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  appId: text('app_id').notNull(), feishuDepartmentId: text('feishu_department_id').notNull(),
+  name: text().notNull(), parentId: uuid('parent_id'), leaderId: uuid('leader_id'),
+  sortOrder: integer('sort_order').notNull().default(0), active: boolean().notNull().default(true),
+  lastSeenAt: timestamp('last_seen_at', { withTimezone: true, mode: 'string' }).notNull().defaultNow(),
+}, (t): PgTableExtraConfigValue[] => [unique().on(t.tenantId, t.id), unique().on(t.tenantId, t.appId, t.feishuDepartmentId),
+  foreignKey({ columns: [t.tenantId, t.parentId], foreignColumns: [t.tenantId, t.id] }),
+  foreignKey({ columns: [t.tenantId, t.leaderId], foreignColumns: [people.tenantId, people.id] }),
+  check('department_parent_not_self', sql`${t.parentId} is null or ${t.parentId} <> ${t.id}`),
+  index('departments_parent_idx').on(t.tenantId, t.parentId),
+]);
 export const externalIdentities = pgTable('external_identities', {
   id: uuid().defaultRandom().primaryKey(), tenantId: uuid('tenant_id').notNull(), personId: uuid('person_id').notNull(),
   providerTenantKey: text('provider_tenant_key').notNull(), appId: text('app_id').notNull(), openId: text('open_id').notNull(),

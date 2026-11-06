@@ -5,7 +5,7 @@ import {
   allocations, auditEvents, baselineItems, capacityWindows, closeRuntime, createRuntime,
   issueCommitments, issueDependencies, issues, memberships, notificationDeliveries, notifications,
   people, planBaselines, planChanges, projects, proposals, roleGrants, teams, tenants,
-  tenantModuleBindings, tenantHistoryPolicies, tenantPurgePlans, type Runtime,
+  type Runtime,
 } from '@yfp/database';
 import { workScenarioDefaults, type Actor, type PlanBaselineScopeInput } from '@yfp/contracts';
 import { WorkService } from '../src/work.js';
@@ -13,7 +13,7 @@ import { NotificationService } from '../src/notifications.js';
 import { AdministrationService } from '../src/administration.js';
 import { createWorkNotificationSourceOwner } from '../src/notification-source-owners.js';
 import { organizationAdminGrant, projectGrant } from '../../../test/authorization-fixtures.js';
-import { clearTestModuleState, provisionTestModules } from './module-fixtures.js';
+import { clearTestModuleState } from './module-fixtures.js';
 
 let runtime: Runtime;
 let work: WorkService;
@@ -34,8 +34,6 @@ beforeAll(async () => {
 }, 30_000);
 afterEach(async () => {
   for (const tenantId of fixtureTenants) await runtime.db.transaction(async tx => {
-    await tx.delete(tenantPurgePlans).where(eq(tenantPurgePlans.tenantId, tenantId));
-    await tx.delete(tenantHistoryPolicies).where(eq(tenantHistoryPolicies.tenantId, tenantId));
     await clearTestModuleState(tx, tenantId);
     await tx.delete(notificationDeliveries).where(eq(notificationDeliveries.tenantId, tenantId));
     await tx.delete(notifications).where(eq(notifications.tenantId, tenantId));
@@ -65,7 +63,6 @@ async function fixture(): Promise<Fixture> {
   const manager = { tenantId, personId: randomUUID() }, member = { tenantId, personId: randomUUID() }, administrator = { tenantId, personId: randomUUID() };
   fixtureTenants.add(tenantId);
   await runtime.db.insert(tenants).values({ id: tenantId, name: '基线隔离测试', feishuTenantKey: `baseline_${tenantId}`, timezone: 'Asia/Shanghai' });
-  await provisionTestModules(runtime, tenantId);
   await runtime.db.insert(teams).values({ id: teamId, tenantId, name: '计划团队' });
   await runtime.db.insert(people).values([
     { id: manager.personId, tenantId, name: '管理者' }, { id: member.personId, tenantId, name: '执行者' }, { id: administrator.personId, tenantId, name: '组织管理员' },

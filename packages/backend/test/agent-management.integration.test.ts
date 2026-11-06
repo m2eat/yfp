@@ -28,7 +28,6 @@ import {
   threads,
   runs,
   teams,
-  tenantModuleBindings,
   tenants,
   workIntakes,
   type Runtime,
@@ -45,7 +44,7 @@ import { createWorkNotificationSourceOwner } from '../src/notification-source-ow
 import { WorkResourceOwnerAdapter, createWorkResourceContribution, workIssueResource } from '../src/work-resources.js';
 import { organizationAdminGrant, projectGrant } from '../../../test/authorization-fixtures.js';
 import { enqueueJobForTest, runModuleJobForTest } from './module-job-fixtures.js';
-import { clearTestModuleState, provisionTestModules } from './module-fixtures.js';
+import { clearTestModuleState } from './module-fixtures.js';
 
 let runtime: Runtime;
 let work: WorkService;
@@ -99,7 +98,6 @@ async function fixture(): Promise<Fixture> {
   const member: Actor = { tenantId, personId: randomUUID() };
   fixtureTenants.add(tenantId);
   await runtime.db.insert(tenants).values({ id: tenantId, name: '项目管理测试租户', feishuTenantKey: `management_${tenantId}` });
-  await provisionTestModules(runtime, tenantId);
   await runtime.db.insert(teams).values({ id: teamId, tenantId, name: '项目管理团队' });
   await runtime.db.insert(projects).values({ id: projectId, tenantId, teamId, name: '全量事实项目' });
   await runtime.db.insert(people).values([

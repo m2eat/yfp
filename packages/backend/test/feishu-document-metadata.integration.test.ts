@@ -14,7 +14,7 @@ import {
 } from '@yfp/database';
 import type { Actor } from '@yfp/contracts';
 import { FeishuDocumentMetadataResolver, parseFeishuDocumentUrl } from '../src/feishu-document-metadata.js';
-import { clearTestModuleState, provisionTestModules } from './module-fixtures.js';
+import { clearTestModuleState } from './module-fixtures.js';
 
 const environmentNames = ['FEISHU_TOKEN_ENCRYPTION_KEY', 'FEISHU_APP_ID', 'FEISHU_APP_SECRET'] as const;
 type EnvironmentName = typeof environmentNames[number];
@@ -65,7 +65,6 @@ async function fixture(): Promise<Fixture> {
   const denied: Actor = { tenantId, personId: randomUUID() };
   fixtureTenants.add(tenantId);
   await runtime.db.insert(tenants).values({ id: tenantId, name: '飞书元数据测试', feishuTenantKey: `metadata_${tenantId}` });
-  await provisionTestModules(runtime, tenantId);
   await runtime.db.insert(people).values([
     { id: permitted.personId, tenantId, name: '已授权成员' },
     { id: denied.personId, tenantId, name: '未授权成员' },

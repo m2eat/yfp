@@ -16,13 +16,12 @@ import {
   projects,
   roleGrants,
   teams,
-  tenantModuleBindings,
   tenants,
   type Runtime,
 } from '@yfp/database';
 import type { Actor } from '@yfp/contracts';
 import { WorkService } from '../src/work.js';
-import { clearTestModuleState, provisionTestModules } from './module-fixtures.js';
+import { clearTestModuleState } from './module-fixtures.js';
 import { projectGrant } from '../../../test/authorization-fixtures.js';
 
 const shaA = 'a'.repeat(40);
@@ -231,7 +230,6 @@ async function fixture(): Promise<Fixture> {
   const nonReader: Actor = { tenantId, personId: randomUUID() };
   tenantIds.add(tenantId);
   await runtime.db.insert(tenants).values({ id: tenantId, name: 'D04 核心测试', feishuTenantKey: `d04_${tenantId}` });
-  await provisionTestModules(runtime, tenantId);
   await runtime.db.insert(teams).values({ id: teamId, tenantId, name: '研发' });
   await runtime.db.insert(projects).values({ id: projectId, tenantId, teamId, name: '代码评审项目' });
   await runtime.db.insert(people).values([

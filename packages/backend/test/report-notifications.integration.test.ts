@@ -17,7 +17,6 @@ import {
   reportTeamPolicies,
   roleGrants,
   teams,
-  tenantModuleBindings,
   tenants,
   type Runtime,
 } from '@yfp/database';
@@ -27,7 +26,7 @@ import { createReportNotificationSourceOwner, ReportNotificationService } from '
 import { ReportService } from '../src/reports.js';
 import { FeishuCapabilityService } from '../src/feishu-capabilities.js';
 import { projectExternalOperation } from '../src/external-operations.js';
-import { clearTestModuleState, provisionTestModules, testModuleIds } from './module-fixtures.js';
+import { clearTestModuleState } from './module-fixtures.js';
 import { enqueueJobForTest, runModuleJobForTest } from './module-job-fixtures.js';
 import { organizationAdminGrant } from '../../../test/authorization-fixtures.js';
 import { FeishuProtocolServer } from './feishu-protocol-server.js';
@@ -111,7 +110,6 @@ async function fixture(deadlineTime = '23:59', managerDigest = false): Promise<R
   const member: Actor = { tenantId, personId: randomUUID() };
   fixtureTenants.add(tenantId);
   await runtime.db.insert(tenants).values({ id: tenantId, name: '报告通知测试', feishuTenantKey: tenantId, timezone: 'UTC' });
-  await provisionTestModules(runtime, tenantId, 'reports');
   await runtime.db.insert(people).values([
     { id: administrator.personId, tenantId, name: '组织管理员' },
     { id: manager.personId, tenantId, name: '报告负责人' },
@@ -384,10 +382,6 @@ describe('ReportNotificationService', () => {
       await runtime.db.update(people).set({ active: false }).where(and(
         eq(people.tenantId, f.tenantId),
         eq(people.id, f.administrator.personId),
-      ));
-      await runtime.db.update(tenantModuleBindings).set({ state: 'draining', epoch: 2, rowVersion: 2 }).where(and(
-        eq(tenantModuleBindings.tenantId, f.tenantId),
-        eq(tenantModuleBindings.moduleId, 'feishu'),
       ));
     } finally {
       hold.release({ body: { code: 0, data: { message_id: 'msg-after-close' } } });

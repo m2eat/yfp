@@ -16,7 +16,6 @@ import {
   people,
   reports,
   teams,
-  tenantModuleOperations,
   tenants,
   type Runtime,
 } from '@yfp/database';
@@ -132,11 +131,10 @@ export class ReportNotificationService {
       const [tenant] = await tx.select({ timezone: tenants.timezone }).from(tenants)
         .where(eq(tenants.id, execution.tenantId));
       if (!tenant) return;
-      const enabledAt = await this.reportsEnabledAt(execution.tenantId, tx);
       const date = localDate(tenant.timezone, scheduledAt);
       for (const kind of reportKinds) {
         const state = await this.reportsService.resolveTeamPeriod(execution.tenantId, teamId, kind, date, scheduledAt, tx);
-        await this.schedulePeriod(state, scheduledAt, enabledAt, feishuAvailable, tx);
+        await this.schedulePeriod(state, scheduledAt, feishuAvailable, tx);
       }
     });
   }
@@ -373,49 +371,15 @@ export class ReportNotificationService {
     return false;
   }
 
-  private async withOptionalFeishu<T>(
+  private withOptionalFeishu<T>(
     authority: ModuleAuthority,
     action: string,
     callback: (tx: ModuleTransaction, feishuAvailable: boolean) => Promise<T>,
   ): Promise<T> {
-    const run = (feishuAvailable: boolean, onCallbackStarted?: () => void) => tenantTransaction(
-      this.runtime,
-      authority,
-      'reports',
-      action,
-      async tx => {
-        onCallbackStarted?.();
-        return callback(tx, feishuAvailable);
-      },
-    );
-    if (!await isModuleEnabled(this.runtime, authority.tenantId, 'feishu')) return run(false);
-    let callbackStarted = false;
-    try {
-      return await run(true, () => { callbackStarted = true; });
-    } catch (error) {
-      if (callbackStarted
-        || !(error instanceof DomainError)
-        || !['MODULE_NOT_ENABLED', 'MODULE_NOT_PROVISIONED'].includes(error.code)) throw error;
-      return run(false);
-    }
+    return tenantTransaction(this.runtime, authority, 'reports', action, tx => callback(tx, true));
   }
 
-  private async reportsEnabledAt(
-    tenantId: string,
-    db: Runtime['db'] | ModuleTransaction,
-  ): Promise<Date | null> {
-    const [operation] = await db.select({ completedAt: tenantModuleOperations.completedAt })
-      .from(tenantModuleOperations)
-      .where(and(
-        eq(tenantModuleOperations.tenantId, tenantId),
-        eq(tenantModuleOperations.kind, 'enable'),
-        eq(tenantModuleOperations.moduleId, 'reports'),
-        eq(tenantModuleOperations.status, 'succeeded'),
-      ))
-      .orderBy(desc(tenantModuleOperations.completedAt), desc(tenantModuleOperations.id))
-      .limit(1);
-    return parseInstant(operation?.completedAt ?? null);
-  }
+
 
   private requireFeishuSelfTester(): FeishuCapabilityService {
     if (!this.feishuSelfTester) {
@@ -427,14 +391,13 @@ export class ReportNotificationService {
   private async schedulePeriod(
     state: ReportTeamPeriodState,
     now: Date,
-    enabledAt: Date | null,
     feishuAvailable: boolean,
     tx: ModuleTransaction,
   ): Promise<void> {
     if (!isActiveRequiredPeriod(state, now) || !state.currentPolicy?.rules[state.kind].enabled) return;
     const policy = state.currentPolicy;
     const reminderAt = parseInstant(state.reminderAt);
-    if (reminderAt && (!enabledAt || reminderAt >= enabledAt) && now >= reminderAt && beforeDeadline(state, now)) {
+    if (reminderAt && now >= reminderAt && beforeDeadline(state, now)) {
       for (const member of state.members) {
         if (!member.active || !member.required || member.status === 'submitted' || !policy.memberIds.includes(member.id)) continue;
         const event = reportEvent(state, 'reminder');
@@ -451,7 +414,7 @@ export class ReportNotificationService {
       }
     }
     const dueAt = parseInstant(state.dueAt);
-    if (policy.rules.managerDigest && dueAt && (!enabledAt || dueAt >= enabledAt) && now >= dueAt && isCurrentPeriod(state, now)) {
+    if (policy.rules.managerDigest && dueAt && now >= dueAt && isCurrentPeriod(state, now)) {
       const outstanding = state.members.filter(member => member.active && member.required && member.status !== 'submitted').length;
       const event = reportEvent(state, 'digest');
       await this.enqueue({

@@ -25,7 +25,6 @@ import {
   projects,
   roleGrants,
   teams,
-  tenantModuleBindings,
   tenants,
   type Runtime,
 } from '@yfp/database';
@@ -41,7 +40,7 @@ import { createWorkNotificationSourceOwner } from '../src/notification-source-ow
 import { projectGrant } from '../../../test/authorization-fixtures.js';
 import { encryptedFeishuCallback } from './feishu-callback-fixtures.js';
 import { FeishuProtocolServer } from './feishu-protocol-server.js';
-import { clearTestModuleState, provisionTestModules } from './module-fixtures.js';
+import { clearTestModuleState } from './module-fixtures.js';
 import { enqueueJobForTest, runModuleJobForTest } from './module-job-fixtures.js';
 
 const appId = 'cli_notification_regression';
@@ -133,7 +132,6 @@ async function fixture(): Promise<Fixture> {
   fixtureTenants.add(tenantId);
 
   await runtime.db.insert(tenants).values({ id: tenantId, name: '通知集成测试租户', feishuTenantKey: tenantKey });
-  await provisionTestModules(runtime, tenantId);
   await runtime.db.insert(teams).values({ id: teamId, tenantId, name: '通知集成团队' });
   await runtime.db.insert(projects).values({ id: projectId, tenantId, teamId, name: '受控通知项目' });
   await runtime.db.insert(people).values([
@@ -544,10 +542,6 @@ describe('受控飞书提醒和卡片回调边界', () => {
       eq(people.tenantId, f.tenantId),
       eq(people.id, f.recipient.personId),
     ));
-    await runtime.db.update(tenantModuleBindings).set({ state: 'draining', epoch: 2, rowVersion: 2 }).where(and(
-      eq(tenantModuleBindings.tenantId, f.tenantId),
-      eq(tenantModuleBindings.moduleId, 'feishu'),
-    ));
     const earlierEventId = randomUUID();
     const earlier = readReceiptRequest({
       eventId: earlierEventId,
@@ -621,10 +615,6 @@ describe('受控飞书提醒和卡片回调边界', () => {
       projectedAt: null,
       projectionError: 'OWNER_PROJECTION_FAILED',
     });
-    await runtime.db.update(tenantModuleBindings).set({ state: 'draining', epoch: 2, rowVersion: 2 }).where(and(
-      eq(tenantModuleBindings.tenantId, f.tenantId),
-      eq(tenantModuleBindings.moduleId, 'feishu'),
-    ));
     const protocol = await FeishuProtocolServer.start();
     try {
       protocol.plan('GET', `/open-apis/im/v1/messages/${knownMessageId}`, {

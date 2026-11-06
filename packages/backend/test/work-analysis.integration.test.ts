@@ -11,7 +11,7 @@ import { WorkService } from '../src/work.js';
 import { NotificationService } from '../src/notifications.js';
 import { createWorkNotificationSourceOwner } from '../src/notification-source-owners.js';
 import { organizationAdminGrant, projectGrant } from '../../../test/authorization-fixtures.js';
-import { clearTestModuleState, provisionTestModules } from './module-fixtures.js';
+import { clearTestModuleState } from './module-fixtures.js';
 
 let runtime: Runtime;
 let work: WorkService;
@@ -74,7 +74,6 @@ async function fixture(): Promise<Fixture> {
   const teamId = randomUUID(), otherTeamId = randomUUID();
   const rootId = randomUUID(), childId = randomUUID(), hiddenId = randomUUID(), outsideId = randomUUID();
   await runtime.db.insert(tenants).values({ id: tenantId, name: '分析隔离租户', feishuTenantKey: `analysis_${tenantId}`, timezone: 'Asia/Shanghai' });
-  await provisionTestModules(runtime, tenantId);
   await runtime.db.insert(teams).values([
     { id: teamId, tenantId, name: '获准团队' }, { id: otherTeamId, tenantId, name: '第二获准团队' },
   ]);

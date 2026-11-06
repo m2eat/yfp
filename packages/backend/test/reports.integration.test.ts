@@ -14,14 +14,13 @@ import {
   roleGrants,
   reports,
   teams,
-  tenantModuleBindings,
   tenants,
   type Runtime,
 } from '@yfp/database';
 import type { Actor, ReportPolicyRules, ReportSections } from '@yfp/contracts';
 import { ReportService } from '../src/reports.js';
 import { WorkService } from '../src/work.js';
-import { clearTestModuleState, provisionTestModules } from './module-fixtures.js';
+import { clearTestModuleState } from './module-fixtures.js';
 import { organizationAdminGrant, projectGrant, reportTeamManagerGrant } from '../../../test/authorization-fixtures.js';
 
 let runtime: Runtime;
@@ -82,7 +81,6 @@ async function fixture(): Promise<ReportFixture> {
   const employee = actor(), projectManager = actor(), reportManager = actor(), admin = actor();
   tenantIds.push(tenantId);
   await runtime.db.insert(tenants).values({ id: tenantId, name: '报告权限测试', feishuTenantKey: tenantId, timezone: 'Asia/Shanghai' });
-  await provisionTestModules(runtime, tenantId);
   await runtime.db.insert(people).values([
     { tenantId, id: employee.personId, name: '报告作者' },
     { tenantId, id: projectManager.personId, name: '仅项目负责人' },
@@ -109,7 +107,6 @@ async function reportsOnlyFixture(): Promise<ReportsOnlyFixture> {
   const employee = actor(), reportManager = actor(), admin = actor();
   tenantIds.push(tenantId);
   await runtime.db.insert(tenants).values({ id: tenantId, name: '无项目报告测试', feishuTenantKey: tenantId, timezone: 'Asia/Shanghai' });
-  await provisionTestModules(runtime, tenantId, 'reports');
   await runtime.db.insert(people).values([
     { tenantId, id: employee.personId, name: '报告作者' },
     { tenantId, id: reportManager.personId, name: '显式报告管理员' },

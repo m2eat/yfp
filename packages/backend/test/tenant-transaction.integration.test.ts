@@ -8,7 +8,7 @@ import { AdministrationService } from '../src/administration.js';
 import { tenantTransaction, withTenantInvocation, type ModuleTransaction } from '../src/tenant-transaction.js';
 import { createBackend } from '../src/modules.js';
 import { organizationAdminGrant, projectGrant } from '../../../test/authorization-fixtures.js';
-import { clearTestModuleState, provisionTestModules } from './module-fixtures.js';
+import { clearTestModuleState } from './module-fixtures.js';
 
 let runtime: Runtime;
 let work: WorkService;
@@ -66,7 +66,6 @@ async function fixture() {
   const administrator: Actor = { tenantId, personId: randomUUID() };
   tenantIds.add(tenantId);
   await runtime.db.insert(tenants).values({ id: tenantId, name: '事务准入租户', feishuTenantKey: `admission_${tenantId}` });
-  await provisionTestModules(runtime, tenantId);
   await runtime.db.insert(people).values([
     { id: actor.personId, tenantId, name: '组织及项目管理员' },
     { id: administrator.personId, tenantId, name: '另一位组织及项目管理员' },

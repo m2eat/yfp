@@ -5,7 +5,7 @@ import { assistantModels, auditEvents, closeRuntime, createRuntime, people, role
 import type { Actor } from '@yfp/contracts';
 import { ModelRegistryService } from '../src/model-registry.js';
 import { organizationAdminGrant } from '../../../test/authorization-fixtures.js';
-import { clearTestModuleState, provisionTestModules } from './module-fixtures.js';
+import { clearTestModuleState } from './module-fixtures.js';
 
 let runtime: Runtime;
 let originalEncryptionKey: string | undefined;
@@ -58,8 +58,6 @@ async function fixture(): Promise<Actors> {
   ]);
   fixtureTenants.add(tenantId);
   fixtureTenants.add(otherTenantId);
-  await provisionTestModules(runtime, tenantId);
-  await provisionTestModules(runtime, otherTenantId);
   await runtime.db.insert(people).values([
     { id: admin.personId, tenantId, name: '管理员' },
     { id: member.personId, tenantId, name: '成员' },

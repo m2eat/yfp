@@ -16,14 +16,12 @@ import {
 import type { Actor, ModuleInvocationStamp } from '@yfp/contracts';
 import { createBackend, type BackendAssembly } from '@yfp/backend/modules';
 import { LocalCompletionProvider } from '../../../packages/backend/test/local-completion-provider.js';
-import { provisionTestModules } from '../../../packages/backend/test/module-fixtures.js';
 import { organizationAdminGrant, projectGrant } from '../../../test/authorization-fixtures.js';
 import {
   assertIsolatedDatabaseUrl,
   assertLoopbackHttpUrl,
   CapturedProcess,
   migrateIsolatedDatabase,
-  reactivateDrainingBindingsForTest,
   startCompiledWorker,
   startIsolatedPostgres,
   type IsolatedPostgres,
@@ -49,7 +47,6 @@ type ModuleJobRow = {
 };
 
 type RunRow = { status: string; resultText: string | null; jobId: string | null; error: string | null };
-type BindingRow = { state: string; epoch: number };
 type BrokerJobRow = { id: string; state: string; retryCount: number };
 type QuarantineRow = { jobId: string | null; transportId: string; queueName: string; reason: string; tenantId: string | null };
 
@@ -286,7 +283,6 @@ async function createQueuedAgentRun(label: string): Promise<AgentFixture> {
   const projectId = randomUUID();
   const manager: Actor = { tenantId, personId: randomUUID() };
   await activeRuntime().db.insert(tenants).values({ id: tenantId, name: `Worker process ${label}`, feishuTenantKey: `worker_${tenantId}` });
-  await provisionTestModules(activeRuntime(), tenantId);
   await activeRuntime().db.insert(people).values({ id: manager.personId, tenantId, name: 'Worker process manager' });
   await activeRuntime().db.insert(teams).values({ id: teamId, tenantId, name: 'Worker process team' });
   await activeRuntime().db.insert(projects).values({ id: projectId, tenantId, teamId, name: 'Worker process project' });
@@ -371,9 +367,6 @@ async function runRecord(id: string): Promise<RunRow | null> {
   return one<RunRow>('select status, result_text as "resultText", job_id as "jobId", error from runs where id=$1', [id]);
 }
 
-async function binding(tenantId: string, moduleId: string): Promise<BindingRow | null> {
-  return one<BindingRow>('select state, epoch from tenant_module_bindings where tenant_id=$1 and module_id=$2', [tenantId, moduleId]);
-}
 
 async function brokerJob(id: string): Promise<BrokerJobRow | null> {
   return one<BrokerJobRow>('select id, state, retry_count as "retryCount" from pgboss.job where id=$1', [id]);

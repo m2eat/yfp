@@ -249,29 +249,6 @@ export async function startCompiledWorker(input: {
   }
 }
 
-export async function reactivateDrainingBindingsForTest(
-  pool: Runtime['pool'],
-  databaseUrl: string,
-  tenantId: string,
-): Promise<void> {
-  assertIsolatedDatabaseUrl(databaseUrl);
-  const client = await pool.connect();
-  try {
-    await client.query('begin');
-    const reopened = await client.query(
-      "update tenant_module_bindings set state='enabled', epoch=epoch+1, row_version=row_version+1, updated_at=now() where tenant_id=$1 and state='draining'",
-      [tenantId],
-    );
-    if (!reopened.rowCount) throw new Error(`No draining bindings to reactivate for tenant ${tenantId}`);
-    await client.query('update tenant_module_graphs set version=version+1, updated_at=now() where tenant_id=$1', [tenantId]);
-    await client.query('commit');
-  } catch (error) {
-    await client.query('rollback').catch(() => {});
-    throw error;
-  } finally {
-    client.release();
-  }
-}
 
 export async function waitForCondition<T>(
   label: string,

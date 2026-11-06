@@ -2,7 +2,6 @@ import {
   idSchema,
   type Actor,
   type ExternalOperationControlView,
-  type ModuleBlocker,
   type ExternalOperationReconcileResult,
   type ExternalOperationSourceKind,
   type ExternalOperationView,

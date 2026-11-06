@@ -8,7 +8,7 @@ import { closeRuntime, createRuntime, type Runtime } from '@yfp/database';
 import { AuthService } from '@yfp/backend/auth';
 import { DomainError } from '@yfp/backend/errors';
 import { AppModule } from '../dist/app.module.js';
-import { clearTestModuleState, provisionTestModules } from '../../../packages/backend/test/module-fixtures.js';
+import { clearTestModuleState } from '../../../packages/backend/test/module-fixtures.js';
 
 type AuthenticatedMember = {
   tenantId: string;
@@ -80,7 +80,6 @@ async function authenticatedMember(name: string, tenantName: string): Promise<Au
   const token = randomUUID();
   fixtureTenantIds.add(tenantId);
   await runtime.pool.query('insert into tenants(id,name,feishu_tenant_key) values($1,$2,$3)', [tenantId, tenantName, `module_http_${tenantId}`]);
-  await provisionTestModules(runtime, tenantId);
   await runtime.pool.query('insert into people(id,tenant_id,name) values($1,$2,$3)', [personId, tenantId, name]);
   await runtime.pool.query("insert into sessions(token_hash,tenant_id,person_id,csrf_token,expires_at) values($1,$2,$3,$4,now()+interval '1 hour')", [
     createHash('sha256').update(token).digest('hex'), tenantId, personId, csrfToken,

@@ -5,7 +5,7 @@ import {
 } from '@yfp/contracts';
 import {
   describeModuleJobContract, moduleInvocations, moduleJobs, moduleJobQuarantines, moduleJobFingerprint,
-  people, tenantModuleBindings, tenants, MODULE_JOB_BROKER_HEARTBEAT_SECONDS, type ModuleJobRecord, type Runtime,
+  people, tenants, MODULE_JOB_BROKER_HEARTBEAT_SECONDS, type ModuleJobRecord, type Runtime,
 } from '@yfp/database';
 import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import { fromDrizzle } from 'pg-boss';
@@ -73,7 +73,7 @@ export async function enqueueModuleJob(runtime: Runtime, tx: ModuleTransaction, 
   if (existing) return replay(existing, payloadHash);
   const expected = new Map(source.epochs.map(stamp => [stamp.moduleId, stamp]));
   const requiredModuleIds = jobDependencyClosure(['identity', contract.owner, input.source.owner, ...input.participants ?? []], expected);
-  const deployedById = deployedBindings(runtime, authority.tenantId);
+  const deployedById = deployedBindings(runtime);
   for (const id of requiredModuleIds) {
     const binding = source.bindings.get(id) ?? deployedById.get(id), stamp = expected.get(id);
     if (!binding || !stamp) throw new DomainError(409, 'MODULE_NOT_PROVISIONED', `作业参与模块 ${id} 尚未登记`);

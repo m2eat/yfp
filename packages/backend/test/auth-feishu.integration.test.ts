@@ -15,7 +15,7 @@ import {
   type Runtime,
 } from '@yfp/database';
 import { AuthService } from '../src/auth.js';
-import { clearTestModuleState, provisionTestModules } from './module-fixtures.js';
+import { clearTestModuleState } from './module-fixtures.js';
 
 const appId = 'cli_auth_metadata_test';
 const tenantKey = 'tenant_auth_metadata_test';
@@ -70,7 +70,6 @@ async function fixture(): Promise<{ tenantId: string; personId: string }> {
   const personId = randomUUID();
   fixtureTenants.add(tenantId);
   await runtime.db.insert(tenants).values({ id: tenantId, name: '授权凭据测试', feishuTenantKey: tenantKey });
-  await provisionTestModules(runtime, tenantId);
   await runtime.db.insert(people).values({ id: personId, tenantId, name: '已预置成员' });
   await runtime.db.insert(externalIdentities).values({
     id: randomUUID(),

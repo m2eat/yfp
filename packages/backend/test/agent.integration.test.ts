@@ -16,14 +16,13 @@ import {
   runs,
   teams,
   tenants,
-  tenantModuleBindings,
   type Runtime,
 } from '@yfp/database';
 import { builtinModuleCatalog, workScenarioDefaults, type Actor, type ModuleDeploymentDescriptor, type ReportPolicyRules } from '@yfp/contracts';
 import { createBackend, type BackendAssembly } from '../src/modules.js';
 import type { AgentContribution } from '../src/agent-contributions.js';
 import type { WorkService } from '../src/work.js';
-import { clearTestModuleState, provisionTestModules } from './module-fixtures.js';
+import { clearTestModuleState } from './module-fixtures.js';
 import { LocalCompletionProvider, exposedToolNames, latestToolResult } from './local-completion-provider.js';
 import { runModuleJobForTest } from './module-job-fixtures.js';
 
@@ -134,7 +133,7 @@ afterEach(async () => {
   for (const tenantId of tenantIds) await cleanupTenant(tenantId);
 });
 
-async function fixture(preset: Parameters<typeof provisionTestModules>[2] = 'standard'): Promise<Fixture> {
+async function fixture(): Promise<Fixture> {
   const tenantId = randomUUID();
   const teamId = randomUUID();
   const projectId = randomUUID();
@@ -142,7 +141,6 @@ async function fixture(preset: Parameters<typeof provisionTestModules>[2] = 'sta
   const manager: Actor = { tenantId, personId: randomUUID() };
   const employee: Actor = { tenantId, personId: randomUUID() };
   await runtime.db.insert(tenants).values({ id: tenantId, name: '助手测试租户', feishuTenantKey: `assistant_${tenantId}` });
-  await provisionTestModules(runtime, tenantId, preset);
   fixtureTenants.add(tenantId);
   await runtime.db.insert(teams).values({ id: teamId, tenantId, name: '协作团队' });
   await runtime.db.insert(projects).values([

@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { clearTestModuleState, provisionTestModules } from './module-fixtures.js';
+import { clearTestModuleState } from './module-fixtures.js';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { and, eq } from 'drizzle-orm';
 import {
@@ -26,7 +26,6 @@ import {
   sessions,
   teams,
   tenants,
-  tenantModuleBindings,
   workIntakes,
   type Runtime,
 } from '@yfp/database';
@@ -113,8 +112,6 @@ async function fixture(): Promise<Fixture> {
     { id: tenantId, name: '管理回归租户', feishuTenantKey: `test_admin_${tenantId}` },
     { id: otherTenantId, name: '隔离租户', feishuTenantKey: `test_admin_${otherTenantId}` },
   ]);
-  await provisionTestModules(runtime, tenantId);
-  await provisionTestModules(runtime, otherTenantId);
   await runtime.db.insert(teams).values({ id: teamId, tenantId, name: '交付团队' });
   await runtime.db.insert(projects).values({ id: projectId, tenantId, teamId, name: '受限项目' });
   await runtime.db.insert(people).values([

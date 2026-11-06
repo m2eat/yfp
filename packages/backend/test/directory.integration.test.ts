@@ -11,7 +11,7 @@ import { AdministrationService } from '../src/administration.js';
 import { NotificationService } from '../src/notifications.js';
 import { WorkService } from '../src/work.js';
 import { organizationAdminGrant } from '../../../test/authorization-fixtures.js';
-import { clearTestModuleState, provisionTestModules } from './module-fixtures.js';
+import { clearTestModuleState } from './module-fixtures.js';
 import { runModuleJobForTest } from './module-job-fixtures.js';
 
 const sdk = vi.hoisted(() => ({ scope: vi.fn(), departmentUsers: vi.fn(), user: vi.fn() }));
@@ -45,7 +45,6 @@ beforeEach(async () => {
   vi.stubEnv('FEISHU_TENANT_KEY', tenantKey);
   actor = { tenantId: randomUUID(), personId: randomUUID() };
   await runtime.db.insert(tenants).values({ id: actor.tenantId, name: 'Directory regression', feishuTenantKey: tenantKey });
-  await provisionTestModules(runtime, actor.tenantId, 'reports');
   await runtime.db.insert(people).values({ id: actor.personId, tenantId: actor.tenantId, name: 'Directory administrator', active: true });
   await runtime.db.insert(roleGrants).values(organizationAdminGrant(actor.tenantId, actor.personId));
   const work = new WorkService(runtime, new NotificationService(runtime));

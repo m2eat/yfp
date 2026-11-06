@@ -6,7 +6,7 @@ import type { NestExpressApplication } from '@nestjs/platform-express';
 import { closeRuntime, createRuntime, type Runtime } from '@yfp/database';
 import { AuthService } from '@yfp/backend/auth';
 import { AppModule } from '../dist/app.module.js';
-import { clearTestModuleState, provisionTestModules } from '../../../packages/backend/test/module-fixtures.js';
+import { clearTestModuleState } from '../../../packages/backend/test/module-fixtures.js';
 
 let runtime: Runtime;
 let app: NestExpressApplication;
@@ -19,7 +19,6 @@ beforeAll(async () => {
   if (!process.env.TEST_DATABASE_URL || new URL(process.env.TEST_DATABASE_URL).pathname !== '/yfp_test') throw new Error('Isolated yfp_test database required');
   runtime = await createRuntime(process.env.TEST_DATABASE_URL);
   await runtime.pool.query('insert into tenants(id,name,feishu_tenant_key) values($1,$2,$3)', [tenantId, 'HTTP comment test', tenantId]);
-  await provisionTestModules(runtime, tenantId);
   await runtime.pool.query('insert into teams(id,tenant_id,name) values($1,$2,$3)', [teamId, tenantId, 'team']);
   await runtime.pool.query('insert into projects(id,tenant_id,team_id,name) values($1,$2,$3,$4)', [projectId, tenantId, teamId, 'project']);
   await runtime.pool.query('insert into people(id,tenant_id,name) values($1,$2,$3)', [personId, tenantId, 'member']);

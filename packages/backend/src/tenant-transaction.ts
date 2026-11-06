@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import type { Actor, ModuleInvocationStamp, ModuleJobKey, TenantModuleAvailabilityView } from '@yfp/contracts';
 import {
   assertRuntimeDeploymentExecution, DeploymentRuntimeError, invalidateModuleJobs, moduleInvocations, moduleJobs,
-  MODULE_JOB_LEASE_SECONDS, people, tenantModuleBindings, tenants, type ModuleJobRecord, type Runtime,
+  MODULE_JOB_LEASE_SECONDS, people, tenants, type ModuleJobRecord, type Runtime,
 } from '@yfp/database';
 import { and, eq, ne, sql } from 'drizzle-orm';
 import { DomainError } from './errors.js';
@@ -23,10 +23,14 @@ export type ClaimedModuleJob = { job: ModuleJobRecord; invocation: typeof module
 export type ModuleInvocationSource = {
   authority: ModuleAuthority; invocationId: string; authorizationVersion: number;
   epochs: ModuleInvocationStamp[]; sourceActorId: string | null; parentJobId: string | null;
-  bindings: ReadonlyMap<string, typeof tenantModuleBindings.$inferSelect>;
+  bindings: ReadonlyMap<string, Binding>;
   sourceOwner: string; sourceKey: string; jobFence: number | null; usedModuleIds: readonly string[];
 };
-type Binding = typeof tenantModuleBindings.$inferSelect;
+/** A deployed module as seen by an invocation; every deployed module is always enabled. */
+export type Binding = Readonly<{
+  moduleId: string; epoch: number; configurationVersion: number; state: 'enabled';
+  installedVersion: string; contractVersion: number; protected: boolean; dependencies: string[]; retiredAt: null;
+}>;
 type Invocation = typeof moduleInvocations.$inferSelect;
 type Admission = {
   tenantId: string;
@@ -59,11 +63,11 @@ export function moduleReadDatabase(runtime: Runtime): Runtime['db'] | ModuleTran
 }
 
 /** Every deployed module is always enabled (ADR 0001); there is no tenant-level module switch. */
-export function deployedBindings(runtime: Runtime, tenantId: string): Map<string, Binding> {
+export function deployedBindings(runtime: Runtime): Map<string, Binding> {
   return new Map(runtime.moduleManifest.modules.map(module => [module.id, {
-    tenantId, moduleId: module.id, state: 'enabled', epoch: 1, configurationVersion: 1, rowVersion: 1,
+    moduleId: module.id, state: 'enabled', epoch: 1, configurationVersion: 1,
     installedVersion: module.version, contractVersion: module.contractVersion, protected: module.protected,
-    dependencies: [...module.dependencies], retiredAt: null, updatedBy: null, updatedAt: '',
+    dependencies: [...module.dependencies], retiredAt: null,
   } satisfies Binding]));
 }
 
@@ -395,7 +399,7 @@ async function lockAdmission(
   } else if (!authority.system || authority.system.length > 100) {
     throw new DomainError(403, 'SYSTEM_SOURCE_REQUIRED', '后台执行必须有明确的来源');
   }
-  const bindings = deployedBindings(runtime, authority.tenantId);
+  const bindings = deployedBindings(runtime);
   const usedModuleIds = [...bindings.keys()].sort();
   const snapshot = [...bindings.values()].map(binding => ({
     moduleId: binding.moduleId, epoch: binding.epoch, configurationVersion: binding.configurationVersion, dependencies: [...binding.dependencies],

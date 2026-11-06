@@ -239,6 +239,13 @@
       "when": 1793587822279,
       "tag": "0033_d04_code_review",
       "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "7",
+      "when": 1793943598750,
+      "tag": "0034_p1_6_drop_platform_governance",
+      "breakpoints": true
     }
   ]
 }

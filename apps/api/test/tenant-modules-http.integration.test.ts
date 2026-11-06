@@ -137,11 +137,6 @@ async function addMember(tenantId: string, name: string): Promise<AuthenticatedM
 }
 
 async function cleanupTenant(tenantId: string): Promise<void> {
-  await runtime.pool.query('delete from tenant_purge_receipts where tenant_id=$1', [tenantId]);
-  await runtime.pool.query('delete from tenant_purge_plans where tenant_id=$1', [tenantId]);
-  await runtime.pool.query('delete from tenant_retirement_tombstones where tenant_id=$1', [tenantId]);
-  await runtime.pool.query('delete from tenant_history_policies where tenant_id=$1', [tenantId]);
-  await runtime.pool.query('delete from tenant_retention_reviews where tenant_id=$1', [tenantId]);
   await runtime.pool.query('delete from report_revisions where tenant_id=$1', [tenantId]);
   await runtime.pool.query('delete from reports where tenant_id=$1', [tenantId]);
   await runtime.pool.query('delete from external_operation_receipts where tenant_id=$1', [tenantId]);
@@ -149,10 +144,7 @@ async function cleanupTenant(tenantId: string): Promise<void> {
   await runtime.pool.query('delete from module_job_quarantines where tenant_id=$1', [tenantId]);
   await runtime.pool.query('delete from module_jobs where tenant_id=$1', [tenantId]);
   await runtime.pool.query('delete from module_invocations where tenant_id=$1', [tenantId]);
-  await runtime.pool.query('delete from tenant_module_operations where tenant_id=$1', [tenantId]);
   await runtime.pool.query('delete from audit_events where tenant_id=$1', [tenantId]);
-  await runtime.pool.query('delete from tenant_module_bindings where tenant_id=$1', [tenantId]);
-  await runtime.pool.query('delete from tenant_module_graphs where tenant_id=$1', [tenantId]);
   await runtime.pool.query('delete from sessions where tenant_id=$1', [tenantId]);
   await runtime.pool.query('delete from role_grants where tenant_id=$1', [tenantId]);
   await runtime.pool.query('delete from people where tenant_id=$1', [tenantId]);

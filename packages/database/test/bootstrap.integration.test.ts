@@ -26,10 +26,7 @@ afterAll(async () => {
   if (!pool) return;
   const { rows } = await pool.query<{ id: string }>('select id from tenants where feishu_tenant_key=$1', [tenantKey]);
   for (const { id: tenantId } of rows) {
-    await pool.query('delete from tenant_module_operations where tenant_id=$1', [tenantId]);
     await pool.query('delete from audit_events where tenant_id=$1', [tenantId]);
-    await pool.query('delete from tenant_module_bindings where tenant_id=$1', [tenantId]);
-    await pool.query('delete from tenant_module_graphs where tenant_id=$1', [tenantId]);
     await pool.query('delete from external_identities where tenant_id=$1', [tenantId]);
     await pool.query('delete from role_grants where tenant_id=$1', [tenantId]);
     await pool.query('delete from people where tenant_id=$1', [tenantId]);

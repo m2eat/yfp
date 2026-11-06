@@ -26,7 +26,6 @@ import {
   sessions,
   teams,
   tenants,
-  tenantModuleBindings,
   workIntakes,
   type Runtime,
 } from '@yfp/database';
@@ -40,7 +39,7 @@ import { createWorkNotificationSourceOwner } from '../src/notification-source-ow
 
 import { organizationAdminGrant, projectGrant } from '../../../test/authorization-fixtures.js';
 import { enqueueJobForTest, runModuleJobForTest } from './module-job-fixtures.js';
-import { clearTestModuleState, provisionTestModules } from './module-fixtures.js';
+import { clearTestModuleState } from './module-fixtures.js';
 
 let runtime: Runtime;
 let work: WorkService;
@@ -75,7 +74,6 @@ async function fixture(withCapacity = true): Promise<Fixture> {
   const outsider: Actor = { tenantId, personId: randomUUID() };
   await runtime.db.insert(tenants).values({ id: tenantId, name: '集成验证租户', feishuTenantKey: `test_${tenantId}` });
   fixtureTenants.add(tenantId);
-  await provisionTestModules(runtime, tenantId);
   await runtime.db.insert(teams).values({ id: teamId, tenantId, name: '研发团队' });
   await runtime.db.insert(projects).values([
     { id: projectId, tenantId, teamId, name: '当前项目' },

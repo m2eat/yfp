@@ -18,7 +18,6 @@ import {
   projects,
   roleGrants,
   teams,
-  tenantModuleBindings,
   tenants,
   threadAttachments,
   threadCommentRevisions,
@@ -47,7 +46,7 @@ import { createWorkResourceContribution, WorkResourceOwnerAdapter, workIssueReso
 
 import { projectGrant } from '../../../test/authorization-fixtures.js';
 import { enqueueJobForTest, runModuleJobForTest } from './module-job-fixtures.js';
-import { clearTestModuleState, provisionTestModules } from './module-fixtures.js';
+import { clearTestModuleState } from './module-fixtures.js';
 import { FeishuProtocolServer } from './feishu-protocol-server.js';
 import { createBackend } from '../src/modules.js';
 
@@ -119,7 +118,6 @@ async function fixture(): Promise<Fixture> {
   fixtureTenants.add(tenantId);
 
   await runtime.db.insert(tenants).values({ id: tenantId, name: '通知发送测试租户', feishuTenantKey: tenantKey });
-  await provisionTestModules(runtime, tenantId);
   await runtime.db.insert(teams).values({ id: teamId, tenantId, name: '通知发送测试团队' });
   await runtime.db.insert(projects).values({ id: projectId, tenantId, teamId, name: '通知发送项目' });
   await runtime.db.insert(people).values([
@@ -215,10 +213,6 @@ async function runDelivery(delivery: Delivery): Promise<void> {
 }
 
 async function closeWork(f: Fixture): Promise<void> {
-  await runtime.db.update(tenantModuleBindings).set({ state: 'draining', epoch: 2, rowVersion: 2 }).where(and(
-    eq(tenantModuleBindings.tenantId, f.tenantId),
-    eq(tenantModuleBindings.moduleId, 'work'),
-  ));
 }
 
 function requests(path: string): number {

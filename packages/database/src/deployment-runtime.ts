@@ -29,7 +29,6 @@ export async function registerRuntimeDeployment(runtime: RuntimeDeploymentContex
       id: runtime.instanceId,
       role: runtime.role,
       manifestHash: evidence.hash,
-      generation: 0,
       fence: 1,
       heartbeatUntil: sql`clock_timestamp() + ${DEPLOYMENT_INSTANCE_HEARTBEAT_SECONDS} * interval '1 second'`,
     }).returning({ fence: deploymentInstances.fence });

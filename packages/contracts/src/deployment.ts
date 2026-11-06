@@ -1,11 +1,6 @@
 import type { ModuleDeploymentManifest } from './module-catalog.js';
 
 export type DeploymentInstanceRole = 'client' | 'worker';
-// Column types of frozen release-governance tables (ADR 0001); removed with the P1.6 cleanup migration.
-export type DeploymentReleaseStepKind = 'expand' | 'migrate' | 'activate' | 'contract';
-export type DeploymentReleaseStepStatus = 'pending' | 'running' | 'completed' | 'failed' | 'blocked';
-export type DeploymentReleaseStatus = 'draft' | 'reviewed' | 'executing' | 'active' | 'failed' | 'retired';
-export type DeploymentControlMode = 'enrollment' | 'active' | 'maintenance';
 
 export type DeploymentManifestEvidence = Readonly<{
   hash: string;

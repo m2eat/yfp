@@ -16,7 +16,6 @@ import {
 import type { Actor, ModuleInvocationStamp } from '@yfp/contracts';
 import { createBackend, type BackendAssembly } from '@yfp/backend/modules';
 import { FeishuProtocolServer, type FeishuProtocolHold, type FeishuProtocolRequest } from '../../../packages/backend/test/feishu-protocol-server.js';
-import { provisionTestModules } from '../../../packages/backend/test/module-fixtures.js';
 import { organizationAdminGrant, projectGrant } from '../../../test/authorization-fixtures.js';
 import {
   assertIsolatedDatabaseUrl,
@@ -70,7 +69,6 @@ type ExternalOperationRow = {
   idempotencyKey: string;
 };
 type QuarantineRow = { jobId: string | null; reason: string; transportId: string };
-type BindingRow = { state: string; epoch: number };
 type NotificationFixture = {
   tenantId: string;
   tenantKey: string;
@@ -234,7 +232,6 @@ async function createNotificationFixture(label: string): Promise<NotificationFix
     name: `Worker external operation ${label}`,
     feishuTenantKey: tenantKey,
   });
-  await provisionTestModules(activeRuntime(), tenantId);
   await activeRuntime().db.insert(people).values([
     { id: manager.personId, tenantId, name: 'Worker notification manager' },
     { id: recipient.personId, tenantId, name: 'Worker notification recipient' },
@@ -440,9 +437,6 @@ async function quarantine(jobId: string): Promise<QuarantineRow | null> {
   `, [jobId]);
 }
 
-async function moduleBinding(tenantId: string, moduleId: string): Promise<BindingRow | null> {
-  return one<BindingRow>('select state, epoch from tenant_module_bindings where tenant_id=$1 and module_id=$2', [tenantId, moduleId]);
-}
 
 async function one<T>(query: string, values: readonly unknown[]): Promise<T | null> {
   const result = await activeRuntime().pool.query(query, values);

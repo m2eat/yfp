@@ -30,7 +30,7 @@ type PersonUpdateValues = {
   responsibilities?: string;
   weeklyHours?: number | null;
 };
-type TeamValues = { name?: string };
+type TeamValues = { name?: string; leaderId?: string; departmentId?: string };
 
 function errorMessage(error: unknown, fallback: string) {
   return error instanceof Error ? error.message : fallback;
@@ -364,6 +364,58 @@ export function OrganizationPeopleSettings() {
   </div>;
 }
 
+/** Active people to pick as a team lead, searched by name; the current lead stays selectable. */
+function useLeaderOptions(current: { id: string | null; name: string | null }, enabled: boolean) {
+  const [query, setQuery] = useState("");
+  const candidates = useQuery({ queryKey: ["adminPeopleLeaderSearch", query], queryFn: () => api.adminPeople(1, query), enabled, staleTime: 30_000 });
+  const options = [{ label: "未设置", value: NONE }];
+  const seen = new Set<string>();
+  if (current.id && current.name) {
+    options.push({ label: current.name, value: current.id });
+    seen.add(current.id);
+  }
+  for (const person of candidates.data?.items ?? []) {
+    if (!person.active || seen.has(person.id)) continue;
+    seen.add(person.id);
+    options.push({ label: personRole(person) ? `${person.name} · ${personRole(person)}` : person.name, value: person.id });
+  }
+  return { options, loading: candidates.isFetching, search: setQuery };
+}
+
+/** Departments synced from Feishu, indented by depth; inactive ones only when currently chosen. */
+function useDepartmentOptions(currentId: string | null, enabled: boolean) {
+  const departments = useQuery({ queryKey: ["departments"], queryFn: api.departments, enabled, staleTime: 60_000 });
+  const rows = departments.data ?? [];
+  const children = new Map<string | null, typeof rows>();
+  for (const row of rows) {
+    const parent = row.parentId && rows.some((candidate) => candidate.id === row.parentId) ? row.parentId : null;
+    children.set(parent, [...(children.get(parent) ?? []), row]);
+  }
+  const options = [{ label: "未设置", value: NONE }];
+  const walk = (parent: string | null, depth: number) => {
+    for (const row of children.get(parent) ?? []) {
+      if (row.active || row.id === currentId) options.push({ label: `${"　".repeat(depth)}${row.name}${row.active ? "" : "（已不在通讯录）"}`, value: row.id });
+      walk(row.id, depth + 1);
+    }
+  };
+  walk(null, 0);
+  return { options, loading: departments.isPending && enabled, empty: departments.isSuccess && rows.length === 0 };
+}
+
+function teamPlacement(values: TeamValues) {
+  const pick = (value: string | undefined) => !value || value === NONE ? null : value;
+  return { leaderId: pick(values.leaderId), departmentId: pick(values.departmentId) };
+}
+
+function TeamPlacementFields({ team, open }: { team?: TeamView; open: boolean }) {
+  const leaders = useLeaderOptions({ id: team?.leaderId ?? null, name: team?.leaderName ?? null }, open);
+  const departments = useDepartmentOptions(team?.departmentId ?? null, open);
+  return <div className="grid gap-4 sm:grid-cols-2">
+    <Form.Select extraText="周报汇总、风险升级的默认对象。" field="leaderId" filter label="团队负责人" loading={leaders.loading} onSearch={leaders.search} optionList={leaders.options} />
+    <Form.Select extraText={departments.empty ? "尚未同步部门结构，可在飞书同步后设置。" : "团队可跨部门，这里只记录主要归属。"} field="departmentId" filter label="所属部门" loading={departments.loading} optionList={departments.options} />
+  </div>;
+}
+
 function CreateTeamDialog() {
   const { refreshSession, session, workAvailable } = useWorkspace();
   const queryClient = useQueryClient();
@@ -387,8 +439,9 @@ function CreateTeamDialog() {
     <Modal bodyStyle={modalBodyStyle} centered closable={!createTeam.isPending} footer={null} maskClosable={!createTeam.isPending} onCancel={() => { if (!createTeam.isPending) setOpen(false); }} title="新建团队" visible={open} width={compactModalWidth}>
       <div className="administration-dialog">
         <p className="administration-dialog__intro">团队用于项目归属。成员、报告管理员和提醒策略会在工作报告中另行配置。</p>
-        <Form<TeamValues> autoScrollToError className="administration-dialog__form" initValues={{ name: "" }} key={open ? "open" : "closed"} onSubmit={(values) => { setFormError(null); createTeam.mutate({ name: String(values.name ?? "").trim() }); }} onSubmitFail={focusFirstInvalidField}>
+        <Form<TeamValues> autoScrollToError className="administration-dialog__form" initValues={{ name: "", leaderId: NONE, departmentId: NONE }} key={open ? "open" : "closed"} onSubmit={(values) => { setFormError(null); createTeam.mutate({ name: String(values.name ?? "").trim(), ...teamPlacement(values) }); }} onSubmitFail={focusFirstInvalidField}>
           <Form.Input field="name" label="团队名称" maxLength={200} rules={[{ message: "请输入团队名称。", required: true }]} />
+          <TeamPlacementFields open={open} />
           {formError ? <Banner bordered description={formError} fullMode={false} title="无法创建团队" type="danger" /> : null}
           <div className="administration-dialog__actions"><Button disabled={createTeam.isPending} onClick={() => setOpen(false)} theme="borderless">取消</Button><Button disabled={createTeam.isPending} htmlType="submit" loading={createTeam.isPending} theme="solid">创建团队</Button></div>
         </Form>
@@ -419,9 +472,10 @@ function EditTeamDialog({ team }: { team: TeamView }) {
     <Button icon={<IconEditStroked />} onClick={() => { setFormError(null); setOpen(true); }} size="small" theme="outline">编辑</Button>
     <Modal bodyStyle={modalBodyStyle} centered closable={!updateTeam.isPending} footer={null} maskClosable={!updateTeam.isPending} onCancel={() => { if (!updateTeam.isPending) setOpen(false); }} title={`编辑 ${team.name}`} visible={open} width={compactModalWidth}>
       <div className="administration-dialog">
-        <p className="administration-dialog__intro">更名会更新项目归属显示，不会改变成员资格、访问权限或报告规则。</p>
-        <Form<TeamValues> autoScrollToError className="administration-dialog__form" initValues={{ name: team.name }} key={`${team.rowVersion}:${open ? "open" : "closed"}`} onSubmit={(values) => { setFormError(null); updateTeam.mutate({ name: String(values.name ?? "").trim(), version: team.rowVersion }); }} onSubmitFail={focusFirstInvalidField}>
+        <p className="administration-dialog__intro">更名或更换负责人不会改变成员资格、访问权限或报告规则；负责人的管理范围在权限治理中推导。</p>
+        <Form<TeamValues> autoScrollToError className="administration-dialog__form" initValues={{ name: team.name, leaderId: team.leaderId ?? NONE, departmentId: team.departmentId ?? NONE }} key={`${team.rowVersion}:${open ? "open" : "closed"}`} onSubmit={(values) => { setFormError(null); updateTeam.mutate({ name: String(values.name ?? "").trim(), ...teamPlacement(values), version: team.rowVersion }); }} onSubmitFail={focusFirstInvalidField}>
           <Form.Input field="name" label="团队名称" maxLength={200} rules={[{ message: "请输入团队名称。", required: true }]} />
+          <TeamPlacementFields open={open} team={team} />
           {formError ? <Banner bordered description={formError} fullMode={false} title="无法更新团队" type="danger" /> : null}
           <div className="administration-dialog__actions"><Button disabled={updateTeam.isPending} onClick={() => setOpen(false)} theme="borderless">取消</Button><Button disabled={updateTeam.isPending} htmlType="submit" loading={updateTeam.isPending} theme="solid">保存更改</Button></div>
         </Form>
@@ -439,6 +493,8 @@ export function OrganizationTeamSettings() {
   });
   const columns = useMemo<ColumnProps<TeamView>[]>(() => [
     { dataIndex: "name", render: (name: string) => <span className="font-medium">{name}</span>, title: "团队名称" },
+    { dataIndex: "leaderName", render: (name: string | null) => name ?? <span className="text-muted-foreground">未设置</span>, title: "负责人", width: 180 },
+    { dataIndex: "departmentName", render: (name: string | null) => name ?? <span className="text-muted-foreground">未设置</span>, title: "所属部门", width: 200 },
     { align: "right", fixed: "right", render: (_value: unknown, team: TeamView) => <EditTeamDialog team={team} />, title: "操作", width: 110 },
   ], []);
 
@@ -460,7 +516,7 @@ export function OrganizationTeamSettings() {
     {teams.length === 0 ? <div className="administration-surface__empty"><strong>还没有团队</strong><p>使用右上角的「新建团队」后，即可在项目管理中选择归属，并在工作报告中配置成员和提交规则。</p></div> : <>
       <div className="administration-teams__table hidden md:block"><Table columns={columns} dataSource={teams} pagination={false} rowKey="id" scroll={{ y: "var(--yfp-table-body-max-height)" }} /></div>
       <div className="administration-teams__mobile-list grid gap-3 md:hidden">
-        {teams.map((team) => <article className="administration-teams__mobile-item" key={team.id}><strong>{team.name}</strong><EditTeamDialog team={team} /></article>)}
+        {teams.map((team) => <article className="administration-teams__mobile-item" key={team.id}><div><strong>{team.name}</strong><p className="text-xs text-muted-foreground">{[team.leaderName ? `负责人：${team.leaderName}` : null, team.departmentName].filter(Boolean).join(" · ") || "未设置负责人"}</p></div><EditTeamDialog team={team} /></article>)}
       </div>
     </>}
   </section>;

@@ -86,10 +86,15 @@ export const externalIdentities = pgTable('external_identities', {
 }, t => [unique().on(t.providerTenantKey, t.appId, t.openId), unique().on(t.tenantId, t.personId, t.appId),
   foreignKey({ columns: [t.tenantId, t.personId], foreignColumns: [people.tenantId, people.id] }),
 ]);
+/** Delivery teams; they may cross departments, so the department is only where the team sits. */
 export const teams = pgTable('teams', {
   id: uuid().defaultRandom().primaryKey(), tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
   name: text().notNull(), rowVersion: integer('row_version').notNull().default(1),
-}, t => [unique().on(t.tenantId, t.id)]);
+  leaderId: uuid('leader_id'), departmentId: uuid('department_id'),
+}, t => [unique().on(t.tenantId, t.id),
+  foreignKey({ columns: [t.tenantId, t.leaderId], foreignColumns: [people.tenantId, people.id] }),
+  foreignKey({ columns: [t.tenantId, t.departmentId], foreignColumns: [departments.tenantId, departments.id] }),
+]);
 export const projects = pgTable('projects', {
   id: uuid().defaultRandom().primaryKey(), tenantId: uuid('tenant_id').notNull(), teamId: uuid('team_id').notNull(),
   parentId: uuid('parent_id'), name: text().notNull(), description: text().notNull().default(''),

@@ -119,10 +119,14 @@ const toProjectRecordView = (
   scenario: project.scenario,
 });
 
-const toTeamView = (team: typeof teams.$inferSelect): TeamView => ({
+const toTeamView = (team: typeof teams.$inferSelect, names: Pick<ReportingNames, 'people' | 'departments'>): TeamView => ({
   id: team.id,
   name: team.name,
   rowVersion: team.rowVersion,
+  leaderId: team.leaderId,
+  leaderName: team.leaderId ? names.people.get(team.leaderId) ?? null : null,
+  departmentId: team.departmentId,
+  departmentName: team.departmentId ? names.departments.get(team.departmentId) ?? null : null,
 });
 
 const toMemberView = (
@@ -606,7 +610,7 @@ export class AdministrationService {
     if (await hasOrganizationAdmin(moduleReadDatabase(this.runtime), actor)) {
       const rows = await moduleReadDatabase(this.runtime).select().from(teams).where(eq(teams.tenantId, actor.tenantId))
         .orderBy(asc(teams.name), asc(teams.id));
-      return rows.map(toTeamView);
+      return this.teamViews(moduleReadDatabase(this.runtime), actor.tenantId, rows);
     }
     const projectIds = (await this.work.listProjects(actor)).map(project => project.id);
     if (projectIds.length === 0) return [];
@@ -618,21 +622,24 @@ export class AdministrationService {
         eq(teams.tenantId, actor.tenantId),
         inArray(projects.id, projectIds),
       ))
-      .groupBy(teams.id, teams.tenantId, teams.name, teams.rowVersion)
+      .groupBy(teams.id, teams.tenantId, teams.name, teams.rowVersion, teams.leaderId, teams.departmentId)
       .orderBy(asc(teams.name), asc(teams.id));
-    return rows.map(({ team }) => toTeamView(team));
+    return this.teamViews(moduleReadDatabase(this.runtime), actor.tenantId, rows.map(({ team }) => team));
   }
 
   async createTeam(actor: Actor, input: TeamInput): Promise<TeamView> {
     const parsed = teamInputSchema.parse(input);
     return tenantTransaction(this.runtime, actor, 'work', 'work.create_team', async tx => {
       await this.requireAdmin(actor, tx);
+      await this.assertTeamPlacement(tx, actor.tenantId, parsed.leaderId ?? null, parsed.departmentId ?? null);
       const [team] = await tx.insert(teams).values({
         tenantId: actor.tenantId,
         name: parsed.name,
+        leaderId: parsed.leaderId ?? null,
+        departmentId: parsed.departmentId ?? null,
       }).returning();
-      await this.audit(tx, actor, 'team.created', team.id, {});
-      return toTeamView(team);
+      await this.audit(tx, actor, 'team.created', team.id, { leaderId: team.leaderId, departmentId: team.departmentId });
+      return (await this.teamViews(tx, actor.tenantId, [team]))[0]!;
     });
   }
 
@@ -648,8 +655,15 @@ export class AdministrationService {
       if (current.rowVersion !== parsed.version) {
         throw new DomainError(409, 'TEAM_VERSION_CONFLICT', '团队已被其他操作更新，请刷新后重试');
       }
+      await this.assertTeamPlacement(
+        tx, actor.tenantId,
+        parsed.leaderId !== undefined && parsed.leaderId !== current.leaderId ? parsed.leaderId : null,
+        parsed.departmentId !== undefined && parsed.departmentId !== current.departmentId ? parsed.departmentId : null,
+      );
       const [updated] = await tx.update(teams).set({
         name: parsed.name,
+        ...(parsed.leaderId !== undefined ? { leaderId: parsed.leaderId } : {}),
+        ...(parsed.departmentId !== undefined ? { departmentId: parsed.departmentId } : {}),
         rowVersion: sql`${teams.rowVersion} + 1`,
       }).where(and(
         eq(teams.tenantId, actor.tenantId),
@@ -657,8 +671,10 @@ export class AdministrationService {
         eq(teams.rowVersion, parsed.version),
       )).returning();
       if (!updated) throw new DomainError(409, 'TEAM_VERSION_CONFLICT', '团队已被其他操作更新，请刷新后重试');
-      await this.audit(tx, actor, 'team.updated', teamId, { version: parsed.version });
-      return toTeamView(updated);
+      await this.audit(tx, actor, 'team.updated', teamId, {
+        version: parsed.version, leaderId: updated.leaderId, departmentId: updated.departmentId,
+      });
+      return (await this.teamViews(tx, actor.tenantId, [updated]))[0]!;
     });
   }
 
@@ -1216,6 +1232,26 @@ export class AdministrationService {
       positions: new Map(positionRows.map(row => [row.id, row.name])),
       grades: new Map(gradeRows.map(row => [row.id, row.name])),
     };
+  }
+
+  private async teamViews(db: Executor, tenantId: string, rows: Array<typeof teams.$inferSelect>): Promise<TeamView[]> {
+    const names = await this.reportingNames(db, tenantId, rows.map(row => ({
+      departmentId: row.departmentId, managerId: row.leaderId, positionId: null, gradeId: null,
+    })));
+    return rows.map(row => toTeamView(row, names));
+  }
+
+  /** A newly chosen team lead must be active, and a newly chosen department must still be in the directory. */
+  private async assertTeamPlacement(tx: Transaction, tenantId: string, leaderId: string | null, departmentId: string | null): Promise<void> {
+    if (leaderId) {
+      const [leader] = await tx.select({ active: people.active }).from(people).where(and(eq(people.tenantId, tenantId), eq(people.id, leaderId)));
+      if (!leader?.active) throw new DomainError(400, 'INVALID_TEAM_LEADER', '团队负责人必须是在职人员');
+    }
+    if (departmentId) {
+      const [department] = await tx.select({ active: departments.active }).from(departments)
+        .where(and(eq(departments.tenantId, tenantId), eq(departments.id, departmentId)));
+      if (!department?.active) throw new DomainError(400, 'INVALID_TEAM_DEPARTMENT', '所属部门不存在或已不在通讯录范围内');
+    }
   }
 
   /** Positions the organization staffs, in display order. Every active person may read them. */

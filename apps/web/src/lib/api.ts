@@ -28,6 +28,7 @@ import type {
   WorkbenchView,
   CodeAccountInput,
   CodeAccountView,
+  DepartmentView,
   GradeInput,
   GradeUpdateInput,
   GradeView,
@@ -169,6 +170,7 @@ export const api = {
   updateTeam: (teamId: string, csrfToken: string, input: TeamUpdateInput) =>
     workWrite<TeamView>("PUT", `/teams/${teamId}`, csrfToken, input),
 
+  departments: () => request<DepartmentView[]>("/admin/departments"),
   workCalendar: () => request<WorkCalendarView>("/work-calendar"),
   updateWorkCalendar: (csrfToken: string, input: WorkCalendarInput) => write<WorkCalendarView>("PUT", "/admin/work-calendar", csrfToken, input),
   ownCodeAccounts: () => request<CodeAccountView[]>("/settings/code-accounts"),

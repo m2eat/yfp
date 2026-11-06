@@ -1,0 +1,4 @@
+ALTER TABLE "teams" ADD COLUMN "leader_id" uuid;--> statement-breakpoint
+ALTER TABLE "teams" ADD COLUMN "department_id" uuid;--> statement-breakpoint
+ALTER TABLE "teams" ADD CONSTRAINT "teams_tenant_id_leader_id_people_tenant_id_id_fk" FOREIGN KEY ("tenant_id","leader_id") REFERENCES "public"."people"("tenant_id","id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "teams" ADD CONSTRAINT "teams_tenant_id_department_id_departments_tenant_id_id_fk" FOREIGN KEY ("tenant_id","department_id") REFERENCES "public"."departments"("tenant_id","id") ON DELETE no action ON UPDATE no action;

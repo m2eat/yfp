@@ -149,8 +149,10 @@ export const gradeInputSchema = z.object({
   name: text(40).min(1), rank: z.number().int().min(0).max(1000), description: text(500),
 }).strict();
 export const gradeUpdateInputSchema = gradeInputSchema.extend({ version: z.number().int().positive(), archived: z.boolean() }).strict();
-export const teamInputSchema = z.object({ name: text(200).min(1) }).strict();
-export const teamUpdateInputSchema = z.object({ version: z.number().int().positive(), name: text(200).min(1) }).strict();
+export const teamInputSchema = z.object({
+  name: text(200).min(1), leaderId: idSchema.nullable().optional(), departmentId: idSchema.nullable().optional(),
+}).strict();
+export const teamUpdateInputSchema = teamInputSchema.extend({ version: z.number().int().positive() }).strict();
 export const workbenchFocusSchema = z.enum(['all', 'pending', 'conflict', 'review', 'overdue']);
 
 export type Actor = { tenantId: string; personId: string };
@@ -198,7 +200,10 @@ export type ProjectView = {
   scenario: WorkScenario;
 };
 export type ProjectAncestorView = { id: string; parentId: string | null; name: string; archived: boolean };
-export type TeamView = { id: string; name: string; rowVersion: number };
+export type TeamView = {
+  id: string; name: string; rowVersion: number;
+  leaderId: string | null; leaderName: string | null; departmentId: string | null; departmentName: string | null;
+};
 export type ProjectRecordView = {
   id: string; teamId: string; parentId: string | null; name: string; description: string; archived: boolean; rowVersion: number;
   role: 'manager' | 'member' | null; membershipVersion: number | null; includeDescendants: boolean | null;

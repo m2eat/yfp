@@ -223,6 +223,7 @@ async function cleanupTenant(tenantId: string, personIds: string[]): Promise<voi
     'update people set position_id = null, grade_id = null, manager_id = null, department_id = null where tenant_id = $1',
     [tenantId],
   );
+  await runtime.pool.query('update teams set leader_id = null, department_id = null where tenant_id = $1', [tenantId]);
   for (const { table_name: tableName, has_tenant_id: hasTenantId, has_person_id: hasPersonId } of rows) {
     if (knownTables[tableName] || !/^[a-z_]+$/.test(tableName)) continue;
     if (hasTenantId) {
@@ -333,6 +334,21 @@ describe('真实隔离数据库中的管理闭环', () => {
 
     await administration.removeCodeAccount(f.member, f.member.personId, own.id);
     expect(await administration.listCodeAccounts(f.member, f.member.personId)).toEqual([]);
+  });
+
+  it('团队可设置在职负责人，名称更新时保留负责人', async () => {
+    const f = await fixture();
+    const team = (await administration.listTeams(f.admin)).find(item => item.id === f.teamId)!;
+    expect(team).toMatchObject({ leaderId: null, departmentId: null });
+    const led = await administration.updateTeam(f.admin, f.teamId, { name: team.name, version: team.rowVersion, leaderId: f.manager.personId });
+    expect(led).toMatchObject({ leaderName: '项目经理' });
+    const renamed = await administration.updateTeam(f.admin, f.teamId, { name: '平台团队', version: led.rowVersion });
+    expect(renamed).toMatchObject({ name: '平台团队', leaderName: '项目经理' });
+    await expect(administration.updateTeam(f.admin, f.teamId, { name: '平台团队', version: renamed.rowVersion, departmentId: randomUUID() }))
+      .rejects.toMatchObject({ code: 'INVALID_TEAM_DEPARTMENT' });
+    await runtime.db.update(people).set({ active: false }).where(eq(people.id, f.coManager.personId));
+    await expect(administration.createTeam(f.admin, { name: '新团队', leaderId: f.coManager.personId }))
+      .rejects.toMatchObject({ code: 'INVALID_TEAM_LEADER' });
   });
 
   it('项目负责人不能委派更广的后代范围或超过自己有效期的授权', async () => {

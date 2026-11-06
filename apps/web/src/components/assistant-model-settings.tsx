@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { IconDeleteStroked, IconEditStroked, IconPlus, IconRefresh, IconSearch } from '@douyinfe/semi-icons';
-import { Banner, Button, Form, Input, Modal, Popconfirm, Table, Tag, Toast } from '@douyinfe/semi-ui';
+import { IconChevronDown, IconDeleteStroked, IconEditStroked, IconPlus, IconRefresh, IconSearch } from '@douyinfe/semi-icons';
+import { Banner, Button, Form, Input, Modal, Popconfirm, Table, Tag, Toast, Tooltip } from '@douyinfe/semi-ui';
 import type { ColumnProps } from '@douyinfe/semi-ui/lib/es/table/interface';
 import type {
   AssistantModelAdminView, AssistantModelCheckView, AssistantModelInput, AssistantProviderInput, AssistantProviderView,
@@ -274,7 +274,7 @@ function EditModelDialog({ model }: { model: AssistantModelAdminView }) {
     onError: error => setFormError(errorText(error, '同步参数失败')),
   });
   return <>
-    <Button icon={<IconEditStroked />} onClick={() => { setFormError(null); setOpen(true); }} size="small" theme="outline">参数</Button>
+    <Button icon={<IconEditStroked />} onClick={() => { setFormError(null); setOpen(true); }} size="small" theme="borderless">参数</Button>
     <Modal bodyStyle={modalBodyStyle} centered closable={!update.isPending} footer={null} maskClosable={!update.isPending} onCancel={() => { if (!update.isPending) setOpen(false); }} title={`${model.name} · 参数`} visible={open} width={modalWidth}>
       <div className="administration-dialog administration-dialog--model">
         <div className="administration-models__catalog-sync">
@@ -338,11 +338,16 @@ function ModelCheck({ model }: { model: AssistantModelAdminView }) {
     mutationFn: () => assistantApi.checkAdminModel(model.id, session.csrfToken),
     onSuccess: response => setResult(response),
   });
-  return <div className="administration-models__check">
-    <Button loading={check.isPending} onClick={() => check.mutate()} size="small" theme="outline">测试连接</Button>
-    {check.isError ? <Tag color="red" size="small" type="light">{errorText(check.error, '测试未完成')}</Tag> : null}
-    {result ? <Tag color={result.ok ? 'green' : 'red'} size="small" type="light">{result.ok ? `连接正常 · ${result.latencyMs} ms` : result.message}</Tag> : null}
-  </div>;
+  const failed = check.isError || (result !== null && !result.ok);
+  const detail = check.isError ? errorText(check.error, '测试未完成') : result?.message ?? '';
+  return <span className="administration-models__check">
+    <Button loading={check.isPending} onClick={() => check.mutate()} size="small" theme="borderless">测试</Button>
+    {result || check.isError
+      ? <Tooltip content={failed ? detail : `${result!.provider} · ${result!.modelId}`}>
+        <span className={`administration-models__check-result${failed ? ' is-failed' : ''}`}>{failed ? '失败' : `${result!.latencyMs} ms`}</span>
+      </Tooltip>
+      : null}
+  </span>;
 }
 
 function ProviderForm({ catalog, error, initialValues, kindLocked, keyRequired, pending, submitLabel, onCancel, onSubmit }: {
@@ -537,37 +542,85 @@ function SyncModelsDialog({ provider, open, onClose }: { provider: AssistantProv
   </Modal>;
 }
 
-function ProviderCard({ provider, syncOpen, onSync, onSyncClose }: { provider: AssistantProviderView; syncOpen: boolean; onSync: () => void; onSyncClose: () => void }) {
-  const columns = useMemo<ColumnProps<AssistantModelAdminView>[]>(() => [
-    { title: '模型', dataIndex: 'name', render: (_value: unknown, model: AssistantModelAdminView) => <div className="flex flex-col"><span className="font-medium">{model.name}</span><span className="text-xs text-muted-foreground break-all">{model.modelId}</span></div> },
-    { title: '上下文 / 输出', dataIndex: 'contextWindow', width: 130, render: (_value: unknown, model: AssistantModelAdminView) => `${formatTokens(model.contextWindow)} / ${formatTokens(model.maxOutputTokens)}` },
-    {
-      title: '状态', dataIndex: 'enabled', width: 220, render: (_value: unknown, model: AssistantModelAdminView) => <div className="flex flex-wrap gap-1">
-        <Tag color={model.enabled ? 'green' : 'grey'} size="small" type={model.enabled ? 'light' : 'ghost'}>{model.enabled ? '已启用' : '已停用'}</Tag>
-        {model.isDefault ? <Tag color="blue" size="small" type="light">默认</Tag> : null}
-        {model.supportsImages ? <Tag color="violet" size="small" type="light">图片</Tag> : null}
-        {model.reasoning !== 'off' ? <Tag color="cyan" size="small" type="light">{model.reasoning === 'default' ? '思考' : `思考 · ${reasoningOptions.find(option => option.value === model.reasoning)?.label ?? model.reasoning}`}</Tag> : null}
-        {model.mode ? <Tag color="orange" size="small" type="light">{modeLabels[model.mode] ?? model.mode}</Tag> : null}
-      </div>,
-    },
-    { title: '操作', align: 'right', width: 290, render: (_value: unknown, model: AssistantModelAdminView) => <div className="administration-models__row-actions"><ModelCheck key={model.version} model={model} /><EditModelDialog model={model} /><DeleteModelButton model={model} /></div> },
-  ], []);
-  return <article className="administration-models__provider">
+const collapsedStorageKey = 'yfp.admin.model-providers.collapsed';
+
+function readCollapsed(): Set<string> | null {
+  try {
+    const raw = window.localStorage.getItem(collapsedStorageKey);
+    return raw ? new Set(JSON.parse(raw) as string[]) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeCollapsed(ids: Set<string>) {
+  try {
+    window.localStorage.setItem(collapsedStorageKey, JSON.stringify([...ids]));
+  } catch {
+    // Remembering the layout is a convenience only.
+  }
+}
+
+function ModelRow({ model }: { model: AssistantModelAdminView }) {
+  const reasoning = model.reasoning === 'off' ? null : model.reasoning === 'default' ? '思考' : `思考 · ${reasoningOptions.find(option => option.value === model.reasoning)?.label ?? model.reasoning}`;
+  return <li className={`administration-models__model${model.enabled ? '' : ' is-disabled'}`}>
+    <div className="administration-models__model-name">
+      <span title={model.name}>{model.name}</span>
+      <small title={model.modelId}>{model.modelId}</small>
+    </div>
+    <span className="administration-models__model-limits" title="上下文窗口 / 最大输出">{formatTokens(model.contextWindow)} / {formatTokens(model.maxOutputTokens)}</span>
+    <div className="administration-models__model-tags">
+      {model.isDefault ? <Tag color="blue" size="small" type="light">默认</Tag> : null}
+      {model.enabled ? null : <Tag color="grey" size="small" type="ghost">已停用</Tag>}
+      {model.supportsImages ? <Tag color="violet" size="small" type="light">图片</Tag> : null}
+      {reasoning ? <Tag color="cyan" size="small" type="light">{reasoning}</Tag> : null}
+      {model.mode ? <Tag color="orange" size="small" type="light">{modeLabels[model.mode] ?? model.mode}</Tag> : null}
+      {model.contextStrategy === 'native' ? <Tag color="grey" size="small" type="light">原生压缩</Tag> : null}
+    </div>
+    <div className="administration-models__model-actions">
+      <ModelCheck key={model.version} model={model} />
+      <EditModelDialog model={model} />
+      <DeleteModelButton model={model} />
+    </div>
+  </li>;
+}
+
+function ProviderCard({ collapsed, provider, syncOpen, onSync, onSyncClose, onToggle }: {
+  collapsed: boolean;
+  provider: AssistantProviderView;
+  syncOpen: boolean;
+  onSync: () => void;
+  onSyncClose: () => void;
+  onToggle: () => void;
+}) {
+  const defaultModel = provider.models.find(model => model.isDefault);
+  const enabled = provider.models.filter(model => model.enabled).length;
+  const bodyId = `provider-${provider.id}-models`;
+  return <article className={`administration-models__provider${collapsed ? ' is-collapsed' : ''}`}>
     <header className="administration-models__provider-header">
-      <div>
-        <h3>{provider.name}</h3>
-        <p>{kindLabel(provider.kind)} · {provider.baseUrl ?? '默认端点'}{provider.catalogId ? ` · models.dev: ${provider.catalogId}` : ''}</p>
-      </div>
+      <button aria-controls={bodyId} aria-expanded={!collapsed} className="administration-models__provider-toggle" onClick={onToggle} type="button">
+        <IconChevronDown className="administration-models__provider-chevron" />
+        <span className="administration-models__provider-title">
+          <span className="administration-models__provider-name">{provider.name}</span>
+          <span className="administration-models__provider-meta">{kindLabel(provider.kind)} · {provider.baseUrl ?? '默认端点'}</span>
+        </span>
+        <span className="administration-models__provider-summary">
+          {provider.hasApiKey ? null : <Tag color="red" size="small" type="light">缺少密钥</Tag>}
+          {defaultModel ? <Tag color="blue" size="small" type="light">默认：{defaultModel.name}</Tag> : null}
+          <span>{provider.models.length === 0 ? '暂无模型' : `${enabled}/${provider.models.length} 个启用`}</span>
+        </span>
+      </button>
       <div className="administration-models__provider-actions">
-        <Tag color={provider.hasApiKey ? 'green' : 'red'} size="small" type="light">{provider.hasApiKey ? '密钥已保存' : '缺少密钥'}</Tag>
+        <Button icon={<IconRefresh />} onClick={onSync} size="small" theme="light" type="primary">同步模型</Button>
         <EditProviderDialog provider={provider} />
         <DeleteProviderButton provider={provider} />
-        <Button icon={<IconRefresh />} onClick={onSync} size="small" theme="solid">同步模型</Button>
       </div>
     </header>
-    {provider.models.length === 0
-      ? <p className="administration-models__provider-empty">还没有模型。点击「同步模型」从供应商读取可用模型并选择添加。</p>
-      : <Table columns={columns} dataSource={provider.models} pagination={false} rowKey="id" scroll={{ x: 760 }} size="small" />}
+    {collapsed ? null : <div id={bodyId}>
+      {provider.models.length === 0
+        ? <p className="administration-models__provider-empty">还没有模型。点击「同步模型」从供应商读取可用模型并选择添加。</p>
+        : <ul className="administration-models__model-list">{provider.models.map(model => <ModelRow key={model.id} model={model} />)}</ul>}
+    </div>}
     <SyncModelsDialog onClose={onSyncClose} open={syncOpen} provider={provider} />
   </article>;
 }
@@ -575,26 +628,53 @@ function ProviderCard({ provider, syncOpen, onSync, onSyncClose }: { provider: A
 export function AssistantModelSettings() {
   const providersQuery = useQuery({ queryKey: providersQueryKey, queryFn: assistantApi.providers });
   const [syncProviderId, setSyncProviderId] = useState<string | null>(null);
+  const [collapsedIds, setCollapsedIds] = useState<Set<string> | null>(readCollapsed);
   if (providersQuery.isPending) return <LoadingPanel rows={3} />;
   if (providersQuery.isError) return <ErrorPanel error={providersQuery.error} onRetry={() => void providersQuery.refetch()} title="无法加载模型配置" />;
   const providers = providersQuery.data;
   const usable = providers.flatMap(provider => provider.hasApiKey ? provider.models.filter(model => model.enabled) : []);
-  return <section aria-labelledby="assistant-models-title" className="administration-surface administration-models">
-    <header className="administration-surface__header">
-      <div className="administration-surface__heading">
-        <h2 id="assistant-models-title">AI 模型</h2>
-        <p>按「供应商 / 模型」管理：供应商保存接口地址与密钥，同步后选择要启用的模型，参数按 models.dev 自动填入。</p>
+  // Without a remembered layout, only the provider holding the default model starts expanded once there are several.
+  const collapsed = collapsedIds ?? new Set(providers.length > 1 ? providers.filter(provider => !provider.models.some(model => model.isDefault)).map(provider => provider.id) : []);
+  const update = (next: Set<string>) => {
+    setCollapsedIds(next);
+    writeCollapsed(next);
+  };
+  const toggle = (id: string) => {
+    const next = new Set(collapsed);
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+    update(next);
+  };
+  const allCollapsed = providers.length > 0 && providers.every(provider => collapsed.has(provider.id));
+  return <section aria-label="AI 模型" className="administration-models">
+    <div className="administration-models__toolbar">
+      <span className="administration-models__toolbar-summary">
+        {providers.length} 个供应商 · <strong className={usable.length > 0 ? undefined : 'is-warning'}>{usable.length > 0 ? `${usable.length} 个可用模型` : '暂无可用模型'}</strong>
+      </span>
+      <div className="administration-models__toolbar-actions">
+        {providers.length > 1 ? <Button onClick={() => update(allCollapsed ? new Set() : new Set(providers.map(provider => provider.id)))} size="small" theme="borderless">{allCollapsed ? '全部展开' : '全部折叠'}</Button> : null}
+        <AddProviderDialog onCreated={provider => {
+          if (collapsed.has(provider.id)) toggle(provider.id);
+          setSyncProviderId(provider.id);
+        }} />
       </div>
-      <div className="administration-surface__header-actions">
-        <Tag color={usable.length > 0 ? 'green' : 'orange'} type="light">{usable.length > 0 ? `${usable.length} 个可用模型` : '等待配置'}</Tag>
-        <AddProviderDialog onCreated={provider => setSyncProviderId(provider.id)} />
-      </div>
-    </header>
+    </div>
     {providers.length === 0
       ? <div className="administration-surface__empty"><strong>尚未添加供应商</strong><p>点击「添加供应商」，从 models.dev 目录选择（如 OpenAI、Anthropic、DeepSeek、通义、Kimi），填入 API 密钥后同步模型。</p></div>
       : <>
         {usable.length === 0 ? <Banner bordered description="当前没有可用模型，成员无法发起助手会话。请同步并添加模型。" fullMode={false} title="助手暂无可用模型" type="warning" /> : null}
-        <div className="administration-models__providers">{providers.map(provider => <ProviderCard key={provider.id} onSync={() => setSyncProviderId(provider.id)} onSyncClose={() => setSyncProviderId(null)} provider={provider} syncOpen={syncProviderId === provider.id} />)}</div>
+        <div className="administration-models__providers">{providers.map(provider => <ProviderCard
+          collapsed={collapsed.has(provider.id)}
+          key={provider.id}
+          onSync={() => {
+            if (collapsed.has(provider.id)) toggle(provider.id);
+            setSyncProviderId(provider.id);
+          }}
+          onSyncClose={() => setSyncProviderId(null)}
+          onToggle={() => toggle(provider.id)}
+          provider={provider}
+          syncOpen={syncProviderId === provider.id}
+        />)}</div>
       </>}
   </section>;
 }

@@ -3,7 +3,7 @@ import { useLocation, useNavigate, useParams, useSearchParams } from "react-rout
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Banner, Button, Card, Dropdown, Form, Modal, TabPane, Tabs, Tag, Toast } from "@douyinfe/semi-ui";
 import { IconAlertCircle, IconArrowLeft, IconCalendarClock, IconChevronDown, IconEditStroked, IconPlus, IconTickCircle } from "@douyinfe/semi-icons";
-import { workScenarioDefaults, type WorkScenario } from "@yfp/contracts";
+import { workScenarioDefaults, type ProjectModuleView, type WorkScenario } from "@yfp/contracts";
 
 import { MarkdownSourceField, MarkdownView, type MarkdownViewSource } from "@/components/markdown-view";
 import { codeReviewBlockerText } from "@/lib/code-review";
@@ -75,6 +75,7 @@ type IssueFormValues = {
   targetDate?: Date | string | null;
   reviewerId?: string | null;
   acceptorId?: string | null;
+  moduleId?: string | null;
 };
 type IntakeValues = { title?: string; body?: string; requestedDate?: Date | string | null };
 type ReasonValues = { reason?: string };
@@ -104,7 +105,13 @@ function issueInput(values: IssueFormValues): IssuePayloadValues | null {
     targetDate: asDateString(values.targetDate),
     reviewerId: values.reviewerId || null,
     acceptorId: values.acceptorId || null,
+    moduleId: values.moduleId || null,
   };
+}
+
+/** Project modules for the module field; archived ones only when already chosen. */
+function useProjectModules(projectId: string | undefined) {
+  return useQuery({ queryKey: ["projectModules", projectId], queryFn: () => workApi.modules(projectId!), enabled: Boolean(projectId), staleTime: 30_000 });
 }
 
 function issueError(error: unknown, fallback: string): string {
@@ -119,8 +126,10 @@ function issueResource(id: string): MarkdownViewSource {
   return { owner: "work", type: "issue", contractVersion: 1, id };
 }
 
-function IssueFields({ people, scenario, disabled = false, includePeople = true, markdown, source }: {
+function IssueFields({ people, scenario, disabled = false, includePeople = true, markdown, source, modules = [], currentModuleId = null }: {
   people: WorkPerson[];
+  modules?: ProjectModuleView[];
+  currentModuleId?: string | null;
   scenario: WorkScenario;
   disabled?: boolean;
   includePeople?: boolean;
@@ -130,11 +139,15 @@ function IssueFields({ people, scenario, disabled = false, includePeople = true,
   const visible = new Set(scenario.visibleFields);
   const strict = scenario.preset === "strict";
   const peopleOptions = [{ value: "", label: "未指定" }, ...people.filter(person => person.active).map(person => ({ value: person.id, label: person.name }))];
+  const moduleOptions = [{ value: "", label: "不指定" }, ...modules
+    .filter(module => !module.archived || module.id === currentModuleId)
+    .map(module => ({ value: module.id, label: module.reviewerName ? `${module.name}（默认评审：${module.reviewerName}）` : module.name }))];
   return <>
     <Form.Input disabled={disabled} field="title" label="标题" placeholder="一句话描述要做的事" maxLength={200} rules={[{ required: true, message: "请输入标题。" }]} />
     <div className="grid gap-4 sm:grid-cols-2">
       <Form.Select disabled={disabled} field="kind" label="类型" optionList={kindOptions} />
       {visible.has("priority") ? <Form.Select disabled={disabled} field="priority" label="优先级" optionList={priorityOptions} /> : null}
+      {moduleOptions.length > 1 ? <Form.Select disabled={disabled} extraText={includePeople ? "未指定评审人时使用模块的默认评审人。" : undefined} field="moduleId" label="模块" optionList={moduleOptions} /> : null}
     </div>
     <MarkdownSourceField disabled={disabled} field="body" label="需求说明" markdown={markdown?.body} maxLength={12000} placeholder="补充背景、目标或需要解决的问题" rows={4} source={source} />
     {visible.has("acceptance") ? <MarkdownSourceField disabled={disabled} field="acceptance" label="验收标准" markdown={markdown?.acceptance} maxLength={6000} placeholder="列出可验证的交付结果" rows={3} source={source} /> : null}
@@ -152,6 +165,7 @@ export function CreateWorkSurface({ projectId, mode }: { projectId: string; mode
   const panel = useWorkspacePanel();
   const queryClient = useQueryClient();
   const currentProject = project?.id === projectId ? project : null;
+  const modules = useProjectModules(projectId);
   const [capturedScenario, setCapturedScenario] = useState<WorkScenario | null>(() => currentProject?.scenario ?? null);
   const [formEpoch, setFormEpoch] = useState(0);
   const [dirty, setDirty] = useState(false);
@@ -259,7 +273,7 @@ export function CreateWorkSurface({ projectId, mode }: { projectId: string; mode
     {capturedScenario.preset === "simple" ? <Banner bordered closeIcon={null} description="保存后由项目管理者直接分派；实际负责人确认后可开始和完成，无需工时、容量或审核。" fullMode={false} title="简洁协作" type="info" /> : null}
     {scenarioNotice}
     <Form<IssueFormValues> autoScrollToError onSubmitFail={focusFirstInvalidField} className="work-create-form" initValues={{ kind: "feature", priority: "normal" }} key={`${mode}:${projectId}:${formEpoch}`} onValueChange={() => setDirty(true)} onSubmit={createOfficial}>
-      <IssueFields disabled={scenarioChanged} people={people} scenario={capturedScenario} />
+      <IssueFields disabled={scenarioChanged} modules={modules.data ?? []} people={people} scenario={capturedScenario} />
       {error ? <Banner bordered description={error} fullMode={false} title="无法创建需求" type="danger" /> : null}
       <Button className="work-create-form__submit" disabled={scenarioChanged} theme="solid" htmlType="submit" loading={createIssue.isPending}>创建需求</Button>
     </Form>
@@ -354,6 +368,7 @@ function DetailEditor({ item, people, scenario, onSaved }: { item: WorkItem; peo
   const [dirty, setDirty] = useState(false);
   const markClean = usePanelDraft(`issue-edit:${item.id}`, dirty);
   const save = useMutation({ mutationFn: (input: IssueUpdateInput) => workApi.updateIssue(item.id, input, session.csrfToken) });
+  const modules = useProjectModules(item.projectId);
   function submit(values: IssueFormValues) {
     const input = issueInput(values);
     if (!input || !draftItem) return setError("请填写标题；工时估算须为大于 0 的数字或留空。");
@@ -368,9 +383,9 @@ function DetailEditor({ item, people, scenario, onSaved }: { item: WorkItem; peo
   }
   if (!draftItem) return <Button icon={<IconEditStroked />} onClick={() => { setError(null); setDraftItem(item); }} theme="outline">编辑详情</Button>;
   return <Form<IssueFormValues> autoScrollToError onSubmitFail={focusFirstInvalidField} className="work-detail-editor"
-    initValues={{ title: draftItem.title, body: draftItem.body, acceptance: draftItem.acceptance, kind: draftItem.kind, priority: draftItem.priority, estimateHours: draftItem.estimateHours === null ? "" : String(draftItem.estimateHours), targetDate: draftItem.targetDate ?? undefined, reviewerId: draftItem.reviewerId, acceptorId: draftItem.acceptorId }}
+    initValues={{ title: draftItem.title, body: draftItem.body, acceptance: draftItem.acceptance, kind: draftItem.kind, priority: draftItem.priority, estimateHours: draftItem.estimateHours === null ? "" : String(draftItem.estimateHours), targetDate: draftItem.targetDate ?? undefined, reviewerId: draftItem.reviewerId, acceptorId: draftItem.acceptorId, moduleId: draftItem.moduleId ?? "" }}
     key={`${draftItem.id}:${draftItem.rowVersion}`} onValueChange={() => setDirty(true)} onSubmit={submit}>{draftItem.rowVersion !== item.rowVersion ? <Banner closeIcon={null} fullMode={false} type="warning" title="内容已被更新" description="上方详情已显示最新事实；你的输入和原始版本仍保留。核对后可取消本次编辑，再从最新版本重新编辑。" /> : null}
-  <IssueFields includePeople markdown={{ body: draftItem.body, acceptance: draftItem.acceptance }} people={people} scenario={scenario} source={issueResource(item.id)} />
+  <IssueFields currentModuleId={item.moduleId} includePeople markdown={{ body: draftItem.body, acceptance: draftItem.acceptance }} modules={modules.data ?? []} people={people} scenario={scenario} source={issueResource(item.id)} />
   {error ? <Banner bordered description={error} fullMode={false} title="未保存" type="danger" /> : null}
   <div className="flex gap-2">
     <Button theme="solid" htmlType="submit" loading={save.isPending}>保存</Button>

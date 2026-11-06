@@ -365,6 +365,13 @@
       "when": 1793978597803,
       "tag": "0051_m3_2_issue_keys",
       "breakpoints": true
+    },
+    {
+      "idx": 52,
+      "version": "7",
+      "when": 1793978980325,
+      "tag": "0052_m3_3_project_modules",
+      "breakpoints": true
     }
   ]
 }

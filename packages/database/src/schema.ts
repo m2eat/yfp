@@ -48,6 +48,19 @@ export const personCodeAccounts = pgTable('person_code_accounts', {
   check('person_code_account_platform', sql`${t.platform} in ('github','gitlab','gitea')`),
   index('person_code_accounts_person_idx').on(t.tenantId, t.personId),
 ]);
+/** Parts of a project (payments, mobile app, …) with an owner and a default reviewer, used to route work. */
+export const projectModules = pgTable('project_modules', {
+  id: uuid().defaultRandom().primaryKey(), tenantId: uuid('tenant_id').notNull(), projectId: uuid('project_id').notNull(),
+  name: text().notNull(), description: text().notNull().default(''),
+  ownerId: uuid('owner_id'), reviewerId: uuid('reviewer_id'),
+  /** Repository path prefixes (e.g. `services/payment/`) that belong to this module. */
+  repoPaths: text('repo_paths').array().notNull().default(sql`'{}'::text[]`),
+  archived: boolean().notNull().default(false), rowVersion: integer('row_version').notNull().default(1),
+}, (t): PgTableExtraConfigValue[] => [unique().on(t.tenantId, t.id), unique('project_modules_name_unique').on(t.tenantId, t.projectId, t.name),
+  foreignKey({ columns: [t.tenantId, t.projectId], foreignColumns: [projects.tenantId, projects.id] }),
+  foreignKey({ columns: [t.tenantId, t.ownerId], foreignColumns: [people.tenantId, people.id] }),
+  foreignKey({ columns: [t.tenantId, t.reviewerId], foreignColumns: [people.tenantId, people.id] }),
+]);
 /** Earlier project keys, so `OLD-12` still finds the work item after a project is re-keyed. */
 export const projectKeyAliases = pgTable('project_key_aliases', {
   tenantId: uuid('tenant_id').notNull(), key: text().notNull(), projectId: uuid('project_id').notNull(),
@@ -167,7 +180,9 @@ export const issues = pgTable('issues', {
   workflow: jsonb().$type<IssueWorkflow>().notNull().default(sql`'{"preset":"strict","contractVersion":1,"scenarioVersion":1}'::jsonb`),
   /** Number within the project and the display key (`PAY-12`); both are set by the insert trigger. */
   number: integer().notNull().default(0), key: text().notNull().default(''),
+  moduleId: uuid('module_id'),
 }, t => [unique().on(t.tenantId, t.id),
+  foreignKey({ columns: [t.tenantId, t.moduleId], foreignColumns: [projectModules.tenantId, projectModules.id] }),
   unique('issues_project_number_unique').on(t.tenantId, t.projectId, t.number),
   index('issues_key_idx').on(t.tenantId, t.key),
   foreignKey({ columns: [t.tenantId, t.projectId, t.teamId], foreignColumns: [projects.tenantId, projects.id, projects.teamId] }),

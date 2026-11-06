@@ -13,6 +13,8 @@ import {
 } from '@nestjs/common';
 import {
   approveInputSchema,
+  projectModuleInputSchema,
+  projectModuleUpdateInputSchema,
   blockInputSchema,
   capacityInputSchema,
   dependencySetInputSchema,
@@ -295,6 +297,22 @@ export class WorkController {
   @Put('projects/:projectId/scenario')
   updateScenario(@Req() request: Request, @Param('projectId') projectId: unknown, @Body() body: unknown) {
     return this.command(request, 'work.updateScenario', actor => this.work.updateScenario(actor, idSchema.parse(projectId), workScenarioUpdateInputSchema.parse(body)));
+  }
+
+  @Get('projects/:projectId/modules')
+  listModules(@Req() request: Request, @Param('projectId') projectId: unknown) {
+    return this.work.listModules(this.auth.requireActor(request), idSchema.parse(projectId));
+  }
+
+  @Post('projects/:projectId/modules')
+  createModule(@Req() request: Request, @Param('projectId') projectId: unknown, @Body() body: unknown) {
+    return this.command(request, 'work.createModule', actor => this.work.createModule(actor, idSchema.parse(projectId), projectModuleInputSchema.parse(body)));
+  }
+
+  @Put('projects/:projectId/modules/:moduleId')
+  updateModule(@Req() request: Request, @Param('projectId') projectId: unknown, @Param('moduleId') moduleId: unknown, @Body() body: unknown) {
+    return this.command(request, 'work.updateModule', actor =>
+      this.work.updateModule(actor, idSchema.parse(projectId), idSchema.parse(moduleId), projectModuleUpdateInputSchema.parse(body)));
   }
 
   @Get('projects/:projectId/people')

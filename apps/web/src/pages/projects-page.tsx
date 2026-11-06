@@ -13,6 +13,7 @@ import { EmptyPanel, ErrorPanel, LoadingPanel, PageHeader } from "@/components/s
 import { type MembershipDutyInput, type ProjectMemberDuty, type ProjectTreeNode, workApi } from "@/lib/work-api";
 import { api } from "@/lib/api";
 import { focusFirstInvalidField, modalBodyStyle } from "@/lib/form";
+import { ProjectModulesPanel } from "@/components/project-modules";
 import "@/pages/projects-page.css";
 
 
@@ -1163,6 +1164,7 @@ const projectManageTabs = {
   settings: true,
   members: true,
   duties: true,
+  modules: true,
   integrations: true,
 } as const satisfies Record<string, true>;
 
@@ -1397,13 +1399,17 @@ export function ProjectManagePage() {
                 <ProjectEditDialog project={project} triggerLabel={project.archived ? "恢复或编辑" : "编辑或归档"} />
               </div>
               <dl className="project-settings__summary">
-                <div><dt>项目状态</dt><dd><Tag color={project.archived ? "grey" : "green"} size="small" type={project.archived ? "ghost" : "light"}>{project.archived ? "已归档（只读）" : "进行中"}</Tag></dd></div>
+                <div><dt>项目状态</dt><dd><Tag color={project.archived ? "grey" : project.status === "active" ? "green" : "orange"} size="small" type={project.archived ? "ghost" : "light"}>{projectStatusLabel(project)}</Tag></dd></div>
+                <div><dt>编号前缀</dt><dd><code>{project.key}</code></dd></div>
+                <div><dt>负责人</dt><dd>{project.leadName ?? "未设置"}</dd></div>
+                <div><dt>计划周期</dt><dd>{project.startDate || project.endDate ? `${project.startDate ?? "?"} ~ ${project.endDate ?? "?"}` : "未设置"}</dd></div>
                 <div><dt>项目层级</dt><dd>{project.parentId ? "子项目" : "顶级项目"}</dd></div>
                 <div><dt>团队归属</dt><dd>{project.teamId ? "已关联团队" : "未关联团队"}</dd></div>
                 <div><dt>我的访问</dt><dd>{projectAccess}</dd></div>
                 <div><dt>后代管理范围</dt><dd>{descendantScope}</dd></div>
               </dl>
               <div className="project-settings__description">
+                {project.goal ? <><h3>项目目标</h3><p>{project.goal}</p></> : null}
                 <h3>项目说明</h3>
                 <p>{project.description || "尚未补充项目说明。"}</p>
               </div>
@@ -1417,6 +1423,9 @@ export function ProjectManagePage() {
         <Tabs.TabPane itemKey="duties" tab="职责">
           {activeTab === "duties" ? canViewMemberSettings ? <ProjectDutiesPanel project={project} /> : <EmptyPanel description="项目职责、接单意愿和后代范围只向拥有当前项目成员资格的人显示。" title="没有职责访问权限" /> : null}
         </Tabs.TabPane>
+        {canUseBusiness ? <Tabs.TabPane itemKey="modules" tab="模块">
+          {activeTab === "modules" ? <ProjectModulesPanel canManage={canManageBusiness} project={project} /> : null}
+        </Tabs.TabPane> : null}
         {canUseBusiness ? <Tabs.TabPane itemKey="integrations" tab="集成">
           {activeTab === "integrations" ? projectIntegrationSlots.map(slot => <div key={slot.id}>{slot.render({ canManage: canManageBusiness, projectId: project.id })}</div>) : null}
         </Tabs.TabPane> : null}

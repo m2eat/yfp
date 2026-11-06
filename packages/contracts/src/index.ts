@@ -30,6 +30,8 @@ export const issueInputSchema = z.object({
   priority: z.enum(['low', 'normal', 'high']).default('normal'), kind: issueKindSchema.default('feature'),
   estimateHours: hours.positive().nullable().default(null), targetDate: dateSchema.nullable().default(null),
   reviewerId: idSchema.nullable().default(null), acceptorId: idSchema.nullable().default(null),
+  /** With a module and no reviewer, the module's default reviewer is used. */
+  moduleId: idSchema.nullable().default(null),
   scenarioVersion: z.number().int().positive().default(1),
 }).strict();
 export const issueUpdateInputSchema = z.object({
@@ -37,7 +39,7 @@ export const issueUpdateInputSchema = z.object({
   acceptance: text(6_000).optional(), priority: z.enum(['low', 'normal', 'high']).optional(),
   kind: issueKindSchema.optional(), estimateHours: hours.positive().nullable().optional(),
   targetDate: dateSchema.nullable().optional(), reviewerId: idSchema.nullable().optional(),
-  acceptorId: idSchema.nullable().optional(),
+  acceptorId: idSchema.nullable().optional(), moduleId: idSchema.nullable().optional(),
 }).strict().refine(input => Object.keys(input).length > 1, '请至少修改一个工作项字段');
 const issueBaseQuerySchema = z.object({
   mode: z.enum(['project', 'personal']).default('project'),
@@ -235,6 +237,21 @@ export type CodeAccountView = { id: string; platform: CodePlatform; host: string
 export type WorkCalendarView = { defaultWeeklyHours: number };
 export type WorkCalendarInput = z.input<typeof workCalendarInputSchema>;
 export type ProjectStatus = z.infer<typeof projectStatusSchema>;
+export const projectModuleInputSchema = z.object({
+  name: text(60).min(1), description: text(500).default(''),
+  ownerId: idSchema.nullable().default(null), reviewerId: idSchema.nullable().default(null),
+  repoPaths: z.array(z.string().trim().min(1).max(200)).max(20).default([]),
+}).strict();
+export const projectModuleUpdateInputSchema = projectModuleInputSchema.extend({
+  version: z.number().int().positive(), archived: z.boolean().default(false),
+}).strict();
+export type ProjectModuleInput = z.input<typeof projectModuleInputSchema>;
+export type ProjectModuleUpdateInput = z.input<typeof projectModuleUpdateInputSchema>;
+export type ProjectModuleView = {
+  id: string; projectId: string; name: string; description: string;
+  ownerId: string | null; ownerName: string | null; reviewerId: string | null; reviewerName: string | null;
+  repoPaths: string[]; archived: boolean; rowVersion: number; openIssueCount: number;
+};
 /** Lifecycle and ownership; `archived` (已结项) overrides `status`. */
 export type ProjectProfileView = {
   /** Work-item prefix, e.g. `PAY` for `PAY-12`. */
@@ -339,7 +356,7 @@ export type WorkItemVersionView = {
 export type DependencySummary = { id: string; title: string; status: IssueStatus; kind: 'blocks' | 'relates' };
 export type IssueView = {
   /** `number` is per project; `key` is the display key such as `PAY-12`. */
-  number: number; key: string;
+  number: number; key: string; moduleId: string | null;
   id: string; projectId: string; teamId: string; title: string; body: string; acceptance: string;
   ownerId: string | null; priority: 'low' | 'normal' | 'high'; kind: IssueKind; estimateHours: number | null; targetDate: string | null;
   reviewerId: string | null; acceptorId: string | null; status: IssueStatus; assigneeId: string | null; assignee: PersonView | null;

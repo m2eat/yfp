@@ -21,7 +21,7 @@ import type { WorkService } from './work.js';
 
 const id = z.uuid();
 const editableIssueFields = [
-  'title', 'body', 'acceptance', 'priority', 'kind', 'estimateHours', 'targetDate', 'reviewerId', 'acceptorId',
+  'title', 'body', 'acceptance', 'priority', 'kind', 'estimateHours', 'targetDate', 'reviewerId', 'acceptorId', 'moduleId',
 ] as const satisfies readonly (keyof IssueView)[];
 
 export const createIssueCommandInput = z.object({ projectId: id, issue: issueInputSchema }).strict();

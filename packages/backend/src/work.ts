@@ -11,6 +11,8 @@ import {
   intakeRejectInputSchema,
   personInputSchema,
   issueInputSchema,
+  projectModuleInputSchema,
+  projectModuleUpdateInputSchema,
   issueQuerySchema,
   issueUpdateInputSchema,
   personalWorkQuerySchema,
@@ -60,6 +62,9 @@ import {
   type ProjectCandidatesQuery,
   type PersonInput,
   type PersonView,
+  type ProjectModuleInput,
+  type ProjectModuleUpdateInput,
+  type ProjectModuleView,
   type ProjectProfileView,
   type ProjectView,
   type ProjectAncestorView,
@@ -110,6 +115,7 @@ import {
   people,
   projectChatBindings,
   projects,
+  projectModules,
   proposals,
   roleGrants,
   runs,
@@ -1282,17 +1288,100 @@ export class WorkService {
     return result;
   }
 
+  /** Modules of a project, active first; any project member may read them. */
+  async listModules(actor: Actor, projectId: string): Promise<ProjectModuleView[]> {
+    await this.requireProject(actor, projectId);
+    return this.moduleViews(moduleReadDatabase(this.runtime), actor.tenantId, projectId);
+  }
+
+  async createModule(actor: Actor, projectId: string, input: ProjectModuleInput): Promise<ProjectModuleView> {
+    const parsed = projectModuleInputSchema.parse(input);
+    return tenantTransaction(this.runtime, actor, 'work', 'work.create_module', async tx => {
+      await this.requireWritableProject(actor, projectId, true, tx);
+      await this.assertModulePeople(tx, actor.tenantId, projectId, parsed.ownerId, parsed.reviewerId);
+      const [row] = await tx.insert(projectModules).values({ tenantId: actor.tenantId, projectId, ...parsed })
+        .onConflictDoNothing({ target: [projectModules.tenantId, projectModules.projectId, projectModules.name] }).returning();
+      if (!row) throw new DomainError(409, 'MODULE_NAME_TAKEN', `项目中已有名为“${parsed.name}”的模块`);
+      await this.audit(tx, actor, 'module.created', row.id, { projectId, name: row.name });
+      return (await this.moduleViews(tx, actor.tenantId, projectId)).find(view => view.id === row.id)!;
+    });
+  }
+
+  async updateModule(actor: Actor, projectId: string, moduleId: string, input: ProjectModuleUpdateInput): Promise<ProjectModuleView> {
+    const { version, ...parsed } = projectModuleUpdateInputSchema.parse(input);
+    return tenantTransaction(this.runtime, actor, 'work', 'work.update_module', async tx => {
+      await this.requireWritableProject(actor, projectId, true, tx);
+      await this.assertModulePeople(tx, actor.tenantId, projectId, parsed.ownerId, parsed.reviewerId);
+      const [taken] = await tx.select({ id: projectModules.id }).from(projectModules).where(and(
+        eq(projectModules.tenantId, actor.tenantId), eq(projectModules.projectId, projectId), eq(projectModules.name, parsed.name),
+      ));
+      if (taken && taken.id !== moduleId) throw new DomainError(409, 'MODULE_NAME_TAKEN', `项目中已有名为“${parsed.name}”的模块`);
+      const [row] = await tx.update(projectModules).set({ ...parsed, rowVersion: sql`${projectModules.rowVersion} + 1` }).where(and(
+        eq(projectModules.tenantId, actor.tenantId), eq(projectModules.projectId, projectId), eq(projectModules.id, moduleId),
+        eq(projectModules.rowVersion, version),
+      )).returning();
+      if (!row) throw new DomainError(409, 'MODULE_VERSION_CONFLICT', '模块不存在或已被其他操作更新，请刷新后重试');
+      await this.audit(tx, actor, 'module.updated', moduleId, { projectId, version, archived: row.archived });
+      return (await this.moduleViews(tx, actor.tenantId, projectId)).find(view => view.id === moduleId)!;
+    });
+  }
+
+  private async moduleViews(db: Executor | ReturnType<typeof moduleReadDatabase>, tenantId: string, projectId: string): Promise<ProjectModuleView[]> {
+    const rows = await db.select().from(projectModules)
+      .where(and(eq(projectModules.tenantId, tenantId), eq(projectModules.projectId, projectId)))
+      .orderBy(asc(projectModules.archived), asc(projectModules.name));
+    if (rows.length === 0) return [];
+    const personIds = [...new Set(rows.flatMap(row => [row.ownerId, row.reviewerId].filter((id): id is string => Boolean(id))))];
+    const [names, counts] = await Promise.all([
+      personIds.length === 0 ? [] : db.select({ id: people.id, name: people.name }).from(people)
+        .where(and(eq(people.tenantId, tenantId), inArray(people.id, personIds))),
+      db.select({ moduleId: issues.moduleId, total: sql<number>`count(*)` }).from(issues).where(and(
+        eq(issues.tenantId, tenantId), eq(issues.projectId, projectId), sql`${issues.status} not in ('done', 'cancelled')`,
+      )).groupBy(issues.moduleId),
+    ]);
+    const nameById = new Map(names.map(row => [row.id, row.name]));
+    const openById = new Map(counts.map(row => [row.moduleId, Number(row.total)]));
+    return rows.map(row => ({
+      id: row.id, projectId: row.projectId, name: row.name, description: row.description,
+      ownerId: row.ownerId, ownerName: row.ownerId ? nameById.get(row.ownerId) ?? null : null,
+      reviewerId: row.reviewerId, reviewerName: row.reviewerId ? nameById.get(row.reviewerId) ?? null : null,
+      repoPaths: row.repoPaths, archived: row.archived, rowVersion: row.rowVersion, openIssueCount: openById.get(row.id) ?? 0,
+    }));
+  }
+
+  private async requireActiveModule(tx: Transaction, tenantId: string, projectId: string, moduleId: string) {
+    const [module] = await tx.select().from(projectModules).where(and(
+      eq(projectModules.tenantId, tenantId), eq(projectModules.projectId, projectId), eq(projectModules.id, moduleId),
+    ));
+    if (!module || module.archived) throw new DomainError(400, 'MODULE_UNAVAILABLE', '模块不存在、不属于该项目或已停用');
+    return module;
+  }
+
+  /** The owner must be an active project member; the default reviewer must be able to review in this project. */
+  private async assertModulePeople(tx: Transaction, tenantId: string, projectId: string, ownerId: string | null, reviewerId: string | null): Promise<void> {
+    if (ownerId) {
+      const [member] = await tx.select({ personId: memberships.personId }).from(memberships)
+        .innerJoin(people, and(eq(people.tenantId, memberships.tenantId), eq(people.id, memberships.personId), eq(people.active, true)))
+        .where(and(eq(memberships.tenantId, tenantId), eq(memberships.projectId, projectId), eq(memberships.personId, ownerId)));
+      if (!member) throw new DomainError(400, 'MODULE_PERSON_NOT_MEMBER', '模块负责人必须是项目的在职成员');
+    }
+    if (reviewerId) await this.eligibleMember(tx, tenantId, projectId, reviewerId, 'reviewer');
+  }
+
   async createIssue(actor: Actor, projectId: string, input: IssueInput): Promise<IssueView> {
     const parsed = issueInputSchema.parse(input);
     const created = await tenantTransaction(this.runtime, actor, 'work', 'work.create_issue', async tx => {
       const authorization = await this.requireWritableProject(actor, projectId, true, tx);
       const workflow = this.captureIssueWorkflow(authorization.project, parsed.scenarioVersion);
-      await this.assertIssueRoleEligibility(tx, actor.tenantId, projectId, parsed.reviewerId, 'reviewer');
+      const module = parsed.moduleId ? await this.requireActiveModule(tx, actor.tenantId, projectId, parsed.moduleId) : null;
+      const reviewerId = parsed.reviewerId ?? module?.reviewerId ?? null;
+      await this.assertIssueRoleEligibility(tx, actor.tenantId, projectId, reviewerId, 'reviewer');
       await this.assertIssueRoleEligibility(tx, actor.tenantId, projectId, parsed.acceptorId, 'acceptor');
       const [issue] = await tx.insert(issues).values({
+        moduleId: module?.id ?? null,
         id: randomUUID(), tenantId: actor.tenantId, projectId: authorization.project.id, teamId: authorization.project.teamId,
         title: parsed.title, body: parsed.body, acceptance: parsed.acceptance, ownerId: actor.personId, priority: parsed.priority, kind: parsed.kind,
-        estimateHours: parsed.estimateHours, targetDate: parsed.targetDate, reviewerId: parsed.reviewerId, acceptorId: parsed.acceptorId,
+        estimateHours: parsed.estimateHours, targetDate: parsed.targetDate, reviewerId, acceptorId: parsed.acceptorId,
         status: 'backlog', assigneeId: null, assignmentStatus: null,
         workflow,
       }).returning();
@@ -1314,7 +1403,9 @@ export class WorkService {
       if (issue.rowVersion !== parsed.version) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
       await this.assertIssueRoleEligibility(tx, actor.tenantId, issue.projectId, parsed.reviewerId, 'reviewer');
       await this.assertIssueRoleEligibility(tx, actor.tenantId, issue.projectId, parsed.acceptorId, 'acceptor');
+      if (parsed.moduleId && parsed.moduleId !== issue.moduleId) await this.requireActiveModule(tx, actor.tenantId, issue.projectId, parsed.moduleId);
       const [updated] = await tx.update(issues).set({
+        moduleId: parsed.moduleId === undefined ? issue.moduleId : parsed.moduleId,
         title: parsed.title ?? issue.title, body: parsed.body ?? issue.body, acceptance: parsed.acceptance ?? issue.acceptance,
         priority: parsed.priority ?? issue.priority, kind: parsed.kind ?? issue.kind, estimateHours: parsed.estimateHours === undefined ? issue.estimateHours : parsed.estimateHours,
         targetDate: parsed.targetDate === undefined ? issue.targetDate : parsed.targetDate,
@@ -2052,7 +2143,7 @@ export class WorkService {
       const dependencySummaries = dependenciesByIssue.get(issue.id) ?? [];
       const assignee = issue.assigneeId ? assigneeMap.get(issue.assigneeId) ?? null : null;
       return {
-        number: issue.number, key: issue.key,
+        number: issue.number, key: issue.key, moduleId: issue.moduleId,
         id: issue.id, projectId: issue.projectId, teamId: issue.teamId, title: issue.title, body: issue.body, acceptance: issue.acceptance,
         ownerId: issue.ownerId, priority: issue.priority, kind: issue.kind, estimateHours: issue.estimateHours, targetDate: issue.targetDate,
         reviewerId: issue.reviewerId, acceptorId: issue.acceptorId, status: issue.status, assigneeId: issue.assigneeId,

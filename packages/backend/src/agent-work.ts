@@ -53,6 +53,7 @@ const agentIssueFieldsSchema = z.object({
   kind: z.enum(['feature', 'issue']).optional(),
   estimateHours: z.number().positive().max(168).nullable().optional(),
   targetDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
+  moduleId: idSchema.nullable().optional().describe('所属模块（来自 work_list_modules）；创建时未指定评审人则使用模块默认评审人'),
 }).strict();
 const createIssueToolInputSchema = agentIssueFieldsSchema;
 const updateIssueToolInputSchema = agentIssueFieldsSchema.partial().extend({
@@ -538,7 +539,7 @@ export function createWorkAgentContribution(runtime: Runtime, work: WorkService,
         risk: 'direct',
         action: 'update_issue',
         scopes: [PROJECT_SCOPE],
-        description: '直接修改当前项目中一个工作项的标题、描述、验收标准、优先级、类型、估算或目标日期（仅项目负责人）；必须提供最近读取到的 version。不改负责人和承诺日期。',
+        description: '直接修改当前项目中一个工作项的标题、描述、验收标准、优先级、类型、估算、目标日期或所属模块（仅项目负责人）；必须提供最近读取到的 version。不改负责人和承诺日期。',
         inputSchema: updateIssueToolInputSchema,
         available: (actor, scope) => projectAvailable(work, actor, scope, true),
         execute: async (context, input) => {
@@ -641,6 +642,22 @@ export function createWorkAgentContribution(runtime: Runtime, work: WorkService,
           await context.recordSources([projectSource(authorization.project, { manager: true })]);
           await context.checkpoint();
           return people.slice(0, MAX_READ_ITEMS);
+        },
+      },
+      {
+        name: 'work_list_modules',
+        contractVersion: CONTRACT_VERSION,
+        action: 'list_project_modules',
+        scopes: [PROJECT_SCOPE],
+        description: '读取当前固定项目的模块：负责人、默认评审人、关联仓库路径与未完成工作项数。派单与指定评审人时优先参考模块负责人。',
+        inputSchema: emptyInputSchema,
+        available: (actor, scope) => projectAvailable(work, actor, scope, false),
+        execute: async context => {
+          const { data, authorization } = await requireToolProject(work, context, false);
+          const modules = await work.listModules(context.actor, data.projectId);
+          await context.recordSources([projectSource(authorization.project, { manager: false })]);
+          await context.checkpoint();
+          return modules;
         },
       },
       {

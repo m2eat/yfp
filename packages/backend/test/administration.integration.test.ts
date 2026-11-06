@@ -225,6 +225,8 @@ async function cleanupTenant(tenantId: string, personIds: string[]): Promise<voi
   );
   await runtime.pool.query('update projects set lead_id = null where tenant_id = $1', [tenantId]);
   await runtime.pool.query('delete from project_key_aliases where tenant_id = $1', [tenantId]);
+  await runtime.pool.query('update issues set module_id = null where tenant_id = $1', [tenantId]);
+  await runtime.pool.query('delete from project_modules where tenant_id = $1', [tenantId]);
   await runtime.pool.query('update teams set leader_id = null, department_id = null where tenant_id = $1', [tenantId]);
   for (const { table_name: tableName, has_tenant_id: hasTenantId, has_person_id: hasPersonId } of rows) {
     if (knownTables[tableName] || !/^[a-z_]+$/.test(tableName)) continue;
@@ -421,6 +423,31 @@ describe('真实隔离数据库中的管理闭环', () => {
     expect((await work.listIssues(f.manager, f.projectId)).find(issue => issue.title === '第三项')?.key).toBe('PAY-3');
     await expect(administration.createProject(f.admin, { teamId: f.teamId, parentId: null, name: '另一个', description: '', key: project.key }))
       .rejects.toMatchObject({ code: 'PROJECT_KEY_TAKEN' });
+  });
+
+  it('项目模块记录负责人与默认评审人，新建工作项沿用模块评审人', async () => {
+    const f = await fixture();
+    await runtime.db.update(memberships).set({ duties: ['executor', 'reviewer'] }).where(eq(memberships.personId, f.coManager.personId));
+    await expect(work.createModule(f.member, f.projectId, { name: '支付', ownerId: f.member.personId }))
+      .rejects.toMatchObject({ status: 403 });
+    await expect(work.createModule(f.manager, f.projectId, { name: '支付', reviewerId: f.member.personId }))
+      .rejects.toMatchObject({ status: 409 });
+    const payment = await work.createModule(f.manager, f.projectId, {
+      name: '支付', ownerId: f.member.personId, reviewerId: f.coManager.personId, repoPaths: ['services/payment/'],
+    });
+    expect(payment).toMatchObject({ ownerName: '项目成员', reviewerName: '联合经理', openIssueCount: 0 });
+    await expect(work.createModule(f.manager, f.projectId, { name: '支付' })).rejects.toMatchObject({ code: 'MODULE_NAME_TAKEN' });
+
+    const issue = await work.createIssue(f.manager, f.projectId, { ...issueInput, moduleId: payment.id });
+    expect(issue).toMatchObject({ moduleId: payment.id, reviewerId: f.coManager.personId });
+    expect((await work.listModules(f.member, f.projectId))[0]).toMatchObject({ openIssueCount: 1 });
+
+    const archived = await work.updateModule(f.manager, f.projectId, payment.id, {
+      name: '支付', ownerId: f.member.personId, reviewerId: null, repoPaths: [], version: payment.rowVersion, archived: true,
+    });
+    expect(archived.archived).toBe(true);
+    await expect(work.createIssue(f.manager, f.projectId, { ...issueInput, moduleId: payment.id }))
+      .rejects.toMatchObject({ code: 'MODULE_UNAVAILABLE' });
   });
 
   it('项目负责人不能委派更广的后代范围或超过自己有效期的授权', async () => {

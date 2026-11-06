@@ -52,8 +52,7 @@ import type {
   WorkScenarioUpdateInput,
   WorkScenarioView,
   WorkSummaryView,
-  WorkItemVersionView,
-} from "@yfp/contracts";
+  WorkItemVersionView, ProjectModuleInput, ProjectModuleUpdateInput, ProjectModuleView } from "@yfp/contracts";
 
 import { request } from "@/lib/api";
 
@@ -226,5 +225,10 @@ export const workApi = {
   rejectIntake: (intakeId: string, input: IntakeRejectInput, csrfToken: string) => request<Intake>(`/intakes/${intakeId}/reject`, { method: "POST", csrfToken, body: input }),
   projectTree: () => request<ProjectTreeNode[]>("/projects/tree"),
   projectMembers: (projectId: string) => request<ProjectMemberDuty[]>(`/projects/${projectId}/members`),
+  modules: (projectId: string) => request<ProjectModuleView[]>(`/projects/${projectId}/modules`),
+  createModule: (projectId: string, input: ProjectModuleInput, csrfToken: string) =>
+    request<ProjectModuleView>(`/projects/${projectId}/modules`, { method: "POST", csrfToken, body: input }),
+  updateModule: (projectId: string, moduleId: string, input: ProjectModuleUpdateInput, csrfToken: string) =>
+    request<ProjectModuleView>(`/projects/${projectId}/modules/${moduleId}`, { method: "PUT", csrfToken, body: input }),
   setProjectMemberDuty: (projectId: string, input: MembershipDutyInput, csrfToken: string) => request<ProjectMemberDuty>(`/projects/${projectId}/members`, { method: "PUT", csrfToken, body: input }),
 };

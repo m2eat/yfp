@@ -1116,28 +1116,89 @@
   border-radius: 50%;
 }
 
-.agent-chat__skill {
-  display: flex;
-  align-items: center;
-  gap: 8px;
+/* `/` command menu: Semi sizes it to the whole input and forces scrollbars; keep it a compact list like `@`. */
+.semi-aiChatInput-popover-skill.semi-popover-wrapper {
+  border: 1px solid var(--semi-color-border);
+  border-radius: 12px;
+  background: var(--semi-color-bg-3);
+  box-shadow: var(--semi-shadow-elevated);
 }
 
-.agent-chat__skill .semi-icon {
+.semi-aiChatInput-popover-skill .semi-aiChatInput-skill {
+  box-sizing: border-box;
+  width: min(360px, calc(100vw - 32px)) !important;
+  padding: 4px;
+  overflow: hidden auto;
+  scrollbar-width: thin;
+}
+
+.semi-aiChatInput-popover-skill .semi-aiChatInput-skill::before {
+  display: block;
+  padding: 6px 8px 4px;
+  color: var(--semi-color-text-2);
+  font-size: 12px;
+  content: "命令";
+}
+
+.agent-chat__skill.semi-aiChatInput-skill-item {
+  gap: 10px;
+  padding: 6px 8px;
+  border-radius: 8px;
+}
+
+.agent-chat__skill.semi-aiChatInput-skill-item-active {
+  background: var(--semi-color-fill-0);
+}
+
+.agent-chat__skill-icon {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: rgba(var(--semi-violet-5), 0.12);
   color: rgb(var(--semi-violet-6));
+  font-size: 14px;
+}
+
+.agent-chat__skill-text {
+  display: grid;
+  flex: 1;
+  min-width: 0;
 }
 
 .agent-chat__skill-label {
   color: var(--semi-color-text-0);
+  font-size: 13px;
   font-weight: 500;
-  white-space: nowrap;
+  line-height: 20px;
 }
 
 .agent-chat__skill-description {
   overflow: hidden;
   color: var(--semi-color-text-2);
   font-size: 12px;
+  line-height: 18px;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.agent-chat__skill-enter {
+  flex: none;
+  visibility: hidden;
+  padding: 0 5px;
+  border: 1px solid var(--semi-color-border);
+  border-radius: 4px;
+  color: var(--semi-color-text-2);
+  font-family: inherit;
+  font-size: 11px;
+  line-height: 16px;
+}
+
+.agent-chat__skill.semi-aiChatInput-skill-item-active .agent-chat__skill-enter {
+  visibility: visible;
 }
 
 .agent-chat__hint {

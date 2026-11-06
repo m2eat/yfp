@@ -9,18 +9,20 @@
 .agent-mention-menu {
   position: fixed;
   z-index: 1060;
-  width: 320px;
-  max-height: 280px;
+  box-sizing: border-box;
+  width: min(360px, calc(100vw - 32px));
+  max-height: 320px;
   padding: 4px;
   overflow-y: auto;
+  scrollbar-width: thin;
   border: 1px solid var(--semi-color-border);
-  border-radius: 10px;
+  border-radius: 12px;
   background: var(--semi-color-bg-3);
   box-shadow: var(--semi-shadow-elevated);
 }
 
 .agent-mention-menu__group {
-  padding: 6px 8px 2px;
+  padding: 6px 8px 4px;
   color: var(--semi-color-text-2);
   font-size: 12px;
 }
@@ -28,9 +30,9 @@
 .agent-mention-menu__item {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 6px 8px;
-  border-radius: 6px;
+  gap: 10px;
+  padding: 5px 8px;
+  border-radius: 8px;
   color: var(--semi-color-text-0);
   font-size: 13px;
   cursor: pointer;
@@ -42,7 +44,19 @@
 
 .agent-mention-menu__icon {
   display: inline-flex;
-  color: var(--semi-color-text-2);
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  background: var(--semi-color-fill-0);
+  color: var(--semi-color-text-1);
+  font-size: 13px;
+}
+
+.agent-mention-menu__item[aria-selected="true"] .agent-mention-menu__icon {
+  background: var(--semi-color-bg-3);
 }
 
 .agent-mention-menu__label {

@@ -138,7 +138,7 @@ function MentionMenu({ store }: { store: MentionMenuStore }) {
   const top = Math.min(state.rect.bottom + 6, window.innerHeight - 16);
   const placeAbove = top > window.innerHeight - 280;
   const style = {
-    left: Math.max(8, Math.min(state.rect.left, window.innerWidth - 328)),
+    left: Math.max(8, Math.min(state.rect.left, window.innerWidth - 376)),
     ...(placeAbove ? { bottom: window.innerHeight - state.rect.top + 6 } : { top }),
   };
   let lastSource: string | null = null;

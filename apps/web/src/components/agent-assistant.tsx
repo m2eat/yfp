@@ -19,6 +19,9 @@ import {
 } from '@douyinfe/semi-ui';
 import {
   IconAlertCircle,
+  IconAlertTriangle,
+  IconAppCenter,
+  IconArticle,
   IconAIBellLevel2,
   IconAIEditLevel2,
   IconAISearchLevel2,
@@ -28,8 +31,10 @@ import {
   IconAt,
   IconBolt,
   IconBulb,
+  IconCalendar,
   IconChevronDown,
   IconCommand,
+  IconEdit,
   IconHash,
   IconListView,
   IconMinimize,
@@ -40,7 +45,9 @@ import {
   IconInfoCircle,
   IconSearch,
   IconPlus,
+  IconPlusCircle,
   IconStop,
+  IconUserGroup,
 } from '@douyinfe/semi-icons';
 import type {
   AssistantArtifactView,
@@ -212,6 +219,17 @@ function modelGroups(models: AssistantModelView[]): Array<[string, AssistantMode
   }
   return [...groups];
 }
+
+/** Icons for the built-in `/` commands; commands added later (MCP, custom skills) use the generic one. */
+const commandIcons: Record<string, ReactNode> = {
+  'work-overview': <IconAppCenter />,
+  'risk-scan': <IconAlertTriangle />,
+  'week-plan': <IconCalendar />,
+  'create-issue': <IconPlusCircle />,
+  'assign-suggest': <IconUserGroup />,
+  'report-draft': <IconEdit />,
+  'team-digest': <IconArticle />,
+};
 
 /** Turns `@` mention nodes and the chosen `/` command into the tokens the server understands. */
 function serializeInput(contents: Array<{ type: string; [key: string]: unknown }>): string {
@@ -1268,9 +1286,12 @@ function AssistantPanel({
           skillHotKey="/"
           skills={running ? [] : skills}
           renderSkillItem={({ skill, className, onClick, onMouseEnter }) => <div className={`${className} agent-chat__skill`} onClick={onClick} onMouseEnter={onMouseEnter} role="option" aria-selected={className.includes('active')}>
-            <IconCommand />
-            <span className="agent-chat__skill-label">{skill.label}</span>
-            <span className="agent-chat__skill-description">{String(skill.description ?? '')}</span>
+            <span className="agent-chat__skill-icon">{commandIcons[String(skill.value)] ?? <IconCommand />}</span>
+            <span className="agent-chat__skill-text">
+              <span className="agent-chat__skill-label">{skill.label}</span>
+              {skill.description ? <span className="agent-chat__skill-description">{String(skill.description)}</span> : null}
+            </span>
+            <kbd className="agent-chat__skill-enter" aria-hidden="true">↵</kbd>
           </div>}
           transformer={mention.transformer}
         />

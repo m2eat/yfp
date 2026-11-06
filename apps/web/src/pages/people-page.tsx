@@ -228,7 +228,7 @@ function CapacityEditDialog({ capacity, project, weekStart }: { capacity: Capaci
             initValues={{
               bufferHours: String(capacity.bufferHours ?? 0),
               fixedHours: String(capacity.fixedHours ?? 0),
-              grossHours: String(capacity.grossHours ?? 40),
+              grossHours: String(capacity.grossHours ?? capacity.defaultGrossHours),
               unavailableHours: String(capacity.unavailableHours ?? 0),
             }}
             key={`${capacity.version}:${open ? "open" : "closed"}`}

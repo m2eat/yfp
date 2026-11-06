@@ -13,6 +13,7 @@ import {
 import {
   adminPersonCreateInputSchema,
   adminPersonUpdateInputSchema,
+  codeAccountInputSchema,
   gradeInputSchema,
   gradeUpdateInputSchema,
   idSchema,
@@ -24,6 +25,7 @@ import {
   projectUpdateInputSchema,
   teamInputSchema,
   teamUpdateInputSchema,
+  workCalendarInputSchema,
 } from '@yfp/contracts';
 import type { Actor } from '@yfp/contracts';
 import { WorkService } from '@yfp/backend/work';
@@ -112,6 +114,51 @@ export class AdministrationController {
   updateTeam(@Req() request: Request, @Param('teamId') teamId: unknown, @Body() body: unknown) {
     return this.command(request, 'work.updateTeam', actor =>
       this.administration.updateTeam(actor, idSchema.parse(teamId), teamUpdateInputSchema.parse(body)));
+  }
+
+  @Get('work-calendar')
+  getWorkCalendar(@Req() request: Request) {
+    return this.administration.getWorkCalendar(this.auth.requireActor(request));
+  }
+
+  @Put('admin/work-calendar')
+  updateWorkCalendar(@Req() request: Request, @Body() body: unknown) {
+    return this.administration.updateWorkCalendar(this.auth.requireActor(request), workCalendarInputSchema.parse(body));
+  }
+
+  @Get('settings/code-accounts')
+  listOwnCodeAccounts(@Req() request: Request) {
+    const actor = this.auth.requireActor(request);
+    return this.administration.listCodeAccounts(actor, actor.personId);
+  }
+
+  @Post('settings/code-accounts')
+  addOwnCodeAccount(@Req() request: Request, @Body() body: unknown) {
+    const actor = this.auth.requireActor(request);
+    return this.administration.addCodeAccount(actor, actor.personId, codeAccountInputSchema.parse(body));
+  }
+
+  @Delete('settings/code-accounts/:accountId')
+  @HttpCode(204)
+  async removeOwnCodeAccount(@Req() request: Request, @Param('accountId') accountId: unknown): Promise<void> {
+    const actor = this.auth.requireActor(request);
+    await this.administration.removeCodeAccount(actor, actor.personId, idSchema.parse(accountId));
+  }
+
+  @Get('admin/people/:personId/code-accounts')
+  listCodeAccounts(@Req() request: Request, @Param('personId') personId: unknown) {
+    return this.administration.listCodeAccounts(this.auth.requireActor(request), idSchema.parse(personId));
+  }
+
+  @Post('admin/people/:personId/code-accounts')
+  addCodeAccount(@Req() request: Request, @Param('personId') personId: unknown, @Body() body: unknown) {
+    return this.administration.addCodeAccount(this.auth.requireActor(request), idSchema.parse(personId), codeAccountInputSchema.parse(body));
+  }
+
+  @Delete('admin/people/:personId/code-accounts/:accountId')
+  @HttpCode(204)
+  async removeCodeAccount(@Req() request: Request, @Param('personId') personId: unknown, @Param('accountId') accountId: unknown): Promise<void> {
+    await this.administration.removeCodeAccount(this.auth.requireActor(request), idSchema.parse(personId), idSchema.parse(accountId));
   }
 
   @Get('positions')

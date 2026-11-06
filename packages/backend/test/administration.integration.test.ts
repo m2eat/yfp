@@ -33,6 +33,7 @@ import type { Actor } from '@yfp/contracts';
 import { AdministrationService } from '../src/administration.js';
 import { AuthService } from '../src/auth.js';
 import { WorkService } from '../src/work.js';
+import { CodeAccountStore } from '../src/people-profile.js';
 import { organizationAdminGrant, projectGrant } from '../../../test/authorization-fixtures.js';
 import { createBackend } from '../src/modules.js';
 
@@ -292,6 +293,46 @@ describe('真实隔离数据库中的管理闭环', () => {
     const [other] = (await administration.listPeople(f.admin, 1)).items.filter(person => person.id === f.coManager.personId);
     await expect(administration.updatePerson(f.admin, f.coManager.personId, { ...personUpdate(other!), positionId: archived.id }))
       .rejects.toMatchObject({ code: 'CATALOG_ENTRY_ARCHIVED' });
+  });
+
+  it('技能熟练度只保留所列技能，个人工时覆盖组织默认值并用于容量预填', async () => {
+    const f = await fixture();
+    const [member] = (await administration.listPeople(f.admin, 1)).items.filter(person => person.id === f.member.personId);
+    const updated = await administration.updatePerson(f.admin, f.member.personId, {
+      ...personUpdate(member!, { skills: ['TypeScript', 'React'] }), skillLevels: { TypeScript: 3, Go: 1 },
+    });
+    expect(updated.skillLevels).toEqual({ TypeScript: 3 });
+    const renamed = await administration.updatePerson(f.admin, f.member.personId, personUpdate(updated, { skills: ['React'] }));
+    expect(renamed.skillLevels).toEqual({});
+
+    await expect(administration.updateWorkCalendar(f.member, { defaultWeeklyHours: 30 })).rejects.toMatchObject({ code: 'ORG_ADMIN_REQUIRED' });
+    expect(await administration.updateWorkCalendar(f.admin, { defaultWeeklyHours: 32 })).toEqual({ defaultWeeklyHours: 32 });
+    await administration.updatePerson(f.admin, f.member.personId, { ...personUpdate(renamed), weeklyHours: 20 });
+    const capacity = await work.listCapacity(f.manager, f.projectId, weekStart);
+    expect(capacity.find(row => row.person.id === f.member.personId)?.defaultGrossHours).toBe(20);
+    expect(capacity.find(row => row.person.id === f.manager.personId)?.defaultGrossHours).toBe(32);
+  });
+
+  it('代码平台账号由本人或组织管理员绑定，同一账号只能属于一人', async () => {
+    const f = await fixture();
+    const own = await administration.addCodeAccount(f.member, f.member.personId, { platform: 'github', host: '', username: 'Octo-Dev' });
+    expect(own).toMatchObject({ platform: 'github', host: 'github.com', username: 'Octo-Dev' });
+    await administration.addCodeAccount(f.admin, f.manager.personId, { platform: 'gitea', host: 'https://Git.Example.com:8443/org', username: 'lead' });
+    expect((await administration.listCodeAccounts(f.manager, f.manager.personId))[0]).toMatchObject({ host: 'git.example.com:8443' });
+
+    await expect(administration.addCodeAccount(f.member, f.manager.personId, { platform: 'github', host: 'github.com', username: 'x' }))
+      .rejects.toMatchObject({ code: 'ORG_ADMIN_REQUIRED' });
+    await expect(administration.addCodeAccount(f.manager, f.manager.personId, { platform: 'github', host: 'github.com', username: 'octo-dev' }))
+      .rejects.toMatchObject({ code: 'CODE_ACCOUNT_TAKEN' });
+    await expect(administration.addCodeAccount(f.member, f.member.personId, { platform: 'gitea', host: 'user:pw@git.example.com', username: 'y' }))
+      .rejects.toMatchObject({ code: 'INVALID_CODE_HOST' });
+
+    const store = new CodeAccountStore(runtime);
+    expect(await store.personFor(f.tenantId, 'github', 'https://github.com', 'OCTO-DEV')).toBe(f.member.personId);
+    expect(await store.personFor(f.tenantId, 'gitlab', 'gitlab.com', 'octo-dev')).toBeNull();
+
+    await administration.removeCodeAccount(f.member, f.member.personId, own.id);
+    expect(await administration.listCodeAccounts(f.member, f.member.personId)).toEqual([]);
   });
 
   it('项目负责人不能委派更广的后代范围或超过自己有效期的授权', async () => {

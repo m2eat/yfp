@@ -26,12 +26,16 @@ import type {
   TeamUpdateInput,
   TeamView,
   WorkbenchView,
+  CodeAccountInput,
+  CodeAccountView,
   GradeInput,
   GradeUpdateInput,
   GradeView,
   PositionInput,
   PositionUpdateInput,
   PositionView,
+  WorkCalendarInput,
+  WorkCalendarView,
 } from "@yfp/contracts";
 
 const API_BASE = (import.meta.env.VITE_API_BASE ?? "/api/v1").replace(/\/$/, "");
@@ -165,6 +169,17 @@ export const api = {
   updateTeam: (teamId: string, csrfToken: string, input: TeamUpdateInput) =>
     workWrite<TeamView>("PUT", `/teams/${teamId}`, csrfToken, input),
 
+  workCalendar: () => request<WorkCalendarView>("/work-calendar"),
+  updateWorkCalendar: (csrfToken: string, input: WorkCalendarInput) => write<WorkCalendarView>("PUT", "/admin/work-calendar", csrfToken, input),
+  ownCodeAccounts: () => request<CodeAccountView[]>("/settings/code-accounts"),
+  addOwnCodeAccount: (csrfToken: string, input: CodeAccountInput) => write<CodeAccountView>("POST", "/settings/code-accounts", csrfToken, input),
+  removeOwnCodeAccount: (accountId: string, csrfToken: string) =>
+    request<void>(`/settings/code-accounts/${accountId}`, { method: "DELETE", csrfToken }),
+  personCodeAccounts: (personId: string) => request<CodeAccountView[]>(`/admin/people/${personId}/code-accounts`),
+  addPersonCodeAccount: (personId: string, csrfToken: string, input: CodeAccountInput) =>
+    write<CodeAccountView>("POST", `/admin/people/${personId}/code-accounts`, csrfToken, input),
+  removePersonCodeAccount: (personId: string, accountId: string, csrfToken: string) =>
+    request<void>(`/admin/people/${personId}/code-accounts/${accountId}`, { method: "DELETE", csrfToken }),
   positions: () => request<PositionView[]>("/positions"),
   createPosition: (csrfToken: string, input: PositionInput) => write<PositionView>("POST", "/admin/positions", csrfToken, input),
   updatePosition: (positionId: string, csrfToken: string, input: PositionUpdateInput) =>

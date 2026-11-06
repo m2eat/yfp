@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { IconEditStroked, IconPlus } from "@douyinfe/semi-icons";
-import { Banner, Button, Form, Input, Modal, Table, Tag, Toast } from "@douyinfe/semi-ui";
+import { Banner, Button, Form, Input, InputNumber, Modal, Table, Tag, Toast } from "@douyinfe/semi-ui";
 import type { ColumnProps } from "@douyinfe/semi-ui/lib/es/table/interface";
 import { useNavigate } from "react-router-dom";
 import type { AdminPersonUpdateInput, AdminPersonView, TeamInput, TeamUpdateInput, TeamView } from "@yfp/contracts";
@@ -11,6 +11,8 @@ import { focusFirstInvalidField, modalBodyStyle } from "@/lib/form";
 import { useWorkspace } from "@/components/workspace";
 import { ErrorPanel, LoadingPanel } from "@/components/states";
 import { DirectorySettings } from "@/components/directory-settings";
+import { CodeAccountsEditor } from "@/components/people/code-accounts-editor";
+import { SkillsEditor, skillsValue, type SkillsValue } from "@/components/people/skills-editor";
 
 const wideModalWidth = "min(640px, calc(100vw - 32px))";
 const compactModalWidth = "min(520px, calc(100vw - 32px))";
@@ -26,7 +28,7 @@ type PersonUpdateValues = {
   name?: string;
   positionId?: string;
   responsibilities?: string;
-  skills?: string;
+  weeklyHours?: number | null;
 };
 type TeamValues = { name?: string };
 
@@ -115,6 +117,7 @@ function EditAdminPersonDialog({ person }: { person: AdminPersonView }) {
     onError: (error) => setFormError(errorMessage(error, "更新人员失败")),
   });
   const managerOptions = useManagerOptions(person);
+  const [skills, setSkills] = useState<SkillsValue>(() => skillsValue(person));
   const positionsQuery = useQuery({ queryKey: ["positions", session.tenant.id], queryFn: api.positions, enabled: open });
   const gradesQuery = useQuery({ queryKey: ["grades", session.tenant.id], queryFn: api.grades, enabled: open });
   const catalogOptions = (items: Array<{ id: string; name: string; archived: boolean }> | undefined, current: string | null) => [
@@ -143,13 +146,15 @@ function EditAdminPersonDialog({ person }: { person: AdminPersonView }) {
       jobTitle: String(values.jobTitle ?? "").trim(),
       name: String(values.name ?? "").trim(),
       responsibilities: String(values.responsibilities ?? "").trim(),
-      skills: String(values.skills ?? "").split(/[，,\n]/).map((skill) => skill.trim()).filter(Boolean),
+      skills: skills.skills,
+      skillLevels: skills.levels,
+      weeklyHours: typeof values.weeklyHours === "number" ? values.weeklyHours : null,
       version: person.rowVersion,
     });
   }
 
   return <>
-    <Button icon={<IconEditStroked />} onClick={() => { setFormError(null); setOpen(true); }} size="small" theme="outline">编辑</Button>
+    <Button icon={<IconEditStroked />} onClick={() => { setFormError(null); setSkills(skillsValue(person)); setOpen(true); }} size="small" theme="outline">编辑</Button>
     <Modal
       bodyStyle={modalBodyStyle}
       centered
@@ -176,7 +181,7 @@ function EditAdminPersonDialog({ person }: { person: AdminPersonView }) {
             gradeId: person.gradeId ?? NONE,
             name: person.name,
             responsibilities: person.responsibilities,
-            skills: person.skills.join("，"),
+            weeklyHours: person.weeklyHours,
           }}
           key={`${person.rowVersion}:${open ? "open" : "closed"}`}
           onSubmit={submit}
@@ -199,8 +204,10 @@ function EditAdminPersonDialog({ person }: { person: AdminPersonView }) {
               optionList={managerOptions.options}
             />
           </div>
-          <Form.Input extraText="用逗号或换行分隔多个技能。" field="skills" label="技能" maxLength={2400} />
+          <Form.Slot label="技能与熟练度"><SkillsEditor onChange={setSkills} value={skills} /></Form.Slot>
+          <Form.InputNumber extraText="留空则使用组织默认值，用于预填每周容量。" field="weeklyHours" label="每周可工作时长（小时）" max={168} min={0} step={0.5} style={{ width: 200 }} />
           <Form.TextArea field="responsibilities" label="职责与经验" maxLength={2000} rows={4} />
+          <Form.Slot label="代码平台账号">{open ? <CodeAccountsEditor csrfToken={session.csrfToken} personId={person.id} /> : null}</Form.Slot>
           {person.outstandingIssueCount > 0 ? <>
             <Banner bordered description={`该人员有 ${person.outstandingIssueCount} 项未完成工作。若停用，请确认已知悉，具体工作交接需先在相应项目中处理。`} fullMode={false} title="存在未完成工作" type="warning" />
             <Form.Select field="acknowledgeOutstanding" label="停用确认" optionList={[{ label: "尚未确认", value: "unacknowledged" }, { label: "我已知悉未完成工作", value: "acknowledged" }]} />
@@ -250,7 +257,7 @@ function DirectoryPanel() {
     },
     {
       dataIndex: "skills",
-      render: (skills: string[]) => skills.length > 0 ? <div className="flex flex-wrap gap-1">{skills.map((skill) => <Tag color="grey" key={skill} size="small" type="ghost">{skill}</Tag>)}</div> : <span className="text-sm text-muted-foreground">未填写</span>,
+      render: (_skills: string[], person: AdminPersonView) => person.skills.length > 0 ? <div className="flex flex-wrap gap-1">{person.skills.map((skill) => <Tag color={person.skillLevels[skill] === 3 ? "blue" : "grey"} key={skill} size="small" type="ghost">{skill}{person.skillLevels[skill] === 3 ? " · 精通" : person.skillLevels[skill] === 1 ? " · 了解" : ""}</Tag>)}</div> : <span className="text-sm text-muted-foreground">未填写</span>,
       title: "技能",
       width: 260,
     },
@@ -317,10 +324,42 @@ function DirectoryPanel() {
   </section>;
 }
 
+/** Organization default weekly hours, used to prefill capacity for people without their own value. */
+function WorkCalendarSettings() {
+  const { session } = useWorkspace();
+  const queryClient = useQueryClient();
+  const calendar = useQuery({ queryKey: ["workCalendar", session.tenant.id], queryFn: api.workCalendar });
+  const [hours, setHours] = useState<number | null>(null);
+  const save = useMutation({
+    mutationFn: (defaultWeeklyHours: number) => api.updateWorkCalendar(session.csrfToken, { defaultWeeklyHours }),
+    onSuccess: (saved) => {
+      queryClient.setQueryData(["workCalendar", session.tenant.id], saved);
+      setHours(null);
+      Toast.success(`默认每周工时已设为 ${saved.defaultWeeklyHours} 小时`);
+    },
+    onError: (error) => Toast.error(errorMessage(error, "保存失败")),
+  });
+  if (!calendar.data) return null;
+  const value = hours ?? calendar.data.defaultWeeklyHours;
+  return <section className="administration-surface administration-work-calendar" aria-labelledby="administration-work-calendar-title">
+    <header className="administration-surface__header">
+      <div className="administration-surface__heading">
+        <h2 id="administration-work-calendar-title">工作日历</h2>
+        <p>组织默认的每周可工作时长，用于预填成员的每周容量；成员可单独设置。</p>
+      </div>
+      <div className="administration-surface__header-actions">
+        <InputNumber aria-label="默认每周工时" max={168} min={0} onChange={(next) => setHours(typeof next === "number" ? next : null)} step={0.5} style={{ width: 120 }} suffix="小时" value={value} />
+        <Button disabled={hours === null || hours === calendar.data.defaultWeeklyHours} loading={save.isPending} onClick={() => save.mutate(value)} theme="solid">保存</Button>
+      </div>
+    </header>
+  </section>;
+}
+
 export function OrganizationPeopleSettings() {
   const navigate = useNavigate();
   return <div className="administration-page__people">
     <DirectorySettings onOpenSettings={() => navigate("/admin?tab=feishu")} />
+    <WorkCalendarSettings />
     <DirectoryPanel />
   </div>;
 }

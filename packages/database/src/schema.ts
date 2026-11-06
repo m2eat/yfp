@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import { pgTable, uuid, text, boolean, integer, doublePrecision, timestamp, date, jsonb, bigserial, primaryKey, unique, foreignKey, check, index } from 'drizzle-orm/pg-core';
+import { pgTable, uuid, text, boolean, integer, doublePrecision, timestamp, date, jsonb, bigserial, primaryKey, unique, uniqueIndex, foreignKey, check, index } from 'drizzle-orm/pg-core';
 import type { PgTableExtraConfigValue } from 'drizzle-orm/pg-core';
 import type { ProposalContent, IssueStatus, AssignmentStatus, RunStatus, IssueKind, AssistantScope, ResourceRef, AssistantCapabilitySnapshot, AssistantTaskInput, NotificationSource, WorkScenario, IssueWorkflow } from '@yfp/contracts';
 
@@ -7,7 +7,9 @@ export const tenants = pgTable('tenants', {
   id: uuid().defaultRandom().primaryKey(), name: text().notNull(),
   feishuTenantKey: text('feishu_tenant_key').notNull().unique(), timezone: text().notNull().default('Asia/Shanghai'),
   authorizationVersion: integer('authorization_version').notNull().default(1),
-});
+  /** Weekly hours used to prefill capacity for people without their own value. */
+  defaultWeeklyHours: doublePrecision('default_weekly_hours').notNull().default(40),
+}, t => [check('tenants_default_weekly_hours', sql`${t.defaultWeeklyHours} between 0 and 168`)]);
 export const people = pgTable('people', {
   id: uuid().defaultRandom().primaryKey(), tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
   name: text().notNull(), jobTitle: text('job_title').notNull().default(''), skills: text().array().notNull().default(sql`'{}'::text[]`),
@@ -20,6 +22,10 @@ export const people = pgTable('people', {
   managerId: uuid('manager_id'),
   managerSource: text('manager_source').$type<'directory' | 'manual'>(),
   positionId: uuid('position_id'), gradeId: uuid('grade_id'),
+  /** Skill name → 1 (familiar), 2 (proficient) or 3 (expert); skills without an entry count as proficient. */
+  skillLevels: jsonb('skill_levels').$type<Record<string, 1 | 2 | 3>>().notNull().default(sql`'{}'::jsonb`),
+  /** Overrides the tenant's default weekly hours when prefilling capacity. */
+  weeklyHours: doublePrecision('weekly_hours'),
 }, (t): PgTableExtraConfigValue[] => [unique().on(t.tenantId, t.id), check('people_default_page', sql`${t.defaultPage} in ('agent', 'home', 'projects', 'tasks')`),
   foreignKey({ columns: [t.tenantId, t.managerId], foreignColumns: [t.tenantId, t.id] }),
   foreignKey({ columns: [t.tenantId, t.departmentId], foreignColumns: [departments.tenantId, departments.id] }),
@@ -27,7 +33,20 @@ export const people = pgTable('people', {
   foreignKey({ columns: [t.tenantId, t.gradeId], foreignColumns: [grades.tenantId, grades.id] }),
   check('people_manager_not_self', sql`${t.managerId} is null or ${t.managerId} <> ${t.id}`),
   check('people_manager_source', sql`${t.managerSource} is null or ${t.managerSource} in ('directory', 'manual')`),
+  check('people_skill_levels', sql`jsonb_typeof(${t.skillLevels}) = 'object'`),
+  check('people_weekly_hours', sql`${t.weeklyHours} is null or ${t.weeklyHours} between 0 and 168`),
   index('people_manager_idx').on(t.tenantId, t.managerId),
+]);
+/** Code-platform accounts a person uses, so webhook events can be attributed to them; one account belongs to one person. */
+export const personCodeAccounts = pgTable('person_code_accounts', {
+  id: uuid().defaultRandom().primaryKey(), tenantId: uuid('tenant_id').notNull(), personId: uuid('person_id').notNull(),
+  platform: text().$type<'github' | 'gitlab' | 'gitea'>().notNull(), host: text().notNull(), username: text().notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' }).notNull().defaultNow(),
+}, t => [unique().on(t.tenantId, t.id),
+  foreignKey({ columns: [t.tenantId, t.personId], foreignColumns: [people.tenantId, people.id] }),
+  uniqueIndex('person_code_accounts_identity_idx').on(t.tenantId, t.platform, t.host, sql`lower(${t.username})`),
+  check('person_code_account_platform', sql`${t.platform} in ('github','gitlab','gitea')`),
+  index('person_code_accounts_person_idx').on(t.tenantId, t.personId),
 ]);
 /** Positions the organization staffs (frontend, QA, …); they carry default project duties and skills. */
 export const positions = pgTable('positions', {

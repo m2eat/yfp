@@ -12,6 +12,18 @@ const text = (max: number) => z.string().trim().max(max);
 export const issueStatusSchema = z.enum(['triage', 'backlog', 'planned', 'active', 'review', 'done', 'cancelled']);
 export const issueKindSchema = z.enum(['feature', 'issue']);
 export const dutySchema = z.enum(['executor', 'reviewer', 'acceptor', 'backup']);
+/** 1 familiar, 2 proficient, 3 expert. */
+export const skillLevelSchema = z.union([z.literal(1), z.literal(2), z.literal(3)]);
+export const skillLevelsSchema = z.record(z.string().trim().min(1).max(80), skillLevelSchema);
+export const weeklyHoursSchema = z.number().min(0).max(168);
+export const codePlatformSchema = z.enum(['github', 'gitlab', 'gitea']);
+export const codeAccountInputSchema = z.object({
+  platform: codePlatformSchema,
+  /** Host such as `git.example.com:8443`; a full URL is reduced to its host. Empty means github.com or gitlab.com. */
+  host: z.string().trim().max(255),
+  username: z.string().trim().min(1).max(100).regex(/^[A-Za-z0-9._-]+$/, '用户名只能包含字母、数字、点、下划线和连字符'),
+}).strict();
+export const workCalendarInputSchema = z.object({ defaultWeeklyHours: weeklyHoursSchema }).strict();
 
 export const issueInputSchema = z.object({
   title: text(200).min(1), body: text(12_000).default(''), acceptance: text(6_000).default(''),
@@ -110,6 +122,9 @@ export const adminPersonUpdateInputSchema = z.object({
   version: z.number().int().positive(), name: text(100).min(1), jobTitle: text(100),
   skills: z.array(text(80).min(1)).max(30), responsibilities: text(2000),
   isAdmin: z.boolean(), active: z.boolean(), acknowledgeOutstanding: z.boolean(),
+  skillLevels: skillLevelsSchema.optional(),
+  /** Omitted keeps the current value; `null` falls back to the organization default. */
+  weeklyHours: weeklyHoursSchema.nullable().optional(),
   /** Omitted keeps the current value; `null` clears it. Archived entries can be kept but not newly chosen. */
   positionId: idSchema.nullable().optional(),
   gradeId: idSchema.nullable().optional(),
@@ -122,6 +137,7 @@ export const adminPersonUpdateInputSchema = z.object({
 export const profileUpdateInputSchema = z.object({
   version: z.number().int().positive(), name: text(100).min(1), jobTitle: text(100),
   skills: z.array(text(80).min(1)).max(30), responsibilities: text(2000),
+  skillLevels: skillLevelsSchema.optional(),
   defaultPage: z.enum(['agent', 'home', 'projects', 'tasks']),
 }).strict();
 export const positionInputSchema = z.object({
@@ -166,7 +182,16 @@ export type ProfileUpdateInput = z.input<typeof profileUpdateInputSchema>;
 export type TeamInput = z.input<typeof teamInputSchema>;
 export type TeamUpdateInput = z.input<typeof teamUpdateInputSchema>;
 export type WorkbenchFocus = z.output<typeof workbenchFocusSchema>;
-export type PersonView = { id: string; name: string; jobTitle: string; skills: string[]; responsibilities: string; active: boolean };
+export type SkillLevel = z.infer<typeof skillLevelSchema>;
+export type PersonView = {
+  id: string; name: string; jobTitle: string; skills: string[]; skillLevels: Record<string, SkillLevel>;
+  responsibilities: string; active: boolean;
+};
+export type CodePlatform = z.infer<typeof codePlatformSchema>;
+export type CodeAccountInput = z.input<typeof codeAccountInputSchema>;
+export type CodeAccountView = { id: string; platform: CodePlatform; host: string; username: string; createdAt: string };
+export type WorkCalendarView = { defaultWeeklyHours: number };
+export type WorkCalendarInput = z.input<typeof workCalendarInputSchema>;
 export type ProjectView = {
   id: string; teamId: string; parentId: string | null; name: string; description: string; archived: boolean; rowVersion: number;
   role: 'manager' | 'member'; membershipVersion: number; includeDescendants: boolean;
@@ -188,6 +213,7 @@ export type AdminPersonView = PersonView & {
   isAdmin: boolean; rowVersion: number; openId: string | null; outstandingIssueCount: number;
   departmentId: string | null; departmentName: string | null;
   positionId: string | null; positionName: string | null; gradeId: string | null; gradeName: string | null;
+  weeklyHours: number | null;
   managerId: string | null; managerName: string | null; managerSource: 'directory' | 'manual' | null;
 };
 export type PositionView = {
@@ -224,6 +250,8 @@ export type CapacityView = {
   fixedHours: number | null; bufferHours: number | null; availableHours: number | null;
   allocatedHours: number; remainingHours: number | null; version: number | null;
   updatedAt: string | null; known: boolean;
+  /** Weekly hours to prefill when no capacity is recorded: the person's own value or the organization default. */
+  defaultGrossHours: number;
 };
 export type ProjectCandidateIneligibilityReason =
   | 'person_inactive'

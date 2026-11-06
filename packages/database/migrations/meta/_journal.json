@@ -323,6 +323,13 @@
       "when": 1793972873469,
       "tag": "0045_m1_2_positions_grades",
       "breakpoints": true
+    },
+    {
+      "idx": 46,
+      "version": "7",
+      "when": 1793973391582,
+      "tag": "0046_m1_3_profile_extensions",
+      "breakpoints": true
     }
   ]
 }

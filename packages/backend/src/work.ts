@@ -209,6 +209,7 @@ const toPersonView = (person: typeof people.$inferSelect): PersonView => ({
   name: person.name,
   jobTitle: person.jobTitle,
   skills: person.skills,
+  skillLevels: person.skillLevels,
   responsibilities: person.responsibilities,
   active: person.active,
 });
@@ -2376,6 +2377,9 @@ export class WorkService {
   ): Promise<CapacityView[]> {
     if (personRows.length === 0) return [];
     const personIds = personRows.map(person => person.id);
+    const [tenant] = await moduleReadDatabase(this.runtime).select({ defaultWeeklyHours: tenants.defaultWeeklyHours })
+      .from(tenants).where(eq(tenants.id, tenantId));
+    const defaultGrossHours = (person: typeof people.$inferSelect) => person.weeklyHours ?? tenant?.defaultWeeklyHours ?? 40;
     const [windows, allocated] = await Promise.all([
       moduleReadDatabase(this.runtime).select().from(capacityWindows).where(and(
         eq(capacityWindows.tenantId, tenantId),
@@ -2399,6 +2403,7 @@ export class WorkService {
         return {
           person: toPersonView(person), weekStart, grossHours: null, unavailableHours: null, fixedHours: null, bufferHours: null,
           availableHours: null, allocatedHours, remainingHours: null, version: null, updatedAt: null, known: false,
+          defaultGrossHours: defaultGrossHours(person),
         };
       }
       const availableHours = this.availableHours(window);
@@ -2407,6 +2412,7 @@ export class WorkService {
         person: toPersonView(person), weekStart, grossHours: window.grossHours, unavailableHours: window.unavailableHours,
         fixedHours: window.fixedHours, bufferHours: window.bufferHours, availableHours, allocatedHours,
         remainingHours: known ? availableHours - allocatedHours : null, version: window.rowVersion, updatedAt: window.updatedAt, known,
+        defaultGrossHours: defaultGrossHours(person),
       };
     });
   }

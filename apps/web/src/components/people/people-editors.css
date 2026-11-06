@@ -1,0 +1,101 @@
+.people-skills,
+.people-accounts {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+.people-skills__list,
+.people-accounts__list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.people-skills__item {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  max-width: 100%;
+  padding: 2px 2px 2px 10px;
+  border: 1px solid var(--semi-color-border);
+  border-radius: 999px;
+  background: var(--semi-color-fill-0);
+}
+
+.people-skills__name {
+  max-width: 160px;
+  overflow: hidden;
+  color: var(--semi-color-text-0);
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.people-skills__level.semi-select {
+  width: 72px;
+  border: 0;
+  background: transparent;
+}
+
+.people-skills__add,
+.people-accounts__add {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.people-skills__add .semi-input-wrapper {
+  flex: 1 1 220px;
+}
+
+.people-accounts__list {
+  flex-direction: column;
+}
+
+.people-accounts__item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 4px 4px 4px 10px;
+  border: 1px solid var(--semi-color-border);
+  border-radius: 8px;
+}
+
+.people-accounts__icon {
+  display: inline-flex;
+  color: var(--semi-color-text-1);
+}
+
+.people-accounts__name {
+  color: var(--semi-color-text-0);
+  font-weight: 500;
+}
+
+.people-accounts__host {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--semi-color-text-2);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.people-accounts__empty {
+  margin: 0;
+  color: var(--semi-color-text-2);
+  font-size: 13px;
+}
+
+.people-accounts__platform.semi-select {
+  width: 110px;
+}
+
+.people-accounts__add .semi-input-wrapper {
+  flex: 1 1 140px;
+}

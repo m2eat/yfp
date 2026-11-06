@@ -12,12 +12,17 @@ import {
   projectUpdateInputSchema,
   teamInputSchema,
   teamUpdateInputSchema,
+  workCalendarInputSchema,
   type Actor,
   type AdminPersonCreateInput,
   type AdminPersonUpdateInput,
   type AdminPersonView,
   type DepartmentView,
+  type CodeAccountInput,
+  type CodeAccountView,
   type DirectoryPage,
+  type WorkCalendarInput,
+  type WorkCalendarView,
   type GradeInput,
   type GradeUpdateInput,
   type GradeView,
@@ -79,6 +84,7 @@ import {
 } from './work-memberships.js';
 import { WorkService } from './work.js';
 import { directoryManager } from './directory.js';
+import { CodeAccountStore, normalizeSkillLevels } from './people-profile.js';
 import { recordPlanChange } from './plan-baseline.js';
 
 type Transaction = Parameters<Parameters<Runtime['db']['transaction']>[0]>[0];
@@ -91,6 +97,7 @@ const toPersonView = (person: PersonRecord): PersonView => ({
   name: person.name,
   jobTitle: person.jobTitle,
   skills: person.skills,
+  skillLevels: person.skillLevels,
   responsibilities: person.responsibilities,
   active: person.active,
 });
@@ -165,6 +172,7 @@ const toAdminPersonView = (
   managerId: person.managerId,
   managerName: person.managerId ? names.people.get(person.managerId) ?? null : null,
   managerSource: person.managerSource,
+  weeklyHours: person.weeklyHours,
 });
 
 const toPositionView = (row: typeof positions.$inferSelect, memberCount: number): PositionView => ({
@@ -181,10 +189,14 @@ const MAX_REPORTING_DEPTH = 64;
 
 
 export class AdministrationService {
+  private readonly codeAccounts: CodeAccountStore;
+
   constructor(
     private readonly runtime: Runtime,
     private readonly work: WorkService,
-  ) {}
+  ) {
+    this.codeAccounts = new CodeAccountStore(runtime);
+  }
 
   async listProjects(actor: Actor): Promise<ProjectRecordView[]> {
     await this.activePerson(actor, moduleReadDatabase(this.runtime));
@@ -809,6 +821,8 @@ export class AdministrationService {
         ...manager,
         ...(parsed.positionId !== undefined ? { positionId: parsed.positionId } : {}),
         ...(parsed.gradeId !== undefined ? { gradeId: parsed.gradeId } : {}),
+        ...(parsed.weeklyHours !== undefined ? { weeklyHours: parsed.weeklyHours } : {}),
+        skillLevels: normalizeSkillLevels(parsed.skills, parsed.skillLevels ?? current.skillLevels),
         name: parsed.name,
         jobTitle: parsed.jobTitle,
         skills: parsed.skills,
@@ -866,6 +880,7 @@ export class AdministrationService {
         name: parsed.name,
         jobTitle: parsed.jobTitle,
         skills: parsed.skills,
+        skillLevels: normalizeSkillLevels(parsed.skills, parsed.skillLevels ?? current.skillLevels),
         responsibilities: parsed.responsibilities,
         defaultPage: parsed.defaultPage,
         rowVersion: sql`${people.rowVersion} + 1`,
@@ -1109,6 +1124,45 @@ export class AdministrationService {
       sql`${issues.status} not in ('done', 'cancelled')`,
     ));
     return Number(result?.total ?? 0);
+  }
+
+  async getWorkCalendar(actor: Actor): Promise<WorkCalendarView> {
+    const db = moduleReadDatabase(this.runtime);
+    await this.activePerson(actor, db);
+    const [tenant] = await db.select({ defaultWeeklyHours: tenants.defaultWeeklyHours }).from(tenants).where(eq(tenants.id, actor.tenantId));
+    return { defaultWeeklyHours: tenant?.defaultWeeklyHours ?? 40 };
+  }
+
+  async updateWorkCalendar(actor: Actor, input: WorkCalendarInput): Promise<WorkCalendarView> {
+    const parsed = workCalendarInputSchema.parse(input);
+    return tenantTransaction(this.runtime, actor, 'identity', 'identity.update_work_calendar', async tx => {
+      await this.requireAdmin(actor, tx);
+      await tx.update(tenants).set({ defaultWeeklyHours: parsed.defaultWeeklyHours }).where(eq(tenants.id, actor.tenantId));
+      await this.audit(tx, actor, 'work_calendar.updated', actor.tenantId, parsed);
+      return parsed;
+    });
+  }
+
+  listCodeAccounts(actor: Actor, personId: string): Promise<CodeAccountView[]> {
+    return this.codeAccountAccess(actor, personId, moduleReadDatabase(this.runtime))
+      .then(() => this.codeAccounts.list(actor.tenantId, personId));
+  }
+
+  addCodeAccount(actor: Actor, personId: string, input: CodeAccountInput): Promise<CodeAccountView> {
+    return this.codeAccounts.add(actor, personId, input, tx => this.codeAccountAccess(actor, personId, tx));
+  }
+
+  removeCodeAccount(actor: Actor, personId: string, accountId: string): Promise<void> {
+    return this.codeAccounts.remove(actor, personId, accountId, tx => this.codeAccountAccess(actor, personId, tx));
+  }
+
+  /** People manage their own code accounts; organization admins manage anyone's. */
+  private async codeAccountAccess(actor: Actor, personId: string, db: Executor): Promise<void> {
+    if (personId === actor.personId) {
+      await this.activePerson(actor, db);
+      return;
+    }
+    await this.requireAdmin(actor, db);
   }
 
   /** Department tree synced from Feishu, including departments that have left the authorized scope. */

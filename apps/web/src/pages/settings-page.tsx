@@ -7,6 +7,8 @@ import { api, request } from "@/lib/api";
 import { assistantApi } from "@/lib/assistant-api";
 import { useWorkspace } from "@/components/workspace";
 import { ErrorPanel, LoadingPanel, PageHeader } from "@/components/states";
+import { CodeAccountsEditor } from "@/components/people/code-accounts-editor";
+import { SkillsEditor, skillsValue, type SkillsValue } from "@/components/people/skills-editor";
 import "@/pages/settings-page.css";
 
 type ProfileFormValues = {
@@ -14,7 +16,6 @@ type ProfileFormValues = {
   jobTitle?: string;
   name?: string;
   responsibilities?: string;
-  skills?: string;
 };
 
 function AttachmentSettings() {
@@ -104,6 +105,8 @@ export function SettingsPage() {
   const { refreshSession, retryWorkContext, session, workContext, workContextState } = useWorkspace();
   const queryClient = useQueryClient();
   const [formError, setFormError] = useState<string | null>(null);
+  /** Edited skills; `null` until the person changes them, so a refreshed profile shows its saved skills. */
+  const [skills, setSkills] = useState<SkillsValue | null>(null);
   const scope = [session.tenant.id, session.person.id] as const;
   const profileQuery = useQuery({
     queryKey: ["profile", ...scope],
@@ -114,6 +117,7 @@ export function SettingsPage() {
     onSuccess: async (updated) => {
       queryClient.invalidateQueries({ queryKey: ["profile", ...scope] });
       await refreshSession();
+      setSkills(null);
       setFormError(null);
       Toast.success(`已保存 ${updated.person.name} 的个人设置`);
     },
@@ -130,7 +134,8 @@ export function SettingsPage() {
       jobTitle: String(values.jobTitle ?? "").trim(),
       name: String(values.name ?? "").trim(),
       responsibilities: String(values.responsibilities ?? "").trim(),
-      skills: String(values.skills ?? "").split(/[，,\n]/).map((skill) => skill.trim()).filter(Boolean),
+      skills: (skills ?? skillsValue(profileQuery.data.person)).skills,
+      skillLevels: (skills ?? skillsValue(profileQuery.data.person)).levels,
       version: profileQuery.data.rowVersion,
     });
   }
@@ -160,7 +165,6 @@ export function SettingsPage() {
               jobTitle: profile.person.jobTitle,
               name: profile.person.name,
               responsibilities: profile.person.responsibilities,
-              skills: profile.person.skills.join("，"),
             }}
             key={profile.rowVersion}
             onSubmit={submit}
@@ -169,12 +173,19 @@ export function SettingsPage() {
               <Form.Input field="name" label="姓名" maxLength={100} rules={[{ message: "请输入姓名。", required: true }]} />
               <Form.Input field="jobTitle" label="职位" maxLength={100} />
             </div>
-            <Form.Input field="skills" label="技能" maxLength={2400} placeholder="用逗号分隔，例如：TypeScript，PostgreSQL" />
+            <Form.Slot label="技能与熟练度"><SkillsEditor onChange={setSkills} value={skills ?? skillsValue(profile.person)} /></Form.Slot>
             <Form.TextArea field="responsibilities" label="职责与经验" maxLength={2000} rows={4} />
             <Form.Select field="defaultPage" label="登录后的默认页面" optionList={[{ label: "Agent 首页（推荐）", value: "agent" }, { label: "我的工作（跨项目看板）", value: "home" }, { label: "项目", value: "projects" }, { label: "项目任务", value: "tasks" }]} />
             {formError ? <Banner bordered description={formError} fullMode={false} title="无法保存个人设置" type="danger" /> : null}
             <div className="settings-page__form-actions"><Button disabled={updateProfile.isPending} htmlType="submit" loading={updateProfile.isPending} theme="solid">保存设置</Button></div>
           </Form>
+        </section>
+        <section aria-labelledby="code-accounts-settings" className="settings-page__form-surface">
+          <div className="settings-page__form-heading">
+            <h2 id="code-accounts-settings">代码平台账号</h2>
+            <p>绑定 GitHub、GitLab 或 Gitea 账号后，PR、提交与评审会自动关联到你。</p>
+          </div>
+          <CodeAccountsEditor csrfToken={session.csrfToken} personId={null} />
         </section>
         <aside aria-label="个人设置辅助信息" className="settings-page__side-info">
           <section aria-labelledby="my-permissions" className="settings-page__info-panel">

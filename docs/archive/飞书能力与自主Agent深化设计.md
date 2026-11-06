@@ -21,11 +21,11 @@
 | 范围 | 已实现且可从仓库定位 | 仍待真实外部/运行验收 | 本文新增设计，尚未实现 |
 | --- | --- | --- | --- |
 | Assistant | `AgentService` 使用 Pi Core，保存固定 scope、提示/模型快照、输入队列、transcript、压缩和用量；保留本人草稿与受限报告分析，管理工具新增分诊草稿、安排比较、审阅上下文和通知预览。不提供自动批准或报告提交工具。 | 原 AI SDK 历史验收与当前 Pi 本地协议验收均不等于真实外部模型质量验收。 | 复杂多周计划求解和实际外部模型效果验收。 |
-| 工作与安排 | Issue、依赖、周容量、暂定/确认占用、承诺记录、Proposal、Audit 已有 schema；现有 Proposal 已检查任务/容量版本并在批准时事务性改派，成员再确认。见 [`schema.ts`](packages/database/src/schema.ts)、[`work.ts`](packages/backend/src/work.ts)。 | 当前容量是按周聚合，不足以证明逐日请假、日历和复杂多周排期已经可用。 | 排期 Scenario、锁定项、无解诊断、承诺与预测分离的统一 Interface。 |
-| 飞书 | OAuth 身份精确映射；目录与机器人可见群同步队列；项目群绑定；通知预览、逐目标 Delivery 和卡片回调验证均已有实现。另已提供仅组织管理员可见的“管理 → 飞书接入”：按固定能力生成最小 scope 申请单、读取真实应用 scope、分开显示 scope 状态与样本探测、检查一页机器人可见群/授权目录范围及一个员工样本、可选文件夹和当前用户文档元数据，并可经二次确认仅向当前管理员本人发送固定测试文本。见 [`feishu-capabilities.ts`](packages/backend/src/feishu-capabilities.ts)、[`feishu-capabilities.ts`](packages/contracts/src/feishu-capabilities.ts)、[`feishu-capability-settings.tsx`](apps/web/src/components/feishu-capability-settings.tsx)。 | 真实目录授权、消息送达、卡片回跳、文档资源授权、飞书桌面/移动实机仍未整体签收，详见[既有验收边界](工作台与管理闭环深化设计.md#142-d02-实际实现与验收边界)。 | 将当前页面的检查结果延展为跨工具/Worker 一致消费的 Capability Registry `require`，并补齐按资源重验与长期证据策略；不重做现有页面或另起 Agent runtime。 |
+| 工作与安排 | Issue、依赖、周容量、暂定/确认占用、承诺记录、Proposal、Audit 已有 schema；现有 Proposal 已检查任务/容量版本并在批准时事务性改派，成员再确认。见 [`schema.ts`](../../packages/database/src/schema.ts)、[`work.ts`](../../packages/backend/src/work.ts)。 | 当前容量是按周聚合，不足以证明逐日请假、日历和复杂多周排期已经可用。 | 排期 Scenario、锁定项、无解诊断、承诺与预测分离的统一 Interface。 |
+| 飞书 | OAuth 身份精确映射；目录与机器人可见群同步队列；项目群绑定；通知预览、逐目标 Delivery 和卡片回调验证均已有实现。另已提供仅组织管理员可见的“管理 → 飞书接入”：按固定能力生成最小 scope 申请单、读取真实应用 scope、分开显示 scope 状态与样本探测、检查一页机器人可见群/授权目录范围及一个员工样本、可选文件夹和当前用户文档元数据，并可经二次确认仅向当前管理员本人发送固定测试文本。见 [`feishu-capabilities.ts`](../../packages/backend/src/feishu-capabilities.ts)、[`feishu-capabilities.ts`](../../packages/contracts/src/feishu-capabilities.ts)、[`feishu-capability-settings.tsx`](../../apps/web/src/components/feishu-capability-settings.tsx)。 | 真实目录授权、消息送达、卡片回跳、文档资源授权、飞书桌面/移动实机仍未整体签收，详见[既有验收边界](工作台与管理闭环深化设计.md#142-d02-实际实现与验收边界)。 | 将当前页面的检查结果延展为跨工具/Worker 一致消费的 Capability Registry `require`，并补齐按资源重验与长期证据策略；不重做现有页面或另起 Agent runtime。 |
 | 报告与动态 | 统一个人报告、独立授权、版本化周期及提醒 Worker；项目管理行动、去重/状态、负责人策略和事件/定时扫描，模型分析需独立授权。M12 已提供 Module 级历史保留与有界清理治理。 | 本地协议、HTTP、数据库与页面验证不代替真实飞书送达、外部模型质量或正式数据删除授权。 | DecisionItem 处置闭环、跨项目工作动态；业务/法定保留要求仍需真实合同，不能由平台清理能力推定。 |
 
-当前飞书接入页已经超出单一“配置存在”标志：其检查响应分开返回应用鉴权、应用 scope 快照、每项 `permissionState`（`granted / missing / unknown`）、资源 `probe`（`passed / blocked / failed / not_tested / unknown`）和 `checkedAt`。它仍是一次请求得到的受控检查快照；除“发给我”的测试审计外，并未持久化成所有业务工具都自动复用的 Capability Registry，也不能取代每次实际投递/回调的权限复验。[`FeishuCapabilityService`](packages/backend/src/feishu-capabilities.ts) 与 [`FeishuCapabilityCheck`](packages/contracts/src/feishu-capabilities.ts) 是该结论的代码依据。
+当前飞书接入页已经超出单一“配置存在”标志：其检查响应分开返回应用鉴权、应用 scope 快照、每项 `permissionState`（`granted / missing / unknown`）、资源 `probe`（`passed / blocked / failed / not_tested / unknown`）和 `checkedAt`。它仍是一次请求得到的受控检查快照；除“发给我”的测试审计外，并未持久化成所有业务工具都自动复用的 Capability Registry，也不能取代每次实际投递/回调的权限复验。[`FeishuCapabilityService`](../../packages/backend/src/feishu-capabilities.ts) 与 [`FeishuCapabilityCheck`](../../packages/contracts/src/feishu-capabilities.ts) 是该结论的代码依据。
 
 ### 1.3 深 Module 与 Seam
 
@@ -73,7 +73,7 @@
 | IM 文件/图片 | 页面列出所需 capability 与官方依据，明确标为未实测；实际转发继续从具体工作项的已扫描附件预览和确认路径发起。 | 上传本身是写入副作用，不能用只读检测伪造“上传已验证”。 |
 | 向本人发测试消息 | 对话框展示固定文本、明确收件人为当前管理员本人；提交 `confirmed:true` 后服务端从当前应用身份映射确定 open_id，不接受他人/群 ID。`requestId` 先以审计事件占位，同一请求重放不重复发送；返回 `accepted / rejected / unknown`。 | 不支持任意目标、群发或自定义文本；`accepted` 也不等于送达、已读、群消息可用或员工接受了安排。 |
 
-该页面不显示 App Secret、用户/租户 access token、刷新令牌、Encrypt Key 或 Verification Token。当前“发给我”是用户主动确认的实际外部写入，不是普通权限探针；网络结果未知时页面要求先在飞书核对，不能刷新后改用新请求盲目重发。实现中的固定文本、当前操作者绑定检查、审计幂等和 unknown 语义见[`FeishuCapabilityService.sendSelfMessage`](packages/backend/src/feishu-capabilities.ts)。
+该页面不显示 App Secret、用户/租户 access token、刷新令牌、Encrypt Key 或 Verification Token。当前“发给我”是用户主动确认的实际外部写入，不是普通权限探针；网络结果未知时页面要求先在飞书核对，不能刷新后改用新请求盲目重发。实现中的固定文本、当前操作者绑定检查、审计幂等和 unknown 语义见[`FeishuCapabilityService.sendSelfMessage`](../../packages/backend/src/feishu-capabilities.ts)。
 
 因此，当前已实现的页面正是 capability + state + evidence + checkedAt 的第一层：`permissionState` 是应用授权层，`probe.status` 是有限资源样本层，`checkedAt` 标明本次样本时间。两层必须同时呈现，不能合成一个“绿色已接入”。当前检查结果主要随响应返回；未来若要跨页面/工具长期消费，才引入下节的持久 evidence 与 `require`，不能把这一设计误写成已完成。
 
@@ -309,7 +309,7 @@ Agent 的控制器只负责 Run 生命周期、预算、scope、工具 schema、
 5. **团队阅读。** 管理者按团队、人员、类型、周期、状态筛选，直接阅读正文和成果，不需要再创建或发布“汇总报告”。团队报告阅读资格由报告设置明确配置，独立于项目权限；组织管理员可以配置，但不自动获得正文阅读权。引用的底层任务与项目元数据仍独立鉴权。
 6. **日期网格。** 日报显示最近 30 天，周报最近 12 周，月报所选年份 12 个月。点击日期切换对应周期的报告；团队日期格显示已提交/应提交人数，逾期比例决定红色深浅。未到截止为待提交，未启用或免填日期不计缺报；不把缺报解释为闲置、低贡献或绩效。
 
-**代码与迁移：** [`ReportService`](packages/backend/src/reports.ts)、[`报告契约`](packages/contracts/src/reports.ts)、[`报告表`](packages/database/src/report-schema.ts)、[`报告 API`](apps/api/src/reports.controller.ts)、[`报告页面`](apps/web/src/pages/reports-page.tsx)、[`报告通知`](packages/backend/src/report-notifications.ts)。`0014_amusing_pepper_potts.sql` 完成统一正文、历史存档、团队规则与通知字段迁移。部署顺序为构建、暂停旧 API/Worker、`pnpm db:migrate`、启动新 API/Worker、发布 Web。
+**代码与迁移：** [`ReportService`](../../packages/backend/src/reports.ts)、[`报告契约`](../../packages/contracts/src/reports.ts)、[`报告表`](../../packages/database/src/report-schema.ts)、[`报告 API`](../../apps/api/src/reports.controller.ts)、[`报告页面`](../../apps/web/src/pages/reports-page.tsx)、[`报告通知`](../../packages/backend/src/report-notifications.ts)。`0014_amusing_pepper_potts.sql` 完成统一正文、历史存档、团队规则与通知字段迁移。部署顺序为构建、暂停旧 API/Worker、`pnpm db:migrate`、启动新 API/Worker、发布 Web。
 
 **本次验证：**
 
@@ -425,11 +425,11 @@ Proposal 复用原业务批准链路，任务、容量、版本和哈希在批�
 
 ### 9.1 仓库事实依据
 
-- [`packages/backend/src/agent.ts`](packages/backend/src/agent.ts)：Pi 工具循环、固定 scope、个人设置快照、持久输入、分页查询、压缩、用量与取消；[`agent-management.ts`](packages/backend/src/agent-management.ts)：项目管理政策、行动、扫描、安排比较与受控证据读取。
-- [`packages/backend/src/work.ts`](packages/backend/src/work.ts) 与 [`packages/contracts/src/index.ts`](packages/contracts/src/index.ts)：周容量、候选资格、Proposal、版本/容量重验、成员确认、承诺与查询边界。
-- [`packages/database/src/schema.ts`](packages/database/src/schema.ts)、[`packages/database/src/assistant-schema.ts`](packages/database/src/assistant-schema.ts) 和 [`packages/database/src/report-schema.ts`](packages/database/src/report-schema.ts)：已有工作/助手、Report/Revision 与报告策略持久化；[`reports.ts`](packages/backend/src/reports.ts) 和 [`report-notifications.ts`](packages/backend/src/report-notifications.ts) 已实现独立周期与自动提醒。Module 保留/清理的实施边界见[插件化 M12](插件化实施拆解.md#m12-evidence)，不等于业务/法定期限已确定。
-- [`packages/backend/src/directory.ts`](packages/backend/src/directory.ts)、[`packages/backend/src/notifications.ts`](packages/backend/src/notifications.ts)、[`packages/backend/src/integrations.ts`](packages/backend/src/integrations.ts)、[`packages/database/src/integration-schema.ts`](packages/database/src/integration-schema.ts)：目录/群同步、项目群绑定、逐目标投递、未知外部结果和卡片回调验证的实际边界。
-- [`packages/backend/src/feishu-capabilities.ts`](packages/backend/src/feishu-capabilities.ts)、[`packages/contracts/src/feishu-capabilities.ts`](packages/contracts/src/feishu-capabilities.ts)、[`apps/api/src/integrations.controller.ts`](apps/api/src/integrations.controller.ts)、[`apps/web/src/components/feishu-capability-settings.tsx`](apps/web/src/components/feishu-capability-settings.tsx)、[`apps/web/src/pages/administration-page.tsx`](apps/web/src/pages/administration-page.tsx)：已提供的管理→飞书接入页面、最小 scope 申请单、真实应用 scope/资源样本检查、当前管理员本人固定消息测试和受限 HTTP 契约。它们不证明外部功能已全链路验收，也尚未成为跨工具的 `require` Registry。
+- [`packages/backend/src/agent.ts`](../../packages/backend/src/agent.ts)：Pi 工具循环、固定 scope、个人设置快照、持久输入、分页查询、压缩、用量与取消；[`agent-management.ts`](../../packages/backend/src/agent-management.ts)：项目管理政策、行动、扫描、安排比较与受控证据读取。
+- [`packages/backend/src/work.ts`](../../packages/backend/src/work.ts) 与 [`packages/contracts/src/index.ts`](../../packages/contracts/src/index.ts)：周容量、候选资格、Proposal、版本/容量重验、成员确认、承诺与查询边界。
+- [`packages/database/src/schema.ts`](../../packages/database/src/schema.ts)、[`packages/database/src/assistant-schema.ts`](../../packages/database/src/assistant-schema.ts) 和 [`packages/database/src/report-schema.ts`](../../packages/database/src/report-schema.ts)：已有工作/助手、Report/Revision 与报告策略持久化；[`reports.ts`](../../packages/backend/src/reports.ts) 和 [`report-notifications.ts`](../../packages/backend/src/report-notifications.ts) 已实现独立周期与自动提醒。Module 保留/清理的实施边界见[插件化 M12](插件化实施拆解.md#m12-evidence)，不等于业务/法定期限已确定。
+- [`packages/backend/src/directory.ts`](../../packages/backend/src/directory.ts)、[`packages/backend/src/notifications.ts`](../../packages/backend/src/notifications.ts)、[`packages/backend/src/integrations.ts`](../../packages/backend/src/integrations.ts)、[`packages/database/src/integration-schema.ts`](../../packages/database/src/integration-schema.ts)：目录/群同步、项目群绑定、逐目标投递、未知外部结果和卡片回调验证的实际边界。
+- [`packages/backend/src/feishu-capabilities.ts`](../../packages/backend/src/feishu-capabilities.ts)、[`packages/contracts/src/feishu-capabilities.ts`](../../packages/contracts/src/feishu-capabilities.ts)、[`apps/api/src/integrations.controller.ts`](../../apps/api/src/integrations.controller.ts)、[`apps/web/src/components/feishu-capability-settings.tsx`](../../apps/web/src/components/feishu-capability-settings.tsx)、[`apps/web/src/pages/administration-page.tsx`](../../apps/web/src/pages/administration-page.tsx)：已提供的管理→飞书接入页面、最小 scope 申请单、真实应用 scope/资源样本检查、当前管理员本人固定消息测试和受限 HTTP 契约。它们不证明外部功能已全链路验收，也尚未成为跨工具的 `require` Registry。
 - [《团队协作与管理Agent设计》§9、§11—§12](团队协作与管理Agent设计.md)、[《工作台与管理闭环深化设计》§9—§14](工作台与管理闭环深化设计.md)、[《任务工作区交互与实现详细设计》§9、§11—§15](任务工作区交互与实现详细设计.md)：已确定的报告、Agent、飞书、权限和当前外部验收边界。
 
 ### 9.2 必须在真实租户逐项验证，不能由代码推断的事项

@@ -428,6 +428,13 @@
       "when": 1793986160299,
       "tag": "0060_m6_1_automations",
       "breakpoints": true
+    },
+    {
+      "idx": 61,
+      "version": "7",
+      "when": 1793987674627,
+      "tag": "0061_m7_custom_commands",
+      "breakpoints": true
     }
   ]
 }

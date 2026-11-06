@@ -17,6 +17,7 @@ import {
   accessRoleMemberInputSchema,
   accessRoleUpdateInputSchema,
   agentPolicyInputSchema,
+  agentCustomCommandInputSchema,
   automationInputSchema,
   adminPersonUpdateInputSchema,
   codeAccountInputSchema,
@@ -43,6 +44,7 @@ import { OutboundWebhookService, outboundWebhookInputSchema } from '@yfp/backend
 import { AutomationService } from '@yfp/backend/automations';
 import { DataExportService } from '@yfp/backend/data-export';
 import { AuditSearchService, auditQuerySchema } from '@yfp/backend/audit-search';
+import { AgentCustomCommandService } from '@yfp/backend/agent-custom-commands';
 import { AuthService } from '@yfp/backend/auth';
 import type { Request, Response } from 'express';
 import { z } from 'zod';
@@ -65,6 +67,7 @@ export class AdministrationController {
     private readonly outboundWebhooks: OutboundWebhookService,
     private readonly automations: AutomationService,
     private readonly auditSearch: AuditSearchService,
+    private readonly agentCustomCommands: AgentCustomCommandService,
   ) {}
 
   private command<T>(request: Request, action: string, command: (actor: Actor) => Promise<T>): Promise<T> {
@@ -159,6 +162,27 @@ export class AdministrationController {
   @Get('access/me')
   myAccess(@Req() request: Request) {
     return this.access.effective(this.auth.requireActor(request));
+  }
+
+  @Get('agent/commands/custom')
+  customCommands(@Req() request: Request) {
+    return this.agentCustomCommands.list(this.auth.requireActor(request));
+  }
+
+  @Post('agent/commands/custom')
+  createCustomCommand(@Req() request: Request, @Body() body: unknown) {
+    return this.agentCustomCommands.create(this.auth.requireActor(request), agentCustomCommandInputSchema.parse(body));
+  }
+
+  @Put('agent/commands/custom/:id')
+  updateCustomCommand(@Req() request: Request, @Param('id') id: unknown, @Body() body: unknown) {
+    return this.agentCustomCommands.update(this.auth.requireActor(request), idSchema.parse(id), agentCustomCommandInputSchema.parse(body));
+  }
+
+  @Delete('agent/commands/custom/:id')
+  @HttpCode(204)
+  async removeCustomCommand(@Req() request: Request, @Param('id') id: unknown) {
+    await this.agentCustomCommands.remove(this.auth.requireActor(request), idSchema.parse(id));
   }
 
   @Get('agent/policy')

@@ -72,6 +72,10 @@
       "types": "./dist/agent-policy.d.ts",
       "default": "./dist/agent-policy.js"
     },
+    "./agent-custom-commands": {
+      "types": "./dist/agent-custom-commands.d.ts",
+      "default": "./dist/agent-custom-commands.js"
+    },
     "./audit-search": {
       "types": "./dist/audit-search.d.ts",
       "default": "./dist/audit-search.js"

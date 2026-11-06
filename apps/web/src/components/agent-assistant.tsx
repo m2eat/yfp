@@ -47,6 +47,7 @@ import {
   IconPlus,
   IconPlusCircle,
   IconStop,
+  IconUser,
   IconUserGroup,
 } from '@douyinfe/semi-icons';
 import type {
@@ -1051,7 +1052,7 @@ function AssistantPanel({
   const capabilityUnavailable = Boolean(promptScope) && !reportsExecutionDisabled && !capabilitiesLoading && !capabilitiesError && !executionAvailable;
   const mentionSearch = useMentionSearch(promptScope ?? null, workspaceCsrfToken);
   const mention = useMentionExtension(mentionSearch);
-  const skills = useMemo(() => commands.map(command => ({ value: command.key, label: command.label, description: command.description })), [commands]);
+  const skills = useMemo(() => commands.map(command => ({ value: command.key, label: command.label, description: command.owner === 'custom' ? (command.description ? `我的命令 · ${command.description}` : '我的命令') : command.description })), [commands]);
   useEffect(() => {
     if (!managementProjectId && workspaceContextTab === 'management') setWorkspaceContextTab('activity');
   }, [managementProjectId, workspaceContextTab]);
@@ -1309,7 +1310,7 @@ function AssistantPanel({
           skillHotKey="/"
           skills={running ? [] : skills}
           renderSkillItem={({ skill, className, onClick, onMouseEnter }) => <div className={`${className} agent-chat__skill`} onClick={onClick} onMouseEnter={onMouseEnter} role="option" aria-selected={className.includes('active')}>
-            <span className="agent-chat__skill-icon">{commandIcons[String(skill.value)] ?? <IconCommand />}</span>
+            <span className="agent-chat__skill-icon">{commandIcons[String(skill.value)] ?? (String(skill.value).startsWith('my-') ? <IconUser /> : <IconCommand />)}</span>
             <span className="agent-chat__skill-text">
               <span className="agent-chat__skill-label">{skill.label}</span>
               {skill.description ? <span className="agent-chat__skill-description">{String(skill.description)}</span> : null}

@@ -9,6 +9,7 @@ import { useWorkspace } from "@/components/workspace";
 import { ErrorPanel, LoadingPanel, PageHeader } from "@/components/states";
 import { CodeAccountsEditor } from "@/components/people/code-accounts-editor";
 import { NotificationSettings } from "@/components/notification-settings";
+import { CustomCommandsSettings } from "@/components/custom-commands-settings";
 import { SkillsEditor, skillsValue, type SkillsValue } from "@/components/people/skills-editor";
 import "@/pages/settings-page.css";
 
@@ -188,6 +189,13 @@ export function SettingsPage() {
           </div>
           <NotificationSettings />
         </section>
+        {session.agent.enabled ? <section aria-labelledby="custom-commands-settings" className="settings-page__form-surface">
+          <div className="settings-page__form-heading">
+            <h2 id="custom-commands-settings">我的命令</h2>
+            <p>保存常用指令，在 Agent 输入框中输入 / 即可选用；只有你自己能看到。</p>
+          </div>
+          <CustomCommandsSettings />
+        </section> : null}
         <section aria-labelledby="code-accounts-settings" className="settings-page__form-surface">
           <div className="settings-page__form-heading">
             <h2 id="code-accounts-settings">代码平台账号</h2>

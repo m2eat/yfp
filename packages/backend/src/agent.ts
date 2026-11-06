@@ -61,6 +61,7 @@ import {
   runs,
 } from '@yfp/database';
 import {
+  type AgentCommandDefinition,
   type AgentContributionRegistry,
   type AgentTaskDefinition,
   type AgentToolContext,
@@ -71,6 +72,7 @@ import {
 } from './native-compaction.js';
 import { AssistantSettingsService } from './assistant-settings.js';
 import { DomainError } from './errors.js';
+import type { AgentCustomCommandService } from './agent-custom-commands.js';
 import type { AgentPolicyService } from './agent-policy.js';
 import { ModelRegistryService } from './model-registry.js';
 import { moduleReadDatabase, tenantTransaction, withTenantInvocation, type ModuleTransaction } from './tenant-transaction.js';
@@ -214,13 +216,20 @@ export class AgentService {
   }
 
   /** Replaces `[/名称](command:key)` with the command's instruction when it applies to this scope. */
-  private expandCommands(content: string, scope: AssistantScope): string {
+  private expandCommands(content: string, scope: AssistantScope, custom: ReadonlyMap<string, AgentCommandDefinition>): string {
     const scopeKey = `${scope.owner}.${scope.type}`;
     return content.replace(new RegExp(assistantCommandTokenPattern.source, 'g'), (token, label: string, key: string) => {
-      const command = this.registry.command(key);
-      if (!command || !command.definition.scopes.includes(scopeKey)) return `/${label}`;
-      return `命令：${command.definition.label}。${command.definition.instruction}\n`;
+      const definition = this.registry.command(key)?.definition ?? custom.get(key);
+      if (!definition || !definition.scopes.includes(scopeKey)) return `/${label}`;
+      return `命令：${definition.label}。${definition.instruction}\n`;
     });
+  }
+
+  private customCommands: AgentCustomCommandService | null = null;
+
+  /** Each person's own `/` commands, offered alongside the built-in ones. */
+  setCustomCommands(service: AgentCustomCommandService): void {
+    this.customCommands = service;
   }
 
   private mentionSearch: { search(actor: Actor, input: unknown): Promise<AssistantMentionView[]> } | null = null;
@@ -270,7 +279,12 @@ export class AgentService {
   async commands(actor: Actor, scope: AssistantScopeInput): Promise<AssistantCommandView[]> {
     await this.requireAgentAllowed(actor, scope);
     const commands = await this.registry.commands(actor, scope);
-    return commands.map(({ owner, definition }) => ({ key: definition.key, label: definition.label, description: definition.description, owner }));
+    const scopeKey = `${scope.owner}.${scope.type}`;
+    const custom = [...(await this.customCommands?.definitions(actor) ?? new Map()).values()].filter(definition => definition.scopes.includes(scopeKey));
+    return [
+      ...commands.map(({ owner, definition }) => ({ key: definition.key, label: definition.label, description: definition.description, owner })),
+      ...custom.map(definition => ({ key: definition.key, label: definition.label, description: definition.description, owner: 'custom' })),
+    ];
   }
 
   async sendMessage(
@@ -1067,6 +1081,7 @@ export class AgentService {
     }
     const actor = { tenantId: run.tenantId, personId: run.actorId };
     const data = await this.visibleSessionData(actor, context.sessionId, true);
+    const custom = await this.customCommands?.definitions(actor) ?? new Map<string, AgentCommandDefinition>();
     const historySources = await Promise.all(data.runs.map(previous => this.observedSources(previous)));
     context.history = data.runs.map(previous => ({ scope: this.requireScope(previous) }));
     let startAt = 0;
@@ -1098,12 +1113,12 @@ export class AgentService {
       if (message.role === 'assistant') {
         messages.push(historicalAssistantMessage(message.content, Date.parse(message.createdAt), context.modelConfig));
       } else if (message.images.length === 0) {
-        messages.push({ role: 'user', content: this.expandCommands(message.content, context.scope), timestamp: Date.parse(message.createdAt) });
+        messages.push({ role: 'user', content: this.expandCommands(message.content, context.scope, custom), timestamp: Date.parse(message.createdAt) });
       } else {
         messages.push({
           role: 'user',
           content: [
-            ...(message.content ? [{ type: 'text' as const, text: this.expandCommands(message.content, context.scope) }] : []),
+            ...(message.content ? [{ type: 'text' as const, text: this.expandCommands(message.content, context.scope, custom) }] : []),
             ...message.images.map(image => ({ type: 'image' as const, mimeType: image.mimeType, data: image.data })),
           ],
           timestamp: Date.parse(message.createdAt),

@@ -357,3 +357,20 @@ export type AssistantMessageSubmission = {
   run: RunView;
   session: AssistantSessionView;
 };
+
+export const agentCustomCommandScopes = ['identity.personal', 'work.project', 'reports.team'] as const;
+export const agentCustomCommandInputSchema = z.object({
+  label: z.string().trim().min(1).max(20).refine(value => !/[\]\n/]/.test(value), '名称不能包含 ] / 或换行'),
+  description: z.string().trim().max(60).default(''),
+  instruction: z.string().trim().min(1).max(2000),
+  scopes: z.array(z.enum(agentCustomCommandScopes)).min(1).max(3),
+}).strict();
+export type AgentCustomCommandInput = z.input<typeof agentCustomCommandInputSchema>;
+export type AgentCustomCommandView = {
+  id: string; key: string; label: string; description: string; instruction: string;
+  scopes: Array<typeof agentCustomCommandScopes[number]>; updatedAt: string;
+};
+/** Custom command keys are `my-` plus the row id without dashes, so they never collide with built-in keys. */
+export function agentCustomCommandKey(id: string): string {
+  return `my-${id.replaceAll('-', '')}`;
+}

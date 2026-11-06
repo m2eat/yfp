@@ -264,3 +264,19 @@ export const agentSessionCompactions = pgTable('agent_session_compactions', {
   check('agent_session_compactions_token_count', sql`${table.tokenCount} > 0`),
   index('agent_session_compactions_latest_idx').on(table.tenantId, table.sessionId, table.createdAt),
 ]);
+
+/** A person's own `/` command: a saved instruction offered in the chosen Agent scopes, visible only to them. */
+export const agentCustomCommands = pgTable('agent_custom_commands', {
+  id: uuid().defaultRandom().primaryKey(),
+  tenantId: uuid('tenant_id').notNull(),
+  ownerId: uuid('owner_id').notNull(),
+  label: text().notNull(),
+  description: text().notNull().default(''),
+  instruction: text().notNull(),
+  scopes: text().array().notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true, mode: 'string' }).notNull().defaultNow(),
+}, table => [
+  unique().on(table.tenantId, table.ownerId, table.label),
+  foreignKey({ columns: [table.tenantId, table.ownerId], foreignColumns: [people.tenantId, people.id] }).onDelete('cascade'),
+]);

@@ -30,6 +30,8 @@ import type {
   AccessRoleHolderView,
   AccessRoleUpdateInput,
   AccessRoleView,
+  AgentCustomCommandInput,
+  AgentCustomCommandView,
   AutomationInput,
   AutomationView,
   AgentPolicyInput,
@@ -194,6 +196,11 @@ export const api = {
   updateTeam: (teamId: string, csrfToken: string, input: TeamUpdateInput) =>
     workWrite<TeamView>("PUT", `/teams/${teamId}`, csrfToken, input),
 
+  customCommands: () => request<AgentCustomCommandView[]>("/agent/commands/custom"),
+  createCustomCommand: (csrfToken: string, input: AgentCustomCommandInput) => write<AgentCustomCommandView>("POST", "/agent/commands/custom", csrfToken, input),
+  updateCustomCommand: (id: string, csrfToken: string, input: AgentCustomCommandInput) =>
+    write<AgentCustomCommandView>("PUT", `/agent/commands/custom/${id}`, csrfToken, input),
+  removeCustomCommand: (id: string, csrfToken: string) => request<void>(`/agent/commands/custom/${id}`, { method: "DELETE", csrfToken }),
   audit: (query: Record<string, string | number>) =>
     request<AuditEntryView[]>(`/admin/audit?${new URLSearchParams(Object.entries(query).map(([key, value]) => [key, String(value)])).toString()}`),
   automations: () => request<AutomationView[]>("/automations"),

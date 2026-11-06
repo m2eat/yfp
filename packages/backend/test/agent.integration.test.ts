@@ -526,6 +526,29 @@ describe('Pi-backed persistent agent runtime', () => {
     expect(detail.messages[0]!.content).toContain('command:create-issue');
   });
 
+  it('offers a person\'s own commands only to them and only in the scopes they chose', async () => {
+    const f = await fixture();
+    const backend = createBackend(runtime);
+    const agent = backend.get('agent');
+    const custom = backend.get('agentCustomCommands');
+    const mine = await custom.create(f.manager, { label: '站会稿', instruction: '按昨天、今天、阻碍三段整理站会发言', scopes: ['work.project'] });
+    await expect(custom.create(f.manager, { label: '站会稿', instruction: 'x', scopes: ['work.project'] })).rejects.toMatchObject({ code: 'CUSTOM_COMMAND_DUPLICATE' });
+    expect((await agent.commands(f.manager, workScope(f.projectId))).map(command => command.key)).toContain(mine.key);
+    expect((await agent.commands(f.manager, personalScope)).map(command => command.key)).not.toContain(mine.key);
+    expect((await agent.commands(f.employee, personalScope)).map(command => command.key)).not.toContain(mine.key);
+    await expect(custom.update(f.employee, mine.id, { label: '改', instruction: 'x', scopes: ['work.project'] })).rejects.toMatchObject({ status: 404 });
+
+    provider.queueText('好的。');
+    const session = await agent.createSession(f.manager, { scope: workScope(f.projectId), title: '自定义命令' });
+    const submitted = await agent.sendMessage(f.manager, session.id, {
+      content: `${assistantCommandToken('站会稿', mine.key)} 今天`, clientMessageId: randomUUID(), expectedScopeVersion: session.scopeVersion,
+    });
+    await runAgentJob(agent, submitted.run.id);
+    expect(JSON.stringify(provider.requests.at(-1))).toContain('命令：站会稿。按昨天、今天、阻碍三段整理站会发言');
+    await custom.remove(f.manager, mine.id);
+    expect(await custom.list(f.manager)).toEqual([]);
+  });
+
   it('searches @ candidates across people, projects and work items within the person\'s access', async () => {
     const f = await fixture();
     const backend = createBackend(runtime);

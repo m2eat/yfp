@@ -42,6 +42,7 @@ import { createReportCommands } from './report-commands.js';
 import { OutboundWebhookService } from './outbound-webhooks.js';
 import { AutomationService } from './automations.js';
 import { AuditSearchService } from './audit-search.js';
+import { AgentCustomCommandService } from './agent-custom-commands.js';
 import { AgentPolicyService } from './agent-policy.js';
 import { ReportService } from './reports.js';
 import { createWorkAgentContribution } from './agent-work.js';
@@ -72,6 +73,7 @@ export type BackendServices = {
   outboundWebhooks: OutboundWebhookService;
   automations: AutomationService;
   auditSearch: AuditSearchService;
+  agentCustomCommands: AgentCustomCommandService;
   collaboration: CollaborationService;
   directory: DirectoryService;
   integrations: IntegrationService;
@@ -296,6 +298,8 @@ export function createBackend(runtime: Runtime, options: BackendOptions = {}): B
   const organizationDirectory = new OrganizationDirectoryService(runtime, work, access);
   agent.setMentionSearch(new MentionSearchService(work, organizationDirectory));
   agent.setPolicy(agentPolicy);
+  const agentCustomCommands = new AgentCustomCommandService(runtime);
+  agent.setCustomCommands(agentCustomCommands);
   const management = new AgentManagementService(runtime);
   management.setWorkCheckingContribution(createWorkManagementCheckingContribution(runtime, work, { reports, collaboration }));
   management.setAnalysisDispatcher({
@@ -339,6 +343,7 @@ export function createBackend(runtime: Runtime, options: BackendOptions = {}): B
     outboundWebhooks,
     automations,
     auditSearch: new AuditSearchService(runtime, access),
+    agentCustomCommands,
     collaboration, feishuCapabilities,
     directory: new DirectoryService(runtime, work),
     integrations,

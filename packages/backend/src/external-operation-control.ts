@@ -87,49 +87,6 @@ export class ExternalOperationControlService {
     this.outcomeProjectors.set(kind, project);
   }
 
-  /** No external calls: verify retained handlers and original namespace credentials under the lifecycle lock. */
-  async lifecycleBlockers(db: TenantModuleExecutor, tenantId: string, moduleId: string): Promise<ModuleBlocker[]> {
-    const operations = await db.selectDistinct({
-      owner: externalOperations.owner, action: externalOperations.action,
-      contractVersion: externalOperations.contractVersion, contractHash: externalOperations.contractHash,
-      moduleVersion: externalOperations.moduleVersion, sourceKind: externalOperations.sourceKind,
-      providerAppId: externalOperations.providerAppId, providerTenantKey: externalOperations.providerTenantKey,
-    }).from(externalOperations).where(and(
-      eq(externalOperations.tenantId, tenantId),
-      or(eq(externalOperations.sourceOwner, moduleId), sql`${moduleId} = any(${externalOperations.requiredModuleIds})`),
-      or(inArray(externalOperations.status, ['unknown_external', 'accepted']),
-        and(sql`${externalOperations.responseHash} is not null`, isNull(externalOperations.projectedAt))),
-    ));
-    const [tenant] = await db.select({ key: tenants.feishuTenantKey }).from(tenants).where(eq(tenants.id, tenantId));
-    const context = { credentials: currentCredentials(), tenantKey: tenant?.key ?? null };
-    const blockers: ModuleBlocker[] = [];
-    if (operations.some(operation => !this.handlerAvailable(operation) || !this.outcomeProjectors.has(operation.sourceKind))) {
-      blockers.push({ code: 'EXTERNAL_HANDLER_UNAVAILABLE', message: '历史外部操作的兼容处理器未完整保留，暂不能完成停用或恢复', moduleIds: [moduleId] });
-    }
-    if (operations.some(operation => !credentialsAvailable(operation, context))) {
-      blockers.push({ code: 'EXTERNAL_CREDENTIALS_UNAVAILABLE', message: '历史外部操作的原应用或租户凭据不可用，暂不能完成停用或恢复', moduleIds: [moduleId] });
-    }
-    if (moduleId === 'reports') {
-      const [legacy] = await db.select({ id: notificationDeliveries.id }).from(notificationDeliveries).where(and(
-        eq(notificationDeliveries.tenantId, tenantId), sql`${notificationDeliveries.source}->'resource'->>'owner' = 'reports'`,
-        inArray(notificationDeliveries.status, ['accepted', 'unknown_external']),
-        sql`not exists (select 1 from ${externalOperations} where ${externalOperations.tenantId} = ${notificationDeliveries.tenantId}
-          and ${externalOperations.sourceId} = ${notificationDeliveries.id} and ${externalOperations.sourceKind} = 'notification_delivery')`,
-      )).limit(1);
-      const [legacySelfMessage] = await db.select({ id: auditEvents.id }).from(auditEvents).where(and(
-        eq(auditEvents.tenantId, tenantId), eq(auditEvents.action, 'feishu.capability.self_message'),
-        sql`${auditEvents.details} -> 'result' ->> 'status' = 'unknown'`,
-        sql`not exists (select 1 from ${externalOperations} where ${externalOperations.tenantId} = ${auditEvents.tenantId}
-          and ${externalOperations.sourceId} = ${auditEvents.id} and ${externalOperations.sourceKind} = 'feishu_self_message')`,
-      )).limit(1);
-      if (legacy || legacySelfMessage) blockers.push({
-        code: 'LEGACY_EXTERNAL_RESPONSIBILITY_UNCOVERED',
-        message: '历史投递或来源不明的本人测试缺少可验证的原外部操作契约；责任未覆盖，不能完成停用或恢复', moduleIds: [moduleId],
-      });
-    }
-    return blockers;
-  }
-
   async overview(actor: Actor): Promise<ExternalOperationControlView> {
     await this.requireAdmin(actor);
     const unresolved = or(

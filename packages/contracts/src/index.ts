@@ -300,4 +300,4 @@ export * from './work-scenarios.js';
 export * from './work-analysis.js';
 export * from './plan-baseline.js';
 export * from './code-review.js';
-export * from './deployment-governance.js';
+export * from './deployment.js';

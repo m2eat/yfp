@@ -9,53 +9,39 @@ import { personalAssistantScope } from "@/lib/assistant-scope";
 import { workApi } from "@/lib/work-api";
 import "./agent-home-page.css";
 
-type TodayCount = { label: string; value: number | undefined; focus: PersonalWorkFocus; tone?: "attention" };
+type Attention = { label: string; value: number; focus: PersonalWorkFocus };
 
-/** Agent-first landing: today's state on the side, the conversation as the main surface (ADR 0001). */
+/**
+ * Agent-first landing (ADR 0001): the conversation is the page; today's items that need the user sit in the
+ * toolbar. Totals and recent work stay in the assistant's own work context column.
+ */
 export function AgentHomePage() {
   const { session } = useWorkspace();
   const summary = useQuery({ queryKey: ["personal-work-summary", null], queryFn: () => workApi.personalWorkSummary({}) });
   const activities = useQuery({ queryKey: activityQueryKey, queryFn: () => activityApi.list(20) });
   const pendingConfirmations = activities.data?.filter(activity => activity.status === "pending").length ?? 0;
   const counts = summary.data?.counts;
-  const items: TodayCount[] = [
-    { label: "进行中与待开始", value: counts?.open, focus: "all" },
-    { label: "待你确认的安排", value: counts?.pendingConfirmation, focus: "pending", tone: "attention" },
-    { label: "待你审核", value: counts?.review, focus: "review", tone: "attention" },
-    { label: "安排有冲突", value: counts?.conflicts, focus: "conflict", tone: "attention" },
-    { label: "承诺已逾期", value: counts?.overdue, focus: "overdue", tone: "attention" },
-  ];
+  const attention: Attention[] = counts ? ([
+    { label: "待你确认的安排", value: counts.pendingConfirmation, focus: "pending" },
+    { label: "待你审核", value: counts.review, focus: "review" },
+    { label: "安排有冲突", value: counts.conflicts, focus: "conflict" },
+    { label: "承诺已逾期", value: counts.overdue, focus: "overdue" },
+  ] satisfies Attention[]).filter(item => item.value > 0) : [];
   const today = new Intl.DateTimeFormat("zh-CN", { month: "long", day: "numeric", weekday: "long" }).format(new Date());
 
   const toolbar = <header className="agent-home__toolbar">
-    <h1 id="agent-home-title">和 Agent 一起处理今天的工作</h1>
-    <Link className="agent-home__full" to="/agent">完整 Agent 工作台</Link>
+    <div className="agent-home__greeting">
+      <h1 id="agent-home-title">{session.person.name}，你好</h1>
+      <span>{today}</span>
+    </div>
+    <ul aria-label="今天需要你处理" className="agent-home__attention">
+      {pendingConfirmations > 0 ? <li className="agent-home__attention-agent">Agent 有 {pendingConfirmations} 项操作待你确认</li> : null}
+      {attention.map(item => <li key={item.focus}><Link to={`/workbench?focus=${item.focus}`}>{item.label} <strong>{item.value}</strong></Link></li>)}
+      {summary.isSuccess && attention.length === 0 && pendingConfirmations === 0 ? <li className="agent-home__attention-clear">今天没有待你处理的事项</li> : null}
+    </ul>
   </header>;
 
   return <section aria-labelledby="agent-home-title" className="agent-home">
-    <aside aria-label="今天" className="agent-home__today">
-      <div className="agent-home__greeting">
-        <p>{session.person.name}，你好</p>
-        <span>{today}</span>
-      </div>
-      {pendingConfirmations > 0 ? <p className="agent-home__pending" role="status">Agent 有 {pendingConfirmations} 项操作等你确认，见对话输入框上方。</p> : null}
-      <ul className="agent-home__counts">
-        {items.map(item => <li key={item.focus}>
-          <Link className={item.tone === "attention" && item.value ? "agent-home__count agent-home__count--attention" : "agent-home__count"} to={`/workbench?focus=${item.focus}`}>
-            <span>{item.label}</span>
-            <strong>{summary.isPending ? "…" : summary.isError ? "—" : item.value ?? 0}</strong>
-          </Link>
-        </li>)}
-      </ul>
-      {summary.isError ? <p className="agent-home__note">工作汇总暂时无法加载，Agent 仍可使用。</p> : null}
-      <nav aria-label="常用页面" className="agent-home__links">
-        <Link to="/workbench">我的工作</Link>
-        <Link to="/projects">项目</Link>
-        <Link to="/reports">工作报告</Link>
-      </nav>
-    </aside>
-    <div className="agent-home__assistant">
-      <AgentAssistant open presentation="workspace" suggestedScope={{ label: "我的工作", scope: personalAssistantScope() }} workspaceToolbar={toolbar} />
-    </div>
+    <AgentAssistant open presentation="workspace" suggestedScope={{ label: "我的工作", scope: personalAssistantScope() }} workspaceToolbar={toolbar} />
   </section>;
 }

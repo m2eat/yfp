@@ -85,7 +85,7 @@ import {
   workProjectScopeVersion,
   workRoleKey,
 } from './work-memberships.js';
-import { WorkService } from './work.js';
+import { projectProfile, withProjectLeadNames, WorkService } from './work.js';
 import { directoryManager } from './directory.js';
 import { CodeAccountStore, normalizeSkillLevels } from './people-profile.js';
 import { OrganizationDirectoryService } from './org-directory.js';
@@ -121,6 +121,7 @@ const toProjectRecordView = (
   membershipVersion: membership?.rowVersion ?? null,
   includeDescendants: membership?.includeDescendants ?? null,
   scenario: project.scenario,
+  ...projectProfile(project),
 });
 
 const toTeamView = (team: typeof teams.$inferSelect, names: Pick<ReportingNames, 'people' | 'departments'>): TeamView => ({
@@ -238,12 +239,12 @@ export class AdministrationService {
       ]);
       const membershipsByProject = new Map(membershipRows.map(membership => [membership.projectId, membership]));
       const grantsByProject = new Map(grantRows.map(grant => [grant.resourceId, grant]));
-      return projectRows.map(project => toProjectRecordView(
+      return withProjectLeadNames(moduleReadDatabase(this.runtime), actor.tenantId, projectRows.map(project => toProjectRecordView(
         project,
         grantsByProject.has(project.id)
           ? toEffectiveProjectMembership(grantsByProject.get(project.id)!, membershipsByProject.get(project.id) ?? null)
           : null,
-      ));
+      )));
     }
     const [visible, ancestors] = await Promise.all([
       this.work.listProjects(actor),
@@ -266,6 +267,8 @@ export class AdministrationService {
       archived: project.archived,
       rowVersion: project.rowVersion,
       scenario: project.scenario,
+      status: project.status, leadId: project.leadId, leadName: project.leadName,
+      startDate: project.startDate, endDate: project.endDate, goal: project.goal,
       role: project.role,
       membershipVersion: project.membershipVersion,
       includeDescendants: project.includeDescendants,
@@ -274,7 +277,16 @@ export class AdministrationService {
       const project = ancestorsById.get(ancestor.id);
       return project ? [toProjectRecordView(project, null)] : [];
     });
-    return [...visibleViews, ...ancestorViews].sort((left, right) => left.name.localeCompare(right.name) || left.id.localeCompare(right.id));
+    return (await withProjectLeadNames(moduleReadDatabase(this.runtime), actor.tenantId, [...visibleViews, ...ancestorViews])).sort((left, right) => left.name.localeCompare(right.name) || left.id.localeCompare(right.id));
+  }
+
+  private async assertProjectLead(tx: Transaction, tenantId: string, leadId: string): Promise<void> {
+    const [lead] = await tx.select({ active: people.active }).from(people).where(and(eq(people.tenantId, tenantId), eq(people.id, leadId)));
+    if (!lead?.active) throw new DomainError(400, 'INVALID_PROJECT_LEAD', '项目负责人必须是在职人员');
+  }
+
+  private async named(tenantId: string, view: ProjectRecordView): Promise<ProjectRecordView> {
+    return (await withProjectLeadNames(moduleReadDatabase(this.runtime), tenantId, [view]))[0]!;
   }
 
   async listProjectTree(actor: Actor): Promise<ProjectTreeNode[]> {
@@ -315,6 +327,7 @@ export class AdministrationService {
         eq(teams.id, parsed.teamId),
       ));
       if (!team) throw new DomainError(404, 'TEAM_NOT_FOUND', '团队不存在或已不可用');
+      if (parsed.leadId) await this.assertProjectLead(tx, actor.tenantId, parsed.leadId);
       const [project] = await tx.insert(projects).values({
         tenantId: actor.tenantId,
         teamId: parsed.teamId,
@@ -322,6 +335,11 @@ export class AdministrationService {
         name: parsed.name,
         description: parsed.description,
         archived: false,
+        status: parsed.status ?? 'active',
+        leadId: parsed.leadId ?? actor.personId,
+        startDate: parsed.startDate ?? null,
+        endDate: parsed.endDate ?? null,
+        goal: parsed.goal ?? '',
       }).returning();
       const [membership] = await tx.insert(memberships).values({
         tenantId: actor.tenantId,
@@ -339,7 +357,7 @@ export class AdministrationService {
       }).returning();
       await advanceAuthorizationVersion(tx, actor.tenantId);
       await this.audit(tx, actor, 'project.created', project.id, { teamId: parsed.teamId, parentId: parsed.parentId });
-      return toProjectRecordView(project, toEffectiveProjectMembership(grant, membership));
+      return this.named(actor.tenantId, toProjectRecordView(project, toEffectiveProjectMembership(grant, membership)));
     }, { authorization: 'write' });
   }
 
@@ -366,16 +384,16 @@ export class AdministrationService {
           inArray(roleGrants.roleKey, [workProjectManagerRoleKey, workProjectMemberRoleKey]),
         )),
       ]);
-      return toProjectRecordView(project, grant ? toEffectiveProjectMembership(grant, membership ?? null) : null);
+      return this.named(actor.tenantId, toProjectRecordView(project, grant ? toEffectiveProjectMembership(grant, membership ?? null) : null));
     }
     try {
       const authorization = await this.work.requireProject(actor, projectId);
-      return toProjectRecordView(project, authorization.membership);
+      return this.named(actor.tenantId, toProjectRecordView(project, authorization.membership));
     } catch (error) {
       if (!(error instanceof DomainError) || error.code !== 'PROJECT_ACCESS_DENIED') throw error;
       const ancestors = await this.work.listProjectAncestors(actor);
       if (!ancestors.some(ancestor => ancestor.id === projectId)) throw error;
-      return toProjectRecordView(project, null);
+      return this.named(actor.tenantId, toProjectRecordView(project, null));
     }
   }
 
@@ -391,6 +409,10 @@ export class AdministrationService {
         throw new DomainError(409, 'PROJECT_ARCHIVED', '项目已归档，恢复后才能继续修改业务数据');
       }
       if (!project.archived && parsed.archived) await this.assertProjectCanArchive(tx, actor.tenantId, projectId);
+      if (parsed.leadId && parsed.leadId !== project.leadId) await this.assertProjectLead(tx, actor.tenantId, parsed.leadId);
+      const startDate = parsed.startDate === undefined ? project.startDate : parsed.startDate;
+      const endDate = parsed.endDate === undefined ? project.endDate : parsed.endDate;
+      if (startDate && endDate && startDate > endDate) throw new DomainError(400, 'INVALID_PROJECT_DATES', '结束日期不能早于开始日期');
       const parentId = parsed.parentId === undefined ? project.parentId : parsed.parentId;
       if (parentId !== project.parentId) {
         if (parentId) {
@@ -405,6 +427,11 @@ export class AdministrationService {
         description: parsed.description,
         archived: parsed.archived,
         parentId,
+        ...(parsed.status !== undefined ? { status: parsed.status } : {}),
+        ...(parsed.leadId !== undefined ? { leadId: parsed.leadId } : {}),
+        ...(parsed.goal !== undefined ? { goal: parsed.goal } : {}),
+        startDate,
+        endDate,
         rowVersion: sql`${projects.rowVersion} + 1`,
       }).where(and(
         eq(projects.tenantId, actor.tenantId),
@@ -418,8 +445,10 @@ export class AdministrationService {
         archived: parsed.archived,
         parentId,
         previousParentId: project.parentId,
+        ...(parsed.status !== undefined && parsed.status !== project.status ? { status: parsed.status } : {}),
+        ...(parsed.leadId !== undefined && parsed.leadId !== project.leadId ? { leadId: parsed.leadId } : {}),
       });
-      return toProjectRecordView(updated, access.membership);
+      return this.named(actor.tenantId, toProjectRecordView(updated, access.membership));
     }, { authorization: 'write' });
   }
 

@@ -60,6 +60,7 @@ import {
   type ProjectCandidatesQuery,
   type PersonInput,
   type PersonView,
+  type ProjectProfileView,
   type ProjectView,
   type ProjectAncestorView,
   type ProposalContent,
@@ -251,6 +252,22 @@ type IssueScopeInput = Pick<IssueQuery,
 type PersonalWorkScopeInput = Pick<PersonalWorkSummaryQuery, 'projectId' | 'relation' | 'focus' | 'search'> & {
   status?: PersonalWorkQuery['status'];
 };
+
+/** Project lifecycle fields; lead names are filled in by {@link withProjectLeadNames}. */
+export function projectProfile(project: typeof projects.$inferSelect): ProjectProfileView {
+  return {
+    status: project.status, leadId: project.leadId, leadName: null,
+    startDate: project.startDate, endDate: project.endDate, goal: project.goal,
+  };
+}
+
+export async function withProjectLeadNames<T extends ProjectProfileView>(db: Executor | ReturnType<typeof moduleReadDatabase>, tenantId: string, views: T[]): Promise<T[]> {
+  const leadIds = [...new Set(views.flatMap(view => view.leadId ? [view.leadId] : []))];
+  if (leadIds.length === 0) return views;
+  const names = new Map((await db.select({ id: people.id, name: people.name }).from(people)
+    .where(and(eq(people.tenantId, tenantId), inArray(people.id, leadIds)))).map(row => [row.id, row.name]));
+  return views.map(view => view.leadId ? { ...view, leadName: names.get(view.leadId) ?? null } : view);
+}
 
 export class WorkService {
   private managementScanScheduler: ManagementEventScanScheduler | null = null;
@@ -598,9 +615,11 @@ export class WorkService {
         membershipVersion: membership.rowVersion,
         includeDescendants: membership.includeDescendants,
         scenario: project.scenario,
+        ...projectProfile(project),
       });
     }
-    return result.sort((left, right) => left.name.localeCompare(right.name) || left.id.localeCompare(right.id));
+    return (await withProjectLeadNames(moduleReadDatabase(this.runtime), actor.tenantId, result))
+      .sort((left, right) => left.name.localeCompare(right.name) || left.id.localeCompare(right.id));
   }
 
   async listManagedProjects(actor: Actor): Promise<ProjectView[]> {

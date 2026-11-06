@@ -146,3 +146,20 @@
   .project-dialog__pagination .semi-button { flex: 1 1 auto; }
   .project-dialog__pagination span { flex-basis: 100%; order: -1; }
 }
+
+.project-card__status.is-planning {
+  color: var(--semi-color-text-2);
+}
+
+.project-card__status.is-paused {
+  color: var(--semi-color-warning);
+}
+
+.project-card__status.is-closed {
+  color: var(--semi-color-text-3);
+}
+
+.project-card__lead {
+  color: var(--semi-color-text-2);
+  font-size: 12px;
+}

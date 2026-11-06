@@ -540,9 +540,12 @@ export class AgentManagementService implements ManagementAnalysisSink, Managemen
   async enqueueScheduled(now = new Date()): Promise<void> {
     if (!this.workChecking) return;
     const scheduledFor = new Date(Math.floor(now.getTime() / 60_000) * 60_000).toISOString();
+    // Only projects in progress are scanned; planning, paused and closed projects wait until they are active again.
     const due = await this.runtime.db.select().from(agentManagementPolicies).where(and(
       eq(agentManagementPolicies.enabled, true),
       sql`${agentManagementPolicies.nextScanAt} is not null and ${agentManagementPolicies.nextScanAt} <= ${now.toISOString()}`,
+      sql`exists (select 1 from projects where projects.tenant_id = ${agentManagementPolicies.tenantId}
+        and projects.id = ${agentManagementPolicies.projectId} and projects.status = 'active' and not projects.archived)`,
     ));
     for (const policy of due) {
       await this.enqueuePolicyScan(policy, 'management', `policy:${policy.id}:schedule:${scheduledFor}`, null, scheduledFor);

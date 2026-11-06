@@ -223,6 +223,7 @@ async function cleanupTenant(tenantId: string, personIds: string[]): Promise<voi
     'update people set position_id = null, grade_id = null, manager_id = null, department_id = null where tenant_id = $1',
     [tenantId],
   );
+  await runtime.pool.query('update projects set lead_id = null where tenant_id = $1', [tenantId]);
   await runtime.pool.query('update teams set leader_id = null, department_id = null where tenant_id = $1', [tenantId]);
   for (const { table_name: tableName, has_tenant_id: hasTenantId, has_person_id: hasPersonId } of rows) {
     if (knownTables[tableName] || !/^[a-z_]+$/.test(tableName)) continue;
@@ -368,6 +369,29 @@ describe('真实隔离数据库中的管理闭环', () => {
     await expect(administration.reportingChain(f.manager, f.coAdmin.personId)).rejects.toMatchObject({ code: 'PERSON_NOT_VISIBLE' });
     // The manager sees the member but not the member's manager, so the chain stops there.
     expect((await administration.reportingChain(f.manager, f.member.personId)).managers).toEqual([]);
+  });
+
+  it('项目记录状态、负责人、周期与目标，归档仍表示已结项', async () => {
+    const f = await fixture();
+    const current = await administration.getProject(f.manager, f.projectId);
+    expect(current).toMatchObject({ status: 'active', leadId: null, goal: '' });
+    const updated = await administration.updateProject(f.manager, f.projectId, {
+      version: current.rowVersion, name: current.name, description: current.description, archived: false,
+      status: 'paused', leadId: f.manager.personId, startDate: '2026-11-01', endDate: '2026-12-31', goal: '完成支付改造',
+    });
+    expect(updated).toMatchObject({ status: 'paused', leadName: '项目经理', startDate: '2026-11-01', endDate: '2026-12-31', goal: '完成支付改造' });
+    const renamed = await administration.updateProject(f.manager, f.projectId, {
+      version: updated.rowVersion, name: '支付二期', description: '', archived: false,
+    });
+    expect(renamed).toMatchObject({ name: '支付二期', status: 'paused', leadName: '项目经理', endDate: '2026-12-31' });
+    await expect(administration.updateProject(f.manager, f.projectId, {
+      version: renamed.rowVersion, name: '支付二期', description: '', archived: false, startDate: '2027-01-15',
+    })).rejects.toMatchObject({ code: 'INVALID_PROJECT_DATES' });
+    await runtime.db.update(people).set({ active: false }).where(eq(people.id, f.coManager.personId));
+    await expect(administration.updateProject(f.manager, f.projectId, {
+      version: renamed.rowVersion, name: '支付二期', description: '', archived: false, leadId: f.coManager.personId,
+    })).rejects.toMatchObject({ code: 'INVALID_PROJECT_LEAD' });
+    expect((await work.listProjects(f.manager)).find(project => project.id === f.projectId)).toMatchObject({ status: 'paused', leadName: '项目经理' });
   });
 
   it('项目负责人不能委派更广的后代范围或超过自己有效期的授权', async () => {

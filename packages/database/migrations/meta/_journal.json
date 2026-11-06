@@ -351,6 +351,13 @@
       "when": 1793976455531,
       "tag": "0049_m2_2_agent_policies",
       "breakpoints": true
+    },
+    {
+      "idx": 50,
+      "version": "7",
+      "when": 1793978132382,
+      "tag": "0050_m3_1_project_profile",
+      "breakpoints": true
     }
   ]
 }

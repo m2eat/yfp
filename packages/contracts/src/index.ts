@@ -106,12 +106,25 @@ export const personInputSchema = z.object({
   name: text(100).min(1), jobTitle: text(100), skills: z.array(text(80).min(1)).max(30),
   responsibilities: text(2000), openId: z.string().trim().min(1).max(200).regex(/^ou_[A-Za-z0-9_-]+$/, '请输入飞书应用范围内的 open_id'),
 }).strict();
+export const projectStatusSchema = z.enum(['planning', 'active', 'paused']);
+const projectProfileFields = {
+  status: projectStatusSchema.optional(),
+  leadId: idSchema.nullable().optional(),
+  startDate: z.iso.date().nullable().optional(),
+  endDate: z.iso.date().nullable().optional(),
+  goal: text(500).optional(),
+};
+const projectDatesInOrder = (input: { startDate?: string | null; endDate?: string | null }) =>
+  !input.startDate || !input.endDate || input.startDate <= input.endDate;
 export const projectCreateInputSchema = z.object({
   teamId: idSchema, parentId: idSchema.nullable().default(null), name: text(200).min(1), description: text(4000),
-}).strict();
+  ...projectProfileFields,
+}).strict().refine(projectDatesInOrder, '结束日期不能早于开始日期');
+/** Omitted profile fields keep their current values. */
 export const projectUpdateInputSchema = z.object({
   version: z.number().int().positive(), name: text(200).min(1), description: text(4000), archived: z.boolean(), parentId: idSchema.nullable().optional(),
-}).strict();
+  ...projectProfileFields,
+}).strict().refine(projectDatesInOrder, '结束日期不能早于开始日期');
 export const membershipInputSchema = z.object({
   personId: idSchema, role: z.enum(['manager', 'member']), expectedVersion: z.number().int().positive().nullable(),
   includeDescendants: z.boolean().optional(), duties: z.array(dutySchema).max(4).optional(),
@@ -219,7 +232,12 @@ export type CodeAccountInput = z.input<typeof codeAccountInputSchema>;
 export type CodeAccountView = { id: string; platform: CodePlatform; host: string; username: string; createdAt: string };
 export type WorkCalendarView = { defaultWeeklyHours: number };
 export type WorkCalendarInput = z.input<typeof workCalendarInputSchema>;
-export type ProjectView = {
+export type ProjectStatus = z.infer<typeof projectStatusSchema>;
+/** Lifecycle and ownership; `archived` (已结项) overrides `status`. */
+export type ProjectProfileView = {
+  status: ProjectStatus; leadId: string | null; leadName: string | null; startDate: string | null; endDate: string | null; goal: string;
+};
+export type ProjectView = ProjectProfileView & {
   id: string; teamId: string; parentId: string | null; name: string; description: string; archived: boolean; rowVersion: number;
   role: 'manager' | 'member'; membershipVersion: number; includeDescendants: boolean;
   scenario: WorkScenario;
@@ -229,7 +247,7 @@ export type TeamView = {
   id: string; name: string; rowVersion: number;
   leaderId: string | null; leaderName: string | null; departmentId: string | null; departmentName: string | null;
 };
-export type ProjectRecordView = {
+export type ProjectRecordView = ProjectProfileView & {
   id: string; teamId: string; parentId: string | null; name: string; description: string; archived: boolean; rowVersion: number;
   role: 'manager' | 'member' | null; membershipVersion: number | null; includeDescendants: boolean | null;
   scenario: WorkScenario;

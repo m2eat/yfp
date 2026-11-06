@@ -5,7 +5,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { IconEditStroked, IconFolderOpenStroked, IconPlus, IconUserAdd } from "@douyinfe/semi-icons";
 import { Banner, Button, Card, Form, Input, Modal, Pagination, Select, Table, Tabs, Tag, Toast } from "@douyinfe/semi-ui";
 import type { ColumnProps } from "@douyinfe/semi-ui/lib/es/table/interface";
-import type { MembershipInput, PersonInput, ProjectCreateInput, ProjectMemberView, ProjectRecordView, ProjectUpdateInput, ProjectView, TeamView, WorkScenarioCheck, WorkScenarioField, WorkScenarioUpdateInput } from "@yfp/contracts";
+import type { MembershipInput, PersonInput, ProjectCreateInput, ProjectMemberView, ProjectRecordView, ProjectStatus, ProjectUpdateInput, ProjectView, TeamView, WorkScenarioCheck, WorkScenarioField, WorkScenarioUpdateInput } from "@yfp/contracts";
 
 import { getProjectIntegrationSlots } from "@/lib/ui-contributions";
 import { projectHref, useWorkContext, useWorkspace } from "@/components/workspace";
@@ -21,8 +21,12 @@ const wideModalWidth = "min(640px, calc(100vw - 32px))";
 const compactModalWidth = "min(520px, calc(100vw - 32px))";
 
 type ProjectFormValues = {
-  archived?: "active" | "archived";
+  /** A working status, or "archived" for 已结项. */
+  archived?: ProjectStatus | "archived";
   description?: string;
+  goal?: string;
+  leadId?: string;
+  dates?: [Date | string, Date | string] | null;
   name?: string;
   teamId?: string;
 };
@@ -178,6 +182,20 @@ function CreateProjectDialog({ teams = [], parentProject, open, onOpenChange, hi
   );
 }
 
+const projectStatusLabels: Record<ProjectStatus, string> = { planning: "规划中", active: "进行中", paused: "暂停" };
+
+/** 已结项 for archived projects, otherwise the working status. */
+export function projectStatusLabel(project: { archived: boolean; status: ProjectStatus }) {
+  return project.archived ? "已结项" : projectStatusLabels[project.status];
+}
+
+function isoDate(value: Date | string | undefined) {
+  if (!value) return null;
+  if (typeof value === "string") return value.slice(0, 10);
+  const local = new Date(value.getTime() - value.getTimezoneOffset() * 60_000);
+  return local.toISOString().slice(0, 10);
+}
+
 function ProjectEditDialog({ project, triggerLabel = "编辑项目" }: { project: ProjectRecordView; triggerLabel?: string }) {
   const { refreshSession, session } = useWorkspace();
   const queryClient = useQueryClient();
@@ -185,6 +203,7 @@ function ProjectEditDialog({ project, triggerLabel = "编辑项目" }: { project
   const [formError, setFormError] = useState<string | null>(null);
   const [pendingArchiveStateChange, setPendingArchiveStateChange] = useState<ProjectFormValues | null>(null);
   const scope = scopeFor(session.tenant.id, session.person.id);
+  const members = useQuery({ queryKey: ["project-member-duties", project.id], queryFn: () => workApi.projectMembers(project.id), enabled: open });
   const updateProject = useMutation({
     mutationFn: (input: ProjectUpdateInput) => api.updateProject(project.id, session.csrfToken, input),
     onSuccess: async (updated) => {
@@ -208,11 +227,19 @@ function ProjectEditDialog({ project, triggerLabel = "编辑项目" }: { project
       return;
     }
     setPendingArchiveStateChange(null);
+    const [start, end] = values.dates ?? [];
     updateProject.mutate({
       archived: requestedArchived,
       description: String(values.description ?? "").trim(),
       name: String(values.name ?? "").trim(),
       version: project.rowVersion,
+      ...(requestedArchived || values.archived === undefined ? {} : { status: values.archived as ProjectStatus }),
+      ...(requestedArchived ? {} : {
+        goal: String(values.goal ?? "").trim(),
+        leadId: values.leadId && values.leadId !== "__none__" ? values.leadId : null,
+        startDate: isoDate(start),
+        endDate: isoDate(end),
+      }),
     });
   }
 
@@ -239,15 +266,43 @@ function ProjectEditDialog({ project, triggerLabel = "编辑项目" }: { project
         <div className="project-dialog">
           <p className="project-dialog__intro">归档会阻止新的业务写入；服务端会在存在未完成任务、待审批提案或运行中的任务时拒绝归档。</p>
           <Form<ProjectFormValues> autoScrollToError onSubmitFail={focusFirstInvalidField} className="project-dialog__form"
-          initValues={{ archived: project.archived ? "archived" : "active", description: project.description, name: project.name }}
+          initValues={{
+            archived: project.archived ? "archived" : project.status,
+            description: project.description,
+            goal: project.goal,
+            leadId: project.leadId ?? "__none__",
+            dates: project.startDate && project.endDate ? [project.startDate, project.endDate] : null,
+            name: project.name,
+          }}
           key={`${project.rowVersion}:${open ? "open" : "closed"}`}
           onSubmit={values => submit(values)}><Form.Input field="name" label="项目名称" maxLength={200} rules={[{ message: "请输入项目名称。", required: true }]} />
+          <Form.Input extraText="一句话说明这个项目要达成什么，Agent 汇总与风险判断会参考。" field="goal" label="项目目标" maxLength={500} />
           <Form.TextArea field="description" label="项目说明" maxLength={4000} rows={4} />
-          <Form.Select
-            field="archived"
-            label="项目状态"
-            optionList={[{ label: "进行中", value: "active" }, { label: "已归档（只读）", value: "archived" }]}
-          />
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Form.Select
+              extraText="只有进行中的项目参与后台风险扫描。"
+              field="archived"
+              label="项目状态"
+              optionList={[
+                { label: "规划中", value: "planning" },
+                { label: "进行中", value: "active" },
+                { label: "暂停", value: "paused" },
+                { label: "已结项（归档只读）", value: "archived" },
+              ]}
+            />
+            <Form.Select
+              field="leadId"
+              filter
+              label="项目负责人"
+              loading={members.isPending}
+              optionList={[
+                { label: "未设置", value: "__none__" },
+                ...(project.leadId && project.leadName && !(members.data ?? []).some(member => member.id === project.leadId) ? [{ label: project.leadName, value: project.leadId }] : []),
+                ...(members.data ?? []).filter(member => member.active).map(member => ({ label: member.name, value: member.id })),
+              ]}
+            />
+          </div>
+          <Form.DatePicker field="dates" label="计划周期" style={{ width: "100%" }} type="dateRange" />
           {formError ? <Banner bordered description={formError} fullMode={false} title="无法保存项目" type="danger" /> : null}
           <div className="project-dialog__actions">
             <Button disabled={updateProject.isPending} onClick={() => setOpen(false)} theme="borderless">取消</Button>
@@ -699,7 +754,8 @@ function ProjectCard({
         <div className="project-card__heading">
           <Link className="project-card__title" to={entryTo}>{project.name}</Link>
           <div className="project-card__meta">
-            <span className="project-card__status">{project.archived ? "已归档" : "进行中"}</span>
+            <span className={`project-card__status is-${project.archived ? "closed" : project.status}`}>{projectStatusLabel(project)}</span>
+            {project.leadName ? <span className="project-card__lead">负责人 {project.leadName}</span> : null}
             <ProjectRoleTag project={project} />
           </div>
         </div>

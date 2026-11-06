@@ -99,10 +99,16 @@ export const projects = pgTable('projects', {
   id: uuid().defaultRandom().primaryKey(), tenantId: uuid('tenant_id').notNull(), teamId: uuid('team_id').notNull(),
   parentId: uuid('parent_id'), name: text().notNull(), description: text().notNull().default(''),
   archived: boolean().notNull().default(false), rowVersion: integer('row_version').notNull().default(1),
+  /** Lifecycle while not archived; an archived project is closed (已结项) and read-only. */
+  status: text().$type<'planning' | 'active' | 'paused'>().notNull().default('active'),
+  leadId: uuid('lead_id'), startDate: date('start_date'), endDate: date('end_date'), goal: text().notNull().default(''),
   scenario: jsonb().$type<WorkScenario>().notNull().default(sql`'{"version":1,"preset":"strict","defaultView":"table","visibleFields":["priority","targetDate","acceptance"],"enabledChecks":["overdue","blocked","unassigned","intake","review","capacity","dependency","report"]}'::jsonb`),
 }, (t): PgTableExtraConfigValue[] => [unique().on(t.tenantId, t.id), unique().on(t.tenantId, t.id, t.teamId),
   foreignKey({ columns: [t.tenantId, t.teamId], foreignColumns: [teams.tenantId, teams.id] }),
   foreignKey({ columns: [t.tenantId, t.parentId], foreignColumns: [projects.tenantId, projects.id] }),
+  foreignKey({ columns: [t.tenantId, t.leadId], foreignColumns: [people.tenantId, people.id] }),
+  check('project_status', sql`${t.status} in ('planning','active','paused')`),
+  check('project_dates', sql`${t.startDate} is null or ${t.endDate} is null or ${t.startDate} <= ${t.endDate}`),
   check('project_parent_not_self', sql`${t.parentId} is null or ${t.parentId} <> ${t.id}`),
   check('project_scenario', sql`jsonb_typeof(${t.scenario}) = 'object'
     and ${t.scenario} ?& array['version','preset','defaultView','visibleFields','enabledChecks']

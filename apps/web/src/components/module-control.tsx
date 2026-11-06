@@ -687,7 +687,6 @@ function OperationsCenter({
   return <section aria-labelledby="module-operations-title" className="module-control-panel">
     <header className="module-control-panel__header">
       <div><h2 id="module-operations-title">运行与变更记录</h2><p>作业、外部结果和控制变更按各自的数据源加载；其中一项不可用不会遮蔽其他真实状态。</p></div>
-      <div className="module-control-panel__header-actions"><Link className="text-primary" to="/governance">发布、历史与数据清理</Link></div>
     </header>
 
     {commandError ? <Banner className="module-control-panel__banner" description={commandError} fullMode={false} title="控制命令未完成" type="danger" /> : null}

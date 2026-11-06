@@ -296,7 +296,6 @@ export * from './module-jobs.js';
 export * from './stable-json.js';
 export * from './external-operations.js';
 export * from './resources.js';
-export * from './retention.js';
 export * from './work-scenarios.js';
 export * from './work-analysis.js';
 export * from './plan-baseline.js';

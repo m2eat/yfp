@@ -43,7 +43,6 @@ import {
 import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
 import { DomainError } from './errors.js';
 import { moduleReadDatabase, moduleTransaction, withModuleInvocation, type ModuleTransaction } from './module-admission.js';
-import { requireRetainedHistory } from './module-retention.js';
 import { recordPlanChange } from './plan-baseline.js';
 import { getCodePlatform, listCodePlatforms } from './code-platform.js';
 import { normalizeCodeInstanceUrl } from './code-platform-http.js';
@@ -276,7 +275,6 @@ async function lockActiveReviewRows(tx: ModuleTransaction, tenantId: string, iss
 
 async function readIssue(runtime: Runtime, work: WorkService, actor: Actor, issueId: string): Promise<Issue> {
   const db = moduleReadDatabase(runtime);
-  await requireRetainedHistory(runtime, db, actor.tenantId, 'work');
   const [issue] = await db.select().from(issues).where(and(eq(issues.tenantId, actor.tenantId), eq(issues.id, issueId)));
   if (!issue) throw new DomainError(404, 'ISSUE_NOT_FOUND', '任务不存在');
   await work.requireProject(actor, issue.projectId);
@@ -649,7 +647,6 @@ async function readPreparedPulls(prepared: readonly PreparedRefresh[]): Promise<
 
 export async function listCodeConnections(runtime: Runtime, work: WorkService, actor: Actor, projectId: string): Promise<CodeConnectionList> {
   const db = moduleReadDatabase(runtime);
-  await requireRetainedHistory(runtime, db, actor.tenantId, 'work');
   const authorization = await work.requireProject(actor, projectId);
   const member = await currentProjectMember(db, actor, projectId);
   const connections = await db.select().from(codeConnections).where(and(

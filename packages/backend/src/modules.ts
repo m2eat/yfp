@@ -1,4 +1,4 @@
-import { builtinModuleCatalog, builtinModuleJobContracts, modulePresetIds, resolveModulePreset, retentionRoleDeclarations, retentionRoleResourceTypes, type ModuleDeploymentManifest, type ModuleDeploymentPreset, type ModuleJobContract, type ModuleJobKey } from '@yfp/contracts';
+import { builtinModuleCatalog, builtinModuleJobContracts, modulePresetIds, resolveModulePreset, type ModuleDeploymentManifest, type ModuleDeploymentPreset, type ModuleJobContract, type ModuleJobKey } from '@yfp/contracts';
 import { createModuleManifest, describeModuleJobContract, moduleJobFingerprint, type ModuleJobRecord, type Runtime } from '@yfp/database';
 import { z } from 'zod';
 import type { ModuleTransaction } from './module-admission.js';
@@ -35,7 +35,6 @@ import { createWorkAgentContribution } from './agent-work.js';
 import { WorkService } from './work.js';
 import { TenantModuleService } from './tenant-modules.js';
 import { ExternalOperationControlService } from './external-operation-control.js';
-import { ModuleRetentionService } from './module-retention.js';
 import { ResourceOwnerRegistry, type ResourceContribution } from './resource-owners.js';
 import { createIdentityResourceContribution } from './identity-resources.js';
 import { createReportsResourceContribution } from './report-resources.js';
@@ -73,7 +72,6 @@ export type BackendServices = {
   authorization: AuthorizationService;
   tenantModules: TenantModuleService;
   externalOperations: ExternalOperationControlService;
-  moduleRetention: ModuleRetentionService;
   modelRegistry: ModelRegistryService;
   notifications: NotificationService;
   work: WorkService;
@@ -167,7 +165,6 @@ export type BackendAssembly = {
 
 const serviceKeys = [
   'auth', 'authorization', 'tenantModules', 'externalOperations', 'modelRegistry', 'notifications', 'work', 'administration', 'collaboration',
-  'moduleRetention',
   'directory', 'integrations', 'feishuCapabilities', 'reports', 'reportNotifications', 'agent', 'management',
 ] as const satisfies readonly BackendServiceKey[];
 const httpContributions = [
@@ -178,7 +175,7 @@ const authorizationActions = ['query', 'single', 'write', 'reference', 'history'
 const knownServices = new Set<string>(serviceKeys);
 const knownHttp = new Set<string>(httpContributions);
 const knownAuthorizationActions = new Set<string>(authorizationActions);
-const identityManagementResources = new Set<string>(['identity.organization', ...Object.values(retentionRoleResourceTypes)]);
+const identityManagementResources = new Set<string>(['identity.organization']);
 
 function jobWorker(
   name: ModuleJobKey,
@@ -289,7 +286,7 @@ function createReportsReportAuthorizationOwner(get: BackendServiceResolver): Aut
 export const backendModuleDefinitions: readonly BackendModuleDefinition[] = Object.freeze([
   {
     ...builtinModuleCatalog.identity,
-    services: ['auth', 'authorization', 'tenantModules', 'externalOperations', 'moduleRetention'], http: ['auth', 'authorization', 'tenantModules', 'resources'], workers: [],
+    services: ['auth', 'authorization', 'tenantModules', 'externalOperations'], http: ['auth', 'authorization', 'tenantModules', 'resources'], workers: [],
     authorization: {
       contractVersion: BACKEND_MODULE_CONTRACT_VERSION,
       roles: [{
@@ -298,15 +295,13 @@ export const backendModuleDefinitions: readonly BackendModuleDefinition[] = Obje
         resourceType: 'identity.organization',
         actions: ['manage'],
         description: '管理组织人员、角色和设置；不自动获得业务正文读取权限。',
-      }, ...retentionRoleDeclarations],
+      }],
       resources: [{
         resourceType: 'identity.organization',
         contractVersion: BACKEND_MODULE_CONTRACT_VERSION,
         actions: ['manage'],
         scopeVersions: [0],
-      }, ...Object.values(retentionRoleResourceTypes).map(resourceType => ({
-        resourceType, contractVersion: BACKEND_MODULE_CONTRACT_VERSION, actions: ['manage'], scopeVersions: [0],
-      }))],
+      }],
     },
     create: (runtime: Runtime, _get: BackendServiceResolver, context: BackendFactoryContext) => {
       const externalOperations = new ExternalOperationControlService(runtime);
@@ -314,7 +309,6 @@ export const backendModuleDefinitions: readonly BackendModuleDefinition[] = Obje
         auth: new AuthService(runtime),
         authorization: new AuthorizationService(runtime, context.authorization, context.resolve),
         tenantModules: new TenantModuleService(runtime, context.moduleManifest, externalOperations),
-        moduleRetention: new ModuleRetentionService(runtime),
         externalOperations,
       };
     },

@@ -120,7 +120,6 @@ import {
 import { and, asc, desc, eq, ilike, inArray, or, sql } from 'drizzle-orm';
 import { DomainError } from './errors.js';
 import { advanceAuthorizationVersion } from './grants.js';
-import { requireRetainedHistory } from './module-retention.js';
 import {
   assertModuleTransaction,
   captureModuleInvocationSource,
@@ -612,7 +611,6 @@ export class WorkService {
   }
 
   async projectScopeName(tenantId: string, projectId: string): Promise<string | null> {
-    await requireRetainedHistory(this.runtime, moduleReadDatabase(this.runtime), tenantId, 'work');
     const [project] = await moduleReadDatabase(this.runtime).select({ name: projects.name }).from(projects).where(and(
       eq(projects.tenantId, tenantId),
       eq(projects.id, projectId),
@@ -2424,7 +2422,6 @@ export class WorkService {
   }
 
   private async requireActivePerson(actor: Actor, db: Executor): Promise<void> {
-    await requireRetainedHistory(this.runtime, db, actor.tenantId, 'work');
     const [person] = await db.select({ id: people.id }).from(people).where(and(
       eq(people.tenantId, actor.tenantId), eq(people.id, actor.personId), eq(people.active, true),
     ));

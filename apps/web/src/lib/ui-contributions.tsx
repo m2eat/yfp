@@ -93,7 +93,6 @@ const TaskDetailPage = lazy(() => import("@/pages/tasks-page").then(module => ({
 const PeoplePage = lazy(() => import("@/pages/people-page").then(module => ({ default: module.PeoplePage })));
 const ProposalsPage = lazy(() => import("@/pages/proposals-page").then(module => ({ default: module.ProposalsPage })));
 const AdministrationPage = lazy(() => import("@/pages/administration-page").then(module => ({ default: module.AdministrationPage })));
-const GovernancePage = lazy(() => import("@/pages/governance-page").then(module => ({ default: module.GovernancePage })));
 const ReportsPage = lazy(() => import("@/pages/reports-page").then(module => ({ default: module.ReportsPage })));
 const SettingsPage = lazy(() => import("@/pages/settings-page").then(module => ({ default: module.SettingsPage })));
 const AgentPage = lazy(() => import("@/pages/agent-page").then(module => ({ default: module.AgentPage })));
@@ -131,7 +130,6 @@ const routes = [
   { id: "work.requirement", owner: "work", order: 70, path: "/requirements/:requirementId", render: () => <RequirementLinkRedirect /> },
   { id: "work.review", owner: "work", order: 80, path: "/review", guard: "manager", workspaceContent: true, render: () => <ReviewPage /> },
   { id: "identity.administration", owner: "identity", order: 90, path: "/admin", guard: "admin", render: () => <AdministrationPage /> },
-  { id: "identity.governance", owner: "identity", order: 100, path: "/governance", render: () => <GovernancePage /> },
   { id: "identity.settings", owner: "identity", order: 110, path: "/settings", render: () => <SettingsPage /> },
   { id: "reports.home", owner: "reports", order: 120, path: "/reports", render: () => <ReportsPage /> },
   { id: "work.tasks", owner: "work", order: 130, path: "/tasks", workspaceContent: true, render: () => <TasksPage /> },

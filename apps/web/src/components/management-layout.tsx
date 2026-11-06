@@ -18,7 +18,7 @@ export function ManagementNavigation({ settings, activeId, onSelectSetting }: {
 }) {
   return <>{navigationGroups.map(group => {
     const entries = settings.filter(setting => setting.group === group.id);
-    if (!entries.length && group.id !== "operations") return null;
+    if (!entries.length) return null;
     return <section className="management-layout__nav-group" key={group.id}>
       <h2 className="management-layout__nav-label">{group.label}</h2>
       <div className="management-layout__nav-list">
@@ -29,9 +29,6 @@ export function ManagementNavigation({ settings, activeId, onSelectSetting }: {
           onClick={onSelectSetting ? event => { event.preventDefault(); onSelectSetting(setting.id); } : undefined}
           to={`/admin?tab=${encodeURIComponent(setting.id)}`}
         >{setting.title}</Link>)}
-        {group.id === "operations" ? <>
-          <Link aria-current={activeId === "retention" ? "page" : undefined} className="management-layout__nav-item" to="/governance?tab=retention">数据保留</Link>
-        </> : null}
       </div>
     </section>;
   })}</>;

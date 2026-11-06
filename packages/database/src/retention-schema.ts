@@ -1,6 +1,10 @@
 import { sql } from 'drizzle-orm';
 import { check, foreignKey, index, integer, jsonb, pgTable, primaryKey, text, timestamp, unique, uuid } from 'drizzle-orm/pg-core';
-import type { HistoryDisposition, PurgePlanStatus, RetentionReviewOperation, RetentionReviewStatus } from '@yfp/contracts';
+// Retired retention feature (ADR 0001): tables are frozen until the P1.6 cleanup migration.
+type HistoryDisposition = 'retain' | 'sealed';
+type RetentionReviewOperation = 'seal_history' | 'retire_owner' | 'cancel_inexecutable' | 'retire_external';
+type RetentionReviewStatus = 'pending' | 'approved' | 'executed' | 'blocked' | 'cancelled';
+type PurgePlanStatus = 'planned' | 'approved' | 'executing' | 'executed' | 'blocked' | 'cancelled' | 'failed';
 import { people, tenants } from './schema.js';
 
 export type RetentionBlocker = { code: string; count: number; references: string[] };

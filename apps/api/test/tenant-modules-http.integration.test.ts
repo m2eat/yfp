@@ -5,7 +5,6 @@ import { HttpException, type ArgumentsHost } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { ZodError } from 'zod';
-import type { RetentionOverview, RetentionReviewView } from '@yfp/contracts';
 import { closeRuntime, createRuntime, type Runtime } from '@yfp/database';
 import { AuthService } from '@yfp/backend/auth';
 import { DomainError } from '@yfp/backend/errors';

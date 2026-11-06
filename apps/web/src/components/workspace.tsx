@@ -348,7 +348,6 @@ function AccountMenu() {
     <Dropdown.Divider />
     <Dropdown.Item><Link className="block w-full" to="/settings">个人与连接设置</Link></Dropdown.Item>
     {session.isAdmin ? <Dropdown.Item><Link className="block w-full" to="/admin">后台管理</Link></Dropdown.Item> : null}
-    <Dropdown.Item><Link className="block w-full" to="/governance">发布与数据治理</Link></Dropdown.Item>
     <Dropdown.Divider />
     <Dropdown.Item icon={<IconExit />} disabled={logout.isPending} onClick={() => logout.mutate()}>{logout.isPending ? "正在退出" : "退出登录"}</Dropdown.Item>
   </Dropdown.Menu>}>

@@ -20,10 +20,6 @@
       "types": "./dist/tenant-modules.d.ts",
       "default": "./dist/tenant-modules.js"
     },
-    "./module-retention": {
-      "types": "./dist/module-retention.d.ts",
-      "default": "./dist/module-retention.js"
-    },
     "./module-admission": {
       "types": "./dist/module-admission.d.ts",
       "default": "./dist/module-admission.js"

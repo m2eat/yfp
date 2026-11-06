@@ -36,7 +36,6 @@ import {
 } from '@yfp/database';
 import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
 import { DomainError } from './errors.js';
-import { requireRetainedHistory } from './module-retention.js';
 import {
   assertModuleTransaction,
   captureModuleInvocationSource,
@@ -238,7 +237,6 @@ export async function listPlanBaselines(
   const scope = planBaselineScopeSchema.parse(scopeInput);
   return runtime.db.transaction(tx => withResultSettlementDatabase(runtime, tx, async () => {
     const db = moduleReadDatabase(runtime);
-    await requireRetainedHistory(runtime, db, actor.tenantId, 'work');
     const rows = await db.select().from(planBaselines).where(and(
       eq(planBaselines.tenantId, actor.tenantId),
       eq(planBaselines.scopeKey, scopeKey(scope, actor.personId)),
@@ -268,7 +266,6 @@ export async function comparePlanBaseline(
   const parsedQuery = planBaselineCompareQuerySchema.parse(query);
   return runtime.db.transaction(tx => withResultSettlementDatabase(runtime, tx, async () => {
     const db = moduleReadDatabase(runtime);
-    await requireRetainedHistory(runtime, db, actor.tenantId, 'work');
     const [baseline] = await db.select().from(planBaselines).where(and(
       eq(planBaselines.tenantId, actor.tenantId),
       eq(planBaselines.id, baselineId),

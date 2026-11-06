@@ -10,7 +10,6 @@ import {
 import { workScenarioDefaults, type Actor, type PlanBaselineScopeInput } from '@yfp/contracts';
 import { WorkService } from '../src/work.js';
 import { NotificationService } from '../src/notifications.js';
-import { ModuleRetentionService } from '../src/module-retention.js';
 import { AdministrationService } from '../src/administration.js';
 import { createWorkNotificationSourceOwner } from '../src/notification-source-owners.js';
 import { organizationAdminGrant, projectGrant } from '../../../test/authorization-fixtures.js';
@@ -233,30 +232,13 @@ describe('D03.3 immutable approved plan baselines', () => {
     expect(unknown.actual.startedAt).toBeNull();
   });
 
-  it('retains disabled-module history but respects a current history seal', async () => {
+  it('retains disabled-module history', async () => {
     const f = await fixture();
     await create(f);
     const baseline = await freeze(f);
     await runtime.db.update(tenantModuleBindings).set({ state: 'disabled', epoch: 2, rowVersion: 2 }).where(and(eq(tenantModuleBindings.tenantId, f.tenantId), eq(tenantModuleBindings.moduleId, 'work')));
     expect((await work.comparePlanBaseline(f.manager, baseline.id, {})).baseline.id).toBe(baseline.id);
     await expect(work.previewPlanBaseline(f.manager, { scope: scope(f), expectedBaselineId: baseline.id, reason: '停用后禁止创建' })).rejects.toMatchObject({ status: 409 });
-    await runtime.db.insert(tenantHistoryPolicies).values({ tenantId: f.tenantId, owner: 'work', disposition: 'sealed', sealedAt: new Date().toISOString(), updatedBy: f.manager.personId });
-    await expect(work.comparePlanBaseline(f.manager, baseline.id, {})).rejects.toMatchObject({ code: 'HISTORY_SEALED' });
-  });
-
-  it('blocks purging an issue still referenced by immutable baseline dependencies after unlinking current dependencies', async () => {
-    const f = await fixture(), source = await create(f), dependency = await create(f, '历史依赖', f.childId);
-    const linked = await work.setDependencies(f.manager, source.id, { version: source.rowVersion, dependencies: [{ dependsOnIssueId: dependency.id, kind: 'blocks' }] });
-    await freeze(f);
-    await work.setDependencies(f.manager, source.id, { version: linked.rowVersion, dependencies: [] });
-    await runtime.db.insert(roleGrants).values({ tenantId: f.tenantId, personId: f.manager.personId, roleKey: 'retention.manager', resourceType: 'identity.retention-policy', resourceId: f.tenantId, scopeVersion: 0 });
-    const retention = new ModuleRetentionService(runtime);
-    const plan = await retention.plan(f.manager, {
-      requestId: randomUUID(), scope: { owner: 'work', type: 'issue', objectIds: [dependency.id] }, expectedPolicyVersion: 1,
-      legalHoldAbsent: true, retentionBasis: '核对不可变基线的历史引用', backupRecoveryAcknowledged: true, irreversibleAcknowledged: true,
-    });
-    expect(plan.blockers).toEqual(expect.arrayContaining([expect.objectContaining({ code: 'PLAN_BASELINE_DEPENDENCY_REFERENCE', count: 1 })]));
-    expect(await work.getIssue(f.manager, dependency.id)).toMatchObject({ title: '历史依赖' });
   });
 
   it('preserves a real project move out of a baseline subtree and back into it', async () => {

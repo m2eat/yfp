@@ -2,7 +2,6 @@ import {
   authorizationResourceActionSchema,
   membershipInputSchema,
   reportSettingsInputSchema,
-  retentionRoleResourceTypes,
   type Actor,
   type AuthorizationCommandRequest,
   type AuthorizationCommandResult,
@@ -18,7 +17,6 @@ import { advanceAuthorizationVersion, hasOrganizationAdmin, setOrganizationAdmin
 import { moduleTransaction } from './module-admission.js';
 import type { BackendServiceKey, BackendServiceResolver, BackendServices } from './modules.js';
 
-const retentionResourceTypes: readonly string[] = Object.values(retentionRoleResourceTypes);
 
 export type AuthorizationResourceScope = { resourceId: string; scopeVersion: number; scopeId?: string };
 export type AuthorizationScopeDescription = {
@@ -239,7 +237,7 @@ export class AuthorizationService {
     if (!role || role.resourceType !== grant.resourceType) return null;
     let resourceName = tenantName;
     let scopeStatus: AuthorizationScopeDescription['status'] = 'current';
-    if (grant.resourceType === 'identity.organization' || retentionResourceTypes.includes(grant.resourceType)) {
+    if (grant.resourceType === 'identity.organization') {
       if (grant.resourceId !== tenantId || grant.scopeVersion !== 0) return null;
     } else {
       const resource = this.registry.resource(grant.resourceType);
@@ -298,7 +296,6 @@ export class AuthorizationService {
 
   private managementPath(resourceType: string, resourceId: string): string {
     if (resourceType === 'identity.organization') return '/admin?tab=roles';
-    if (retentionResourceTypes.includes(resourceType)) return '/governance?tab=retention';
     if (resourceType === 'work.project') return `/projects/${encodeURIComponent(resourceId)}/manage?tab=members`;
     if (resourceType === 'reports.team-policy') return `/reports?view=team&team=${encodeURIComponent(resourceId)}&settings=1`;
     return '/admin?tab=roles';

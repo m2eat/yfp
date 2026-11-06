@@ -56,7 +56,6 @@ import {
 } from '@yfp/database';
 import { advanceAuthorizationVersion, hasOrganizationAdmin } from './grants.js';
 import { DomainError } from './errors.js';
-import { requireRetainedHistory } from './module-retention.js';
 import { moduleReadDatabase, moduleTransaction, readModuleAvailability, withModuleInvocation, type ModuleTransaction } from './module-admission.js';
 import { enqueueModuleJob } from './module-jobs.js';
 import { WorkService } from './work.js';
@@ -912,7 +911,6 @@ export class ReportService {
   }
 
   private async detailForActor(actor: Actor, report: ReportRecord, db: Executor): Promise<ReportDetailView> {
-    await requireRetainedHistory(this.runtime, db, actor.tenantId, 'reports');
     const author = await this.personById(actor.tenantId, report.authorId, db);
     const isAuthor = report.authorId === actor.personId;
     if (isAuthor && !author.active) throw new DomainError(403, 'ACTOR_INACTIVE', '停用人员不能使用报告功能');
@@ -1459,7 +1457,6 @@ export class ReportService {
 
 
   private async activePerson(actor: Actor, db: Executor): Promise<PersonRecord> {
-    await requireRetainedHistory(this.runtime, db, actor.tenantId, 'reports');
     const person = await this.personById(actor.tenantId, actor.personId, db);
     if (!person.active) throw new DomainError(403, 'ACTOR_INACTIVE', '停用人员不能使用报告功能');
     return person;

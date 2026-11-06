@@ -421,6 +421,13 @@
       "when": 1793984725072,
       "tag": "0059_m5_5_outbound_webhooks",
       "breakpoints": true
+    },
+    {
+      "idx": 60,
+      "version": "7",
+      "when": 1793986160299,
+      "tag": "0060_m6_1_automations",
+      "breakpoints": true
     }
   ]
 }

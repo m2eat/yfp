@@ -1,0 +1,96 @@
+.automations-page__list {
+  display: grid;
+  gap: 12px;
+}
+
+.automation-card {
+  display: grid;
+  gap: 8px;
+  padding: 14px 16px;
+  border: 1px solid var(--semi-color-border);
+  border-radius: 10px;
+  background: var(--semi-color-bg-0);
+}
+
+.automation-card__header {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.automation-card__meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+  color: var(--semi-color-text-2);
+  font-size: 12px;
+}
+
+.automation-card__actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+}
+
+.automation-card__action,
+.automation-card__empty {
+  margin: 0;
+  color: var(--semi-color-text-1);
+  font-size: 13px;
+}
+
+.automation-card__runs {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 12px;
+}
+
+.automation-card__runs li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--semi-color-text-2);
+}
+
+.automation-card__detail {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.automation-card__session {
+  font-size: 12px;
+}
+
+.automation-templates {
+  display: grid;
+  gap: 8px;
+}
+
+.automation-templates__item {
+  display: grid;
+  gap: 2px;
+  padding: 10px 12px;
+  border: 1px solid var(--semi-color-border);
+  border-radius: 8px;
+  background: var(--semi-color-bg-0);
+  color: var(--semi-color-text-0);
+  text-align: left;
+  cursor: pointer;
+}
+
+.automation-templates__item:hover {
+  border-color: var(--semi-color-primary);
+}
+
+.automation-templates__item span {
+  color: var(--semi-color-text-2);
+  font-size: 12px;
+}

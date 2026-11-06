@@ -2,7 +2,7 @@ import { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Banner, Button, Select } from "@douyinfe/semi-ui";
 import { IconArrowLeft } from "@douyinfe/semi-icons";
-import { useLocation, useSearchParams } from "react-router-dom";
+import { Link, useLocation, useSearchParams } from "react-router-dom";
 import { reportsAssistantScopeDataSchema } from "@yfp/contracts";
 
 import { AgentAssistant, type AgentSuggestedScope } from "@/components/agent-assistant";
@@ -84,6 +84,7 @@ export function AgentPage() {
       <div className="agent-page__heading">
         <Button aria-label="返回原页面" title="返回" icon={<IconArrowLeft />} onClick={returnFromAgent} theme="borderless" type="tertiary" />
         <h1 id="agent-page-title">Agent 工作台</h1>
+        <Link className="agent-page__automations" to="/automations">自动化</Link>
       </div>
       {workAvailable ? <div className="agent-page__scope">
         <span id="agent-page-scope-label">工作范围</span>

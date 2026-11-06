@@ -16,3 +16,16 @@
   .agent-page__scope > span { display: none; }
   .agent-page__scope .semi-select { width: min(200px, 100%); }
 }
+
+.agent-page__automations {
+  margin-left: 8px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  color: var(--semi-color-text-1);
+  font-size: 13px;
+}
+
+.agent-page__automations:hover {
+  background: var(--semi-color-fill-0);
+  color: var(--semi-color-primary);
+}

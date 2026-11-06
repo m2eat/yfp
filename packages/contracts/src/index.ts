@@ -247,6 +247,7 @@ export const notificationKindLabels = {
   issue_blocked: '工作项被阻塞',
   issue_returned: '工作项被退回',
   code_checks_failed: '关联代码检查失败',
+  automation_notice: '自动化提醒',
 } as const;
 const hhmm = z.string().regex(/^([01][0-9]|2[0-3]):[0-5][0-9]$/, '时间格式为 HH:MM');
 export const notificationPreferencesInputSchema = z.object({
@@ -492,3 +493,4 @@ export * from './code-review.js';
 export * from './deployment.js';
 export * from './commands.js';
 export * from './access.js';
+export * from './automations.js';

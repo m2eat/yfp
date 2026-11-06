@@ -1,0 +1,44 @@
+import { sql } from 'drizzle-orm';
+import { bigint, boolean, check, foreignKey, index, integer, jsonb, pgTable, text, timestamp, uuid } from 'drizzle-orm/pg-core';
+import type { AutomationAction, AutomationConditions, AutomationTrigger } from '@yfp/contracts';
+import { people, projects } from './schema.js';
+
+/** A rule that runs as its owner: a trigger (schedule or events), optional conditions and one action. */
+export const automations = pgTable('automations', {
+  id: uuid().defaultRandom().primaryKey(),
+  tenantId: uuid('tenant_id').notNull(),
+  ownerId: uuid('owner_id').notNull(),
+  name: text().notNull(),
+  projectId: uuid('project_id'),
+  trigger: jsonb().$type<AutomationTrigger>().notNull(),
+  conditions: jsonb().$type<AutomationConditions>().notNull(),
+  action: jsonb().$type<AutomationAction>().notNull(),
+  enabled: boolean().notNull().default(true),
+  pausedReason: text('paused_reason'),
+  nextRunAt: timestamp('next_run_at', { withTimezone: true, mode: 'string' }),
+  lastRunAt: timestamp('last_run_at', { withTimezone: true, mode: 'string' }),
+  failures: integer().notNull().default(0),
+  /** The Agent conversation that collects this automation's Agent runs. */
+  sessionId: uuid('session_id'),
+  rowVersion: integer('row_version').notNull().default(1),
+  createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' }).notNull().defaultNow(),
+}, table => [
+  foreignKey({ columns: [table.tenantId, table.ownerId], foreignColumns: [people.tenantId, people.id] }),
+  foreignKey({ columns: [table.tenantId, table.projectId], foreignColumns: [projects.tenantId, projects.id] }),
+  index('automations_due_idx').on(table.enabled, table.nextRunAt),
+  index('automations_owner_idx').on(table.tenantId, table.ownerId),
+]);
+
+export const automationRuns = pgTable('automation_runs', {
+  id: uuid().defaultRandom().primaryKey(),
+  tenantId: uuid('tenant_id').notNull(),
+  automationId: uuid('automation_id').notNull().references(() => automations.id, { onDelete: 'cascade' }),
+  trigger: text().$type<'schedule' | 'event' | 'manual'>().notNull(),
+  eventId: bigint('event_id', { mode: 'number' }),
+  status: text().$type<'succeeded' | 'failed' | 'skipped'>().notNull(),
+  detail: text().notNull().default(''),
+  startedAt: timestamp('started_at', { withTimezone: true, mode: 'string' }).notNull().defaultNow(),
+}, table => [
+  check('automation_runs_status', sql`${table.status} in ('succeeded','failed','skipped')`),
+  index('automation_runs_recent_idx').on(table.automationId, table.startedAt),
+]);

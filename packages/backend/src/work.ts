@@ -1402,6 +1402,22 @@ export class WorkService {
     });
   }
 
+  /** A notification an automation sends about a work item, as the automation's owner. */
+  async notifyAutomation(actor: Actor, issueId: string, personIds: string[], message: string, eventKey: string): Promise<void> {
+    await tenantTransaction(this.runtime, actor, 'work', 'work.automation_notice', async tx => {
+      const [issue] = await tx.select().from(issues).where(and(eq(issues.tenantId, actor.tenantId), eq(issues.id, issueId)));
+      if (!issue) throw new DomainError(404, 'ISSUE_NOT_FOUND', '工作项不存在');
+      await this.enqueueNotification(tx, {
+        actor,
+        source: issueNotificationSource(issue.id, issue.rowVersion),
+        eventKey: eventKey.slice(0, 300),
+        kind: 'automation_notice',
+        message: `${message}（${issue.key} ${issue.title}）`.slice(0, 2000),
+        personIds,
+      });
+    });
+  }
+
   /** Labels used in a project, most used first, for suggestions and filters. */
   async listLabels(actor: Actor, projectId: string): Promise<Array<{ label: string; count: number }>> {
     await this.requireProject(actor, projectId);

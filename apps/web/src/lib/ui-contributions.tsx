@@ -87,6 +87,7 @@ const ProposalsPage = lazy(() => import("@/pages/proposals-page").then(module =>
 const AdministrationPage = lazy(() => import("@/pages/administration-page").then(module => ({ default: module.AdministrationPage })));
 const ReportsPage = lazy(() => import("@/pages/reports-page").then(module => ({ default: module.ReportsPage })));
 const SettingsPage = lazy(() => import("@/pages/settings-page").then(module => ({ default: module.SettingsPage })));
+const AutomationsPage = lazy(() => import("@/pages/automations-page").then(module => ({ default: module.AutomationsPage })));
 const AgentPage = lazy(() => import("@/pages/agent-page").then(module => ({ default: module.AgentPage })));
 const AgentHomePage = lazy(() => import("@/pages/agent-home-page").then(module => ({ default: module.AgentHomePage })));
 const NotificationsPage = lazy(() => import("@/pages/notifications-page").then(module => ({ default: module.NotificationsPage })));
@@ -134,6 +135,7 @@ const routes = [
   { id: "work.people", owner: "work", order: 150, path: "/people", workspaceContent: true, render: () => <PeoplePage /> },
   { id: "work.proposals", owner: "work", order: 160, path: "/proposals", guard: "manager", workspaceContent: true, render: () => <ProposalsPage /> },
   { id: "agent.home", owner: "agent", order: 170, path: "/agent", guard: "agent", render: () => <AgentPage /> },
+  { id: "agent.automations", owner: "agent", order: 175, path: "/automations", render: () => <AutomationsPage /> },
   { id: "notifications.home", owner: "notifications", order: 180, path: "/notifications", render: () => <NotificationsPage /> },
 ] as const satisfies readonly UiRouteContribution[];
 

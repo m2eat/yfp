@@ -16,6 +16,7 @@ import {
   accessRoleMemberInputSchema,
   accessRoleUpdateInputSchema,
   agentPolicyInputSchema,
+  automationInputSchema,
   adminPersonUpdateInputSchema,
   codeAccountInputSchema,
   directoryPeopleQuerySchema,
@@ -38,6 +39,7 @@ import { AdministrationService } from '@yfp/backend/administration';
 import { AccessService } from '@yfp/backend/access';
 import { AgentPolicyService } from '@yfp/backend/agent-policy';
 import { OutboundWebhookService, outboundWebhookInputSchema } from '@yfp/backend/outbound-webhooks';
+import { AutomationService } from '@yfp/backend/automations';
 import { AuthService } from '@yfp/backend/auth';
 import type { Request } from 'express';
 import { z } from 'zod';
@@ -58,6 +60,7 @@ export class AdministrationController {
     private readonly access: AccessService,
     private readonly agentPolicy: AgentPolicyService,
     private readonly outboundWebhooks: OutboundWebhookService,
+    private readonly automations: AutomationService,
   ) {}
 
   private command<T>(request: Request, action: string, command: (actor: Actor) => Promise<T>): Promise<T> {
@@ -157,6 +160,32 @@ export class AdministrationController {
   @Get('agent/policy')
   myAgentPolicy(@Req() request: Request) {
     return this.agentPolicy.effective(this.auth.requireActor(request));
+  }
+
+  @Get('automations')
+  listAutomations(@Req() request: Request) {
+    return this.automations.list(this.auth.requireActor(request));
+  }
+
+  @Post('automations')
+  createAutomation(@Req() request: Request, @Body() body: unknown) {
+    return this.automations.create(this.auth.requireActor(request), automationInputSchema.parse(body));
+  }
+
+  @Put('automations/:id')
+  updateAutomation(@Req() request: Request, @Param('id') id: unknown, @Body() body: unknown) {
+    return this.automations.update(this.auth.requireActor(request), idSchema.parse(id), body);
+  }
+
+  @Delete('automations/:id')
+  @HttpCode(204)
+  async removeAutomation(@Req() request: Request, @Param('id') id: unknown): Promise<void> {
+    await this.automations.remove(this.auth.requireActor(request), idSchema.parse(id));
+  }
+
+  @Post('automations/:id/run')
+  runAutomation(@Req() request: Request, @Param('id') id: unknown) {
+    return this.automations.runNow(this.auth.requireActor(request), idSchema.parse(id));
   }
 
   @Get('admin/outbound-webhooks')

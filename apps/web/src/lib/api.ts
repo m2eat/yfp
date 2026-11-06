@@ -30,6 +30,8 @@ import type {
   AccessRoleHolderView,
   AccessRoleUpdateInput,
   AccessRoleView,
+  AutomationInput,
+  AutomationView,
   AgentPolicyInput,
   AgentPolicyView,
   AgentUsageRowView,
@@ -187,6 +189,12 @@ export const api = {
   updateTeam: (teamId: string, csrfToken: string, input: TeamUpdateInput) =>
     workWrite<TeamView>("PUT", `/teams/${teamId}`, csrfToken, input),
 
+  automations: () => request<AutomationView[]>("/automations"),
+  createAutomation: (csrfToken: string, input: AutomationInput) => write<AutomationView>("POST", "/automations", csrfToken, input),
+  updateAutomation: (id: string, csrfToken: string, input: { version: number; automation: AutomationInput }) =>
+    write<AutomationView>("PUT", `/automations/${id}`, csrfToken, input),
+  removeAutomation: (id: string, csrfToken: string) => request<void>(`/automations/${id}`, { method: "DELETE", csrfToken }),
+  runAutomation: (id: string, csrfToken: string) => write<AutomationView>("POST", `/automations/${id}/run`, csrfToken),
   outboundWebhooks: () => request<OutboundWebhookView[]>("/admin/outbound-webhooks"),
   createOutboundWebhook: (csrfToken: string, input: OutboundWebhookInput) =>
     write<{ secret: string; webhook: OutboundWebhookView }>("POST", "/admin/outbound-webhooks", csrfToken, input),

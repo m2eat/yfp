@@ -72,6 +72,10 @@
       "types": "./dist/agent-policy.d.ts",
       "default": "./dist/agent-policy.js"
     },
+    "./automations": {
+      "types": "./dist/automations.d.ts",
+      "default": "./dist/automations.js"
+    },
     "./outbound-webhooks": {
       "types": "./dist/outbound-webhooks.d.ts",
       "default": "./dist/outbound-webhooks.js"

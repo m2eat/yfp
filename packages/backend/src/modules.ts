@@ -39,6 +39,7 @@ import { AccessService } from './access.js';
 import { DomainEventDispatcher } from './domain-events.js';
 import { CodeWebhookService } from './code-webhooks.js';
 import { OutboundWebhookService } from './outbound-webhooks.js';
+import { AutomationService } from './automations.js';
 import { AgentPolicyService } from './agent-policy.js';
 import { ReportService } from './reports.js';
 import { createWorkAgentContribution } from './agent-work.js';
@@ -67,6 +68,7 @@ export type BackendServices = {
   domainEvents: DomainEventDispatcher;
   codeWebhooks: CodeWebhookService;
   outboundWebhooks: OutboundWebhookService;
+  automations: AutomationService;
   collaboration: CollaborationService;
   directory: DirectoryService;
   integrations: IntegrationService;
@@ -279,6 +281,8 @@ export function createBackend(runtime: Runtime, options: BackendOptions = {}): B
   const outboundWebhooks = new OutboundWebhookService(runtime);
   domainEvents.register(outboundWebhooks.subscriber());
   const agentPolicy = new AgentPolicyService(runtime, access);
+  const automations = new AutomationService(runtime, { work, agent, access, agentPolicy });
+  domainEvents.register(automations.subscriber());
   agentRegistry.setToolGate(async actor => {
     const policy = await agentPolicy.effective(actor);
     const maxRisk = agentRiskLevelSchema.options.indexOf(policy.maxRisk);
@@ -329,6 +333,7 @@ export function createBackend(runtime: Runtime, options: BackendOptions = {}): B
     domainEvents,
     codeWebhooks,
     outboundWebhooks,
+    automations,
     collaboration, feishuCapabilities,
     directory: new DirectoryService(runtime, work),
     integrations,
@@ -362,6 +367,9 @@ export function createBackend(runtime: Runtime, options: BackendOptions = {}): B
   const workers = [
     jobWorker('notification', async () => { await notifications.processNotification(); }, {
       settle: (tx, job, reason) => notifications.settleJob(tx, job, reason),
+    }),
+    jobWorker('automations', async () => {}, {
+      enqueueScheduled: async () => { await automations.runDue(); },
     }),
     jobWorker('code-poll', async () => {}, {
       enqueueScheduled: async () => { await codeWebhooks.poll(); },

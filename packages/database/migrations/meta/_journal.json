@@ -344,6 +344,13 @@
       "when": 1793975907751,
       "tag": "0048_m2_1_access_roles",
       "breakpoints": true
+    },
+    {
+      "idx": 49,
+      "version": "7",
+      "when": 1793976455531,
+      "tag": "0049_m2_2_agent_policies",
+      "breakpoints": true
     }
   ]
 }

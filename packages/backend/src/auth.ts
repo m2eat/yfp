@@ -17,6 +17,7 @@ import {
 } from '@yfp/database';
 import { DomainError } from './errors.js';
 import type { AccessService } from './access.js';
+import type { AgentPolicyService } from './agent-policy.js';
 import { organizationAdminPredicate } from './grants.js';
 import { tenantTransaction, readModuleAvailability } from './tenant-transaction.js';
 
@@ -49,9 +50,12 @@ export class AuthService {
   private access: AccessService | null = null;
 
   /** Session views list the person's capabilities once role governance is wired. */
-  setAccess(access: AccessService): void {
+  setAccess(access: AccessService, agentPolicy?: AgentPolicyService): void {
     this.access = access;
+    this.agentPolicy = agentPolicy ?? null;
   }
+
+  private agentPolicy: AgentPolicyService | null = null;
 
   constructor(
     private readonly runtime: Runtime,
@@ -83,6 +87,12 @@ export class AuthService {
   requireActor(req: AuthenticatedRequest): Actor {
     if (!req.auth) throw new DomainError(401, 'unauthenticated', '请先登录');
     return req.auth.actor;
+  }
+
+  private async agentSummary(actor: Actor): Promise<SessionView['agent']> {
+    if (!this.agentPolicy) return { enabled: true, scopes: ['personal', 'project', 'team'], modelIds: [], blockedReason: null };
+    const policy = await this.agentPolicy.effective(actor);
+    return { enabled: policy.enabled, scopes: policy.scopes, modelIds: policy.modelIds, blockedReason: policy.blockedReason };
   }
 
   async session(actor: Actor, csrfToken: string): Promise<SessionView> {
@@ -127,6 +137,7 @@ export class AuthService {
       csrfToken,
       integrations: { feishu: this.hasFeishuConfiguration(), model: modelConfigured },
       capabilities: this.access ? (await this.access.effective(actor)).capabilities : [],
+      agent: await this.agentSummary(actor),
       modules,
     };
   }

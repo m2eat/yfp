@@ -55,7 +55,7 @@ export class FeishuBotService {
       const session = await this.botSession(actor);
       const submitted = await this.agent.sendMessage(actor, session.id, {
         content: text, clientMessageId: row.id, expectedScopeVersion: session.scopeVersion,
-      });
+      }, { channel: 'feishu' });
       await this.runtime.db.update(feishuBotMessages).set({
         status: 'running', sessionId: session.id, runId: submitted.run.id, updatedAt: new Date().toISOString(),
       }).where(and(eq(feishuBotMessages.id, row.id), eq(feishuBotMessages.status, 'received')));

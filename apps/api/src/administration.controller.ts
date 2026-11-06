@@ -15,6 +15,7 @@ import {
   accessRoleCreateInputSchema,
   accessRoleMemberInputSchema,
   accessRoleUpdateInputSchema,
+  agentPolicyInputSchema,
   adminPersonUpdateInputSchema,
   codeAccountInputSchema,
   directoryPeopleQuerySchema,
@@ -35,6 +36,7 @@ import type { Actor } from '@yfp/contracts';
 import { WorkService } from '@yfp/backend/work';
 import { AdministrationService } from '@yfp/backend/administration';
 import { AccessService } from '@yfp/backend/access';
+import { AgentPolicyService } from '@yfp/backend/agent-policy';
 import { AuthService } from '@yfp/backend/auth';
 import type { Request } from 'express';
 import { z } from 'zod';
@@ -42,6 +44,8 @@ import { z } from 'zod';
 const pageSchema = z.coerce.number().int().positive();
 const searchSchema = z.string().trim().max(100).optional();
 const roleKeySchema = z.string().trim().min(1).max(80).regex(/^[a-z][a-z0-9.-]*$/);
+const policySubjectSchema = z.enum(['role', 'person']);
+const policySubjectKey = (type: 'role' | 'person', key: string) => type === 'role' ? roleKeySchema.parse(key) : idSchema.parse(key);
 const membershipDeleteSchema = z.object({ version: z.number().int().positive() }).strict();
 
 @Controller()
@@ -51,6 +55,7 @@ export class AdministrationController {
     private readonly administration: AdministrationService,
     private readonly work: WorkService,
     private readonly access: AccessService,
+    private readonly agentPolicy: AgentPolicyService,
   ) {}
 
   private command<T>(request: Request, action: string, command: (actor: Actor) => Promise<T>): Promise<T> {
@@ -145,6 +150,40 @@ export class AdministrationController {
   @Get('access/me')
   myAccess(@Req() request: Request) {
     return this.access.effective(this.auth.requireActor(request));
+  }
+
+  @Get('agent/policy')
+  myAgentPolicy(@Req() request: Request) {
+    return this.agentPolicy.effective(this.auth.requireActor(request));
+  }
+
+  @Get('agent/usage')
+  agentUsage(@Req() request: Request) {
+    return this.agentPolicy.usageReport(this.auth.requireActor(request), async actor =>
+      (await this.administration.directoryPeople(actor, { limit: 200, includeInactive: true })).map(person => person.id));
+  }
+
+  @Get('admin/agent-policies/effective/:personId')
+  effectiveAgentPolicy(@Req() request: Request, @Param('personId') personId: unknown) {
+    return this.agentPolicy.effectiveFor(this.auth.requireActor(request), idSchema.parse(personId));
+  }
+
+  @Get('admin/agent-policies')
+  listAgentPolicies(@Req() request: Request) {
+    return this.agentPolicy.list(this.auth.requireActor(request));
+  }
+
+  @Put('admin/agent-policies/:subjectType/:subjectKey')
+  setAgentPolicy(@Req() request: Request, @Param('subjectType') subjectType: unknown, @Param('subjectKey') subjectKey: string, @Body() body: unknown) {
+    const type = policySubjectSchema.parse(subjectType);
+    return this.agentPolicy.setPolicy(this.auth.requireActor(request), type, policySubjectKey(type, subjectKey), agentPolicyInputSchema.parse(body));
+  }
+
+  @Delete('admin/agent-policies/:subjectType/:subjectKey')
+  @HttpCode(204)
+  async resetAgentPolicy(@Req() request: Request, @Param('subjectType') subjectType: unknown, @Param('subjectKey') subjectKey: string): Promise<void> {
+    const type = policySubjectSchema.parse(subjectType);
+    await this.agentPolicy.resetPolicy(this.auth.requireActor(request), type, policySubjectKey(type, subjectKey));
   }
 
   @Get('admin/access/roles')

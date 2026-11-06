@@ -8,6 +8,7 @@ import { enqueueModuleJob, moduleJobOutcomeTransaction, quarantineModuleJob, req
 import type { NotificationService } from './notifications.js';
 import { tenantTransaction } from './tenant-transaction.js';
 import type { WorkService } from './work.js';
+import type { AgentPolicyService } from './agent-policy.js';
 
 /** Local window for the morning digest; two hours tolerate a short worker outage without retrying all day. */
 const DIGEST_HOUR = 9;
@@ -27,6 +28,7 @@ export class DailyDigestService {
     private readonly work: WorkService,
     private readonly commands: CommandBus,
     private readonly notifications: NotificationService,
+    private readonly agentPolicy: AgentPolicyService | null = null,
   ) {}
 
   async enqueueScheduled(now = new Date()): Promise<void> {
@@ -120,13 +122,15 @@ export class DailyDigestService {
       agentPending > 0 ? `· Agent 有 ${agentPending} 项操作等你确认（在首页处理）` : null,
     ].filter((value): value is string => value !== null);
     if (lines.length === 0 && summary.counts.open === 0) return { text: null, date };
+    const policy = await this.agentPolicy?.effective(actor);
+    const canReply = !policy || (policy.enabled && policy.channels.includes('feishu'));
     return {
       date,
       text: [
         `${person?.name ?? ''}，早上好。今天与你相关的工作：`,
         `· 进行中与待开始 ${summary.counts.open} 项`,
         ...lines,
-        '直接回复我，Agent 会接着帮你处理。',
+        ...(canReply ? ['直接回复我，Agent 会接着帮你处理。'] : []),
       ].join('\n'),
     };
   }

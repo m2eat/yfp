@@ -66,3 +66,55 @@ export const accessRoleMemberInputSchema = z.object({ personId: z.uuid() }).stri
 
 export type AccessRoleCreateInput = z.input<typeof accessRoleCreateInputSchema>;
 export type AccessRoleUpdateInput = z.input<typeof accessRoleUpdateInputSchema>;
+
+export const agentRiskLevelSchema = z.enum(['read', 'direct', 'confirm']);
+export const agentScopeKindSchema = z.enum(['personal', 'project', 'team']);
+export const agentChannelSchema = z.enum(['web', 'feishu']);
+/** Tool areas; a tool's name starts with its area (`work_…`, `reports_…`). */
+export const agentToolDomainSchema = z.enum(['identity', 'work', 'reports', 'management']);
+export type AgentRiskLevel = z.infer<typeof agentRiskLevelSchema>;
+export type AgentScopeKind = z.infer<typeof agentScopeKindSchema>;
+export type AgentChannel = z.infer<typeof agentChannelSchema>;
+export type AgentToolDomain = z.infer<typeof agentToolDomainSchema>;
+
+const quota = (max: number) => z.number().int().min(1).max(max).nullable();
+const costQuota = z.number().positive().max(100_000).nullable();
+
+/** What a role or a person may do with the Agent. Empty model and domain lists mean "all". */
+export const agentPolicyInputSchema = z.object({
+  version: z.number().int().nonnegative(),
+  enabled: z.boolean(),
+  modelIds: z.array(z.uuid()).max(100),
+  dailyRuns: quota(10_000),
+  monthlyRuns: quota(100_000),
+  dailyCostUsd: costQuota,
+  monthlyCostUsd: costQuota,
+  scopes: z.array(agentScopeKindSchema).min(1).max(3),
+  toolDomains: z.array(agentToolDomainSchema).max(10),
+  maxRisk: agentRiskLevelSchema,
+  channels: z.array(agentChannelSchema).max(2),
+  allowAutomation: z.boolean(),
+}).strict();
+export type AgentPolicyInput = z.input<typeof agentPolicyInputSchema>;
+export type AgentPolicySettings = Omit<z.output<typeof agentPolicyInputSchema>, 'version'>;
+
+export type AgentPolicyView = AgentPolicySettings & {
+  subjectType: 'role' | 'person';
+  subjectKey: string;
+  subjectName: string;
+  /** False while the role still uses its built-in default. */
+  configured: boolean;
+  version: number;
+};
+
+export type AgentUsageView = { todayRuns: number; monthRuns: number; todayCostUsd: number; monthCostUsd: number };
+
+export type EffectiveAgentPolicyView = AgentPolicySettings & {
+  /** Where the policy comes from: a personal override, or the roles that were merged. */
+  source: { kind: 'person' } | { kind: 'roles'; roles: Array<{ key: string; name: string }> };
+  usage: AgentUsageView;
+  /** Why the Agent cannot start a run right now, if it cannot. */
+  blockedReason: string | null;
+};
+
+export type AgentUsageRowView = { personId: string; name: string; runs: number; costUsd: number; lastRunAt: string | null };

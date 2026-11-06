@@ -332,10 +332,13 @@ export function AgentAssistant({ open, suggestedScope, presentation = 'panel', i
     enabled: open,
   });
 
+  const allowedModelIds = workspaceSession.agent.modelIds;
   const modelsQuery = useQuery({
     queryKey: ['assistant', 'models'],
     queryFn: assistantApi.models,
     enabled: open,
+    // The server refuses other models; only offer the ones the person's Agent policy allows.
+    select: models => allowedModelIds.length === 0 ? models : models.filter(model => allowedModelIds.includes(model.id)),
   });
   const sessionsQuery = useQuery({
     queryKey: ['assistant', 'sessions'],
@@ -862,6 +865,7 @@ export function AgentAssistant({ open, suggestedScope, presentation = 'panel', i
     suggestedScope={suggestedScope}
     workspaceCsrfToken={workspaceSession.csrfToken}
     workspaceIsAdmin={workspaceSession.isAdmin}
+    agentBlockedReason={workspaceSession.agent.blockedReason}
   />;
 }
 
@@ -927,6 +931,7 @@ type AssistantPanelProps = {
   suggestedScope: AgentSuggestedScope | null;
   workspaceCsrfToken: string;
   workspaceIsAdmin: boolean;
+  agentBlockedReason: string | null;
 };
 
 const contextPanelStorageKey = 'yfp.agent.context-panel';
@@ -1001,6 +1006,7 @@ function AssistantPanel({
   suggestedScope,
   workspaceCsrfToken,
   workspaceIsAdmin,
+  agentBlockedReason,
 }: AssistantPanelProps) {
   const { workAvailable, workContext } = useWorkspace();
   const projects = workContext?.projects ?? [];
@@ -1142,6 +1148,7 @@ function AssistantPanel({
   }
 
   const notices = <>
+    {agentBlockedReason ? <Banner bordered closeIcon={null} description={agentBlockedReason} fullMode={false} title="暂时无法发送" type="warning" /> : null}
     {scopeMismatch && sessionScope && suggestedScope ? <Banner bordered description={`当前页面为 ${suggestedScope.label}；此会话固定在 ${scopeLabel(sessionScope)}。如需切换范围，请新建对话。`} fullMode={false} type="info" /> : null}
     {reportsExecutionDisabled ? <Banner bordered closeIcon={null} description="工作报告已停用。会话与历史仍可查看；你的本地 Agent 输入未提交，重新启用后也不会自动发送。" fullMode={false} title="报告范围已停止执行" type="warning" /> : null}
     {draftStale ? <Banner bordered closeIcon={null} description={<span>Work 访问范围已在当前输入开始后变更。输入仍保留且不会发送；放弃后可按当前范围重新输入。<Button onClick={onDiscardDraft} size="small" theme="borderless">放弃当前输入</Button></span>} fullMode={false} title="Agent 输入版本已过期" type="warning" /> : null}

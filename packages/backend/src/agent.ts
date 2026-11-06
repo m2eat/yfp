@@ -4,6 +4,9 @@ import type { AssistantMessage } from '@earendil-works/pi-ai';
 import { and, asc, desc, eq, gt, inArray, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import {
+  type AgentChannel,
+  type AgentScopeKind,
+  type EffectiveAgentPolicyView,
   assistantCommandTokenPattern,
   assistantMessageInputSchema,
   resourceRefSchema,
@@ -68,6 +71,7 @@ import {
 } from './native-compaction.js';
 import { AssistantSettingsService } from './assistant-settings.js';
 import { DomainError } from './errors.js';
+import type { AgentPolicyService } from './agent-policy.js';
 import { ModelRegistryService } from './model-registry.js';
 import { moduleReadDatabase, tenantTransaction, withTenantInvocation, type ModuleTransaction } from './tenant-transaction.js';
 import {
@@ -123,6 +127,15 @@ export type SettledRun = {
 };
 export type RunSettledListener = (run: SettledRun) => Promise<void>;
 
+const scopeKindLabels: Record<AgentScopeKind, string> = { personal: '个人', project: '项目', team: '团队' };
+
+/** Which policy scope kind an assistant scope falls under. */
+export function agentScopeKind(scope: { owner: string; type: string }): AgentScopeKind {
+  if (scope.owner === 'work' && scope.type === 'project') return 'project';
+  if (scope.owner === 'reports' && scope.type === 'team') return 'team';
+  return 'personal';
+}
+
 export class AgentService {
   private readonly runSettledListeners: RunSettledListener[] = [];
   private readonly abortControllers = new Map<string, AbortController>();
@@ -149,6 +162,7 @@ export class AgentService {
   }
 
   async createSession(actor: Actor, input: AssistantSessionInput): Promise<AssistantSessionView> {
+    await this.requireAgentAllowed(actor, input.scope);
     const resolution = await this.registry.resolveScope(actor, input.scope);
     const session = await tenantTransaction(this.runtime, actor, 'agent', 'create_session', async tx => {
       const currentResolution = await this.registry.resolveScope(actor, input.scope);
@@ -215,22 +229,61 @@ export class AgentService {
     this.mentionSearch = search;
   }
 
+  private policy: AgentPolicyService | null = null;
+
+  /** Agent policy decides who may use the Agent, where, with which models and within which quotas. */
+  setPolicy(policy: AgentPolicyService): void {
+    this.policy = policy;
+  }
+
+  /**
+   * Refuses when the person's policy turns the Agent off or excludes the scope kind; with `channel`, also the
+   * channel and the run quotas. Returns the policy so callers can check models.
+   */
+  private async requireAgentAllowed(
+    actor: Actor,
+    scope: AssistantScopeInput | AssistantScope | null,
+    channel?: AgentChannel,
+  ): Promise<EffectiveAgentPolicyView | null> {
+    if (!this.policy) return null;
+    const policy = await this.policy.effective(actor);
+    if (!policy.enabled) throw new DomainError(403, 'AGENT_DISABLED', policy.blockedReason ?? '你的账号未开通 Agent，请联系管理员。');
+    if (scope && !policy.scopes.includes(agentScopeKind(scope))) {
+      throw new DomainError(403, 'AGENT_SCOPE_NOT_ALLOWED', `你的 Agent 策略不允许在${scopeKindLabels[agentScopeKind(scope)]}范围使用，请切换到允许的范围。`);
+    }
+    if (channel) {
+      if (!policy.channels.includes(channel)) {
+        throw new DomainError(403, 'AGENT_CHANNEL_NOT_ALLOWED', channel === 'feishu' ? '你的 Agent 策略未开通飞书对话，请在网页中使用。' : '你的 Agent 策略未开通网页对话。');
+      }
+      if (policy.blockedReason) throw new DomainError(429, 'AGENT_QUOTA_EXCEEDED', policy.blockedReason);
+    }
+    return policy;
+  }
+
   /** `@` candidates for the composer in the given scope. */
   async mentions(actor: Actor, input: unknown): Promise<AssistantMentionView[]> {
+    await this.requireAgentAllowed(actor, null);
     return this.mentionSearch ? this.mentionSearch.search(actor, input) : [];
   }
 
   /** Commands the person can add with `/` in the given scope. */
   async commands(actor: Actor, scope: AssistantScopeInput): Promise<AssistantCommandView[]> {
+    await this.requireAgentAllowed(actor, scope);
     const commands = await this.registry.commands(actor, scope);
     return commands.map(({ owner, definition }) => ({ key: definition.key, label: definition.label, description: definition.description, owner }));
   }
 
-  async sendMessage(actor: Actor, sessionId: string, input: AssistantMessageInput): Promise<AssistantMessageSubmission> {
+  async sendMessage(
+    actor: Actor,
+    sessionId: string,
+    input: AssistantMessageInput,
+    options: { channel?: AgentChannel } = {},
+  ): Promise<AssistantMessageSubmission> {
     const parsed = assistantMessageInputSchema.parse(input);
     const images = parsed.images ?? [];
     validateAssistantImages(images);
     const session = await this.ownedSession(actor, sessionId);
+    const policy = await this.requireAgentAllowed(actor, session.scope, options.channel ?? 'web');
     const resolution = await this.registry.snapshotScope(actor, session.scope);
     const participants = [...new Set([
       resolution.scope.owner,
@@ -275,6 +328,9 @@ export class AgentService {
       const modelConfig = await this.modelRegistry.resolveEnabledModel(actor.tenantId, parsed.modelId, {
         reasoning: parsed.reasoning, mode: parsed.mode,
       });
+      if (policy && policy.modelIds.length > 0 && !policy.modelIds.includes(modelConfig.id)) {
+        throw new DomainError(403, 'AGENT_MODEL_NOT_ALLOWED', '你的 Agent 策略不允许使用该模型，请选择其他模型');
+      }
       if (images.length > 0 && !modelConfig.supportsImages) {
         throw new DomainError(409, 'assistant_model_images_unsupported', '所选模型不支持图片输入');
       }

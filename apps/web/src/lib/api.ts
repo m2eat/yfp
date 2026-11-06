@@ -30,6 +30,10 @@ import type {
   AccessRoleHolderView,
   AccessRoleUpdateInput,
   AccessRoleView,
+  AgentPolicyInput,
+  AgentPolicyView,
+  AgentUsageRowView,
+  EffectiveAgentPolicyView,
   CodeAccountInput,
   CodeAccountView,
   DepartmentView,
@@ -175,6 +179,13 @@ export const api = {
   updateTeam: (teamId: string, csrfToken: string, input: TeamUpdateInput) =>
     workWrite<TeamView>("PUT", `/teams/${teamId}`, csrfToken, input),
 
+  agentPolicies: () => request<AgentPolicyView[]>("/admin/agent-policies"),
+  setAgentPolicy: (subjectType: "role" | "person", subjectKey: string, csrfToken: string, input: AgentPolicyInput) =>
+    write<AgentPolicyView>("PUT", `/admin/agent-policies/${subjectType}/${encodeURIComponent(subjectKey)}`, csrfToken, input),
+  resetAgentPolicy: (subjectType: "role" | "person", subjectKey: string, csrfToken: string) =>
+    request<void>(`/admin/agent-policies/${subjectType}/${encodeURIComponent(subjectKey)}`, { method: "DELETE", csrfToken }),
+  effectiveAgentPolicy: (personId: string) => request<EffectiveAgentPolicyView>(`/admin/agent-policies/effective/${personId}`),
+  agentUsage: () => request<AgentUsageRowView[]>("/agent/usage"),
   accessRoles: () => request<AccessRoleView[]>("/admin/access/roles"),
   createAccessRole: (csrfToken: string, input: AccessRoleCreateInput) => write<AccessRoleView>("POST", "/admin/access/roles", csrfToken, input),
   updateAccessRole: (key: string, csrfToken: string, input: AccessRoleUpdateInput) =>

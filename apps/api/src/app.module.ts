@@ -10,6 +10,7 @@ import { AgentManagementService } from '@yfp/backend/agent-management';
 import { ModelRegistryService } from '@yfp/backend/model-registry';
 import { AdministrationService } from '@yfp/backend/administration';
 import { AccessService } from '@yfp/backend/access';
+import { AgentPolicyService } from '@yfp/backend/agent-policy';
 import { CollaborationService } from '@yfp/backend/collaboration';
 import { DirectoryService } from '@yfp/backend/directory';
 import { IntegrationService } from '@yfp/backend/integrations';
@@ -72,6 +73,7 @@ const serviceTokens: { [K in BackendServiceKey]: Type<BackendServices[K]> } = {
   work: WorkService,
   administration: AdministrationService,
   access: AccessService,
+  agentPolicy: AgentPolicyService,
   collaboration: CollaborationService,
   directory: DirectoryService,
   integrations: IntegrationService,

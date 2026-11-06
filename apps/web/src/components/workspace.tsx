@@ -50,7 +50,10 @@ export function moduleAvailable(session: SessionView, moduleId: string): boolean
 }
 
 
-const workspaceLanding = "/home";
+/** Where "home" leads: the Agent home page, or 我的工作 when the person's Agent is switched off. */
+export function workspaceLandingFor(session: SessionView): string {
+  return session.agent.enabled ? "/home" : "/workbench";
+}
 
 
 
@@ -330,14 +333,14 @@ function WorkspaceHeader() {
   </header>;
   return <header className="workspace-header">
     <div className="workspace-topbar">
-      <NavLink className="workspace-brand" to={workspaceLanding} aria-label="研发协作首页">
+      <NavLink className="workspace-brand" to={workspaceLandingFor(session)} aria-label="研发协作首页">
         <span className="workspace-brand-mark">研</span><span className="workspace-brand-name">研发协作</span>
       </NavLink>
       <WorkspaceNav />
       <div className="workspace-actions">
-        <Button theme="light" onClick={() => navigate(projectHref("/agent", project?.id ?? null), {
+        {session.agent.enabled ? <Button theme="light" onClick={() => navigate(projectHref("/agent", project?.id ?? null), {
           state: { workspaceAgentOrigin: { pathname, search: location.search, hash: location.hash } },
-        })}>Agent 工作台</Button>
+        })}>Agent 工作台</Button> : null}
         <Button aria-label="通知" theme="borderless" type="tertiary" icon={<IconBell />} onClick={() => navigate("/notifications")} />
         <AccountMenu />
       </div>
@@ -388,6 +391,7 @@ function WorkspaceContent() {
     if (workAvailable && workRoute) lastAvailableWorkPath.current = pathname;
   }, [pathname, workAvailable, workRoute]);
   const qualifiedHistoryRoute = /^\/tasks\/[^/]+$/.test(pathname);
+  const workspaceLanding = workspaceLandingFor(session);
   if (pathname === "/" && !workAvailable) return <Navigate replace to={workspaceLanding} />;
   if (workRoute && !workAvailable) return <>
     <Banner closeIcon={null} description="Work 当前已停用。页面中已加载的合格历史和本地未保存输入会保留，但所有 Work 写入均已停止；重新启用不会自动提交或重放任何本地输入。" fullMode={false} title="项目协作当前只读" type="warning" />
@@ -418,9 +422,9 @@ export function WorkspaceIndex() {
     ? { recent: null, invalid: false }
     : readRecentWorkspace(session, workContext));
   useEffect(() => { if (invalid) Toast.info("最近工作区已不可用，请重新选择项目。"); }, [invalid]);
-  if (!workAvailable) return <Navigate replace to={workspaceLanding} />;
+  if (!workAvailable) return <Navigate replace to={workspaceLandingFor(session)} />;
   if (!workContext) return null;
-  if (session.preferences.defaultPage === "agent") return <Navigate replace to="/home" />;
+  if (session.preferences.defaultPage === "agent") return <Navigate replace to={workspaceLandingFor(session)} />;
   if (session.preferences.defaultPage === "home") {
     return <Navigate replace to="/workbench" />;
   }
@@ -438,6 +442,13 @@ export function WorkspaceIndex() {
 export function ManagerRoute({ children }: { children: ReactNode }) {
   const { project } = useWorkspace();
   if (project?.role !== "manager") return <EmptyPanel title="无权访问管理功能" description="此功能仅向当前项目管理者开放。成员可在任务、团队和通知中处理自己的工作。" />;
+  return <>{children}</>;
+}
+
+/** Agent pages; people whose Agent is switched off land on 我的工作 instead. */
+export function AgentRoute({ children }: { children: ReactNode }) {
+  const { session } = useWorkspace();
+  if (!session.agent.enabled) return <Navigate replace to="/workbench" />;
   return <>{children}</>;
 }
 

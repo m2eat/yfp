@@ -68,6 +68,10 @@
       "types": "./dist/notifications.d.ts",
       "default": "./dist/notifications.js"
     },
+    "./agent-policy": {
+      "types": "./dist/agent-policy.d.ts",
+      "default": "./dist/agent-policy.js"
+    },
     "./access": {
       "types": "./dist/access.d.ts",
       "default": "./dist/access.js"

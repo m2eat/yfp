@@ -247,6 +247,7 @@ export function createReportsAgentContribution(reports: ReportService): AgentCon
       {
         name: 'reports_prepare_draft',
         contractVersion: CONTRACT_VERSION,
+        risk: 'direct',
         action: 'prepare_draft',
         scopes: [PERSONAL_SCOPE],
         description: '为本人准备一份日报、周报或月报草稿。不会覆盖、提交、修订、撤回或更改任务。',
@@ -266,6 +267,7 @@ export function createReportsAgentContribution(reports: ReportService): AgentCon
       {
         name: 'reports_write_draft',
         contractVersion: CONTRACT_VERSION,
+        risk: 'direct',
         action: 'write_draft',
         scopes: [PERSONAL_SCOPE],
         description: '仅按本人明确请求保存统一正文草稿。保留未要求修改的文字，不提交、不修订、不撤回。',

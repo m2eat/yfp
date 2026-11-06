@@ -8,7 +8,7 @@ import type { SessionView } from "@yfp/contracts";
 import { api, isApiClientError } from "@/lib/api";
 import { getUiRoutes, type UiRouteContribution } from "@/lib/ui-contributions";
 import { EmptyPanel, ErrorPanel, LoadingPanel } from "@/components/states";
-import { AdministrationRoute, ManagerRoute, WorkspaceShell } from "@/components/workspace";
+import { AdministrationRoute, AgentRoute, ManagerRoute, WorkspaceShell } from "@/components/workspace";
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -93,6 +93,7 @@ function SessionGate() {
 function renderRoute(route: UiRouteContribution) {
   const page = route.render();
   if (route.guard === "admin") return <AdministrationRoute>{page}</AdministrationRoute>;
+  if (route.guard === "agent") return <AgentRoute>{page}</AgentRoute>;
   if (route.guard === "manager") return <ManagerRoute>{page}</ManagerRoute>;
   return page;
 }

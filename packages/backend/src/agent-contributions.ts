@@ -23,6 +23,7 @@ import { and, eq } from 'drizzle-orm';
 import { z } from 'zod';
 import { zodPiTool } from './agent-context.js';
 import { DomainError } from './errors.js';
+import type { AgentRiskLevel } from '@yfp/contracts';
 import type { OrganizationDirectoryService } from './org-directory.js';
 import { isModuleEnabled, moduleReadDatabase, readModuleAvailability, type ModuleTransaction } from './tenant-transaction.js';
 
@@ -77,6 +78,8 @@ export type AgentToolContext = {
 export type AgentToolDefinition = {
   name: string;
   contractVersion: number;
+  /** What calling the tool does: `read` (default), `direct` (writes at once, undoable) or `confirm` (prepares a change someone confirms). */
+  risk?: AgentRiskLevel;
   action: string;
   scopes: readonly string[];
   description: string;
@@ -129,7 +132,11 @@ export class AgentContributionRegistryError extends Error {
  * Static, reviewed owner declarations behind the Agent runtime seam. Register during
  * backend assembly, then seal before any request or worker can resolve declarations.
  */
+/** Per-person filter over tools, e.g. from Agent policy; built once per snapshot or run. */
+export type AgentToolGate = (actor: Actor) => Promise<(owner: string, definition: AgentToolDefinition) => boolean>;
+
 export class AgentContributionRegistry {
+  private toolGate: AgentToolGate | null = null;
   private readonly registered = new Map<string, AgentContribution>();
   private readonly contributions = new Map<string, AgentContribution>();
   private readonly scopes = new Map<string, { owner: string; definition: AgentScopeDefinition }>();
@@ -255,8 +262,13 @@ export class AgentContributionRegistry {
     };
   }
 
+  setToolGate(gate: AgentToolGate): void {
+    this.toolGate = gate;
+  }
+
   async snapshot(actor: Actor, scope: AssistantScope): Promise<AssistantCapabilitySnapshot> {
     const resolution = await this.snapshotScope(actor, scope);
+    const allowed = this.toolGate ? await this.toolGate(actor) : () => true;
     const qualifiedScope = scopeKey(resolution.scope);
     const enabledOwners = await this.enabledOwners(actor, [
       ...[...this.toolDefinitions.values()].map(tool => tool.owner),
@@ -264,7 +276,7 @@ export class AgentContributionRegistry {
     ]);
     const tools: AssistantCapabilitySnapshot['tools'] = [];
     for (const { owner, definition } of this.toolDefinitions.values()) {
-      if (enabledOwners.has(owner) && definition.scopes.includes(qualifiedScope)
+      if (enabledOwners.has(owner) && definition.scopes.includes(qualifiedScope) && allowed(owner, definition)
         && await definition.available(actor, resolution.scope)) {
         tools.push(toolManifest(owner, definition));
       }
@@ -323,10 +335,11 @@ export class AgentContributionRegistry {
     await this.authorizeScope(actor, parsedScope, 'read');
     const manifest = this.validateManifest(parsedScope, snapshot);
     const enabledOwners = await this.enabledOwners(actor, manifest.tools.map(tool => tool.owner));
+    const allowed = this.toolGate ? await this.toolGate(actor) : () => true;
     const enabled = new Map<string, { owner: string; definition: AgentToolDefinition }>();
     for (const tool of manifest.tools) {
       await context.checkpoint();
-      if (enabledOwners.has(tool.owner) && await tool.definition.available(actor, parsedScope)) {
+      if (enabledOwners.has(tool.owner) && allowed(tool.owner, tool.definition) && await tool.definition.available(actor, parsedScope)) {
         enabled.set(tool.definition.name, tool);
       }
     }

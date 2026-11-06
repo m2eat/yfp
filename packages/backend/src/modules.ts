@@ -1,4 +1,4 @@
-import { builtinModuleJobContracts, type ModuleDeploymentManifest, type ModuleJobContract, type ModuleJobKey } from '@yfp/contracts';
+import { agentRiskLevelSchema, builtinModuleJobContracts, type ModuleDeploymentManifest, type ModuleJobContract, type ModuleJobKey } from '@yfp/contracts';
 import { describeModuleJobContract, type ModuleJobRecord, type Runtime } from '@yfp/database';
 import type { ModuleTransaction } from './tenant-transaction.js';
 import type { ModuleJobWorkerDefinition } from './module-job-worker.js';
@@ -36,6 +36,7 @@ import { ReportNotificationService } from './report-notifications.js';
 import { createReportsAgentContribution } from './agent-reports.js';
 import { OrganizationDirectoryService } from './org-directory.js';
 import { AccessService } from './access.js';
+import { AgentPolicyService } from './agent-policy.js';
 import { ReportService } from './reports.js';
 import { createWorkAgentContribution } from './agent-work.js';
 import { WorkService } from './work.js';
@@ -59,6 +60,7 @@ export type BackendServices = {
   work: WorkService;
   administration: AdministrationService;
   access: AccessService;
+  agentPolicy: AgentPolicyService;
   collaboration: CollaborationService;
   directory: DirectoryService;
   integrations: IntegrationService;
@@ -265,8 +267,17 @@ export function createBackend(runtime: Runtime, options: BackendOptions = {}): B
   const reportNotifications = new ReportNotificationService(runtime, reports, feishuCapabilities);
   const agent = new AgentService(runtime, agentRegistry, modelRegistry);
   const access = new AccessService(runtime, () => reports);
+  const agentPolicy = new AgentPolicyService(runtime, access);
+  agentRegistry.setToolGate(async actor => {
+    const policy = await agentPolicy.effective(actor);
+    const maxRisk = agentRiskLevelSchema.options.indexOf(policy.maxRisk);
+    return (owner, definition) => policy.enabled
+      && (policy.toolDomains.length === 0 || policy.toolDomains.some(domain => domain === owner))
+      && agentRiskLevelSchema.options.indexOf(definition.risk ?? 'read') <= maxRisk;
+  });
   const organizationDirectory = new OrganizationDirectoryService(runtime, work, access);
   agent.setMentionSearch(new MentionSearchService(work, organizationDirectory));
+  agent.setPolicy(agentPolicy);
   const management = new AgentManagementService(runtime);
   management.setWorkCheckingContribution(createWorkManagementCheckingContribution(runtime, work, { reports, collaboration }));
   management.setAnalysisDispatcher({
@@ -292,10 +303,10 @@ export function createBackend(runtime: Runtime, options: BackendOptions = {}): B
   const feishuBot = new FeishuBotService(runtime, agent, notifications);
   integrations.setBotReceiver(feishuBot);
   agent.onRunSettled(feishuBot.onRunSettled);
-  const dailyDigest = new DailyDigestService(runtime, work, commands, notifications);
+  const dailyDigest = new DailyDigestService(runtime, work, commands, notifications, agentPolicy);
   commands.register(createWorkCommands(runtime, work, collaboration));
   const auth = new AuthService(runtime);
-  auth.setAccess(access);
+  auth.setAccess(access, agentPolicy);
   Object.assign(services, {
     auth,
     authorization: new AuthorizationService(runtime, createAuthorizationRegistry(get), get),
@@ -303,6 +314,7 @@ export function createBackend(runtime: Runtime, options: BackendOptions = {}): B
     externalOperations, modelRegistry, notifications, work,
     administration: new AdministrationService(runtime, work, organizationDirectory),
     access,
+    agentPolicy,
     collaboration, feishuCapabilities,
     directory: new DirectoryService(runtime, work),
     integrations,

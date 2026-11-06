@@ -277,6 +277,7 @@ export function createManagementAgentContribution(management: AgentManagementSer
       {
         name: 'management_create_intake_draft',
         contractVersion: CONTRACT_VERSION,
+        risk: 'direct',
         action: 'create_intake_draft',
         scopes: [PROJECT_SCOPE],
         description: '将负责人明确给出的目标、范围和拟议验收保存为待分诊输入；不会创建或接受任务。',
@@ -402,6 +403,7 @@ export function createManagementAgentContribution(management: AgentManagementSer
       {
         name: 'management_create_notification_preview',
         contractVersion: CONTRACT_VERSION,
+        risk: 'direct',
         action: 'create_notification_preview',
         scopes: [PROJECT_SCOPE],
         description: '创建通知预览供负责人在现有页面确认；此工具不能发送通知。',

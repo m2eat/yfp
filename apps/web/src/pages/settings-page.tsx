@@ -175,7 +175,7 @@ export function SettingsPage() {
             </div>
             <Form.Slot label="技能与熟练度"><SkillsEditor onChange={setSkills} value={skills ?? skillsValue(profile.person)} /></Form.Slot>
             <Form.TextArea field="responsibilities" label="职责与经验" maxLength={2000} rows={4} />
-            <Form.Select field="defaultPage" label="登录后的默认页面" optionList={[{ label: "Agent 首页（推荐）", value: "agent" }, { label: "我的工作（跨项目看板）", value: "home" }, { label: "项目", value: "projects" }, { label: "项目任务", value: "tasks" }]} />
+            <Form.Select field="defaultPage" label="登录后的默认页面" optionList={[...(session.agent.enabled ? [{ label: "Agent 首页（推荐）", value: "agent" }] : []), { label: "我的工作（跨项目看板）", value: "home" }, { label: "项目", value: "projects" }, { label: "项目任务", value: "tasks" }]} />
             {formError ? <Banner bordered description={formError} fullMode={false} title="无法保存个人设置" type="danger" /> : null}
             <div className="settings-page__form-actions"><Button disabled={updateProfile.isPending} htmlType="submit" loading={updateProfile.isPending} theme="solid">保存设置</Button></div>
           </Form>

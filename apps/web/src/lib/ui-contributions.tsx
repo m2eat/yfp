@@ -3,7 +3,7 @@ import { Navigate, useLocation, useParams } from "react-router-dom";
 import type { BuiltinModuleId, SessionView } from "@yfp/contracts";
 
 export type UiContributionOwner = BuiltinModuleId;
-export type UiRouteGuard = "admin" | "manager";
+export type UiRouteGuard = "admin" | "manager" | "agent";
 
 export type UiRouteContribution = Readonly<{
   id: string;
@@ -93,6 +93,7 @@ const NotificationsPage = lazy(() => import("@/pages/notifications-page").then(m
 const WorkspaceIndex = lazy(() => import("@/components/workspace").then(module => ({ default: module.WorkspaceIndex })));
 
 const OrganizationPeopleSettings = lazy(() => import("@/components/organization-settings").then(module => ({ default: module.OrganizationPeopleSettings })));
+const AgentPolicySettings = lazy(() => import("@/components/agent-policy-settings").then(module => ({ default: module.AgentPolicySettings })));
 const PositionGradeSettings = lazy(() => import("@/components/position-grade-settings").then(module => ({ default: module.PositionGradeSettings })));
 const OrganizationTeamSettings = lazy(() => import("@/components/organization-settings").then(module => ({ default: module.OrganizationTeamSettings })));
 const AuthorizationSettings = lazy(() => import("@/components/authorization-settings").then(module => ({ default: module.AuthorizationSettings })));
@@ -116,7 +117,7 @@ function isModuleAvailable(session: SessionView, moduleId: UiContributionOwner):
 
 const routes = [
   { id: "work.index", owner: "work", order: 10, index: true, workspaceContent: true, render: () => <WorkspaceIndex /> },
-  { id: "agent.landing", owner: "agent", order: 15, path: "/home", render: () => <AgentHomePage /> },
+  { id: "agent.landing", owner: "agent", order: 15, path: "/home", guard: "agent", render: () => <AgentHomePage /> },
   { id: "work.workbench", owner: "work", order: 20, path: "/workbench", workspaceContent: true, render: () => <WorkbenchPage /> },
   { id: "work.projects", owner: "work", order: 30, path: "/projects", workspaceContent: true, render: () => <ProjectsPage /> },
   { id: "work.project", owner: "work", order: 40, path: "/projects/:projectId", workspaceContent: true, render: () => <ProjectPage /> },
@@ -131,12 +132,12 @@ const routes = [
   { id: "work.task", owner: "work", order: 140, path: "/tasks/:taskId", workspaceContent: true, render: () => <TaskDetailPage /> },
   { id: "work.people", owner: "work", order: 150, path: "/people", workspaceContent: true, render: () => <PeoplePage /> },
   { id: "work.proposals", owner: "work", order: 160, path: "/proposals", guard: "manager", workspaceContent: true, render: () => <ProposalsPage /> },
-  { id: "agent.home", owner: "agent", order: 170, path: "/agent", render: () => <AgentPage /> },
+  { id: "agent.home", owner: "agent", order: 170, path: "/agent", guard: "agent", render: () => <AgentPage /> },
   { id: "notifications.home", owner: "notifications", order: 180, path: "/notifications", render: () => <NotificationsPage /> },
 ] as const satisfies readonly UiRouteContribution[];
 
 const navigation = [
-  { id: "agent.landing-nav", owner: "agent", order: 0, to: "/home", label: "首页", activePaths: ["/home"], available: () => true },
+  { id: "agent.landing-nav", owner: "agent", order: 0, to: "/home", label: "首页", activePaths: ["/home"], available: session => session.agent.enabled },
   { id: "work.workbench-nav", owner: "work", order: 10, to: "/workbench", label: "我的工作", activePaths: ["/workbench"], available: session => isModuleAvailable(session, "work") },
   { id: "work.projects-nav", owner: "work", order: 20, to: "/projects", label: "项目", projectScoped: true, activePaths: ["/projects", "/tasks", "/proposals", "/review"], available: session => isModuleAvailable(session, "work") },
   { id: "reports.home-nav", owner: "reports", order: 30, to: "/reports", label: "工作报告", activePaths: ["/reports"], available: session => isModuleAvailable(session, "reports") },
@@ -148,6 +149,7 @@ const adminSettings = [
   { id: "teams", owner: "identity", order: 20, title: "团队", description: "维护项目归属与报告使用的团队。", group: "organization", href: "/admin?tab=teams", render: () => <OrganizationTeamSettings /> },
   { id: "positions", owner: "identity", order: 25, title: "岗位与职级", description: "维护岗位与职级目录，用于派单匹配与 Agent 推理。", group: "organization", href: "/admin?tab=positions", render: () => <PositionGradeSettings /> },
   { id: "roles", owner: "identity", order: 30, title: "访问授权", description: "查看谁能在什么范围内执行哪些操作。", group: "organization", href: "/admin?tab=roles", render: () => <AuthorizationSettings /> },
+  { id: "agent-policies", owner: "agent", order: 40, title: "Agent 策略", description: "按角色开通或关闭 Agent，设置范围、操作级别、模型与配额。", group: "organization", href: "/admin?tab=agent-policies", render: () => <AgentPolicySettings /> },
   { id: "feishu", owner: "feishu", order: 50, title: "飞书连接", description: "查看连接状态，按需配置通讯录、消息与文档权限。", group: "applications", href: "/admin?tab=feishu", render: () => <FeishuCapabilitySettings /> },
   { id: "models", owner: "models", order: 60, title: "AI 模型", description: "按供应商添加密钥，同步并选择模型，参数自动填入。", group: "applications", href: "/admin?tab=models", render: () => <AssistantModelSettings /> },
   { id: "operations", owner: "identity", order: 70, title: "后台任务", description: "查看后台任务和外部请求结果。", group: "operations", href: "/admin?tab=operations", render: () => <BackgroundOperationsPanel /> },

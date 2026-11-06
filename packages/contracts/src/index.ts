@@ -275,6 +275,10 @@ export type SessionView = {
   csrfToken: string; integrations: { feishu: boolean; model: boolean };
   /** Cross-cutting capabilities from the person's roles; business data access is checked per resource. */
   capabilities: import('./access.js').AccessCapability[];
+  /** The person's effective Agent policy, so entry points can follow it; the server enforces it regardless. */
+  agent: {
+    enabled: boolean; scopes: import('./access.js').AgentScopeKind[]; modelIds: string[]; blockedReason: string | null;
+  };
   modules: TenantModuleAvailabilityView;
 };
 export type CapacityView = {

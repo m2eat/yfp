@@ -13,7 +13,7 @@ import { personalAssistantScope, reportsTeamAssistantScope, workProjectAssistant
 import "./agent-page.css";
 
 export function AgentPage() {
-  const { workAvailable, workContext } = useWorkspace();
+  const { session, workAvailable, workContext } = useWorkspace();
   const projects = workContext?.projects ?? [];
   const { returnFromAgent } = useWorkspacePanel();
   const location = useLocation();
@@ -55,15 +55,17 @@ export function AgentPage() {
     }
     return { label: `项目：${selectedProject.name}`, scope: workProjectAssistantScope(selectedProject.id) };
   }, [issueId, issueMatchesProject, issueQuery.data, issueQuery.isPending, projectUnavailable, reportScope.success, reportsScopeKey, requestedReports, selectedProject, workAvailable]);
+  const projectScopeAllowed = session.agent.scopes.includes("project");
   const projectOptions = useMemo(() => [
     { value: "", label: "我的工作" },
     ...(requestedReports ? [{ value: "__reports__", label: suggestedScope?.label ?? "报告范围无效" }] : []),
+    // Project scopes only when the person's Agent policy allows them.
     ...projects
-      .filter(project => !project.archived)
+      .filter(project => !project.archived && projectScopeAllowed)
       .sort((left, right) => left.name.localeCompare(right.name) || left.id.localeCompare(right.id))
       .map(project => ({ value: project.id, label: project.name })),
     ...(projectUnavailable && requestedProjectId !== null ? [{ value: requestedProjectId, label: "项目不可用", disabled: true }] : []),
-  ], [projectUnavailable, requestedProjectId, projects, requestedReports, suggestedScope?.label]);
+  ], [projectScopeAllowed, projectUnavailable, requestedProjectId, projects, requestedReports, suggestedScope?.label]);
 
   const selectScope = (value: unknown) => {
     const nextProjectId = typeof value === "string" ? value : "";

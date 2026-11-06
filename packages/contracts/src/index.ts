@@ -32,6 +32,7 @@ export const issueInputSchema = z.object({
   reviewerId: idSchema.nullable().default(null), acceptorId: idSchema.nullable().default(null),
   /** With a module and no reviewer, the module's default reviewer is used. */
   moduleId: idSchema.nullable().default(null),
+  milestoneId: idSchema.nullable().default(null),
   scenarioVersion: z.number().int().positive().default(1),
 }).strict();
 export const issueUpdateInputSchema = z.object({
@@ -39,7 +40,7 @@ export const issueUpdateInputSchema = z.object({
   acceptance: text(6_000).optional(), priority: z.enum(['low', 'normal', 'high']).optional(),
   kind: issueKindSchema.optional(), estimateHours: hours.positive().nullable().optional(),
   targetDate: dateSchema.nullable().optional(), reviewerId: idSchema.nullable().optional(),
-  acceptorId: idSchema.nullable().optional(), moduleId: idSchema.nullable().optional(),
+  acceptorId: idSchema.nullable().optional(), moduleId: idSchema.nullable().optional(), milestoneId: idSchema.nullable().optional(),
 }).strict().refine(input => Object.keys(input).length > 1, '请至少修改一个工作项字段');
 const issueBaseQuerySchema = z.object({
   mode: z.enum(['project', 'personal']).default('project'),
@@ -245,6 +246,20 @@ export const projectModuleInputSchema = z.object({
 export const projectModuleUpdateInputSchema = projectModuleInputSchema.extend({
   version: z.number().int().positive(), archived: z.boolean().default(false),
 }).strict();
+export const milestoneInputSchema = z.object({
+  name: text(80).min(1), description: text(1000).default(''), dueDate: dateSchema,
+}).strict();
+export const milestoneUpdateInputSchema = milestoneInputSchema.extend({
+  version: z.number().int().positive(), status: z.enum(['open', 'done', 'cancelled']),
+}).strict();
+export type MilestoneInput = z.input<typeof milestoneInputSchema>;
+export type MilestoneUpdateInput = z.input<typeof milestoneUpdateInputSchema>;
+/** `risk`: overdue when past due with open work; at_risk when due within 7 days and under 80% done. */
+export type MilestoneView = {
+  id: string; projectId: string; name: string; description: string; dueDate: string; status: 'open' | 'done' | 'cancelled';
+  rowVersion: number; totalIssues: number; doneIssues: number; openIssues: number;
+  risk: 'on_track' | 'at_risk' | 'overdue' | 'closed';
+};
 export type ProjectModuleInput = z.input<typeof projectModuleInputSchema>;
 export type ProjectModuleUpdateInput = z.input<typeof projectModuleUpdateInputSchema>;
 export type ProjectModuleView = {
@@ -356,7 +371,7 @@ export type WorkItemVersionView = {
 export type DependencySummary = { id: string; title: string; status: IssueStatus; kind: 'blocks' | 'relates' };
 export type IssueView = {
   /** `number` is per project; `key` is the display key such as `PAY-12`. */
-  number: number; key: string; moduleId: string | null;
+  number: number; key: string; moduleId: string | null; milestoneId: string | null;
   id: string; projectId: string; teamId: string; title: string; body: string; acceptance: string;
   ownerId: string | null; priority: 'low' | 'normal' | 'high'; kind: IssueKind; estimateHours: number | null; targetDate: string | null;
   reviewerId: string | null; acceptorId: string | null; status: IssueStatus; assigneeId: string | null; assignee: PersonView | null;

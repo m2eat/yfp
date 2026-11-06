@@ -35,6 +35,7 @@ const toolLabels: Record<string, string> = {
   work_list_capacity: '查看成员容量',
   work_list_issues: '查询工作项',
   work_list_modules: '查看项目模块',
+  work_list_milestones: '查看里程碑',
   work_list_people: '查询项目成员',
   work_list_personal_work: '查询我的工作',
   work_list_project_candidates: '查询候选执行人',

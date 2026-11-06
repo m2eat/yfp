@@ -225,7 +225,8 @@ async function cleanupTenant(tenantId: string, personIds: string[]): Promise<voi
   );
   await runtime.pool.query('update projects set lead_id = null where tenant_id = $1', [tenantId]);
   await runtime.pool.query('delete from project_key_aliases where tenant_id = $1', [tenantId]);
-  await runtime.pool.query('update issues set module_id = null where tenant_id = $1', [tenantId]);
+  await runtime.pool.query('update issues set module_id = null, milestone_id = null where tenant_id = $1', [tenantId]);
+  await runtime.pool.query('delete from milestones where tenant_id = $1', [tenantId]);
   await runtime.pool.query('delete from project_modules where tenant_id = $1', [tenantId]);
   await runtime.pool.query('update teams set leader_id = null, department_id = null where tenant_id = $1', [tenantId]);
   for (const { table_name: tableName, has_tenant_id: hasTenantId, has_person_id: hasPersonId } of rows) {
@@ -448,6 +449,25 @@ describe('真实隔离数据库中的管理闭环', () => {
     expect(archived.archived).toBe(true);
     await expect(work.createIssue(f.manager, f.projectId, { ...issueInput, moduleId: payment.id }))
       .rejects.toMatchObject({ code: 'MODULE_UNAVAILABLE' });
+  });
+
+  it('里程碑按关联工作项计算进度与风险，关闭后不能再关联', async () => {
+    const f = await fixture();
+    const inThreeDays = new Date(Date.now() + 3 * 86_400_000).toISOString().slice(0, 10);
+    const lastWeek = new Date(Date.now() - 7 * 86_400_000).toISOString().slice(0, 10);
+    const beta = await work.createMilestone(f.manager, f.projectId, { name: 'Beta', dueDate: inThreeDays });
+    const alpha = await work.createMilestone(f.manager, f.projectId, { name: 'Alpha', dueDate: lastWeek });
+    await expect(work.createMilestone(f.member, f.projectId, { name: 'X', dueDate: inThreeDays })).rejects.toMatchObject({ status: 403 });
+    const first = await work.createIssue(f.manager, f.projectId, { ...issueInput, milestoneId: beta.id });
+    await work.createIssue(f.manager, f.projectId, { ...issueInput, title: '第二项', milestoneId: alpha.id });
+    expect(first.milestoneId).toBe(beta.id);
+    const views = await work.listMilestones(f.member, f.projectId);
+    expect(views.map(view => [view.name, view.risk, view.openIssues])).toEqual([['Alpha', 'overdue', 1], ['Beta', 'at_risk', 1]]);
+
+    await work.updateMilestone(f.manager, f.projectId, alpha.id, { name: 'Alpha', dueDate: lastWeek, version: alpha.rowVersion, status: 'done' });
+    expect((await work.listMilestones(f.member, f.projectId))[0]?.risk).toBe('closed');
+    await expect(work.updateIssue(f.manager, first.id, { version: first.rowVersion, milestoneId: alpha.id }))
+      .rejects.toMatchObject({ code: 'MILESTONE_UNAVAILABLE' });
   });
 
   it('项目负责人不能委派更广的后代范围或超过自己有效期的授权', async () => {

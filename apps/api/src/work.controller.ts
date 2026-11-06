@@ -13,6 +13,8 @@ import {
 } from '@nestjs/common';
 import {
   approveInputSchema,
+  milestoneInputSchema,
+  milestoneUpdateInputSchema,
   projectModuleInputSchema,
   projectModuleUpdateInputSchema,
   blockInputSchema,
@@ -297,6 +299,22 @@ export class WorkController {
   @Put('projects/:projectId/scenario')
   updateScenario(@Req() request: Request, @Param('projectId') projectId: unknown, @Body() body: unknown) {
     return this.command(request, 'work.updateScenario', actor => this.work.updateScenario(actor, idSchema.parse(projectId), workScenarioUpdateInputSchema.parse(body)));
+  }
+
+  @Get('projects/:projectId/milestones')
+  listMilestones(@Req() request: Request, @Param('projectId') projectId: unknown) {
+    return this.work.listMilestones(this.auth.requireActor(request), idSchema.parse(projectId));
+  }
+
+  @Post('projects/:projectId/milestones')
+  createMilestone(@Req() request: Request, @Param('projectId') projectId: unknown, @Body() body: unknown) {
+    return this.command(request, 'work.createMilestone', actor => this.work.createMilestone(actor, idSchema.parse(projectId), milestoneInputSchema.parse(body)));
+  }
+
+  @Put('projects/:projectId/milestones/:milestoneId')
+  updateMilestone(@Req() request: Request, @Param('projectId') projectId: unknown, @Param('milestoneId') milestoneId: unknown, @Body() body: unknown) {
+    return this.command(request, 'work.updateMilestone', actor =>
+      this.work.updateMilestone(actor, idSchema.parse(projectId), idSchema.parse(milestoneId), milestoneUpdateInputSchema.parse(body)));
   }
 
   @Get('projects/:projectId/modules')

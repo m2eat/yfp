@@ -52,7 +52,7 @@ import type {
   WorkScenarioUpdateInput,
   WorkScenarioView,
   WorkSummaryView,
-  WorkItemVersionView, ProjectModuleInput, ProjectModuleUpdateInput, ProjectModuleView } from "@yfp/contracts";
+  WorkItemVersionView, MilestoneInput, MilestoneUpdateInput, MilestoneView, ProjectModuleInput, ProjectModuleUpdateInput, ProjectModuleView } from "@yfp/contracts";
 
 import { request } from "@/lib/api";
 
@@ -225,6 +225,11 @@ export const workApi = {
   rejectIntake: (intakeId: string, input: IntakeRejectInput, csrfToken: string) => request<Intake>(`/intakes/${intakeId}/reject`, { method: "POST", csrfToken, body: input }),
   projectTree: () => request<ProjectTreeNode[]>("/projects/tree"),
   projectMembers: (projectId: string) => request<ProjectMemberDuty[]>(`/projects/${projectId}/members`),
+  milestones: (projectId: string) => request<MilestoneView[]>(`/projects/${projectId}/milestones`),
+  createMilestone: (projectId: string, input: MilestoneInput, csrfToken: string) =>
+    request<MilestoneView>(`/projects/${projectId}/milestones`, { method: "POST", csrfToken, body: input }),
+  updateMilestone: (projectId: string, milestoneId: string, input: MilestoneUpdateInput, csrfToken: string) =>
+    request<MilestoneView>(`/projects/${projectId}/milestones/${milestoneId}`, { method: "PUT", csrfToken, body: input }),
   modules: (projectId: string) => request<ProjectModuleView[]>(`/projects/${projectId}/modules`),
   createModule: (projectId: string, input: ProjectModuleInput, csrfToken: string) =>
     request<ProjectModuleView>(`/projects/${projectId}/modules`, { method: "POST", csrfToken, body: input }),

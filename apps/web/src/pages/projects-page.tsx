@@ -14,6 +14,7 @@ import { type MembershipDutyInput, type ProjectMemberDuty, type ProjectTreeNode,
 import { api } from "@/lib/api";
 import { focusFirstInvalidField, modalBodyStyle } from "@/lib/form";
 import { ProjectModulesPanel } from "@/components/project-modules";
+import { ProjectMilestonesPanel } from "@/components/project-milestones";
 import "@/pages/projects-page.css";
 
 
@@ -1165,6 +1166,7 @@ const projectManageTabs = {
   members: true,
   duties: true,
   modules: true,
+  milestones: true,
   integrations: true,
 } as const satisfies Record<string, true>;
 
@@ -1423,6 +1425,9 @@ export function ProjectManagePage() {
         <Tabs.TabPane itemKey="duties" tab="职责">
           {activeTab === "duties" ? canViewMemberSettings ? <ProjectDutiesPanel project={project} /> : <EmptyPanel description="项目职责、接单意愿和后代范围只向拥有当前项目成员资格的人显示。" title="没有职责访问权限" /> : null}
         </Tabs.TabPane>
+        {canUseBusiness ? <Tabs.TabPane itemKey="milestones" tab="里程碑">
+          {activeTab === "milestones" ? <ProjectMilestonesPanel canManage={canManageBusiness} project={project} /> : null}
+        </Tabs.TabPane> : null}
         {canUseBusiness ? <Tabs.TabPane itemKey="modules" tab="模块">
           {activeTab === "modules" ? <ProjectModulesPanel canManage={canManageBusiness} project={project} /> : null}
         </Tabs.TabPane> : null}

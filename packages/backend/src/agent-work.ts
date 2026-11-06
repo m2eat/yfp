@@ -54,6 +54,7 @@ const agentIssueFieldsSchema = z.object({
   estimateHours: z.number().positive().max(168).nullable().optional(),
   targetDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
   moduleId: idSchema.nullable().optional().describe('所属模块（来自 work_list_modules）；创建时未指定评审人则使用模块默认评审人'),
+  milestoneId: idSchema.nullable().optional().describe('所属里程碑（来自 work_list_milestones，须未关闭）'),
 }).strict();
 const createIssueToolInputSchema = agentIssueFieldsSchema;
 const updateIssueToolInputSchema = agentIssueFieldsSchema.partial().extend({
@@ -642,6 +643,22 @@ export function createWorkAgentContribution(runtime: Runtime, work: WorkService,
           await context.recordSources([projectSource(authorization.project, { manager: true })]);
           await context.checkpoint();
           return people.slice(0, MAX_READ_ITEMS);
+        },
+      },
+      {
+        name: 'work_list_milestones',
+        contractVersion: CONTRACT_VERSION,
+        action: 'list_project_milestones',
+        scopes: [PROJECT_SCOPE],
+        description: '读取当前固定项目的里程碑：截止日期、状态、关联工作项完成情况与风险（overdue 已逾期仍有未完成项，at_risk 七天内到期且完成不足八成）。',
+        inputSchema: emptyInputSchema,
+        available: (actor, scope) => projectAvailable(work, actor, scope, false),
+        execute: async context => {
+          const { data, authorization } = await requireToolProject(work, context, false);
+          const milestones = await work.listMilestones(context.actor, data.projectId);
+          await context.recordSources([projectSource(authorization.project, { manager: false })]);
+          await context.checkpoint();
+          return milestones;
         },
       },
       {

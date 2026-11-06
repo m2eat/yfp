@@ -61,6 +61,18 @@ export const projectModules = pgTable('project_modules', {
   foreignKey({ columns: [t.tenantId, t.ownerId], foreignColumns: [people.tenantId, people.id] }),
   foreignKey({ columns: [t.tenantId, t.reviewerId], foreignColumns: [people.tenantId, people.id] }),
 ]);
+/** Dated checkpoints of a project; progress and risk come from the work items assigned to them. */
+export const milestones = pgTable('milestones', {
+  id: uuid().defaultRandom().primaryKey(), tenantId: uuid('tenant_id').notNull(), projectId: uuid('project_id').notNull(),
+  name: text().notNull(), description: text().notNull().default(''), dueDate: date('due_date').notNull(),
+  status: text().$type<'open' | 'done' | 'cancelled'>().notNull().default('open'),
+  rowVersion: integer('row_version').notNull().default(1),
+  createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' }).notNull().defaultNow(),
+}, (t): PgTableExtraConfigValue[] => [unique().on(t.tenantId, t.id),
+  foreignKey({ columns: [t.tenantId, t.projectId], foreignColumns: [projects.tenantId, projects.id] }),
+  check('milestone_status', sql`${t.status} in ('open','done','cancelled')`),
+  index('milestones_project_idx').on(t.tenantId, t.projectId, t.dueDate),
+]);
 /** Earlier project keys, so `OLD-12` still finds the work item after a project is re-keyed. */
 export const projectKeyAliases = pgTable('project_key_aliases', {
   tenantId: uuid('tenant_id').notNull(), key: text().notNull(), projectId: uuid('project_id').notNull(),
@@ -180,8 +192,9 @@ export const issues = pgTable('issues', {
   workflow: jsonb().$type<IssueWorkflow>().notNull().default(sql`'{"preset":"strict","contractVersion":1,"scenarioVersion":1}'::jsonb`),
   /** Number within the project and the display key (`PAY-12`); both are set by the insert trigger. */
   number: integer().notNull().default(0), key: text().notNull().default(''),
-  moduleId: uuid('module_id'),
+  moduleId: uuid('module_id'), milestoneId: uuid('milestone_id'),
 }, t => [unique().on(t.tenantId, t.id),
+  foreignKey({ columns: [t.tenantId, t.milestoneId], foreignColumns: [milestones.tenantId, milestones.id] }),
   foreignKey({ columns: [t.tenantId, t.moduleId], foreignColumns: [projectModules.tenantId, projectModules.id] }),
   unique('issues_project_number_unique').on(t.tenantId, t.projectId, t.number),
   index('issues_key_idx').on(t.tenantId, t.key),

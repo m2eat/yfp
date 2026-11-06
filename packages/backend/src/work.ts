@@ -13,6 +13,8 @@ import {
   issueInputSchema,
   projectModuleInputSchema,
   projectModuleUpdateInputSchema,
+  milestoneInputSchema,
+  milestoneUpdateInputSchema,
   issueQuerySchema,
   issueUpdateInputSchema,
   personalWorkQuerySchema,
@@ -62,6 +64,9 @@ import {
   type ProjectCandidatesQuery,
   type PersonInput,
   type PersonView,
+  type MilestoneInput,
+  type MilestoneUpdateInput,
+  type MilestoneView,
   type ProjectModuleInput,
   type ProjectModuleUpdateInput,
   type ProjectModuleView,
@@ -116,6 +121,7 @@ import {
   projectChatBindings,
   projects,
   projectModules,
+  milestones,
   proposals,
   roleGrants,
   runs,
@@ -1288,6 +1294,70 @@ export class WorkService {
     return result;
   }
 
+  /** Milestones of a project by due date, with progress and risk; any project member may read them. */
+  async listMilestones(actor: Actor, projectId: string): Promise<MilestoneView[]> {
+    await this.requireProject(actor, projectId);
+    return this.milestoneViews(moduleReadDatabase(this.runtime), actor.tenantId, projectId);
+  }
+
+  async createMilestone(actor: Actor, projectId: string, input: MilestoneInput): Promise<MilestoneView> {
+    const parsed = milestoneInputSchema.parse(input);
+    return tenantTransaction(this.runtime, actor, 'work', 'work.create_milestone', async tx => {
+      await this.requireWritableProject(actor, projectId, true, tx);
+      const [row] = await tx.insert(milestones).values({ tenantId: actor.tenantId, projectId, ...parsed }).returning();
+      await this.audit(tx, actor, 'milestone.created', row!.id, { projectId, dueDate: row!.dueDate });
+      return (await this.milestoneViews(tx, actor.tenantId, projectId)).find(view => view.id === row!.id)!;
+    });
+  }
+
+  async updateMilestone(actor: Actor, projectId: string, milestoneId: string, input: MilestoneUpdateInput): Promise<MilestoneView> {
+    const { version, ...parsed } = milestoneUpdateInputSchema.parse(input);
+    return tenantTransaction(this.runtime, actor, 'work', 'work.update_milestone', async tx => {
+      await this.requireWritableProject(actor, projectId, true, tx);
+      const [row] = await tx.update(milestones).set({ ...parsed, rowVersion: sql`${milestones.rowVersion} + 1` }).where(and(
+        eq(milestones.tenantId, actor.tenantId), eq(milestones.projectId, projectId), eq(milestones.id, milestoneId), eq(milestones.rowVersion, version),
+      )).returning();
+      if (!row) throw new DomainError(409, 'MILESTONE_VERSION_CONFLICT', '里程碑不存在或已被其他操作更新，请刷新后重试');
+      await this.audit(tx, actor, 'milestone.updated', milestoneId, { projectId, version, status: row.status, dueDate: row.dueDate });
+      return (await this.milestoneViews(tx, actor.tenantId, projectId)).find(view => view.id === milestoneId)!;
+    });
+  }
+
+  private async milestoneViews(db: Executor | ReturnType<typeof moduleReadDatabase>, tenantId: string, projectId: string): Promise<MilestoneView[]> {
+    const rows = await db.select().from(milestones)
+      .where(and(eq(milestones.tenantId, tenantId), eq(milestones.projectId, projectId)))
+      .orderBy(asc(milestones.dueDate), asc(milestones.name));
+    if (rows.length === 0) return [];
+    const counts = await db.select({
+      milestoneId: issues.milestoneId,
+      total: sql<number>`count(*) filter (where ${issues.status} <> 'cancelled')`,
+      done: sql<number>`count(*) filter (where ${issues.status} = 'done')`,
+    }).from(issues).where(and(eq(issues.tenantId, tenantId), eq(issues.projectId, projectId), inArray(issues.milestoneId, rows.map(row => row.id))))
+      .groupBy(issues.milestoneId);
+    const byId = new Map(counts.map(row => [row.milestoneId, { total: Number(row.total), done: Number(row.done) }]));
+    const today = this.shanghaiDate(new Date().toISOString());
+    const soon = this.shanghaiDate(new Date(Date.now() + 7 * 86_400_000).toISOString());
+    return rows.map(row => {
+      const { total, done } = byId.get(row.id) ?? { total: 0, done: 0 };
+      const open = total - done;
+      const risk: MilestoneView['risk'] = row.status !== 'open' ? 'closed'
+        : open > 0 && row.dueDate < today ? 'overdue'
+          : open > 0 && row.dueDate <= soon && done < total * 0.8 ? 'at_risk'
+            : 'on_track';
+      return {
+        id: row.id, projectId: row.projectId, name: row.name, description: row.description, dueDate: row.dueDate, status: row.status,
+        rowVersion: row.rowVersion, totalIssues: total, doneIssues: done, openIssues: open, risk,
+      };
+    });
+  }
+
+  private async requireOpenMilestone(tx: Transaction, tenantId: string, projectId: string, milestoneId: string): Promise<void> {
+    const [milestone] = await tx.select({ status: milestones.status }).from(milestones).where(and(
+      eq(milestones.tenantId, tenantId), eq(milestones.projectId, projectId), eq(milestones.id, milestoneId),
+    ));
+    if (milestone?.status !== 'open') throw new DomainError(400, 'MILESTONE_UNAVAILABLE', '里程碑不存在、不属于该项目或已关闭');
+  }
+
   /** Modules of a project, active first; any project member may read them. */
   async listModules(actor: Actor, projectId: string): Promise<ProjectModuleView[]> {
     await this.requireProject(actor, projectId);
@@ -1377,8 +1447,10 @@ export class WorkService {
       const reviewerId = parsed.reviewerId ?? module?.reviewerId ?? null;
       await this.assertIssueRoleEligibility(tx, actor.tenantId, projectId, reviewerId, 'reviewer');
       await this.assertIssueRoleEligibility(tx, actor.tenantId, projectId, parsed.acceptorId, 'acceptor');
+      if (parsed.milestoneId) await this.requireOpenMilestone(tx, actor.tenantId, projectId, parsed.milestoneId);
       const [issue] = await tx.insert(issues).values({
         moduleId: module?.id ?? null,
+        milestoneId: parsed.milestoneId,
         id: randomUUID(), tenantId: actor.tenantId, projectId: authorization.project.id, teamId: authorization.project.teamId,
         title: parsed.title, body: parsed.body, acceptance: parsed.acceptance, ownerId: actor.personId, priority: parsed.priority, kind: parsed.kind,
         estimateHours: parsed.estimateHours, targetDate: parsed.targetDate, reviewerId, acceptorId: parsed.acceptorId,
@@ -1404,8 +1476,10 @@ export class WorkService {
       await this.assertIssueRoleEligibility(tx, actor.tenantId, issue.projectId, parsed.reviewerId, 'reviewer');
       await this.assertIssueRoleEligibility(tx, actor.tenantId, issue.projectId, parsed.acceptorId, 'acceptor');
       if (parsed.moduleId && parsed.moduleId !== issue.moduleId) await this.requireActiveModule(tx, actor.tenantId, issue.projectId, parsed.moduleId);
+      if (parsed.milestoneId && parsed.milestoneId !== issue.milestoneId) await this.requireOpenMilestone(tx, actor.tenantId, issue.projectId, parsed.milestoneId);
       const [updated] = await tx.update(issues).set({
         moduleId: parsed.moduleId === undefined ? issue.moduleId : parsed.moduleId,
+        milestoneId: parsed.milestoneId === undefined ? issue.milestoneId : parsed.milestoneId,
         title: parsed.title ?? issue.title, body: parsed.body ?? issue.body, acceptance: parsed.acceptance ?? issue.acceptance,
         priority: parsed.priority ?? issue.priority, kind: parsed.kind ?? issue.kind, estimateHours: parsed.estimateHours === undefined ? issue.estimateHours : parsed.estimateHours,
         targetDate: parsed.targetDate === undefined ? issue.targetDate : parsed.targetDate,
@@ -2143,7 +2217,7 @@ export class WorkService {
       const dependencySummaries = dependenciesByIssue.get(issue.id) ?? [];
       const assignee = issue.assigneeId ? assigneeMap.get(issue.assigneeId) ?? null : null;
       return {
-        number: issue.number, key: issue.key, moduleId: issue.moduleId,
+        number: issue.number, key: issue.key, moduleId: issue.moduleId, milestoneId: issue.milestoneId,
         id: issue.id, projectId: issue.projectId, teamId: issue.teamId, title: issue.title, body: issue.body, acceptance: issue.acceptance,
         ownerId: issue.ownerId, priority: issue.priority, kind: issue.kind, estimateHours: issue.estimateHours, targetDate: issue.targetDate,
         reviewerId: issue.reviewerId, acceptorId: issue.acceptorId, status: issue.status, assigneeId: issue.assigneeId,

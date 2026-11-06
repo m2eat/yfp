@@ -24,10 +24,6 @@
       "types": "./dist/module-retention.d.ts",
       "default": "./dist/module-retention.js"
     },
-    "./deployment-governance": {
-      "types": "./dist/deployment-governance.d.ts",
-      "default": "./dist/deployment-governance.js"
-    },
     "./module-admission": {
       "types": "./dist/module-admission.d.ts",
       "default": "./dist/module-admission.js"

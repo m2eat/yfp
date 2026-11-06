@@ -36,7 +36,6 @@ import { WorkService } from './work.js';
 import { TenantModuleService } from './tenant-modules.js';
 import { ExternalOperationControlService } from './external-operation-control.js';
 import { ModuleRetentionService } from './module-retention.js';
-import { DeploymentGovernanceService } from './deployment-governance.js';
 import { ResourceOwnerRegistry, type ResourceContribution } from './resource-owners.js';
 import { createIdentityResourceContribution } from './identity-resources.js';
 import { createReportsResourceContribution } from './report-resources.js';
@@ -75,7 +74,6 @@ export type BackendServices = {
   tenantModules: TenantModuleService;
   externalOperations: ExternalOperationControlService;
   moduleRetention: ModuleRetentionService;
-  deploymentGovernance: DeploymentGovernanceService;
   modelRegistry: ModelRegistryService;
   notifications: NotificationService;
   work: WorkService;
@@ -169,7 +167,7 @@ export type BackendAssembly = {
 
 const serviceKeys = [
   'auth', 'authorization', 'tenantModules', 'externalOperations', 'modelRegistry', 'notifications', 'work', 'administration', 'collaboration',
-  'moduleRetention', 'deploymentGovernance',
+  'moduleRetention',
   'directory', 'integrations', 'feishuCapabilities', 'reports', 'reportNotifications', 'agent', 'management',
 ] as const satisfies readonly BackendServiceKey[];
 const httpContributions = [
@@ -291,7 +289,7 @@ function createReportsReportAuthorizationOwner(get: BackendServiceResolver): Aut
 export const backendModuleDefinitions: readonly BackendModuleDefinition[] = Object.freeze([
   {
     ...builtinModuleCatalog.identity,
-    services: ['auth', 'authorization', 'tenantModules', 'externalOperations', 'moduleRetention', 'deploymentGovernance'], http: ['auth', 'authorization', 'tenantModules', 'resources'], workers: [],
+    services: ['auth', 'authorization', 'tenantModules', 'externalOperations', 'moduleRetention'], http: ['auth', 'authorization', 'tenantModules', 'resources'], workers: [],
     authorization: {
       contractVersion: BACKEND_MODULE_CONTRACT_VERSION,
       roles: [{
@@ -317,7 +315,6 @@ export const backendModuleDefinitions: readonly BackendModuleDefinition[] = Obje
         authorization: new AuthorizationService(runtime, context.authorization, context.resolve),
         tenantModules: new TenantModuleService(runtime, context.moduleManifest, externalOperations),
         moduleRetention: new ModuleRetentionService(runtime),
-        deploymentGovernance: new DeploymentGovernanceService(runtime),
         externalOperations,
       };
     },

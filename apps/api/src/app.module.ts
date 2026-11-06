@@ -6,7 +6,6 @@ import { ExternalOperationControlService } from '@yfp/backend/external-operation
 import { AuthorizationService } from '@yfp/backend/authorization';
 import { TenantModuleService } from '@yfp/backend/tenant-modules';
 import { ModuleRetentionService } from '@yfp/backend/module-retention';
-import { DeploymentGovernanceService } from '@yfp/backend/deployment-governance';
 import { AgentService } from '@yfp/backend/agent';
 import { AgentManagementService } from '@yfp/backend/agent-management';
 import { ModelRegistryService } from '@yfp/backend/model-registry';
@@ -65,7 +64,6 @@ const serviceTokens: { [K in BackendServiceKey]: Type<BackendServices[K]> } = {
   tenantModules: TenantModuleService,
   externalOperations: ExternalOperationControlService,
   moduleRetention: ModuleRetentionService,
-  deploymentGovernance: DeploymentGovernanceService,
   modelRegistry: ModelRegistryService,
   notifications: NotificationService,
   work: WorkService,

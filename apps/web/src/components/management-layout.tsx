@@ -30,7 +30,6 @@ export function ManagementNavigation({ settings, activeId, onSelectSetting }: {
           to={`/admin?tab=${encodeURIComponent(setting.id)}`}
         >{setting.title}</Link>)}
         {group.id === "operations" ? <>
-          <Link aria-current={activeId === "deployment" ? "page" : undefined} className="management-layout__nav-item" to="/governance?tab=deployment">发布维护</Link>
           <Link aria-current={activeId === "retention" ? "page" : undefined} className="management-layout__nav-item" to="/governance?tab=retention">数据保留</Link>
         </> : null}
       </div>

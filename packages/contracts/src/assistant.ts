@@ -97,13 +97,26 @@ export const assistantMessageInputSchema = z.object({
     context.addIssue({ code: 'custom', path: ['images'], message: '图片总大小不能超过 12 MiB' });
   }
 });
+/** A provider holds the endpoint and credential shared by its models (provider / model). */
+export const assistantProviderInputSchema = z.object({
+  name: z.string().trim().min(1).max(80),
+  kind: assistantModelProviderSchema,
+  catalogId: z.string().trim().min(1).max(100).nullable().default(null),
+  baseUrl: z.string().trim().url().max(2_048).nullable().default(null),
+  /** Required on create; omitted or blank on update keeps the stored key. */
+  apiKey: z.string().max(4_096).optional(),
+  version: z.number().int().positive().optional(),
+}).strict();
+/** Models chosen from a provider sync; parameters are filled from the models.dev catalog where matched. */
+export const assistantProviderModelsInputSchema = z.object({
+  models: z.array(z.object({
+    modelId: z.string().trim().min(1).max(200),
+    name: z.string().trim().min(1).max(120).optional(),
+  }).strict()).min(1).max(100).refine(models => new Set(models.map(model => model.modelId)).size === models.length, '模型不能重复'),
+}).strict();
 export const assistantModelInputSchema = z.object({
   name: z.string().trim().min(1).max(120),
-  provider: assistantModelProviderSchema,
-  api: assistantModelApiSchema.optional(),
   modelId: z.string().trim().min(1).max(200),
-  baseUrl: z.string().trim().url().max(2_048).nullable().optional(),
-  apiKey: z.string().max(4_096).optional(),
   supportsImages: z.boolean(),
   contextWindow: z.number().int().min(2_048).max(2_000_000).optional(),
   maxOutputTokens: z.number().int().min(1).max(200_000).optional(),
@@ -161,6 +174,8 @@ export type AssistantRunInputStatus = z.infer<typeof assistantRunInputStatusSche
 export type AssistantImageMimeType = z.infer<typeof assistantImageMimeTypeSchema>;
 export type AssistantImageInput = z.infer<typeof assistantImageInputSchema>;
 export type AssistantModelInput = z.input<typeof assistantModelInputSchema>;
+export type AssistantProviderInput = z.input<typeof assistantProviderInputSchema>;
+export type AssistantProviderModelsInput = z.input<typeof assistantProviderModelsInputSchema>;
 export type AssistantSettingsInput = z.input<typeof assistantSettingsInputSchema>;
 export type AssistantRunInput = z.input<typeof assistantRunInputSchema>;
 export type WorkAssistantScopeData = z.infer<typeof workAssistantScopeDataSchema>;
@@ -191,10 +206,51 @@ export type AssistantModelView = {
 };
 export type AssistantModelAdminView = AssistantModelView & {
   api: AssistantModelApi;
-  baseUrl: string | null;
+  providerId: string;
+  providerName: string;
+  catalogModelId: string | null;
   enabled: boolean;
+  version: number;
+};
+export type AssistantProviderView = {
+  id: string;
+  name: string;
+  kind: AssistantModelProvider;
+  catalogId: string | null;
+  baseUrl: string | null;
   hasApiKey: boolean;
   version: number;
+  models: AssistantModelAdminView[];
+};
+/** A models.dev provider that maps onto a supported protocol. */
+export type ModelCatalogProviderView = {
+  id: string;
+  name: string;
+  kind: AssistantModelProvider;
+  baseUrl: string | null;
+  doc: string | null;
+  modelCount: number;
+};
+export type DiscoveredModelView = {
+  modelId: string;
+  name: string;
+  /** `provider` when listed by the provider's own API, `catalog` when only known from models.dev. */
+  source: 'provider' | 'catalog';
+  catalogModelId: string | null;
+  added: boolean;
+  supportsImages: boolean;
+  contextWindow: number;
+  maxOutputTokens: number;
+  reasoning: boolean;
+  toolCall: boolean | null;
+  costInputPerMtok: number | null;
+  costOutputPerMtok: number | null;
+};
+export type ModelDiscoveryView = {
+  models: DiscoveredModelView[];
+  /** Set when the provider's model list could not be read and the catalog was used instead. */
+  providerError: string | null;
+  catalogAvailable: boolean;
 };
 export type AssistantModelCheckView = {
   ok: boolean;

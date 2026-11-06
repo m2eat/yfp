@@ -53,15 +53,34 @@ export type AssistantRunModelConfig = {
   version: number;
 };
 
+/** Endpoint and credential shared by a provider's models. */
+export const assistantModelProviders = pgTable('assistant_model_providers', {
+  id: uuid().defaultRandom().primaryKey(),
+  tenantId: uuid('tenant_id').notNull(),
+  name: text().notNull(),
+  kind: text().$type<AssistantModelProvider>().notNull(),
+  catalogId: text('catalog_id'),
+  baseUrl: text('base_url'),
+  apiKeyEncrypted: text('api_key_encrypted').notNull(),
+  version: integer().notNull().default(1),
+  createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true, mode: 'string' }).notNull().defaultNow(),
+}, table => [
+  unique().on(table.tenantId, table.id),
+  unique().on(table.tenantId, table.name),
+  foreignKey({ columns: [table.tenantId], foreignColumns: [tenants.id] }),
+  check('assistant_model_providers_kind', sql`${table.kind} in ('openai','openai-compatible','anthropic','google')`),
+  check('assistant_model_providers_version', sql`${table.version} > 0`),
+]);
+
 export const assistantModels = pgTable('assistant_models', {
   id: uuid().defaultRandom().primaryKey(),
   tenantId: uuid('tenant_id').notNull(),
   name: text().notNull(),
-  provider: text().$type<AssistantModelProvider>().notNull(),
+  providerId: uuid('provider_id').notNull(),
   api: text().$type<AssistantModelApi>().notNull().default('openai-responses'),
   modelId: text('model_id').notNull(),
-  baseUrl: text('base_url'),
-  apiKeyEncrypted: text('api_key_encrypted').notNull(),
+  catalogModelId: text('catalog_model_id'),
   supportsImages: boolean('supports_images').notNull().default(false),
   contextWindow: integer('context_window').notNull().default(128_000),
   maxOutputTokens: integer('max_output_tokens').notNull().default(4_096),
@@ -79,8 +98,9 @@ export const assistantModels = pgTable('assistant_models', {
 }, table => [
   unique().on(table.tenantId, table.id),
   unique().on(table.tenantId, table.name),
+  unique('assistant_models_provider_model_unique').on(table.tenantId, table.providerId, table.modelId),
   foreignKey({ columns: [table.tenantId], foreignColumns: [tenants.id] }),
-  check('assistant_models_provider', sql`${table.provider} in ('openai','openai-compatible','anthropic','google')`),
+  foreignKey({ columns: [table.tenantId, table.providerId], foreignColumns: [assistantModelProviders.tenantId, assistantModelProviders.id] }),
   check('assistant_models_api', sql`${table.api} in ('openai-responses','openai-completions','anthropic-messages','google-generative-ai')`),
   check('assistant_models_context_window', sql`${table.contextWindow} between 2048 and 2000000`),
   check('assistant_models_max_output_tokens', sql`${table.maxOutputTokens} between 1 and 200000`),

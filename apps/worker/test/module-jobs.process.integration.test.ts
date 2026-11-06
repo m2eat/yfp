@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
-  assistantModels,
+  assistantModelProviders, assistantModels,
   closeRuntime,
   createRuntime,
   encryptAssistantModelApiKey,
@@ -291,14 +291,15 @@ async function createQueuedAgentRun(label: string): Promise<AgentFixture> {
     organizationAdminGrant(tenantId, manager.personId),
     projectGrant(tenantId, manager.personId, projectId, 'manager'),
   ]);
+  const providerId = randomUUID();
+  await activeRuntime().db.insert(assistantModelProviders).values({
+    id: providerId, tenantId, name: 'Fixture provider', kind: 'openai-compatible', baseUrl: completionProvider().baseUrl, apiKeyEncrypted: encryptAssistantModelApiKey('fixture-key'),
+  });
   await activeRuntime().db.insert(assistantModels).values({
-    tenantId,
+    tenantId, providerId,
     name: `worker-process-model-${label}`,
-    provider: 'openai-compatible',
     api: 'openai-completions',
     modelId: 'fixture-model',
-    baseUrl: completionProvider().baseUrl,
-    apiKeyEncrypted: encryptAssistantModelApiKey('fixture-key'),
     supportsImages: false,
     contextWindow: 16_384,
     maxOutputTokens: 64,

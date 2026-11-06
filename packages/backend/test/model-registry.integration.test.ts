@@ -1,9 +1,12 @@
 import { randomUUID } from 'node:crypto';
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { eq } from 'drizzle-orm';
-import { assistantModels, auditEvents, closeRuntime, createRuntime, people, roleGrants, tenants, type Runtime } from '@yfp/database';
+import { assistantModelProviders, assistantModels, auditEvents, closeRuntime, createRuntime, people, roleGrants, tenants, type Runtime } from '@yfp/database';
 import type { Actor } from '@yfp/contracts';
 import { ModelRegistryService } from '../src/model-registry.js';
+import { ModelCatalogService } from '../src/model-catalog.js';
 import { organizationAdminGrant } from '../../../test/authorization-fixtures.js';
 import { clearTestModuleState } from './module-fixtures.js';
 
@@ -18,11 +21,51 @@ beforeAll(async () => {
     throw new Error('Run migrations against isolated /yfp_test and set TEST_DATABASE_URL');
   }
   runtime = await createRuntime(process.env.TEST_DATABASE_URL);
+  server = createServer((request, response) => {
+    const url = new URL(request.url ?? '/', 'http://localhost');
+    if (url.pathname === '/catalog.json') return json(response, 200, catalog);
+    if (url.pathname === '/v1/models') {
+      if (request.headers.authorization !== 'Bearer provider-key') return json(response, 401, { error: 'bad key' });
+      return json(response, 200, { object: 'list', data: [{ id: 'deepseek-chat' }, { id: 'vendor/fixture-reasoner' }, { id: 'brand-new-model' }] });
+    }
+    json(response, 404, {});
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 });
 
 afterAll(async () => {
+  await new Promise(resolve => server?.close(resolve));
   if (runtime) await closeRuntime(runtime);
 });
+
+let server: Server;
+let baseUrl: string;
+const catalog = {
+  fixturehub: {
+    id: 'fixturehub', name: 'Fixture Hub', npm: '@ai-sdk/openai-compatible', api: 'https://api.fixturehub.test/v1',
+    models: {
+      'deepseek-chat': {
+        id: 'deepseek-chat', name: 'DeepSeek Chat', tool_call: true, reasoning: false,
+        modalities: { input: ['text'], output: ['text'] }, limit: { context: 131_072, output: 8_192 }, cost: { input: 0.28, output: 0.42 },
+      },
+      'fixture-reasoner': {
+        id: 'fixture-reasoner', name: 'Fixture Reasoner', tool_call: true, reasoning: true,
+        modalities: { input: ['text', 'image'], output: ['text'] }, limit: { context: 1_000_000, output: 384_000 },
+      },
+      'fixture-tts': { id: 'fixture-tts', name: 'Speech', type: 'speech', modalities: { input: ['text'], output: ['audio'] }, limit: { context: 4_096, output: 4_096 } },
+    },
+  },
+  templated: { id: 'templated', name: 'Templated', npm: '@ai-sdk/openai-compatible', api: 'https://${ACCOUNT}.example.test/v1', models: { a: { id: 'a', name: 'A' } } },
+};
+
+function json(response: import('node:http').ServerResponse, status: number, body: unknown) {
+  response.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(body));
+}
+
+function registry() {
+  return new ModelRegistryService(runtime, new ModelCatalogService(`${baseUrl}/catalog.json`));
+}
 
 beforeEach(() => {
   originalEncryptionKey = process.env.ASSISTANT_MODEL_ENCRYPTION_KEY;
@@ -39,6 +82,7 @@ afterEach(async () => {
       await clearTestModuleState(tx, tenantId);
       await tx.delete(auditEvents).where(eq(auditEvents.tenantId, tenantId));
       await tx.delete(assistantModels).where(eq(assistantModels.tenantId, tenantId));
+      await tx.delete(assistantModelProviders).where(eq(assistantModelProviders.tenantId, tenantId));
       await tx.delete(roleGrants).where(eq(roleGrants.tenantId, tenantId));
       await tx.delete(people).where(eq(people.tenantId, tenantId));
       await tx.delete(tenants).where(eq(tenants.id, tenantId));
@@ -71,111 +115,88 @@ async function fixture(): Promise<Actors> {
 }
 
 describe('tenant assistant model registry', () => {
-  it('persists tenant-admin configuration without returning credentials and retains a blank update key', async () => {
+  it('lists the models.dev catalog by provider, dropping templated endpoints and non-chat models', async () => {
     const actors = await fixture();
-    const registry = new ModelRegistryService(runtime);
-    const created = await registry.create(actors.admin, {
-      name: 'OpenAI Responses',
-      provider: 'openai',
-      modelId: 'gpt-test',
-      apiKey: 'secret-key',
-      supportsImages: true,
-      enabled: true,
-      isDefault: true,
-    });
-    expect(created).toMatchObject({
-      name: 'OpenAI Responses',
-      api: 'openai-responses',
-      hasApiKey: true,
-      enabled: true,
-      isDefault: true,
-      contextWindow: 128_000,
-      maxOutputTokens: 4_096,
-      reasoning: 'default',
-      maxSteps: 8,
-      timeoutMs: 90_000,
-      contextStrategy: 'summary',
-      compressionThreshold: 0.75,
-      maxCostUsd: null,
-    });
-    expect(created).not.toHaveProperty('apiKey');
-    expect(created).not.toHaveProperty('apiKeyEncrypted');
-    expect(await registry.listPublic(actors.admin)).toEqual([{
-      id: created.id,
-      name: 'OpenAI Responses',
-      provider: 'openai',
-      modelId: 'gpt-test',
-      supportsImages: true,
-      isDefault: true,
-      contextWindow: 128_000,
-      maxOutputTokens: 4_096,
-      reasoning: 'default',
-      maxSteps: 8,
-      timeoutMs: 90_000,
-      contextStrategy: 'summary',
-      compressionThreshold: 0.75,
-      maxCostUsd: null,
-    }]);
-
-    const updated = await registry.update(actors.admin, created.id, {
-      name: 'OpenAI Responses',
-      provider: 'openai',
-      modelId: 'gpt-test-updated',
-      apiKey: '',
-      supportsImages: true,
-      contextWindow: 64_000,
-      maxOutputTokens: 2_048,
-      reasoning: 'high',
-      maxSteps: 12,
-      timeoutMs: 30_000,
-      contextStrategy: 'truncate',
-      compressionThreshold: 0.6,
-      maxCostUsd: 4.5,
-      enabled: true,
-      isDefault: true,
-      version: created.version,
-    });
-    expect(updated).toMatchObject({
-      modelId: 'gpt-test-updated',
-      api: 'openai-responses',
-      hasApiKey: true,
-      version: created.version + 1,
-      contextWindow: 64_000,
-      maxOutputTokens: 2_048,
-      reasoning: 'high',
-      maxSteps: 12,
-      timeoutMs: 30_000,
-      contextStrategy: 'truncate',
-      compressionThreshold: 0.6,
-      maxCostUsd: 4.5,
-    });
-    const resolved = await registry.resolveEnabledModel(actors.admin.tenantId);
-    expect(registry.decryptRunModelApiKey(resolved)).toBe('secret-key');
+    expect(await registry().catalogProviders(actors.admin)).toEqual([
+      { id: 'fixturehub', name: 'Fixture Hub', kind: 'openai-compatible', baseUrl: 'https://api.fixturehub.test/v1', doc: null, modelCount: 2 },
+    ]);
   });
 
-  it('denies non-admin configuration access and isolates model lists by tenant', async () => {
+  it('adds a provider, syncs its model list and adds chosen models with catalog parameters', async () => {
     const actors = await fixture();
-    const registry = new ModelRegistryService(runtime);
-    await registry.create(actors.admin, {
-      name: 'Tenant Model',
-      provider: 'google',
-      modelId: 'gemini-test',
-      apiKey: 'tenant-key',
-      supportsImages: true,
-      enabled: true,
-      isDefault: true,
+    const models = registry();
+    const provider = await models.createProvider(actors.admin, {
+      name: 'Fixture Hub', kind: 'openai-compatible', catalogId: 'fixturehub', baseUrl: `${baseUrl}/v1`, apiKey: 'provider-key',
     });
-    await expect(registry.listAdmin(actors.member)).rejects.toMatchObject({ status: 403, code: 'ADMIN_REQUIRED' });
-    await expect(registry.create(actors.member, {
-      name: 'Denied',
-      provider: 'anthropic',
-      modelId: 'claude-test',
-      apiKey: 'denied-key',
-      supportsImages: false,
-      enabled: true,
-      isDefault: true,
-    })).rejects.toMatchObject({ status: 403, code: 'ADMIN_REQUIRED' });
-    expect(await registry.listPublic(actors.otherAdmin)).toEqual([]);
-    expect(await registry.listAdmin(actors.otherAdmin)).toEqual([]);
+    expect(provider).toMatchObject({ hasApiKey: true, models: [] });
+    expect(provider).not.toHaveProperty('apiKeyEncrypted');
+
+    const discovery = await models.discover(actors.admin, provider.id);
+    expect(discovery).toMatchObject({ providerError: null, catalogAvailable: true });
+    expect(Object.fromEntries(discovery.models.map(model => [model.modelId, [model.catalogModelId, model.contextWindow, model.maxOutputTokens, model.supportsImages]]))).toEqual({
+      'deepseek-chat': ['deepseek-chat', 131_072, 8_192, false],
+      'vendor/fixture-reasoner': ['fixture-reasoner', 1_000_000, 32_000, true],
+      'brand-new-model': [null, 128_000, 4_096, false],
+    });
+
+    const updated = await models.addModels(actors.admin, provider.id, { models: [{ modelId: 'deepseek-chat' }, { modelId: 'vendor/fixture-reasoner' }] });
+    expect(updated.models.map(model => [model.name, model.modelId, model.catalogModelId, model.contextWindow, model.maxOutputTokens, model.reasoning, model.isDefault])).toEqual([
+      ['DeepSeek Chat', 'deepseek-chat', 'deepseek-chat', 131_072, 8_192, 'off', true],
+      ['Fixture Reasoner', 'vendor/fixture-reasoner', 'fixture-reasoner', 1_000_000, 32_000, 'default', false],
+    ]);
+    expect((await models.discover(actors.admin, provider.id)).models.filter(model => model.added).map(model => model.modelId).sort())
+      .toEqual(['deepseek-chat', 'vendor/fixture-reasoner']);
+
+    const resolved = await models.resolveEnabledModel(actors.admin.tenantId);
+    expect(resolved).toMatchObject({ provider: 'openai-compatible', api: 'openai-completions', modelId: 'deepseek-chat', baseUrl: `${baseUrl}/v1` });
+    expect(models.decryptRunModelApiKey(resolved)).toBe('provider-key');
+    expect((await models.listPublic(actors.admin)).map(model => model.modelId)).toEqual(['deepseek-chat', 'vendor/fixture-reasoner']);
+  });
+
+  it('falls back to the catalog section when the provider rejects the key, and keeps the key on blank update', async () => {
+    const actors = await fixture();
+    const models = registry();
+    const provider = await models.createProvider(actors.admin, {
+      name: 'Wrong key', kind: 'openai-compatible', catalogId: 'fixturehub', baseUrl: `${baseUrl}/v1`, apiKey: 'wrong-key',
+    });
+    const discovery = await models.discover(actors.admin, provider.id);
+    expect(discovery.providerError).toContain('拒绝');
+    expect(discovery.models.map(model => [model.modelId, model.source])).toEqual([['deepseek-chat', 'catalog'], ['fixture-reasoner', 'catalog']]);
+
+    const renamed = await models.updateProvider(actors.admin, provider.id, {
+      name: 'Renamed', kind: 'openai-compatible', catalogId: 'fixturehub', baseUrl: `${baseUrl}/v1`, apiKey: '', version: provider.version,
+    });
+    expect(renamed).toMatchObject({ name: 'Renamed', hasApiKey: true, version: provider.version + 1 });
+  });
+
+  it('edits per-model parameters and keeps one default', async () => {
+    const actors = await fixture();
+    const models = registry();
+    const provider = await models.createProvider(actors.admin, {
+      name: 'Hub', kind: 'openai-compatible', catalogId: 'fixturehub', baseUrl: `${baseUrl}/v1`, apiKey: 'provider-key',
+    });
+    const [first, second] = (await models.addModels(actors.admin, provider.id, { models: [{ modelId: 'deepseek-chat' }, { modelId: 'brand-new-model' }] })).models;
+    const input = {
+      name: 'Brand New', modelId: 'brand-new-model', supportsImages: false, contextWindow: 64_000, maxOutputTokens: 2_048,
+      reasoning: 'high', maxSteps: 12, timeoutMs: 30_000, contextStrategy: 'truncate', compressionThreshold: 0.6, maxCostUsd: 4.5,
+      enabled: true, isDefault: true, version: second!.version,
+    } as const;
+    const updated = await models.update(actors.admin, second!.id, input);
+    expect(updated).toMatchObject({ name: 'Brand New', providerName: 'Hub', contextWindow: 64_000, reasoning: 'high', isDefault: true, version: second!.version + 1 });
+    const after = (await models.listProviders(actors.admin))[0]!.models;
+    expect(after.find(model => model.id === first!.id)!.isDefault).toBe(false);
+    await expect(models.update(actors.admin, second!.id, input)).rejects.toMatchObject({ status: 409 });
+  });
+
+  it('denies non-admin configuration access and isolates providers by tenant', async () => {
+    const actors = await fixture();
+    const models = registry();
+    await models.createProvider(actors.admin, { name: 'Tenant', kind: 'google', catalogId: null, baseUrl: null, apiKey: 'tenant-key' });
+    await expect(models.listProviders(actors.member)).rejects.toMatchObject({ status: 403, code: 'ADMIN_REQUIRED' });
+    await expect(models.createProvider(actors.member, { name: 'Denied', kind: 'anthropic', catalogId: null, baseUrl: null, apiKey: 'k' }))
+      .rejects.toMatchObject({ status: 403, code: 'ADMIN_REQUIRED' });
+    expect(await models.listProviders(actors.otherAdmin)).toEqual([]);
+    await expect(models.createProvider(actors.admin, { name: 'No url', kind: 'openai-compatible', catalogId: null, baseUrl: null, apiKey: 'k' }))
+      .rejects.toMatchObject({ code: 'assistant_model_base_url_required' });
   });
 });

@@ -1,13 +1,23 @@
-import { and, asc, eq, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import {
   assistantModelInputSchema,
+  assistantProviderInputSchema,
+  assistantProviderModelsInputSchema,
   type Actor,
   type AssistantModelAdminView,
   type AssistantModelCheckView,
   type AssistantModelInput,
+  type AssistantModelProvider,
   type AssistantModelView,
+  type AssistantProviderInput,
+  type AssistantProviderModelsInput,
+  type AssistantProviderView,
+  type DiscoveredModelView,
+  type ModelCatalogProviderView,
+  type ModelDiscoveryView,
 } from '@yfp/contracts';
 import {
+  assistantModelProviders,
   assistantModels,
   auditEvents,
   decryptAssistantModelApiKey,
@@ -17,201 +27,276 @@ import {
   type Runtime,
 } from '@yfp/database';
 import { DomainError } from './errors.js';
-import { createPiRuntime, effectiveModelApi, validatePiModelCapabilities } from './agent-context.js';
+import {
+  createPiRuntime, defaultModelBaseUrl, effectiveModelApi, knownModelLimits, validatePiModelCapabilities,
+} from './agent-context.js';
+import {
+  DEFAULT_CONTEXT_WINDOW, DEFAULT_MAX_OUTPUT_TOKENS, ModelCatalogService, type CatalogModel,
+} from './model-catalog.js';
 import { moduleReadDatabase, tenantTransaction, withTenantInvocation } from './tenant-transaction.js';
 import { organizationAdminPredicate } from './grants.js';
 
 type ModelRecord = typeof assistantModels.$inferSelect;
+type ProviderRecord = typeof assistantModelProviders.$inferSelect;
+type ModelWithProvider = { model: ModelRecord; provider: ProviderRecord };
 type Transaction = Parameters<Parameters<Runtime['db']['transaction']>[0]>[0];
 
+const LIST_TIMEOUT_MS = 15_000;
+
+/** Providers hold endpoint and credential; models carry per-model parameters auto-filled from models.dev. */
 export class ModelRegistryService {
-  constructor(private readonly runtime: Runtime) {}
+  constructor(
+    private readonly runtime: Runtime,
+    private readonly catalog = new ModelCatalogService(),
+  ) {}
 
   async listPublic(actor: Actor): Promise<AssistantModelView[]> {
-    const db = moduleReadDatabase(this.runtime);
-    const models = await db.select().from(assistantModels).where(and(
-      eq(assistantModels.tenantId, actor.tenantId),
-      eq(assistantModels.enabled, true),
-      sql`${assistantModels.apiKeyEncrypted} <> ''`,
-    )).orderBy(asc(assistantModels.name), asc(assistantModels.id));
-    return models.map(toPublicView);
+    const rows = await this.modelsWithProvider(actor.tenantId, true);
+    return rows.map(toPublicView);
   }
 
-  async listAdmin(actor: Actor): Promise<AssistantModelAdminView[]> {
+  async listProviders(actor: Actor): Promise<AssistantProviderView[]> {
     await this.requireAdmin(actor);
-    const models = await moduleReadDatabase(this.runtime).select().from(assistantModels).where(
-      eq(assistantModels.tenantId, actor.tenantId),
-    ).orderBy(asc(assistantModels.name), asc(assistantModels.id));
-    return models.map(toAdminView);
+    this.catalog.warm();
+    const db = moduleReadDatabase(this.runtime);
+    const providers = await db.select().from(assistantModelProviders)
+      .where(eq(assistantModelProviders.tenantId, actor.tenantId)).orderBy(asc(assistantModelProviders.name));
+    const models = await this.modelsWithProvider(actor.tenantId, false);
+    return providers.map(provider => ({
+      ...toProviderView(provider),
+      models: models.filter(row => row.provider.id === provider.id).map(toAdminView),
+    }));
   }
 
-  async create(actor: Actor, input: AssistantModelInput): Promise<AssistantModelAdminView> {
-    const parsed = assistantModelInputSchema.parse(input);
-    const apiKey = parsed.apiKey?.trim();
-    if (!apiKey) throw new DomainError(400, 'assistant_model_api_key_required', '新模型必须提供 API 密钥');
-    const baseUrl = normalizeBaseUrl(parsed.provider, parsed.baseUrl);
-    const effective = effectiveModelSettings(parsed);
-    this.assertDefaultEnabled(parsed.enabled, parsed.isDefault);
+  async catalogProviders(actor: Actor): Promise<ModelCatalogProviderView[]> {
+    await this.requireAdmin(actor);
+    try {
+      return await this.catalog.providers();
+    } catch {
+      throw new DomainError(502, 'model_catalog_unavailable', '暂时无法读取 models.dev 模型目录，可改用自定义供应商');
+    }
+  }
 
-    return tenantTransaction(this.runtime, actor, 'models', 'create', async tx => {
+  async createProvider(actor: Actor, input: AssistantProviderInput): Promise<AssistantProviderView> {
+    const parsed = assistantProviderInputSchema.parse(input);
+    const apiKey = parsed.apiKey?.trim();
+    if (!apiKey) throw new DomainError(400, 'assistant_provider_api_key_required', '新供应商必须提供 API 密钥');
+    const baseUrl = normalizeBaseUrl(parsed.kind, parsed.baseUrl);
+    return tenantTransaction(this.runtime, actor, 'models', 'provider.create', async tx => {
       await this.requireAdmin(actor, tx);
-      const [nameConflict] = await tx.select({ id: assistantModels.id }).from(assistantModels).where(and(
-        eq(assistantModels.tenantId, actor.tenantId),
-        eq(assistantModels.name, parsed.name),
-      )).limit(1);
-      if (nameConflict) throw new DomainError(409, 'assistant_model_name_conflict', '已存在同名模型配置');
-      if (parsed.isDefault) await this.clearDefault(tx, actor.tenantId);
-      const [created] = await tx.insert(assistantModels).values({
-        tenantId: actor.tenantId,
-        name: parsed.name,
-        provider: parsed.provider,
-        api: effective.api,
-        modelId: parsed.modelId,
-        baseUrl,
+      await this.assertProviderNameFree(tx, actor.tenantId, parsed.name);
+      const [created] = await tx.insert(assistantModelProviders).values({
+        tenantId: actor.tenantId, name: parsed.name, kind: parsed.kind, catalogId: parsed.catalogId, baseUrl,
         apiKeyEncrypted: this.encryptApiKey(apiKey),
-        supportsImages: parsed.supportsImages,
-        contextWindow: effective.contextWindow,
-        maxOutputTokens: effective.maxOutputTokens,
-        reasoning: effective.reasoning,
-        maxSteps: effective.maxSteps,
-        timeoutMs: effective.timeoutMs,
-        contextStrategy: effective.contextStrategy,
-        compressionThreshold: effective.compressionThreshold,
-        maxCostUsd: effective.maxCostUsd,
-        enabled: parsed.enabled,
-        isDefault: parsed.isDefault,
       }).returning();
-      if (!created) throw new DomainError(500, 'assistant_model_create_failed', '无法保存模型配置');
-      await tx.insert(auditEvents).values({
-        tenantId: actor.tenantId,
-        actorId: actor.personId,
-        action: 'assistant_model.create',
-        entityId: created.id,
-        details: modelAuditDetails(created),
-      });
-      return toAdminView(created);
+      await this.audit(tx, actor, 'assistant_provider.create', created!.id, providerAuditDetails(created!));
+      return { ...toProviderView(created!), models: [] };
     });
+  }
+
+  async updateProvider(actor: Actor, id: string, input: AssistantProviderInput): Promise<AssistantProviderView> {
+    const parsed = assistantProviderInputSchema.parse(input);
+    if (!parsed.version) throw new DomainError(400, 'assistant_provider_version_required', '更新供应商需要版本号');
+    const baseUrl = normalizeBaseUrl(parsed.kind, parsed.baseUrl);
+    await tenantTransaction(this.runtime, actor, 'models', 'provider.update', async tx => {
+      await this.requireAdmin(actor, tx);
+      const current = await this.lockProvider(tx, actor.tenantId, id);
+      if (current.version !== parsed.version) throw new DomainError(409, 'assistant_provider_version_conflict', '供应商已被其他管理员更新，请刷新后重试');
+      if (current.kind !== parsed.kind) {
+        const [model] = await tx.select({ id: assistantModels.id }).from(assistantModels)
+          .where(and(eq(assistantModels.tenantId, actor.tenantId), eq(assistantModels.providerId, id))).limit(1);
+        if (model) throw new DomainError(409, 'assistant_provider_kind_locked', '供应商已有模型，不能更改接口协议');
+      }
+      if (current.name !== parsed.name) await this.assertProviderNameFree(tx, actor.tenantId, parsed.name);
+      const apiKey = parsed.apiKey?.trim();
+      const [updated] = await tx.update(assistantModelProviders).set({
+        name: parsed.name, kind: parsed.kind, catalogId: parsed.catalogId, baseUrl,
+        apiKeyEncrypted: apiKey ? this.encryptApiKey(apiKey) : current.apiKeyEncrypted,
+        version: current.version + 1, updatedAt: new Date().toISOString(),
+      }).where(and(eq(assistantModelProviders.id, id), eq(assistantModelProviders.version, current.version))).returning();
+      if (!updated) throw new DomainError(409, 'assistant_provider_version_conflict', '供应商已被其他管理员更新，请刷新后重试');
+      await this.audit(tx, actor, 'assistant_provider.update', id, providerAuditDetails(updated));
+    });
+    return (await this.listProviders(actor)).find(provider => provider.id === id)!;
+  }
+
+  /** Lists models the provider actually serves, falling back to its catalog section, with auto-filled parameters. */
+  async discover(actor: Actor, providerId: string): Promise<ModelDiscoveryView> {
+    await this.requireAdmin(actor);
+    const provider = await this.provider(actor.tenantId, providerId);
+    const existing = new Set((await moduleReadDatabase(this.runtime).select({ modelId: assistantModels.modelId }).from(assistantModels)
+      .where(and(eq(assistantModels.tenantId, actor.tenantId), eq(assistantModels.providerId, providerId)))).map(row => row.modelId));
+    let catalogAvailable = true;
+    const match = async (modelId: string) => {
+      try { return await this.catalog.match(modelId, provider.catalogId); } catch { catalogAvailable = false; return null; }
+    };
+    let remote: Array<{ id: string; name: string | null }> | null = null;
+    let providerError: string | null = null;
+    try {
+      remote = await listProviderModels(provider, this.decryptApiKey(provider.apiKeyEncrypted));
+    } catch (error) {
+      providerError = error instanceof DomainError ? error.message : '无法读取供应商的模型列表';
+    }
+    const models: DiscoveredModelView[] = [];
+    if (remote) {
+      for (const entry of remote) models.push(discovered(entry.id, entry.name, 'provider', await match(entry.id), existing.has(entry.id)));
+    } else if (provider.catalogId) {
+      try {
+        const section = await this.catalog.provider(provider.catalogId);
+        for (const model of section?.models.values() ?? []) models.push(discovered(model.id, model.name, 'catalog', model, existing.has(model.id)));
+      } catch {
+        catalogAvailable = false;
+      }
+    }
+    models.sort((left, right) => Number(left.added) - Number(right.added) || left.modelId.localeCompare(right.modelId));
+    return { models, providerError, catalogAvailable };
+  }
+
+  /** Adds the chosen models with parameters matched from the catalog; the first model becomes the default. */
+  async addModels(actor: Actor, providerId: string, input: AssistantProviderModelsInput): Promise<AssistantProviderView> {
+    const parsed = assistantProviderModelsInputSchema.parse(input);
+    await this.requireAdmin(actor);
+    const provider = await this.provider(actor.tenantId, providerId);
+    const prepared = await Promise.all(parsed.models.map(async choice => {
+      const entry = await this.catalog.match(choice.modelId, provider.catalogId).catch(() => null);
+      return { choice, entry, settings: autoSettings(provider, choice.modelId, entry) };
+    }));
+    await tenantTransaction(this.runtime, actor, 'models', 'provider.add_models', async tx => {
+      await this.requireAdmin(actor, tx);
+      await this.lockProvider(tx, actor.tenantId, providerId);
+      const [currentDefault] = await tx.select({ id: assistantModels.id }).from(assistantModels)
+        .where(and(eq(assistantModels.tenantId, actor.tenantId), eq(assistantModels.isDefault, true))).limit(1);
+      let needsDefault = !currentDefault;
+      for (const { choice, entry, settings } of prepared) {
+        const [duplicate] = await tx.select({ id: assistantModels.id }).from(assistantModels).where(and(
+          eq(assistantModels.tenantId, actor.tenantId), eq(assistantModels.providerId, providerId), eq(assistantModels.modelId, choice.modelId),
+        )).limit(1);
+        if (duplicate) continue;
+        const name = await this.uniqueModelName(tx, actor.tenantId, choice.name ?? entry?.name ?? choice.modelId, provider.name);
+        const [created] = await tx.insert(assistantModels).values({
+          tenantId: actor.tenantId, name, providerId, api: effectiveModelApi(provider.kind), modelId: choice.modelId,
+          catalogModelId: entry?.id ?? null, ...settings, enabled: true, isDefault: needsDefault,
+        }).returning();
+        needsDefault = false;
+        await this.audit(tx, actor, 'assistant_model.create', created!.id, modelAuditDetails(created!, provider));
+      }
+    });
+    return (await this.listProviders(actor)).find(entry => entry.id === providerId)!;
   }
 
   async update(actor: Actor, id: string, input: AssistantModelInput): Promise<AssistantModelAdminView> {
     const parsed = assistantModelInputSchema.parse(input);
     if (!parsed.version) throw new DomainError(400, 'assistant_model_version_required', '更新模型配置需要版本号');
-    const baseUrl = normalizeBaseUrl(parsed.provider, parsed.baseUrl);
-    const effective = effectiveModelSettings(parsed);
     this.assertDefaultEnabled(parsed.enabled, parsed.isDefault);
-
     return tenantTransaction(this.runtime, actor, 'models', 'update', async tx => {
       await this.requireAdmin(actor, tx);
-      const [current] = await tx.select().from(assistantModels).where(and(
-        eq(assistantModels.tenantId, actor.tenantId),
-        eq(assistantModels.id, id),
-      )).for('update');
-      if (!current) throw new DomainError(404, 'assistant_model_not_found', '未找到模型配置');
-      if (current.version !== parsed.version) {
-        throw new DomainError(409, 'assistant_model_version_conflict', '模型配置已被其他管理员更新，请刷新后重试');
-      }
+      const [row] = await tx.select({ model: assistantModels, provider: assistantModelProviders }).from(assistantModels)
+        .innerJoin(assistantModelProviders, eq(assistantModelProviders.id, assistantModels.providerId))
+        .where(and(eq(assistantModels.tenantId, actor.tenantId), eq(assistantModels.id, id))).for('update', { of: assistantModels });
+      if (!row) throw new DomainError(404, 'assistant_model_not_found', '未找到模型配置');
+      const { model: current, provider } = row;
+      if (current.version !== parsed.version) throw new DomainError(409, 'assistant_model_version_conflict', '模型配置已被其他管理员更新，请刷新后重试');
       const [nameConflict] = await tx.select({ id: assistantModels.id }).from(assistantModels).where(and(
-        eq(assistantModels.tenantId, actor.tenantId),
-        eq(assistantModels.name, parsed.name),
-        sql`${assistantModels.id} <> ${current.id}`,
+        eq(assistantModels.tenantId, actor.tenantId), eq(assistantModels.name, parsed.name), sql`${assistantModels.id} <> ${current.id}`,
       )).limit(1);
       if (nameConflict) throw new DomainError(409, 'assistant_model_name_conflict', '已存在同名模型配置');
+      const effective = effectiveModelSettings(provider, parsed);
       if (parsed.isDefault) await this.clearDefault(tx, actor.tenantId, current.id);
-      const apiKey = parsed.apiKey?.trim();
       const [updated] = await tx.update(assistantModels).set({
-        name: parsed.name,
-        provider: parsed.provider,
-        api: effective.api,
-        modelId: parsed.modelId,
-        baseUrl,
-        apiKeyEncrypted: apiKey ? this.encryptApiKey(apiKey) : current.apiKeyEncrypted,
-        supportsImages: parsed.supportsImages,
-        contextWindow: effective.contextWindow,
-        maxOutputTokens: effective.maxOutputTokens,
-        reasoning: effective.reasoning,
-        maxSteps: effective.maxSteps,
-        timeoutMs: effective.timeoutMs,
-        contextStrategy: effective.contextStrategy,
-        compressionThreshold: effective.compressionThreshold,
-        maxCostUsd: effective.maxCostUsd,
-        enabled: parsed.enabled,
-        isDefault: parsed.isDefault,
-        version: current.version + 1,
-        updatedAt: new Date().toISOString(),
-      }).where(and(
-        eq(assistantModels.tenantId, actor.tenantId),
-        eq(assistantModels.id, current.id),
-        eq(assistantModels.version, current.version),
-      )).returning();
+        name: parsed.name, modelId: parsed.modelId, supportsImages: parsed.supportsImages, ...effective,
+        enabled: parsed.enabled, isDefault: parsed.isDefault, version: current.version + 1, updatedAt: new Date().toISOString(),
+      }).where(and(eq(assistantModels.id, current.id), eq(assistantModels.version, current.version))).returning();
       if (!updated) throw new DomainError(409, 'assistant_model_version_conflict', '模型配置已被其他管理员更新，请刷新后重试');
-      await tx.insert(auditEvents).values({
-        tenantId: actor.tenantId,
-        actorId: actor.personId,
-        action: 'assistant_model.update',
-        entityId: updated.id,
-        details: modelAuditDetails(updated),
-      });
-      return toAdminView(updated);
+      await this.audit(tx, actor, 'assistant_model.update', updated.id, modelAuditDetails(updated, provider));
+      return toAdminView({ model: updated, provider });
     });
   }
 
   async check(actor: Actor, id: string): Promise<AssistantModelCheckView> {
     return withTenantInvocation(this.runtime, actor, 'models', 'check', async () => {
       await this.requireAdmin(actor);
-      const [model] = await moduleReadDatabase(this.runtime).select().from(assistantModels).where(and(
-        eq(assistantModels.tenantId, actor.tenantId),
-        eq(assistantModels.id, id),
-      ));
-      if (!model) throw new DomainError(404, 'assistant_model_not_found', '未找到模型配置');
-      const config = toRunModelConfig(model);
+      const [row] = await this.modelsWithProvider(actor.tenantId, false, id);
+      if (!row) throw new DomainError(404, 'assistant_model_not_found', '未找到模型配置');
+      const config = toRunModelConfig(row);
       const startedAt = Date.now();
       try {
         const runtime = createPiRuntime(config, this.decryptRunModelApiKey(config));
         const result = await runtime.models.completeSimple(runtime.model, {
           messages: [{ role: 'user', content: 'Reply with OK.', timestamp: Date.now() }],
-        }, {
-          maxTokens: Math.min(16, config.maxOutputTokens),
-          maxRetries: 0,
-          timeoutMs: Math.min(config.timeoutMs, 15_000),
-        });
+        }, { maxTokens: Math.min(16, config.maxOutputTokens), maxRetries: 0, timeoutMs: Math.min(config.timeoutMs, 15_000) });
         const ok = result.stopReason === 'stop' || result.stopReason === 'length';
-        return {
-          ok,
-          message: ok ? '模型连接成功' : '模型未完成检查请求',
-          latencyMs: Date.now() - startedAt,
-          provider: config.provider,
-          modelId: config.modelId,
-        };
+        return { ok, message: ok ? '模型连接成功' : '模型未完成检查请求', latencyMs: Date.now() - startedAt, provider: config.provider, modelId: config.modelId };
       } catch {
-        return {
-          ok: false,
-          message: '模型连接检查失败',
-          latencyMs: Date.now() - startedAt,
-          provider: config.provider,
-          modelId: config.modelId,
-        };
+        return { ok: false, message: '模型连接检查失败', latencyMs: Date.now() - startedAt, provider: config.provider, modelId: config.modelId };
       }
     });
   }
 
   async resolveEnabledModel(tenantId: string, requestedModelId?: string): Promise<AssistantRunModelConfig> {
-    const db = moduleReadDatabase(this.runtime);
-    const [model] = await db.select().from(assistantModels).where(and(
-      eq(assistantModels.tenantId, tenantId),
-      eq(assistantModels.enabled, true),
-      sql`${assistantModels.apiKeyEncrypted} <> ''`,
-      requestedModelId ? eq(assistantModels.id, requestedModelId) : eq(assistantModels.isDefault, true),
-    ));
-    if (!model) {
+    const rows = await this.modelsWithProvider(tenantId, true, requestedModelId);
+    const row = requestedModelId ? rows[0] : rows.find(candidate => candidate.model.isDefault);
+    if (!row) {
       if (requestedModelId) throw new DomainError(409, 'assistant_model_unavailable', '所选模型不可用或已停用');
       throw new DomainError(503, 'model_not_configured', '尚未配置可用的默认模型');
     }
-    return toRunModelConfig(model);
+    return toRunModelConfig(row);
   }
 
   decryptRunModelApiKey(config: AssistantRunModelConfig): string {
+    return this.decryptApiKey(config.apiKeyEncrypted);
+  }
+
+  private async modelsWithProvider(tenantId: string, usableOnly: boolean, modelId?: string): Promise<ModelWithProvider[]> {
+    return moduleReadDatabase(this.runtime).select({ model: assistantModels, provider: assistantModelProviders }).from(assistantModels)
+      .innerJoin(assistantModelProviders, and(
+        eq(assistantModelProviders.tenantId, assistantModels.tenantId), eq(assistantModelProviders.id, assistantModels.providerId),
+      ))
+      .where(and(
+        eq(assistantModels.tenantId, tenantId),
+        ...(modelId ? [eq(assistantModels.id, modelId)] : []),
+        ...(usableOnly ? [eq(assistantModels.enabled, true), sql`${assistantModelProviders.apiKeyEncrypted} <> ''`] : []),
+      ))
+      .orderBy(asc(assistantModels.name), asc(assistantModels.id));
+  }
+
+  private async provider(tenantId: string, id: string): Promise<ProviderRecord> {
+    const [provider] = await moduleReadDatabase(this.runtime).select().from(assistantModelProviders)
+      .where(and(eq(assistantModelProviders.tenantId, tenantId), eq(assistantModelProviders.id, id)));
+    if (!provider) throw new DomainError(404, 'assistant_provider_not_found', '未找到模型供应商');
+    return provider;
+  }
+
+  private async lockProvider(tx: Transaction, tenantId: string, id: string): Promise<ProviderRecord> {
+    const [provider] = await tx.select().from(assistantModelProviders)
+      .where(and(eq(assistantModelProviders.tenantId, tenantId), eq(assistantModelProviders.id, id))).for('update');
+    if (!provider) throw new DomainError(404, 'assistant_provider_not_found', '未找到模型供应商');
+    return provider;
+  }
+
+  private async assertProviderNameFree(tx: Transaction, tenantId: string, name: string): Promise<void> {
+    const [conflict] = await tx.select({ id: assistantModelProviders.id }).from(assistantModelProviders)
+      .where(and(eq(assistantModelProviders.tenantId, tenantId), eq(assistantModelProviders.name, name))).limit(1);
+    if (conflict) throw new DomainError(409, 'assistant_provider_name_conflict', '已存在同名供应商');
+  }
+
+  /** Model names are tenant-unique; the same model offered by two providers gets the provider name appended. */
+  private async uniqueModelName(tx: Transaction, tenantId: string, preferred: string, providerName: string): Promise<string> {
+    const candidates = [preferred, `${preferred} · ${providerName}`].map(name => name.slice(0, 120));
+    const taken = new Set((await tx.select({ name: assistantModels.name }).from(assistantModels)
+      .where(and(eq(assistantModels.tenantId, tenantId), inArray(assistantModels.name, candidates)))).map(row => row.name));
+    const free = candidates.find(name => !taken.has(name));
+    if (free) return free;
+    for (let index = 2; ; index += 1) {
+      const name = `${candidates[1]!.slice(0, 112)} ${index}`;
+      const [conflict] = await tx.select({ id: assistantModels.id }).from(assistantModels)
+        .where(and(eq(assistantModels.tenantId, tenantId), eq(assistantModels.name, name))).limit(1);
+      if (!conflict) return name;
+    }
+  }
+
+  private decryptApiKey(encrypted: string): string {
     try {
-      return decryptAssistantModelApiKey(config.apiKeyEncrypted);
+      return decryptAssistantModelApiKey(encrypted);
     } catch {
       throw new DomainError(503, 'assistant_model_key_unavailable', '模型凭据不可用，请联系组织管理员重新配置');
     }
@@ -225,6 +310,10 @@ export class ModelRegistryService {
     }
   }
 
+  private async audit(tx: Transaction, actor: Actor, action: string, entityId: string, details: Record<string, unknown>): Promise<void> {
+    await tx.insert(auditEvents).values({ tenantId: actor.tenantId, actorId: actor.personId, action, entityId, details });
+  }
+
   private async clearDefault(tx: Transaction, tenantId: string, exceptId?: string): Promise<void> {
     await tx.update(assistantModels).set({ isDefault: false, updatedAt: new Date().toISOString() }).where(and(
       eq(assistantModels.tenantId, tenantId),
@@ -234,9 +323,7 @@ export class ModelRegistryService {
   }
 
   private assertDefaultEnabled(enabled: boolean, isDefault: boolean): void {
-    if (isDefault && !enabled) {
-      throw new DomainError(400, 'assistant_model_default_disabled', '默认模型必须处于启用状态');
-    }
+    if (isDefault && !enabled) throw new DomainError(400, 'assistant_model_default_disabled', '默认模型必须处于启用状态');
   }
 
   private async requireAdmin(actor: Actor, tx?: Transaction): Promise<void> {
@@ -251,11 +338,85 @@ export class ModelRegistryService {
   }
 }
 
-function normalizeBaseUrl(provider: ModelRecord['provider'], value: string | null | undefined): string | null {
-  if (!value) {
-    if (provider === 'openai-compatible') {
-      throw new DomainError(400, 'assistant_model_base_url_required', '兼容 OpenAI 的模型必须提供基础地址');
+/** Reads the provider's own model list with its credential; never follows redirects with credentials. */
+export async function listProviderModels(provider: ProviderRecord, apiKey: string): Promise<Array<{ id: string; name: string | null }>> {
+  const base = (provider.baseUrl ?? defaultModelBaseUrl(provider.kind) ?? '').replace(/\/$/, '');
+  if (!base) throw new DomainError(400, 'assistant_provider_base_url_required', '该供应商缺少基础地址');
+  const request = async (url: string, headers: Record<string, string>) => {
+    let response: Response;
+    try {
+      response = await fetch(url, { headers: { accept: 'application/json', ...headers }, redirect: 'error', signal: AbortSignal.timeout(LIST_TIMEOUT_MS) });
+    } catch {
+      throw new DomainError(502, 'assistant_provider_list_unreachable', '无法连接供应商的模型列表接口');
     }
+    if (response.status === 401 || response.status === 403) throw new DomainError(502, 'assistant_provider_list_unauthorized', '供应商拒绝了 API 密钥，无法读取模型列表');
+    if (!response.ok) throw new DomainError(502, 'assistant_provider_list_failed', `供应商模型列表接口返回 ${response.status}`);
+    return response.json() as Promise<Record<string, unknown>>;
+  };
+  if (provider.kind === 'anthropic') {
+    const root = base.endsWith('/v1') ? base : `${base}/v1`;
+    const body = await request(`${root}/models?limit=1000`, { 'x-api-key': apiKey, 'anthropic-version': '2023-06-01' });
+    return listOf(body.data).filter(item => typeof item.id === 'string')
+      .map(item => ({ id: item.id as string, name: typeof item.display_name === 'string' ? item.display_name : null }));
+  }
+  if (provider.kind === 'google') {
+    const body = await request(`${base}/models?pageSize=1000`, { 'x-goog-api-key': apiKey });
+    return listOf(body.models)
+      .filter(item => typeof item.name === 'string' && (!Array.isArray(item.supportedGenerationMethods) || item.supportedGenerationMethods.includes('generateContent')))
+      .map(item => ({ id: (item.name as string).replace(/^models\//, ''), name: typeof item.displayName === 'string' ? item.displayName : null }));
+  }
+  const body = await request(`${base}/models`, { authorization: `Bearer ${apiKey}` });
+  return listOf(body.data).filter(item => typeof item.id === 'string').map(item => ({ id: item.id as string, name: null }));
+}
+
+function listOf(value: unknown): Array<Record<string, unknown>> {
+  return Array.isArray(value) ? value.filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object') : [];
+}
+
+function discovered(modelId: string, name: string | null, source: 'provider' | 'catalog', entry: CatalogModel | null, added: boolean): DiscoveredModelView {
+  return {
+    modelId, name: name ?? entry?.name ?? modelId, source, catalogModelId: entry?.id ?? null, added,
+    supportsImages: entry?.supportsImages ?? false,
+    contextWindow: entry?.contextWindow ?? DEFAULT_CONTEXT_WINDOW,
+    maxOutputTokens: entry?.maxOutputTokens ?? DEFAULT_MAX_OUTPUT_TOKENS,
+    reasoning: entry?.reasoning ?? false,
+    toolCall: entry ? entry.toolCall : null,
+    costInputPerMtok: entry?.costInputPerMtok ?? null,
+    costOutputPerMtok: entry?.costOutputPerMtok ?? null,
+  };
+}
+
+/** Catalog parameters, kept within the limits the model library itself knows for the model. */
+function autoSettings(provider: ProviderRecord, modelId: string, entry: CatalogModel | null) {
+  let contextWindow = entry?.contextWindow ?? DEFAULT_CONTEXT_WINDOW;
+  let maxOutputTokens = entry?.maxOutputTokens ?? DEFAULT_MAX_OUTPUT_TOKENS;
+  let supportsImages = entry?.supportsImages ?? false;
+  const known = knownModelLimits(runConfig(provider, { modelId, contextWindow, maxOutputTokens, supportsImages }));
+  if (known) {
+    contextWindow = Math.min(contextWindow, known.contextWindow);
+    maxOutputTokens = Math.min(maxOutputTokens, known.maxOutputTokens);
+    supportsImages = supportsImages && known.supportsImages;
+  }
+  return {
+    supportsImages,
+    contextWindow: Math.max(contextWindow, 2_048),
+    maxOutputTokens: Math.max(maxOutputTokens, 1),
+    reasoning: entry?.reasoning === false ? 'off' as const : 'default' as const,
+  };
+}
+
+function runConfig(provider: ProviderRecord, model: { modelId: string; contextWindow: number; maxOutputTokens: number; supportsImages: boolean }): AssistantRunModelConfig {
+  return {
+    id: 'configuration-validation', provider: provider.kind, api: effectiveModelApi(provider.kind), modelId: model.modelId,
+    baseUrl: provider.baseUrl, apiKeyEncrypted: '', supportsImages: model.supportsImages,
+    contextWindow: model.contextWindow, maxOutputTokens: model.maxOutputTokens, reasoning: 'default', maxSteps: 8, timeoutMs: 90_000,
+    contextStrategy: 'summary', compressionThreshold: 0.75, maxCostUsd: null, version: 1,
+  };
+}
+
+function normalizeBaseUrl(kind: AssistantModelProvider, value: string | null | undefined): string | null {
+  if (!value) {
+    if (kind === 'openai-compatible') throw new DomainError(400, 'assistant_model_base_url_required', '兼容 OpenAI 的供应商必须提供基础地址');
     return null;
   }
   let url: URL;
@@ -272,28 +433,17 @@ function normalizeBaseUrl(provider: ModelRecord['provider'], value: string | nul
   if (url.protocol === 'http:' && loopback && (process.env.ASSISTANT_ALLOW_LOOPBACK_MODEL_URLS === 'true' || process.env.NODE_ENV === 'test')) {
     return url.toString().replace(/\/$/, '');
   }
-  if (
-    url.protocol !== 'https:'
-    || loopback
-    || /^\d{1,3}(?:\.\d{1,3}){3}$/.test(host)
-    || host.includes(':')
-    || url.port && url.port !== '443'
-  ) {
+  if (url.protocol !== 'https:' || loopback || /^\d{1,3}(?:\.\d{1,3}){3}$/.test(host) || host.includes(':') || url.port && url.port !== '443') {
     throw new DomainError(400, 'assistant_model_base_url_unsafe', '模型基础地址必须使用公开 HTTPS 地址');
   }
   return url.toString().replace(/\/$/, '');
 }
 
-
-function effectiveModelSettings(input: AssistantModelInput) {
-  const api = effectiveModelApi(input.provider);
-  if (input.api && input.api !== api) {
-    throw new DomainError(400, 'assistant_model_api_provider_mismatch', '模型 API 必须与供应商匹配');
-  }
+function effectiveModelSettings(provider: ProviderRecord, input: AssistantModelInput) {
   const effective = {
-    api,
-    contextWindow: input.contextWindow ?? 128_000,
-    maxOutputTokens: input.maxOutputTokens ?? 4_096,
+    api: effectiveModelApi(provider.kind),
+    contextWindow: input.contextWindow ?? DEFAULT_CONTEXT_WINDOW,
+    maxOutputTokens: input.maxOutputTokens ?? DEFAULT_MAX_OUTPUT_TOKENS,
     reasoning: input.reasoning ?? 'default' as const,
     maxSteps: input.maxSteps ?? 8,
     timeoutMs: input.timeoutMs ?? 90_000,
@@ -302,27 +452,25 @@ function effectiveModelSettings(input: AssistantModelInput) {
     maxCostUsd: input.maxCostUsd ?? null,
   };
   try {
-    validatePiModelCapabilities({
-      id: 'configuration-validation',
-      provider: input.provider,
-      modelId: input.modelId,
-      baseUrl: input.baseUrl ?? null,
-      apiKeyEncrypted: '',
-      supportsImages: input.supportsImages,
-      ...effective,
-      version: 1,
-    });
+    validatePiModelCapabilities({ ...runConfig(provider, { ...effective, modelId: input.modelId, supportsImages: input.supportsImages }), ...effective });
   } catch (error) {
     throw new DomainError(400, 'assistant_model_capability_unsupported', error instanceof Error ? error.message : '模型能力配置无效');
   }
   return effective;
 }
 
-function toPublicView(model: ModelRecord): AssistantModelView {
+function toProviderView(provider: ProviderRecord): Omit<AssistantProviderView, 'models'> {
+  return {
+    id: provider.id, name: provider.name, kind: provider.kind, catalogId: provider.catalogId, baseUrl: provider.baseUrl,
+    hasApiKey: provider.apiKeyEncrypted.length > 0, version: provider.version,
+  };
+}
+
+function toPublicView({ model, provider }: ModelWithProvider): AssistantModelView {
   return {
     id: model.id,
     name: model.name,
-    provider: model.provider,
+    provider: provider.kind,
     modelId: model.modelId,
     supportsImages: model.supportsImages,
     isDefault: model.isDefault,
@@ -337,25 +485,26 @@ function toPublicView(model: ModelRecord): AssistantModelView {
   };
 }
 
-function toAdminView(model: ModelRecord): AssistantModelAdminView {
+function toAdminView(row: ModelWithProvider): AssistantModelAdminView {
   return {
-    ...toPublicView(model),
-    api: model.api,
-    baseUrl: model.baseUrl,
-    enabled: model.enabled,
-    hasApiKey: model.apiKeyEncrypted.length > 0,
-    version: model.version,
+    ...toPublicView(row),
+    api: row.model.api,
+    providerId: row.provider.id,
+    providerName: row.provider.name,
+    catalogModelId: row.model.catalogModelId,
+    enabled: row.model.enabled,
+    version: row.model.version,
   };
 }
 
-function toRunModelConfig(model: ModelRecord): AssistantRunModelConfig {
+function toRunModelConfig({ model, provider }: ModelWithProvider): AssistantRunModelConfig {
   return {
     id: model.id,
-    provider: model.provider,
+    provider: provider.kind,
     api: model.api,
     modelId: model.modelId,
-    baseUrl: model.baseUrl,
-    apiKeyEncrypted: model.apiKeyEncrypted,
+    baseUrl: provider.baseUrl,
+    apiKeyEncrypted: provider.apiKeyEncrypted,
     supportsImages: model.supportsImages,
     contextWindow: model.contextWindow,
     maxOutputTokens: model.maxOutputTokens,
@@ -369,22 +518,16 @@ function toRunModelConfig(model: ModelRecord): AssistantRunModelConfig {
   };
 }
 
-function modelAuditDetails(model: ModelRecord): Record<string, unknown> {
+function providerAuditDetails(provider: ProviderRecord): Record<string, unknown> {
+  return { name: provider.name, kind: provider.kind, catalogId: provider.catalogId, baseUrl: provider.baseUrl, version: provider.version };
+}
+
+function modelAuditDetails(model: ModelRecord, provider: ProviderRecord): Record<string, unknown> {
   return {
-    provider: model.provider,
-    api: model.api,
-    modelId: model.modelId,
-    supportsImages: model.supportsImages,
-    contextWindow: model.contextWindow,
-    maxOutputTokens: model.maxOutputTokens,
-    reasoning: model.reasoning,
-    maxSteps: model.maxSteps,
-    timeoutMs: model.timeoutMs,
-    contextStrategy: model.contextStrategy,
-    compressionThreshold: model.compressionThreshold,
-    maxCostUsd: model.maxCostUsd,
-    enabled: model.enabled,
-    isDefault: model.isDefault,
+    providerId: provider.id, provider: provider.kind, api: model.api, modelId: model.modelId, catalogModelId: model.catalogModelId,
+    supportsImages: model.supportsImages, contextWindow: model.contextWindow, maxOutputTokens: model.maxOutputTokens,
+    reasoning: model.reasoning, maxSteps: model.maxSteps, timeoutMs: model.timeoutMs, contextStrategy: model.contextStrategy,
+    compressionThreshold: model.compressionThreshold, maxCostUsd: model.maxCostUsd, enabled: model.enabled, isDefault: model.isDefault,
     version: model.version,
   };
 }

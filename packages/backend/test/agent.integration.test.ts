@@ -3,7 +3,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import { and, eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import {
-  assistantModels,
+  assistantModelProviders, assistantModels,
   closeRuntime,
   createModuleManifest,
   createRuntime,
@@ -170,14 +170,15 @@ async function fixture(): Promise<Fixture> {
     rules: reportPolicyRules,
     createdBy: manager.personId,
   });
+  const providerId = randomUUID();
+  await runtime.db.insert(assistantModelProviders).values({
+    id: providerId, tenantId, name: 'Fixture provider', kind: 'openai-compatible', baseUrl: provider.baseUrl, apiKeyEncrypted: encryptAssistantModelApiKey('fixture-key'),
+  });
   await runtime.db.insert(assistantModels).values({
-    tenantId,
+    tenantId, providerId,
     name: '本地 Pi 兼容模型',
-    provider: 'openai-compatible',
     api: 'openai-completions',
     modelId: 'fixture-model',
-    baseUrl: provider.baseUrl,
-    apiKeyEncrypted: encryptAssistantModelApiKey('fixture-key'),
     supportsImages: false,
     contextWindow: 16_384,
     maxOutputTokens: 64,
@@ -234,6 +235,7 @@ async function cleanupTenant(tenantId: string): Promise<void> {
     'runs',
     'agent_sessions',
     'assistant_models',
+    'assistant_model_providers',
     'report_team_policies',
     'issue_dependencies',
     'issue_feature_history_links',

@@ -7,6 +7,11 @@ import type {
   AssistantModelCheckView,
   AssistantModelInput,
   AssistantModelView,
+  AssistantProviderInput,
+  AssistantProviderModelsInput,
+  AssistantProviderView,
+  ModelCatalogProviderView,
+  ModelDiscoveryView,
   AssistantRunInput,
   AssistantRunInputView,
   AssistantSettingsInput,
@@ -28,8 +33,23 @@ import { endpoint, request } from '@/lib/api';
 export const assistantApi = {
   capabilities: () => request<AssistantCapabilitiesView>('/assistant/capabilities'),
   models: () => request<AssistantModelView[]>('/assistant/models'),
-  adminModels: () => request<AssistantModelAdminView[]>('/admin/assistant-models'),
-  createAdminModel: (csrfToken: string, input: AssistantModelInput) => request<AssistantModelAdminView>('/admin/assistant-models', {
+  providers: () => request<AssistantProviderView[]>('/admin/assistant-providers'),
+  catalogProviders: () => request<ModelCatalogProviderView[]>('/admin/model-catalog/providers'),
+  createProvider: (csrfToken: string, input: AssistantProviderInput) => request<AssistantProviderView>('/admin/assistant-providers', {
+    method: 'POST',
+    csrfToken,
+    body: input,
+  }),
+  updateProvider: (providerId: string, csrfToken: string, input: AssistantProviderInput) => request<AssistantProviderView>(`/admin/assistant-providers/${providerId}`, {
+    method: 'PATCH',
+    csrfToken,
+    body: input,
+  }),
+  discoverModels: (providerId: string, csrfToken: string) => request<ModelDiscoveryView>(`/admin/assistant-providers/${providerId}/discover`, {
+    method: 'POST',
+    csrfToken,
+  }),
+  addProviderModels: (providerId: string, csrfToken: string, input: AssistantProviderModelsInput) => request<AssistantProviderView>(`/admin/assistant-providers/${providerId}/models`, {
     method: 'POST',
     csrfToken,
     body: input,

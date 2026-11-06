@@ -1,7 +1,7 @@
 import pg from 'pg';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { and, eq, sql } from 'drizzle-orm';
-import { assistantModels } from './assistant-schema.js';
+import { assistantModelProviders, assistantModels } from './assistant-schema.js';
 import { encryptAssistantModelApiKey } from './model-secret.js';
 import * as moduleSchema from './module-schema.js';
 import { invalidateModuleJobs } from './module-jobs.js';
@@ -64,12 +64,15 @@ try {
       const [existingModel] = await tx.select({ id: assistantModels.id }).from(assistantModels)
         .where(eq(assistantModels.tenantId, tenant.id)).limit(1);
       if (!existingModel) {
+        const [provider] = await tx.insert(assistantModelProviders).values({
+          tenantId: tenant.id, name: 'OpenAI', kind: 'openai', catalogId: 'openai',
+          apiKeyEncrypted: encryptAssistantModelApiKey(legacyOpenAIKey),
+        }).returning({ id: assistantModelProviders.id });
         await tx.insert(assistantModels).values({
           tenantId: tenant.id,
-          name: 'OpenAI',
-          provider: 'openai',
+          name: legacyOpenAIModel,
+          providerId: provider!.id,
           modelId: legacyOpenAIModel,
-          apiKeyEncrypted: encryptAssistantModelApiKey(legacyOpenAIKey),
           supportsImages: false,
           enabled: true,
           isDefault: true,

@@ -4,6 +4,7 @@ import { z } from 'zod';
 import type { Actor, SessionView } from '@yfp/contracts';
 import type { Runtime } from '@yfp/database';
 import {
+  assistantModelProviders,
   assistantModels,
   encryptFeishuUserCredential,
   externalIdentities,
@@ -311,12 +312,16 @@ export class AuthService {
   }
 
   private async hasModelConfiguration(tenantId: string): Promise<boolean> {
-    const [model] = await this.runtime.db.select({ id: assistantModels.id }).from(assistantModels).where(and(
-      eq(assistantModels.tenantId, tenantId),
-      eq(assistantModels.enabled, true),
-      eq(assistantModels.isDefault, true),
-      sql`${assistantModels.apiKeyEncrypted} <> ''`,
-    )).limit(1);
+    const [model] = await this.runtime.db.select({ id: assistantModels.id }).from(assistantModels)
+      .innerJoin(assistantModelProviders, and(
+        eq(assistantModelProviders.tenantId, assistantModels.tenantId), eq(assistantModelProviders.id, assistantModels.providerId),
+      ))
+      .where(and(
+        eq(assistantModels.tenantId, tenantId),
+        eq(assistantModels.enabled, true),
+        eq(assistantModels.isDefault, true),
+        sql`${assistantModelProviders.apiKeyEncrypted} <> ''`,
+      )).limit(1);
     return Boolean(model);
   }
 

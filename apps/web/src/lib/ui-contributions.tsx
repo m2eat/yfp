@@ -147,7 +147,7 @@ const adminSettings = [
   { id: "teams", owner: "identity", order: 20, title: "团队", description: "维护项目归属与报告使用的团队。", group: "organization", href: "/admin?tab=teams", render: () => <OrganizationTeamSettings /> },
   { id: "roles", owner: "identity", order: 30, title: "访问授权", description: "查看谁能在什么范围内执行哪些操作。", group: "organization", href: "/admin?tab=roles", render: () => <AuthorizationSettings /> },
   { id: "feishu", owner: "feishu", order: 50, title: "飞书连接", description: "查看连接状态，按需配置通讯录、消息与文档权限。", group: "applications", href: "/admin?tab=feishu", render: () => <FeishuCapabilitySettings /> },
-  { id: "models", owner: "models", order: 60, title: "AI 模型", description: "配置模型连接，测试后供成员使用。", group: "applications", href: "/admin?tab=models", render: () => <AssistantModelSettings /> },
+  { id: "models", owner: "models", order: 60, title: "AI 模型", description: "按供应商添加密钥，同步并选择模型，参数自动填入。", group: "applications", href: "/admin?tab=models", render: () => <AssistantModelSettings /> },
   { id: "operations", owner: "identity", order: 70, title: "后台任务", description: "查看后台任务和外部请求结果。", group: "operations", href: "/admin?tab=operations", render: () => <BackgroundOperationsPanel /> },
 ] as const satisfies readonly AdminSettingsContribution[];
 

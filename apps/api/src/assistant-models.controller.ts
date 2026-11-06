@@ -1,5 +1,5 @@
 import { Body, Controller, Get, Param, Patch, Post, Req } from '@nestjs/common';
-import { assistantModelInputSchema, idSchema } from '@yfp/contracts';
+import { assistantModelInputSchema, assistantProviderInputSchema, assistantProviderModelsInputSchema, idSchema } from '@yfp/contracts';
 import { AuthService } from '@yfp/backend/auth';
 import { ModelRegistryService } from '@yfp/backend/model-registry';
 import type { Request } from 'express';
@@ -16,14 +16,34 @@ export class AssistantModelsController {
     return this.models.listPublic(this.auth.requireActor(request));
   }
 
-  @Get('admin/assistant-models')
-  listAdmin(@Req() request: Request) {
-    return this.models.listAdmin(this.auth.requireActor(request));
+  @Get('admin/assistant-providers')
+  listProviders(@Req() request: Request) {
+    return this.models.listProviders(this.auth.requireActor(request));
   }
 
-  @Post('admin/assistant-models')
-  create(@Req() request: Request, @Body() body: unknown) {
-    return this.models.create(this.auth.requireActor(request), assistantModelInputSchema.parse(body));
+  @Get('admin/model-catalog/providers')
+  catalogProviders(@Req() request: Request) {
+    return this.models.catalogProviders(this.auth.requireActor(request));
+  }
+
+  @Post('admin/assistant-providers')
+  createProvider(@Req() request: Request, @Body() body: unknown) {
+    return this.models.createProvider(this.auth.requireActor(request), assistantProviderInputSchema.parse(body));
+  }
+
+  @Patch('admin/assistant-providers/:id')
+  updateProvider(@Req() request: Request, @Param('id') id: unknown, @Body() body: unknown) {
+    return this.models.updateProvider(this.auth.requireActor(request), idSchema.parse(id), assistantProviderInputSchema.parse(body));
+  }
+
+  @Post('admin/assistant-providers/:id/discover')
+  discover(@Req() request: Request, @Param('id') id: unknown) {
+    return this.models.discover(this.auth.requireActor(request), idSchema.parse(id));
+  }
+
+  @Post('admin/assistant-providers/:id/models')
+  addModels(@Req() request: Request, @Param('id') id: unknown, @Body() body: unknown) {
+    return this.models.addModels(this.auth.requireActor(request), idSchema.parse(id), assistantProviderModelsInputSchema.parse(body));
   }
 
   @Post('admin/assistant-models/:id/check')
@@ -33,10 +53,6 @@ export class AssistantModelsController {
 
   @Patch('admin/assistant-models/:id')
   update(@Req() request: Request, @Param('id') id: unknown, @Body() body: unknown) {
-    return this.models.update(
-      this.auth.requireActor(request),
-      idSchema.parse(id),
-      assistantModelInputSchema.parse(body),
-    );
+    return this.models.update(this.auth.requireActor(request), idSchema.parse(id), assistantModelInputSchema.parse(body));
   }
 }

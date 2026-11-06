@@ -40,6 +40,16 @@ export function effectiveModelApi(provider: AssistantModelProvider): AssistantMo
   }
 }
 
+/** Limits the model library knows for a model, used to keep auto-filled parameters within what it accepts. */
+export function knownModelLimits(config: AssistantRunModelConfig): { contextWindow: number; maxOutputTokens: number; supportsImages: boolean } | null {
+  const model = catalogModel(config);
+  return model ? { contextWindow: model.contextWindow, maxOutputTokens: model.maxTokens, supportsImages: model.input.includes('image') } : null;
+}
+
+export function defaultModelBaseUrl(provider: AssistantModelProvider): string | null {
+  return defaultBaseUrls[provider] || null;
+}
+
 export function validatePiModelCapabilities(config: AssistantRunModelConfig): void {
   const model = catalogModel(config);
   if (!model) return;

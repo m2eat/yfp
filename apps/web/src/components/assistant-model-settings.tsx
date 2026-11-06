@@ -1,9 +1,12 @@
 import { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { IconEditStroked, IconPlus } from '@douyinfe/semi-icons';
-import { Banner, Button, Form, Modal, Table, Tag, Toast } from '@douyinfe/semi-ui';
+import { IconEditStroked, IconPlus, IconRefresh, IconSearch } from '@douyinfe/semi-icons';
+import { Banner, Button, Form, Input, Modal, Table, Tag, Toast } from '@douyinfe/semi-ui';
 import type { ColumnProps } from '@douyinfe/semi-ui/lib/es/table/interface';
-import type { AssistantModelAdminView, AssistantModelCheckView, AssistantModelInput } from '@yfp/contracts';
+import type {
+  AssistantModelAdminView, AssistantModelCheckView, AssistantModelInput, AssistantProviderInput, AssistantProviderView,
+  DiscoveredModelView, ModelCatalogProviderView,
+} from '@yfp/contracts';
 import { assistantApi } from '@/lib/assistant-api';
 import { focusFirstInvalidField, modalBodyStyle } from '@/lib/form';
 import { useWorkspace } from '@/components/workspace';
@@ -11,8 +14,6 @@ import { ErrorPanel, LoadingPanel } from '@/components/states';
 import "@/components/assistant-model-settings.css";
 
 type ModelFormValues = {
-  apiKey?: string;
-  baseUrl?: string;
   compressionThreshold?: string;
   contextStrategy?: AssistantModelInput['contextStrategy'] | '';
   contextWindow?: string;
@@ -23,20 +24,19 @@ type ModelFormValues = {
   maxSteps?: string;
   modelId?: string;
   name?: string;
-  provider?: AssistantModelInput['provider'];
   reasoning?: AssistantModelInput['reasoning'] | '';
   supportsImages?: boolean;
   timeoutMs?: string;
 };
 
 const modalWidth = 'min(640px, calc(100vw - 32px))';
-const providerOptions: { label: string; value: AssistantModelInput['provider'] }[] = [
+const providerOptions: { label: string; value: AssistantProviderInput['kind'] }[] = [
   { label: 'OpenAI API', value: 'openai' },
   { label: 'OpenAI 兼容 API', value: 'openai-compatible' },
   { label: 'Anthropic API', value: 'anthropic' },
   { label: 'Google API', value: 'google' },
 ];
-const apiOptions: { label: string; value: AssistantModelInput['api'] }[] = [
+const apiOptions: { label: string; value: AssistantModelAdminView['api'] }[] = [
   { label: 'OpenAI Responses', value: 'openai-responses' },
   { label: 'OpenAI Completions', value: 'openai-completions' },
   { label: 'Anthropic Messages', value: 'anthropic-messages' },
@@ -64,7 +64,7 @@ function numberOrUndefined(value: unknown) {
   return text ? Number(text) : undefined;
 }
 
-function apiLabel(api: AssistantModelInput['api'] | undefined) {
+function apiLabel(api: AssistantModelAdminView['api'] | undefined) {
   return api ? apiOptions.find(option => option.value === api)?.label ?? api : '服务端选择';
 }
 
@@ -113,52 +113,45 @@ function optionalNumberValidator(min: number, max: number, label: string) {
   };
 }
 
-function optionalUrlValidator(value: unknown) {
-  const text = String(value ?? '').trim();
-  if (!text) return '';
-  try {
-    new URL(text);
-    return '';
-  } catch {
-    return '请输入完整的基础 URL，或留空使用服务商默认端点。';
-  }
-}
 
-function modelInput(values: ModelFormValues, version?: number): AssistantModelInput {
-  const apiKey = String(values.apiKey ?? '').trim();
+function modelInput(values: ModelFormValues, version: number): AssistantModelInput {
   return {
-    ...(apiKey ? { apiKey } : {}),
     ...advancedInput(values),
-    baseUrl: String(values.baseUrl ?? '').trim() || null,
     enabled: values.enabled !== false,
     isDefault: Boolean(values.isDefault),
     modelId: String(values.modelId ?? '').trim(),
     name: String(values.name ?? '').trim(),
-    provider: values.provider ?? 'openai',
     supportsImages: Boolean(values.supportsImages),
-    ...(version === undefined ? {} : { version }),
+    version,
   };
 }
 
-function ModelForm({
-  apiKeyRequired,
-  error,
-  initialValues,
-  pending,
-  submitLabel,
-  onCancel,
-  onSubmit,
-}: {
-  apiKeyRequired: boolean;
+const providersQueryKey = ['assistant', 'admin-providers'] as const;
+
+function useInvalidateModels() {
+  const queryClient = useQueryClient();
+  return () => {
+    void queryClient.invalidateQueries({ queryKey: providersQueryKey });
+    void queryClient.invalidateQueries({ queryKey: ['assistant', 'models'] });
+  };
+}
+
+function errorText(error: unknown, fallback: string) {
+  return error instanceof Error ? error.message : fallback;
+}
+
+function kindLabel(kind: AssistantProviderInput['kind']) {
+  return providerOptions.find(option => option.value === kind)?.label ?? kind;
+}
+
+function ModelForm({ error, initialValues, pending, onCancel, onSubmit }: {
   error: string | null;
   initialValues: ModelFormValues;
   pending: boolean;
-  submitLabel: string;
   onCancel: () => void;
   onSubmit: (values: ModelFormValues) => void;
 }) {
-  const [advancedOpen, setAdvancedOpen] = useState(false);
-
+  const [advancedOpen, setAdvancedOpen] = useState(true);
   return <Form<ModelFormValues>
     autoScrollToError
     className="administration-dialog__form administration-models__form"
@@ -170,24 +163,9 @@ function ModelForm({
     }}
   >
     <section className="administration-models__form-section">
-      <div className="administration-models__form-heading">
-        <h3>连接信息</h3>
-        <p>先填写成员识别名称、服务商协议、模型 ID 与密钥。服务端会按协议选择正确的请求格式。</p>
-      </div>
       <div className="grid gap-4 sm:grid-cols-2">
-        <Form.Input disabled={pending} field="name" label="配置名称" maxLength={100} placeholder="例如：团队默认模型" rules={[{ message: '请输入配置名称。', required: true }]} />
-        <Form.Select disabled={pending} field="provider" label="服务商协议" optionList={providerOptions} rules={[{ message: '请选择服务商协议。', required: true }]} />
-      </div>
-      <div className="grid gap-4 sm:grid-cols-2">
-        <Form.Input disabled={pending} field="modelId" label="模型 ID" maxLength={200} placeholder="例如：gpt-4.1-mini" rules={[{ message: '请输入模型 ID。', required: true }]} />
-        <Form.Input disabled={pending} extraText="兼容端点通常需要填写；留空时使用服务商默认端点。" field="baseUrl" label="基础 URL（可选）" maxLength={500} placeholder="https://api.example.com/v1" validator={optionalUrlValidator} />
-      </div>
-      <Form.Input disabled={pending} extraText={apiKeyRequired ? "新配置必须提供密钥；密钥只提交给服务端，保存后不会显示。" : "留空会保留服务端已保存的密钥；密钥不会显示或回传。"} field="apiKey" label={apiKeyRequired ? "API 密钥" : "轮换 API 密钥（可选）"} maxLength={2000} mode="password" placeholder={apiKeyRequired ? "仅服务端可见" : "留空保留已有密钥"} rules={apiKeyRequired ? [{ message: '请输入 API 密钥。', required: true }] : undefined} />
-    </section>
-    <section className="administration-models__form-section">
-      <div className="administration-models__form-heading">
-        <h3>可用性</h3>
-        <p>停用后成员不能新选用此模型。设为默认会替换当前默认配置，不会删除其他配置。</p>
+        <Form.Input disabled={pending} field="name" label="显示名称" maxLength={120} rules={[{ message: '请输入显示名称。', required: true }]} />
+        <Form.Input disabled={pending} field="modelId" label="模型 ID" maxLength={200} rules={[{ message: '请输入模型 ID。', required: true }]} />
       </div>
       <div className="administration-models__switches">
         <Form.Switch disabled={pending} field="supportsImages" label="支持图片输入" />
@@ -196,11 +174,11 @@ function ModelForm({
       </div>
     </section>
     <details className="administration-models__advanced" onToggle={event => setAdvancedOpen(event.currentTarget.open)} open={advancedOpen}>
-      <summary>高级执行限制（可选）</summary>
-      <p>留空时使用服务端安全默认值。截断会省略较早历史；摘要模式会保留摘要。</p>
+      <summary>参数</summary>
+      <p>添加时已按 models.dev 自动填入上下文窗口、最大输出、图片输入与推理能力；可按需调整。</p>
       <div className="grid gap-4 sm:grid-cols-2">
-        <Form.Input disabled={pending} extraText="留空使用默认值。" field="contextWindow" label="上下文窗口（tokens）" type="number" validator={optionalIntegerValidator(2_048, 2_000_000, '上下文窗口')} />
-        <Form.Input disabled={pending} extraText="留空使用默认值。" field="maxOutputTokens" label="最大输出（tokens）" type="number" validator={optionalIntegerValidator(1, 200_000, '最大输出')} />
+        <Form.Input disabled={pending} field="contextWindow" label="上下文窗口（tokens）" type="number" validator={optionalIntegerValidator(2_048, 2_000_000, '上下文窗口')} />
+        <Form.Input disabled={pending} field="maxOutputTokens" label="最大输出（tokens）" type="number" validator={optionalIntegerValidator(1, 200_000, '最大输出')} />
         <Form.Select disabled={pending} field="reasoning" label="推理级别" optionList={reasoningOptions} />
         <Form.Input disabled={pending} extraText="每次运行允许的最大步骤。" field="maxSteps" label="最大步骤" type="number" validator={optionalIntegerValidator(1, 100, '最大步骤')} />
         <Form.Input disabled={pending} extraText="总请求超时。" field="timeoutMs" label="超时（毫秒）" type="number" validator={optionalIntegerValidator(1_000, 600_000, '超时')} />
@@ -212,69 +190,31 @@ function ModelForm({
     {error ? <Banner bordered description={error} fullMode={false} title="无法保存模型配置" type="danger" /> : null}
     <div className="administration-dialog__actions">
       <Button disabled={pending} onClick={onCancel} theme="borderless">取消</Button>
-      <Button htmlType="submit" loading={pending} theme="solid">{submitLabel}</Button>
+      <Button htmlType="submit" loading={pending} theme="solid">保存更改</Button>
     </div>
   </Form>;
 }
 
-function CreateModelDialog() {
-  const { session } = useWorkspace();
-  const queryClient = useQueryClient();
-  const [open, setOpen] = useState(false);
-  const [formError, setFormError] = useState<string | null>(null);
-  const create = useMutation({
-    mutationFn: (input: AssistantModelInput) => assistantApi.createAdminModel(session.csrfToken, input),
-    onSuccess: model => {
-      void queryClient.invalidateQueries({ queryKey: ['assistant', 'admin-models'] });
-      void queryClient.invalidateQueries({ queryKey: ['assistant', 'models'] });
-      setFormError(null);
-      setOpen(false);
-      Toast.success({ content: `已添加模型配置“${model.name}”。`, stack: true });
-    },
-    onError: error => setFormError(error instanceof Error ? error.message : '创建模型配置失败'),
-  });
-
-  return <>
-    <Button icon={<IconPlus />} onClick={() => { setFormError(null); setOpen(true); }}>添加模型</Button>
-    <Modal bodyStyle={modalBodyStyle} centered closable={!create.isPending} footer={null} maskClosable={!create.isPending} onCancel={() => { if (!create.isPending) setOpen(false); }} title="添加模型配置" visible={open} width={modalWidth}>
-      <div className="administration-dialog administration-dialog--model"><p className="administration-dialog__intro">新配置需要提供密钥。保存后可手动测试连接；高级执行限制可按需展开。</p><ModelForm apiKeyRequired initialValues={{ apiKey: '', baseUrl: '', compressionThreshold: '', contextStrategy: '', contextWindow: '', enabled: true, isDefault: false, maxCostUsd: '', maxOutputTokens: '', maxSteps: '', modelId: '', name: '', provider: 'openai', reasoning: '', supportsImages: false, timeoutMs: '' }} error={formError} key={open ? 'open' : 'closed'} onCancel={() => setOpen(false)} onSubmit={values => { setFormError(null); create.mutate(modelInput(values)); }} pending={create.isPending} submitLabel="添加模型" /></div>
-    </Modal>
-  </>;
-}
-
 function EditModelDialog({ model }: { model: AssistantModelAdminView }) {
   const { session } = useWorkspace();
-  const queryClient = useQueryClient();
+  const invalidate = useInvalidateModels();
   const [open, setOpen] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const update = useMutation({
     mutationFn: (input: AssistantModelInput) => assistantApi.updateAdminModel(model.id, session.csrfToken, input),
     onSuccess: updated => {
-      void queryClient.invalidateQueries({ queryKey: ['assistant', 'admin-models'] });
-      void queryClient.invalidateQueries({ queryKey: ['assistant', 'models'] });
-      setFormError(null);
+      invalidate();
       setOpen(false);
-      Toast.success({ content: `已更新模型配置“${updated.name}”。`, stack: true });
+      Toast.success({ content: `已更新模型“${updated.name}”。`, stack: true });
     },
-    onError: error => setFormError(error instanceof Error ? error.message : '更新模型配置失败'),
+    onError: error => setFormError(errorText(error, '更新模型配置失败')),
   });
-
   return <>
-    <Button icon={<IconEditStroked />} onClick={() => { setFormError(null); setOpen(true); }} size="small" theme="outline">编辑</Button>
-    <Modal bodyStyle={modalBodyStyle} centered closable={!update.isPending} footer={null} maskClosable={!update.isPending} onCancel={() => { if (!update.isPending) setOpen(false); }} title={`编辑 ${model.name}`} visible={open} width={modalWidth}>
-      <div className="administration-dialog administration-dialog--model"><p className="administration-dialog__intro">已保存的密钥不会显示；留空即可继续使用当前密钥。服务端会再次校验协议与服务商是否匹配。</p><ModelForm apiKeyRequired={false} initialValues={{ apiKey: '', baseUrl: model.baseUrl ?? '', compressionThreshold: String(model.compressionThreshold), contextStrategy: model.contextStrategy, contextWindow: String(model.contextWindow), enabled: model.enabled, isDefault: model.isDefault, maxCostUsd: model.maxCostUsd === null ? '' : String(model.maxCostUsd), maxOutputTokens: String(model.maxOutputTokens), maxSteps: String(model.maxSteps), modelId: model.modelId, name: model.name, provider: model.provider, reasoning: model.reasoning, supportsImages: model.supportsImages, timeoutMs: String(model.timeoutMs) }} error={formError} key={`${model.id}:${model.version}:${open ? 'open' : 'closed'}`} onCancel={() => setOpen(false)} onSubmit={values => { setFormError(null); update.mutate(modelInput(values, model.version)); }} pending={update.isPending} submitLabel="保存更改" /></div>
+    <Button icon={<IconEditStroked />} onClick={() => { setFormError(null); setOpen(true); }} size="small" theme="outline">参数</Button>
+    <Modal bodyStyle={modalBodyStyle} centered closable={!update.isPending} footer={null} maskClosable={!update.isPending} onCancel={() => { if (!update.isPending) setOpen(false); }} title={`${model.name} · 参数`} visible={open} width={modalWidth}>
+      <div className="administration-dialog administration-dialog--model"><ModelForm initialValues={{ compressionThreshold: String(model.compressionThreshold), contextStrategy: model.contextStrategy, contextWindow: String(model.contextWindow), enabled: model.enabled, isDefault: model.isDefault, maxCostUsd: model.maxCostUsd === null ? '' : String(model.maxCostUsd), maxOutputTokens: String(model.maxOutputTokens), maxSteps: String(model.maxSteps), modelId: model.modelId, name: model.name, reasoning: model.reasoning, supportsImages: model.supportsImages, timeoutMs: String(model.timeoutMs) }} error={formError} key={`${model.id}:${model.version}:${open}`} onCancel={() => setOpen(false)} onSubmit={values => { setFormError(null); update.mutate(modelInput(values, model.version)); }} pending={update.isPending} /></div>
     </Modal>
   </>;
-}
-
-function ModelStatus({ model }: { model: AssistantModelAdminView }) {
-  return <div className="flex flex-wrap gap-1">
-    <Tag color={model.enabled ? 'green' : 'grey'} size="small" type={model.enabled ? 'light' : 'ghost'}>{model.enabled ? '已启用' : '已停用'}</Tag>
-    {model.isDefault ? <Tag color="blue" size="small" type="light">默认</Tag> : null}
-    {model.supportsImages ? <Tag color="violet" size="small" type="light">图片输入</Tag> : null}
-    <Tag color={model.hasApiKey ? 'green' : 'red'} size="small" type={model.hasApiKey ? 'light' : 'ghost'}>{model.hasApiKey ? '密钥已保存' : '缺少密钥'}</Tag>
-    <Tag color="grey" size="small" type="ghost">{apiLabel(model.api)}</Tag>
-  </div>;
 }
 
 function ModelCheck({ model }: { model: AssistantModelAdminView }) {
@@ -285,66 +225,259 @@ function ModelCheck({ model }: { model: AssistantModelAdminView }) {
     onSuccess: response => setResult(response),
   });
   return <div className="administration-models__check">
-    <Button disabled={!model.hasApiKey} loading={check.isPending} onClick={() => check.mutate()} size="small" theme="outline">测试连接</Button>
-    {!model.hasApiKey ? <span>需先保存密钥</span> : null}
-    {check.isError ? <Banner bordered description={check.error instanceof Error ? check.error.message : '模型连接测试失败'} fullMode={false} title="测试未完成" type="danger" /> : null}
-    {result ? <div className="administration-models__check-result"><Tag color={result.ok ? 'green' : 'red'} size="small" type="light">{result.ok ? '连接正常' : '连接失败'}</Tag><span>{result.message}</span><span>{result.provider} · {result.modelId} · {result.latencyMs} ms</span></div> : null}
+    <Button loading={check.isPending} onClick={() => check.mutate()} size="small" theme="outline">测试连接</Button>
+    {check.isError ? <Tag color="red" size="small" type="light">{errorText(check.error, '测试未完成')}</Tag> : null}
+    {result ? <Tag color={result.ok ? 'green' : 'red'} size="small" type="light">{result.ok ? `连接正常 · ${result.latencyMs} ms` : result.message}</Tag> : null}
   </div>;
 }
 
-export function AssistantModelSettings() {
-  const modelsQuery = useQuery({
-    queryKey: ['assistant', 'admin-models'],
-    queryFn: assistantApi.adminModels,
+function ProviderForm({ catalog, error, initialValues, kindLocked, keyRequired, pending, submitLabel, onCancel, onSubmit }: {
+  catalog: ModelCatalogProviderView[] | null;
+  error: string | null;
+  initialValues: ProviderFormValues;
+  kindLocked: boolean;
+  keyRequired: boolean;
+  pending: boolean;
+  submitLabel: string;
+  onCancel: () => void;
+  onSubmit: (values: ProviderFormValues) => void;
+}) {
+  const [formApi, setFormApi] = useState<{ setValue: (field: keyof ProviderFormValues, value: unknown) => void } | null>(null);
+  const catalogOptions = useMemo(() => [
+    { label: '自定义（OpenAI 兼容接口）', value: '' },
+    ...(catalog ?? []).map(entry => ({ label: `${entry.name}（${entry.modelCount} 个模型）`, value: entry.id })),
+  ], [catalog]);
+  return <Form<ProviderFormValues>
+    className="administration-dialog__form"
+    getFormApi={api => setFormApi(api as never)}
+    initValues={initialValues}
+    onSubmit={onSubmit}
+    onSubmitFail={focusFirstInvalidField}
+  >
+    {catalog ? <Form.Select
+      disabled={pending}
+      extraText="从 models.dev 目录选择后会自动填入名称、接口协议与基础地址。"
+      field="catalogId"
+      filter
+      label="模型目录"
+      onChange={value => {
+        const entry = catalog.find(candidate => candidate.id === value);
+        if (!entry || !formApi) return;
+        formApi.setValue('name', entry.name);
+        formApi.setValue('kind', entry.kind);
+        formApi.setValue('baseUrl', entry.baseUrl ?? '');
+      }}
+      optionList={catalogOptions}
+      style={{ width: '100%' }}
+    /> : null}
+    <div className="grid gap-4 sm:grid-cols-2">
+      <Form.Input disabled={pending} field="name" label="供应商名称" maxLength={80} rules={[{ message: '请输入供应商名称。', required: true }]} />
+      <Form.Select disabled={pending || kindLocked} extraText={kindLocked ? '已有模型，不能更改协议。' : undefined} field="kind" label="接口协议" optionList={providerOptions} rules={[{ message: '请选择接口协议。', required: true }]} style={{ width: '100%' }} />
+    </div>
+    <Form.Input disabled={pending} extraText="OpenAI 兼容接口必须填写；官方 OpenAI、Anthropic、Google 可留空使用默认端点。" field="baseUrl" label="基础地址" maxLength={500} placeholder="https://api.example.com/v1" />
+    <Form.Input disabled={pending} extraText={keyRequired ? '密钥只保存在服务端，保存后不再显示。' : '留空保留已保存的密钥。'} field="apiKey" label={keyRequired ? 'API 密钥' : '轮换 API 密钥（可选）'} maxLength={4000} mode="password" rules={keyRequired ? [{ message: '请输入 API 密钥。', required: true }] : undefined} />
+    {error ? <Banner bordered description={error} fullMode={false} title="无法保存供应商" type="danger" /> : null}
+    <div className="administration-dialog__actions">
+      <Button disabled={pending} onClick={onCancel} theme="borderless">取消</Button>
+      <Button htmlType="submit" loading={pending} theme="solid">{submitLabel}</Button>
+    </div>
+  </Form>;
+}
+
+type ProviderFormValues = { catalogId?: string; name?: string; kind?: AssistantProviderInput['kind']; baseUrl?: string; apiKey?: string };
+
+function providerInput(values: ProviderFormValues, version?: number): AssistantProviderInput {
+  const apiKey = String(values.apiKey ?? '').trim();
+  return {
+    name: String(values.name ?? '').trim(),
+    kind: values.kind ?? 'openai-compatible',
+    catalogId: values.catalogId || null,
+    baseUrl: String(values.baseUrl ?? '').trim() || null,
+    ...(apiKey ? { apiKey } : {}),
+    ...(version === undefined ? {} : { version }),
+  };
+}
+
+function AddProviderDialog({ onCreated }: { onCreated: (provider: AssistantProviderView) => void }) {
+  const { session } = useWorkspace();
+  const invalidate = useInvalidateModels();
+  const [open, setOpen] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
+  const catalogQuery = useQuery({ queryKey: ['assistant', 'model-catalog'], queryFn: assistantApi.catalogProviders, enabled: open, staleTime: 60 * 60_000 });
+  const create = useMutation({
+    mutationFn: (input: AssistantProviderInput) => assistantApi.createProvider(session.csrfToken, input),
+    onSuccess: provider => {
+      invalidate();
+      setOpen(false);
+      onCreated(provider);
+    },
+    onError: error => setFormError(errorText(error, '添加供应商失败')),
   });
-  const columns = useMemo<ColumnProps<AssistantModelAdminView>[]>(() => [
-    {
-      dataIndex: 'name',
-      render: (_value: unknown, model: AssistantModelAdminView) => <div className="flex flex-col"><span className="font-medium">{model.name}</span><span className="text-xs text-muted-foreground">{model.modelId}</span></div>,
-      title: '模型',
-      width: 220,
+  return <>
+    <Button icon={<IconPlus />} onClick={() => { setFormError(null); setOpen(true); }} theme="solid">添加供应商</Button>
+    <Modal bodyStyle={modalBodyStyle} centered closable={!create.isPending} footer={null} maskClosable={!create.isPending} onCancel={() => { if (!create.isPending) setOpen(false); }} title="添加模型供应商" visible={open} width={modalWidth}>
+      <div className="administration-dialog">
+        {catalogQuery.isError ? <Banner bordered description={<span>暂时无法读取 models.dev 目录，可手动填写 OpenAI 兼容供应商，或 <Button onClick={() => void catalogQuery.refetch()} size="small" theme="borderless">重试</Button></span>} fullMode={false} type="warning" /> : null}
+        {catalogQuery.isPending ? <LoadingPanel rows={2} /> : <ProviderForm catalog={catalogQuery.data ?? null} error={formError} initialValues={{ catalogId: '', kind: 'openai-compatible', name: '', baseUrl: '', apiKey: '' }} key={open ? 'open' : 'closed'} keyRequired kindLocked={false} onCancel={() => setOpen(false)} onSubmit={values => { setFormError(null); create.mutate(providerInput(values)); }} pending={create.isPending} submitLabel="添加并同步模型" />}
+      </div>
+    </Modal>
+  </>;
+}
+
+function EditProviderDialog({ provider }: { provider: AssistantProviderView }) {
+  const { session } = useWorkspace();
+  const invalidate = useInvalidateModels();
+  const [open, setOpen] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
+  const update = useMutation({
+    mutationFn: (input: AssistantProviderInput) => assistantApi.updateProvider(provider.id, session.csrfToken, input),
+    onSuccess: updated => {
+      invalidate();
+      setOpen(false);
+      Toast.success({ content: `已更新供应商“${updated.name}”。`, stack: true });
     },
-    {
-      dataIndex: 'provider',
-      render: (provider: AssistantModelAdminView['provider'], model: AssistantModelAdminView) => <div className="flex flex-col"><span>{providerOptions.find(option => option.value === provider)?.label ?? provider}</span><span className="text-xs text-muted-foreground break-all">{model.baseUrl ?? '使用服务商默认端点'}</span></div>,
-      title: '协议与端点',
-      width: 280,
+    onError: error => setFormError(errorText(error, '更新供应商失败')),
+  });
+  return <>
+    <Button icon={<IconEditStroked />} onClick={() => { setFormError(null); setOpen(true); }} size="small" theme="borderless">编辑</Button>
+    <Modal bodyStyle={modalBodyStyle} centered closable={!update.isPending} footer={null} maskClosable={!update.isPending} onCancel={() => { if (!update.isPending) setOpen(false); }} title={`编辑 ${provider.name}`} visible={open} width={modalWidth}>
+      <div className="administration-dialog"><ProviderForm catalog={null} error={formError} initialValues={{ catalogId: provider.catalogId ?? '', kind: provider.kind, name: provider.name, baseUrl: provider.baseUrl ?? '', apiKey: '' }} key={`${provider.id}:${provider.version}:${open}`} keyRequired={false} kindLocked={provider.models.length > 0} onCancel={() => setOpen(false)} onSubmit={values => { setFormError(null); update.mutate(providerInput({ ...values, catalogId: provider.catalogId ?? '' }, provider.version)); }} pending={update.isPending} submitLabel="保存更改" /></div>
+    </Modal>
+  </>;
+}
+
+function formatTokens(value: number) {
+  return value >= 1_000_000 ? `${(value / 1_000_000).toFixed(value % 1_000_000 ? 1 : 0)}M` : value >= 1_000 ? `${Math.round(value / 1_000)}K` : String(value);
+}
+
+function SyncModelsDialog({ provider, open, onClose }: { provider: AssistantProviderView; open: boolean; onClose: () => void }) {
+  const { session } = useWorkspace();
+  const invalidate = useInvalidateModels();
+  const [selected, setSelected] = useState<string[]>([]);
+  const [search, setSearch] = useState('');
+  const discover = useQuery({
+    queryKey: ['assistant', 'provider-discovery', provider.id],
+    queryFn: () => assistantApi.discoverModels(provider.id, session.csrfToken),
+    enabled: open,
+    staleTime: 0,
+  });
+  const add = useMutation({
+    mutationFn: () => assistantApi.addProviderModels(provider.id, session.csrfToken, {
+      models: selected.map(modelId => ({ modelId, name: discover.data?.models.find(model => model.modelId === modelId)?.name })),
+    }),
+    onSuccess: () => {
+      invalidate();
+      Toast.success({ content: `已添加 ${selected.length} 个模型。`, stack: true });
+      setSelected([]);
+      onClose();
     },
+  });
+  const rows = useMemo(() => {
+    const query = search.trim().toLowerCase();
+    return (discover.data?.models ?? []).filter(model => !query || model.modelId.toLowerCase().includes(query) || model.name.toLowerCase().includes(query));
+  }, [discover.data, search]);
+  const columns = useMemo<ColumnProps<DiscoveredModelView>[]>(() => [
+    { title: '模型', dataIndex: 'modelId', render: (_value: unknown, model: DiscoveredModelView) => <div className="flex flex-col"><span className="font-medium">{model.name}</span><span className="text-xs text-muted-foreground break-all">{model.modelId}</span></div> },
+    { title: '上下文 / 输出', dataIndex: 'contextWindow', width: 120, render: (_value: unknown, model: DiscoveredModelView) => `${formatTokens(model.contextWindow)} / ${formatTokens(model.maxOutputTokens)}` },
     {
-      dataIndex: 'contextWindow',
-      render: (_value: unknown, model: AssistantModelAdminView) => <div className="flex flex-col"><span>{model.contextWindow.toLocaleString()} 上下文 · 最多 {model.maxOutputTokens.toLocaleString()} 输出</span><span className="text-xs text-muted-foreground">{model.contextStrategy === 'truncate' ? '会省略较早历史' : '保留摘要'} · 最多 {model.maxSteps} 步 · {model.timeoutMs.toLocaleString()} ms{model.maxCostUsd === null ? '' : ` · 单次最多 $${model.maxCostUsd}`}</span></div>,
-      title: '运行限制',
-      width: 310,
+      title: '能力', dataIndex: 'reasoning', width: 210, render: (_value: unknown, model: DiscoveredModelView) => <div className="flex flex-wrap gap-1">
+        {model.added ? <Tag color="green" size="small">已添加</Tag> : null}
+        {model.catalogModelId ? null : <Tag color="orange" size="small">未匹配目录，使用默认参数</Tag>}
+        {model.supportsImages ? <Tag color="violet" size="small">图片</Tag> : null}
+        {model.reasoning ? <Tag color="blue" size="small">推理</Tag> : null}
+        {model.toolCall === false ? <Tag color="red" size="small">不支持工具调用</Tag> : null}
+      </div>,
     },
-    { dataIndex: 'enabled', render: (_value: unknown, model: AssistantModelAdminView) => <ModelStatus model={model} />, title: '状态', width: 220 },
-    { align: 'right', fixed: 'right', render: (_value: unknown, model: AssistantModelAdminView) => <div className="administration-models__row-actions"><ModelCheck key={model.version} model={model} /><EditModelDialog model={model} /></div>, title: '操作', width: 240 },
+    { title: '价格（$/百万 tokens）', dataIndex: 'costInputPerMtok', width: 130, render: (_value: unknown, model: DiscoveredModelView) => model.costInputPerMtok === null ? '—' : `${model.costInputPerMtok} / ${model.costOutputPerMtok ?? '—'}` },
   ], []);
+  return <Modal bodyStyle={{ ...modalBodyStyle, maxHeight: 'min(72svh, 720px)' }} centered footer={null} onCancel={() => { if (!add.isPending) onClose(); }} title={`${provider.name} · 同步模型`} visible={open} width="min(860px, calc(100vw - 32px))">
+    <div className="administration-dialog administration-models__sync">
+      {discover.isPending ? <LoadingPanel rows={4} /> : discover.isError ? <ErrorPanel error={discover.error} onRetry={() => void discover.refetch()} title="无法同步模型" /> : <>
+        {discover.data.providerError ? <Banner bordered description={`${discover.data.providerError}。下方为 models.dev 目录中该供应商的模型，实际可用性以供应商为准。`} fullMode={false} title="未能读取供应商的模型列表" type="warning" /> : null}
+        {!discover.data.catalogAvailable ? <Banner bordered description="models.dev 目录暂不可用，参数将使用默认值，可在添加后调整。" fullMode={false} type="warning" /> : null}
+        <div className="administration-models__sync-toolbar">
+          <Input onChange={setSearch} placeholder="搜索模型" prefix={<IconSearch />} showClear value={search} />
+          <span>共 {discover.data.models.length} 个，已选 {selected.length} 个</span>
+        </div>
+        <Table
+          columns={columns}
+          dataSource={rows}
+          pagination={rows.length > 50 ? { pageSize: 50 } : false}
+          rowKey="modelId"
+          rowSelection={{
+            selectedRowKeys: selected,
+            getCheckboxProps: (model: DiscoveredModelView) => ({ disabled: model.added }),
+            onChange: keys => setSelected((keys ?? []).map(String)),
+          }}
+          scroll={{ y: 'min(46svh, 440px)' }}
+          size="small"
+        />
+        {add.isError ? <Banner bordered description={errorText(add.error, '添加模型失败')} fullMode={false} title="未能添加" type="danger" /> : null}
+        <div className="administration-dialog__actions">
+          <Button disabled={add.isPending} onClick={onClose} theme="borderless">关闭</Button>
+          <Button disabled={selected.length === 0} loading={add.isPending} onClick={() => add.mutate()} theme="solid">添加所选（{selected.length}）</Button>
+        </div>
+      </>}
+    </div>
+  </Modal>;
+}
 
-  if (modelsQuery.isPending) return <LoadingPanel rows={3} />;
-  if (modelsQuery.isError) return <ErrorPanel error={modelsQuery.error} onRetry={() => void modelsQuery.refetch()} title="无法加载模型配置" />;
+function ProviderCard({ provider, syncOpen, onSync, onSyncClose }: { provider: AssistantProviderView; syncOpen: boolean; onSync: () => void; onSyncClose: () => void }) {
+  const columns = useMemo<ColumnProps<AssistantModelAdminView>[]>(() => [
+    { title: '模型', dataIndex: 'name', render: (_value: unknown, model: AssistantModelAdminView) => <div className="flex flex-col"><span className="font-medium">{model.name}</span><span className="text-xs text-muted-foreground break-all">{model.modelId}</span></div> },
+    { title: '上下文 / 输出', dataIndex: 'contextWindow', width: 130, render: (_value: unknown, model: AssistantModelAdminView) => `${formatTokens(model.contextWindow)} / ${formatTokens(model.maxOutputTokens)}` },
+    {
+      title: '状态', dataIndex: 'enabled', width: 220, render: (_value: unknown, model: AssistantModelAdminView) => <div className="flex flex-wrap gap-1">
+        <Tag color={model.enabled ? 'green' : 'grey'} size="small" type={model.enabled ? 'light' : 'ghost'}>{model.enabled ? '已启用' : '已停用'}</Tag>
+        {model.isDefault ? <Tag color="blue" size="small" type="light">默认</Tag> : null}
+        {model.supportsImages ? <Tag color="violet" size="small" type="light">图片</Tag> : null}
+        {model.reasoning !== 'off' ? <Tag color="cyan" size="small" type="light">推理</Tag> : null}
+      </div>,
+    },
+    { title: '操作', align: 'right', width: 250, render: (_value: unknown, model: AssistantModelAdminView) => <div className="administration-models__row-actions"><ModelCheck key={model.version} model={model} /><EditModelDialog model={model} /></div> },
+  ], []);
+  return <article className="administration-models__provider">
+    <header className="administration-models__provider-header">
+      <div>
+        <h3>{provider.name}</h3>
+        <p>{kindLabel(provider.kind)} · {provider.baseUrl ?? '默认端点'}{provider.catalogId ? ` · models.dev: ${provider.catalogId}` : ''}</p>
+      </div>
+      <div className="administration-models__provider-actions">
+        <Tag color={provider.hasApiKey ? 'green' : 'red'} size="small" type="light">{provider.hasApiKey ? '密钥已保存' : '缺少密钥'}</Tag>
+        <EditProviderDialog provider={provider} />
+        <Button icon={<IconRefresh />} onClick={onSync} size="small" theme="solid">同步模型</Button>
+      </div>
+    </header>
+    {provider.models.length === 0
+      ? <p className="administration-models__provider-empty">还没有模型。点击「同步模型」从供应商读取可用模型并选择添加。</p>
+      : <Table columns={columns} dataSource={provider.models} pagination={false} rowKey="id" scroll={{ x: 760 }} size="small" />}
+    <SyncModelsDialog onClose={onSyncClose} open={syncOpen} provider={provider} />
+  </article>;
+}
 
-  const models = modelsQuery.data;
-  const usableModels = models.filter(model => model.enabled && model.hasApiKey);
+export function AssistantModelSettings() {
+  const providersQuery = useQuery({ queryKey: providersQueryKey, queryFn: assistantApi.providers });
+  const [syncProviderId, setSyncProviderId] = useState<string | null>(null);
+  if (providersQuery.isPending) return <LoadingPanel rows={3} />;
+  if (providersQuery.isError) return <ErrorPanel error={providersQuery.error} onRetry={() => void providersQuery.refetch()} title="无法加载模型配置" />;
+  const providers = providersQuery.data;
+  const usable = providers.flatMap(provider => provider.hasApiKey ? provider.models.filter(model => model.enabled) : []);
   return <section aria-labelledby="assistant-models-title" className="administration-surface administration-models">
     <header className="administration-surface__header">
       <div className="administration-surface__heading">
-        <h2 id="assistant-models-title">助手模型</h2>
-        <p>每个租户可配置多个模型。停用会立即从助手的可选模型中移除，已有会话仍保留审计记录。</p>
+        <h2 id="assistant-models-title">AI 模型</h2>
+        <p>按「供应商 / 模型」管理：供应商保存接口地址与密钥，同步后选择要启用的模型，参数按 models.dev 自动填入。</p>
       </div>
       <div className="administration-surface__header-actions">
-        <Tag color={usableModels.length > 0 ? 'green' : 'orange'} type="light">{models.length === 0 ? '等待配置' : `${usableModels.length} 个可用`}</Tag>
-        <CreateModelDialog />
+        <Tag color={usable.length > 0 ? 'green' : 'orange'} type="light">{usable.length > 0 ? `${usable.length} 个可用模型` : '等待配置'}</Tag>
+        <AddProviderDialog onCreated={provider => setSyncProviderId(provider.id)} />
       </div>
     </header>
-    {models.length === 0 ? <div className="administration-surface__empty"><strong>尚未配置模型</strong><p>使用右上角的「添加模型」创建并启用带密钥的配置，成员才能开始助手会话。</p></div> : <>
-      {usableModels.length === 0 ? <Banner bordered description="当前没有同时启用且已保存密钥的模型，成员无法发起新的助手会话。" fullMode={false} title="助手暂无可用模型" type="warning" /> : null}
-      <div className="administration-models__table hidden md:block"><Table columns={columns} dataSource={models} pagination={false} rowKey="id" scroll={{ x: 1270, y: "var(--yfp-table-body-max-height)" }} /></div>
-      <div className="administration-models__mobile-list grid gap-3 md:hidden">{models.map(model => <article className="administration-models__mobile-item" key={model.id}>
-        <div className="administration-models__mobile-heading"><div><h3>{model.name}</h3><p>{model.modelId}</p></div><EditModelDialog model={model} /></div>
-        <dl className="administration-models__mobile-details"><div><dt>协议</dt><dd>{providerOptions.find(option => option.value === model.provider)?.label ?? model.provider}</dd></div><div><dt>端点</dt><dd>{model.baseUrl ?? '使用服务商默认端点'}</dd></div><div><dt>请求协议</dt><dd>{apiLabel(model.api)}</dd></div><div><dt>上下文窗口</dt><dd>{model.contextWindow.toLocaleString()} tokens</dd></div></dl>
-        <ModelStatus model={model} />
-        <ModelCheck key={model.version} model={model} />
-      </article>)}</div>
-    </>}
+    {providers.length === 0
+      ? <div className="administration-surface__empty"><strong>尚未添加供应商</strong><p>点击「添加供应商」，从 models.dev 目录选择（如 OpenAI、Anthropic、DeepSeek、通义、Kimi），填入 API 密钥后同步模型。</p></div>
+      : <>
+        {usable.length === 0 ? <Banner bordered description="当前没有可用模型，成员无法发起助手会话。请同步并添加模型。" fullMode={false} title="助手暂无可用模型" type="warning" /> : null}
+        <div className="administration-models__providers">{providers.map(provider => <ProviderCard key={provider.id} onSync={() => setSyncProviderId(provider.id)} onSyncClose={() => setSyncProviderId(null)} provider={provider} syncOpen={syncProviderId === provider.id} />)}</div>
+      </>}
   </section>;
 }

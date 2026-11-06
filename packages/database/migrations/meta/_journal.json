@@ -281,6 +281,20 @@
       "when": 1793949719506,
       "tag": "0039_p3_4_daily_digest",
       "breakpoints": true
+    },
+    {
+      "idx": 40,
+      "version": "7",
+      "when": 1793951260109,
+      "tag": "0040_model_providers",
+      "breakpoints": true
+    },
+    {
+      "idx": 41,
+      "version": "7",
+      "when": 1793951270419,
+      "tag": "0041_model_providers_finalize",
+      "breakpoints": true
     }
   ]
 }

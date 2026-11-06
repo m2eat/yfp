@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { eq } from 'drizzle-orm';
 import {
-  assistantModels, closeRuntime, createRuntime, encryptAssistantModelApiKey, externalIdentities, feishuBotMessages, people, tenants, type Runtime,
+  assistantModelProviders, assistantModels, closeRuntime, createRuntime, encryptAssistantModelApiKey, externalIdentities, feishuBotMessages, people, tenants, type Runtime,
 } from '@yfp/database';
 import { createBackend, type BackendAssembly } from '../src/modules.js';
 import { FeishuBotService } from '../src/feishu-bot.js';
@@ -20,7 +20,7 @@ const environmentNames = ['APP_ORIGIN', 'ASSISTANT_MODEL_ENCRYPTION_KEY', 'FEISH
 const originalEnvironment: Partial<Record<(typeof environmentNames)[number], string>> = {};
 const cleanupTables = [
   'feishu_bot_messages', 'agent_transcript_entries', 'agent_session_compactions', 'agent_messages', 'agent_run_inputs', 'agent_run_links',
-  'run_events', 'runs', 'agent_sessions', 'assistant_settings', 'assistant_models', 'external_identities', 'people',
+  'run_events', 'runs', 'agent_sessions', 'assistant_settings', 'assistant_models', 'assistant_model_providers', 'external_identities', 'people',
 ];
 
 let runtime: Runtime;
@@ -77,12 +77,17 @@ async function fixture(options: { model?: boolean } = {}) {
   await runtime.db.insert(tenants).values({ id: tenantId, name: '机器人租户', feishuTenantKey: tenantKey });
   await runtime.db.insert(people).values({ id: personId, tenantId, name: '飞书用户' });
   await runtime.db.insert(externalIdentities).values({ tenantId, personId, providerTenantKey: tenantKey, appId, openId });
-  if (options.model !== false) await runtime.db.insert(assistantModels).values({
-    tenantId, name: '本地模型', provider: 'openai-compatible', api: 'openai-completions', modelId: 'fixture-model',
-    baseUrl: provider.baseUrl, apiKeyEncrypted: encryptAssistantModelApiKey('fixture-key'), supportsImages: false,
-    contextWindow: 16_384, maxOutputTokens: 64, reasoning: 'off', maxSteps: 4, timeoutMs: 15_000,
-    contextStrategy: 'summary', compressionThreshold: 0.75, enabled: true, isDefault: true,
-  });
+  if (options.model !== false) {
+    const providerId = randomUUID();
+    await runtime.db.insert(assistantModelProviders).values({
+      id: providerId, tenantId, name: 'Fixture provider', kind: 'openai-compatible', baseUrl: provider.baseUrl, apiKeyEncrypted: encryptAssistantModelApiKey('fixture-key'),
+    });
+    await runtime.db.insert(assistantModels).values({
+      tenantId, providerId, name: '本地模型', api: 'openai-completions', modelId: 'fixture-model', supportsImages: false,
+      contextWindow: 16_384, maxOutputTokens: 64, reasoning: 'off', maxSteps: 4, timeoutMs: 15_000,
+      contextStrategy: 'summary', compressionThreshold: 0.75, enabled: true, isDefault: true,
+    });
+  }
   return { tenantId, personId, tenantKey, openId };
 }
 

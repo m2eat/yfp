@@ -3,9 +3,9 @@ import { randomUUID } from 'node:crypto';
 import type { Actor, ModuleInvocationStamp, ModuleJobKey, TenantModuleAvailabilityView } from '@yfp/contracts';
 import {
   assertRuntimeDeploymentExecution, DeploymentRuntimeError, invalidateModuleJobs, moduleInvocations, moduleJobs,
-  MODULE_JOB_LEASE_SECONDS, people, tenantModuleBindings, tenantModuleGraphs, tenants, type ModuleJobRecord, type Runtime,
+  MODULE_JOB_LEASE_SECONDS, people, tenantModuleBindings, tenants, type ModuleJobRecord, type Runtime,
 } from '@yfp/database';
-import { and, eq, inArray, ne, sql } from 'drizzle-orm';
+import { and, eq, ne, sql } from 'drizzle-orm';
 import { DomainError } from './errors.js';
 
 export type ModuleTransaction = Parameters<Parameters<Runtime['db']['transaction']>[0]>[0];
@@ -59,46 +59,26 @@ export function moduleReadDatabase(runtime: Runtime): Runtime['db'] | ModuleTran
   return context && sameRuntime(context.runtime, runtime) ? context.transaction ?? runtime.db : runtime.db;
 }
 
-/** Current capability hints only. Business writes must still enter moduleTransaction. */
-export async function readModuleAvailability(
-  runtime: Runtime, tenantId: string, db: Runtime['db'] | ModuleTransaction = moduleReadDatabase(runtime),
-): Promise<TenantModuleAvailabilityView> {
-  const rows = await db.select({ binding: tenantModuleBindings, version: tenantModuleGraphs.version }).from(tenantModuleGraphs)
-    .leftJoin(tenantModuleBindings, eq(tenantModuleBindings.tenantId, tenantModuleGraphs.tenantId))
-    .where(eq(tenantModuleGraphs.tenantId, tenantId));
-  const bindings = new Map(rows.flatMap(row => row.binding ? [[row.binding.moduleId, row.binding] as const] : []));
-  const definitions = new Map(runtime.moduleManifest.modules.map(definition => [definition.id, definition]));
-  const available = new Map<string, boolean>();
-  const visiting = new Set<string>();
-  const enabled = (id: string): boolean => {
-    const known = available.get(id);
-    if (known !== undefined) return known;
-    const definition = definitions.get(id), binding = bindings.get(id);
-    if (!definition || !binding || binding.retiredAt || binding.state !== 'enabled' || visiting.has(id)
-      || binding.installedVersion !== definition.version || binding.contractVersion !== definition.contractVersion
-      || binding.protected !== definition.protected || !sameIds(binding.dependencies, definition.dependencies)) return false;
-    visiting.add(id);
-    const result = definition.dependencies.every(enabled);
-    visiting.delete(id);
-    available.set(id, result);
-    return result;
-  };
+/** Every deployed module is always enabled (ADR 0001); there is no tenant-level module switch. */
+export function deployedBindings(runtime: Runtime, tenantId: string): Map<string, Binding> {
+  return new Map(runtime.moduleManifest.modules.map(module => [module.id, {
+    tenantId, moduleId: module.id, state: 'enabled', epoch: 1, configurationVersion: 1, rowVersion: 1,
+    installedVersion: module.version, contractVersion: module.contractVersion, protected: module.protected,
+    dependencies: [...module.dependencies], retiredAt: null, updatedBy: null, updatedAt: '',
+  } satisfies Binding]));
+}
+
+export async function readModuleAvailability(runtime: Runtime, _tenantId: string, _db?: Runtime['db'] | ModuleTransaction): Promise<TenantModuleAvailabilityView> {
   return {
-    version: rows[0]?.version ?? 0,
-    items: runtime.moduleManifest.modules.map(definition => {
-      const binding = bindings.get(definition.id);
-      return {
-        id: definition.id, state: binding?.state ?? 'not_provisioned',
-        epoch: binding?.epoch ?? 0, available: enabled(definition.id),
-      };
-    }),
+    version: 1,
+    items: runtime.moduleManifest.modules.map(module => ({ id: module.id, state: 'enabled', epoch: 1, available: true })),
   };
 }
 
 export async function isModuleEnabled(
-  runtime: Runtime, tenantId: string, moduleId: string, db?: Runtime['db'] | ModuleTransaction,
+  runtime: Runtime, _tenantId: string, moduleId: string, _db?: Runtime['db'] | ModuleTransaction,
 ): Promise<boolean> {
-  return (await readModuleAvailability(runtime, tenantId, db)).items.some(item => item.id === moduleId && item.available);
+  return runtime.moduleManifest.modules.some(module => module.id === moduleId);
 }
 
 /** Deployment generation is held shared before tenant authorization/module locks. */
@@ -215,13 +195,8 @@ export async function withModuleInvocation<T>(
   }
 }
 
-function assertExpectedEpochs(admission: Admission, expected: Readonly<Record<string, number>> | undefined): void {
-  for (const [moduleId, epoch] of Object.entries(expected ?? {})) {
-    if (!Number.isSafeInteger(epoch) || epoch <= 0 || admission.bindings.get(moduleId)?.epoch !== epoch) {
-      throw new DomainError(409, 'MODULE_EPOCH_CHANGED', `模块 ${moduleId} 已启停或更新；旧页面内容尚未提交，请重新核对后再操作`);
-    }
-  }
-}
+/** Module epochs are constant now; callers may still pass them until P1.5 removes the option. */
+function assertExpectedEpochs(_admission: Admission, _expected: Readonly<Record<string, number>> | undefined): void {}
 
 export function assertModuleTransaction(tx: ModuleTransaction, tenantId: string, owner: string): void {
   if (settlementDatabases.getStore()?.tx === tx) throw new DomainError(409, 'JOB_SETTLEMENT_SCOPE', '作业结果结算不能提交新的业务意图');
@@ -433,37 +408,11 @@ async function lockAdmission(
   } else if (!authority.system || authority.system.length > 100) {
     throw new DomainError(403, 'SYSTEM_SOURCE_REQUIRED', '后台执行必须有明确的来源');
   }
-  const initial = await tx.select().from(tenantModuleBindings).where(eq(tenantModuleBindings.tenantId, authority.tenantId));
-  const initialById = new Map(initial.map(binding => [binding.moduleId, binding]));
-  const usedModuleIds = dependencyClosure(roots, initialById);
-  const lockIds = snapshotAll ? initial.map(binding => binding.moduleId).sort() : usedModuleIds;
-  const locked = await tx.select().from(tenantModuleBindings).where(and(
-    eq(tenantModuleBindings.tenantId, authority.tenantId), inArray(tenantModuleBindings.moduleId, lockIds),
-  )).orderBy(sql`${tenantModuleBindings.moduleId} collate "C"`).for('share');
-  const bindings = new Map(locked.map(binding => [binding.moduleId, binding]));
-  for (const id of usedModuleIds) {
-    const binding = bindings.get(id);
-    if (!binding) throw new DomainError(409, 'MODULE_NOT_PROVISIONED', `模块 ${id} 尚未登记`);
-    const expected = context?.expected.get(id) ?? initialById.get(id);
-    if ((context && !context.expected.has(id)) || !expected || !sameConfiguration(binding, expected)) {
-      throw new DomainError(409, 'MODULE_EPOCH_CHANGED', `模块 ${id} 的执行版本已变化，请重新发起操作`);
-    }
-    if (binding.retiredAt || binding.state !== 'enabled') {
-      throw new DomainError(409, 'MODULE_NOT_ENABLED', `模块 ${id} 当前不接受普通业务写入`);
-    }
-    const definition = runtime.moduleManifest.modules.find(module => module.id === id);
-    if (!definition || binding.installedVersion !== definition.version || binding.contractVersion !== definition.contractVersion
-      || binding.protected !== definition.protected || !sameIds(binding.dependencies, definition.dependencies)) {
-      throw new DomainError(409, 'MODULE_CONFIGURATION_STALE', `模块 ${id} 的登记配置与当前部署不兼容，请同步部署后重试`);
-    }
-  }
-  // A provider added during the lock acquisition must not be acquired after business/lower-ID locks.
-  const currentClosure = dependencyClosure(roots, bindings);
-  if (!sameIds(currentClosure, usedModuleIds)) throw new DomainError(409, 'MODULE_DEPENDENCIES_CHANGED', '模块依赖已变化，请重新发起操作');
-  const snapshot = initial.map(binding => {
-    const current = bindings.get(binding.moduleId) ?? binding;
-    return { moduleId: current.moduleId, epoch: current.epoch, configurationVersion: current.configurationVersion, dependencies: [...current.dependencies] };
-  });
+  const bindings = deployedBindings(runtime, authority.tenantId);
+  const usedModuleIds = dependencyClosure(roots, bindings);
+  const snapshot = [...bindings.values()].map(binding => ({
+    moduleId: binding.moduleId, epoch: binding.epoch, configurationVersion: binding.configurationVersion, dependencies: [...binding.dependencies],
+  }));
   return { tenantId: authority.tenantId, authorization, authorizationVersion: tenant.authorizationVersion, bindings, usedModuleIds, snapshot };
 }
 
@@ -530,13 +479,4 @@ function dependencyClosure(roots: readonly string[], bindings: Map<string, Bindi
 
 function stampsById(stamps: ModuleInvocationStamp[]): Map<string, ModuleInvocationStamp> {
   return new Map(stamps.map(stamp => [stamp.moduleId, stamp]));
-}
-
-function sameConfiguration(binding: Binding, expected: ModuleInvocationStamp): boolean {
-  return binding.epoch === expected.epoch && binding.configurationVersion === expected.configurationVersion
-    && sameIds(binding.dependencies, expected.dependencies);
-}
-
-function sameIds(left: readonly string[], right: readonly string[]): boolean {
-  return left.length === right.length && left.every(id => right.includes(id));
 }

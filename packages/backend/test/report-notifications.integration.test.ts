@@ -237,27 +237,6 @@ describe('ReportNotificationService', () => {
     });
     expect(deliveryRows[0]!.content).not.toContain('进展');
   });
-  it('keeps a legitimate inbox nudge when optional Feishu admission is unavailable', async () => {
-    const f = await fixture();
-    await runtime.db.update(tenantModuleBindings).set({ state: 'disabled', epoch: 2, rowVersion: 2 }).where(and(
-      eq(tenantModuleBindings.tenantId, f.tenantId),
-      eq(tenantModuleBindings.moduleId, 'feishu'),
-    ));
-
-    await expect(f.reportNotifications.nudge(f.manager, f.teamA, {
-      kind: 'daily', date: localDate(f.now), personIds: [f.member.personId],
-    })).resolves.toEqual({ queued: 1, skipped: 0 });
-    await expect(runtime.db.select({ id: notifications.id }).from(notifications).where(and(
-      eq(notifications.tenantId, f.tenantId),
-      eq(notifications.personId, f.member.personId),
-      like(notifications.eventKey, 'report:nudge:%'),
-    ))).resolves.toHaveLength(1);
-    await expect(runtime.db.select({ id: notificationDeliveries.id }).from(notificationDeliveries).where(and(
-      eq(notificationDeliveries.tenantId, f.tenantId),
-      eq(notificationDeliveries.targetPersonId, f.member.personId),
-      like(notificationDeliveries.eventKey, 'report:nudge:%'),
-    ))).resolves.toHaveLength(0);
-  });
 
 
   it('enforces a manager-only nudge cooldown and removes prequeued reminders after submission', async () => {
@@ -510,56 +489,4 @@ describe('ReportNotificationService', () => {
     expect(operation).toMatchObject({ status: 'unknown_external', responseCode: 230049 });
   });
 
-  it('retains an accepted Reports self-test but never enables Reports after its source closes', async () => {
-    const f = await fixture();
-    await runtime.db.delete(reportFeishuChecks).where(and(
-      eq(reportFeishuChecks.tenantId, f.tenantId),
-      eq(reportFeishuChecks.teamId, f.teamA),
-    ));
-    const { service, protocol } = await selfMessageFixture(f);
-    const reports = new ReportNotificationService(runtime, f.reportsService, service);
-    const hold = protocol.hold('POST', '/open-apis/im/v1/messages');
-    const testing = reports.testFeishu(f.administrator, f.teamA, true);
-    await hold.waitForRequest();
-
-    try {
-      await runtime.db.update(tenantModuleBindings).set({ state: 'draining', epoch: 2, rowVersion: 2 }).where(and(
-        eq(tenantModuleBindings.tenantId, f.tenantId),
-        eq(tenantModuleBindings.moduleId, 'reports'),
-      ));
-    } finally {
-      hold.release({ body: { code: 0, data: { message_id: 'report-test-after-close' } } });
-    }
-
-    await expect(testing).rejects.toMatchObject({ status: 409 });
-    const [operation] = await runtime.db.select().from(externalOperations).where(and(
-      eq(externalOperations.tenantId, f.tenantId),
-      eq(externalOperations.sourceKind, 'feishu_self_message'),
-      eq(externalOperations.externalId, 'report-test-after-close'),
-    ));
-    expect(operation).toMatchObject({ status: 'accepted', sourceOwner: 'reports', sourceKey: 'reports.test-feishu' });
-    await expect(runtime.db.select({ teamId: reportFeishuChecks.teamId }).from(reportFeishuChecks).where(and(
-      eq(reportFeishuChecks.tenantId, f.tenantId),
-      eq(reportFeishuChecks.teamId, f.teamA),
-    ))).resolves.toEqual([]);
-  });
-
-  it('does not catch up missed reminders or digests after public resume while another tenant still schedules', async () => {
-    const reminder = await fixture(), digest = await fixture('00:00', true), unaffected = await fixture('00:00', true);
-    const manifest = createModuleManifest(testModuleIds('reports').map(id => builtinModuleCatalog[id]), 'custom');
-    const control = new TenantModuleService(runtime, manifest);
-    for (const f of [reminder, digest]) {
-      for (const kind of ['disable', 'enable'] as const) {
-        await control.command(f.administrator, {
-          kind, moduleId: 'reports', requestId: randomUUID(), expectedVersion: (await control.overview(f.administrator)).version,
-          expectedManifestHash: manifest.hash,
-        });
-      }
-      await runReminderJob(f, f.teamA);
-      expect(await runtime.db.select({ kind: notifications.kind }).from(notifications).where(eq(notifications.tenantId, f.tenantId))).toEqual([]);
-    }
-    await runReminderJob(unaffected, unaffected.teamA);
-    expect(await runtime.db.select({ kind: notifications.kind, personId: notifications.personId }).from(notifications)
-      .where(eq(notifications.tenantId, unaffected.tenantId))).toEqual([{ kind: 'report_digest', personId: unaffected.manager.personId }]);
-  });
 });

@@ -12,7 +12,7 @@ import { fromDrizzle } from 'pg-boss';
 import { DomainError } from './errors.js';
 import { hasOrganizationAdmin } from './grants.js';
 import {
-  captureModuleInvocationSource, currentModuleJob, moduleJobOutcomeTransaction,
+  captureModuleInvocationSource, currentModuleJob, deployedBindings, moduleJobOutcomeTransaction,
   withResultSettlementDatabase, type ModuleAuthority, type ModuleJobExecution, type ModuleTransaction,
 } from './module-admission.js';
 
@@ -73,13 +73,9 @@ export async function enqueueModuleJob(runtime: Runtime, tx: ModuleTransaction, 
   if (existing) return replay(existing, payloadHash);
   const expected = new Map(source.epochs.map(stamp => [stamp.moduleId, stamp]));
   const requiredModuleIds = jobDependencyClosure(['identity', contract.owner, input.source.owner, ...input.participants ?? []], expected);
-  const missingLocks = requiredModuleIds.filter(id => !source.bindings.has(id));
-  const additional = missingLocks.length ? await tx.select().from(tenantModuleBindings).where(and(
-    eq(tenantModuleBindings.tenantId, authority.tenantId), inArray(tenantModuleBindings.moduleId, missingLocks),
-  )) : [];
-  const additionalById = new Map(additional.map(binding => [binding.moduleId, binding]));
+  const deployedById = deployedBindings(runtime, authority.tenantId);
   for (const id of requiredModuleIds) {
-    const binding = source.bindings.get(id) ?? additionalById.get(id), stamp = expected.get(id);
+    const binding = source.bindings.get(id) ?? deployedById.get(id), stamp = expected.get(id);
     if (!binding || !stamp) throw new DomainError(409, 'MODULE_NOT_PROVISIONED', `作业参与模块 ${id} 尚未登记`);
     if (binding.epoch !== stamp.epoch || binding.configurationVersion !== stamp.configurationVersion) {
       throw new DomainError(409, 'MODULE_EPOCH_CHANGED', '作业来源的执行版本已变化，不能换取新版本入队');

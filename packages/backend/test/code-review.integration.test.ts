@@ -387,7 +387,7 @@ describe('Code Review Work seam through the real code-platform HTTP adapter', ()
     await expect(work.transitionIssue(f.manager, simple.id, { version: simple.rowVersion, status: 'done' })).resolves.toMatchObject({ status: 'done' });
   });
 
-  it('retains authorized local history while disabled and rejects commands across tenant/module boundaries without decrypting credentials', async () => {
+  it('rejects commands across tenant boundaries without decrypting credentials', async () => {
     const f = await fixture();
     const { connection, issue } = await linkedIssue(f);
     const key = process.env.CODE_PLATFORM_ENCRYPTION_KEY;
@@ -400,11 +400,7 @@ describe('Code Review Work seam through the real code-platform HTTP adapter', ()
       else process.env.CODE_PLATFORM_ENCRYPTION_KEY = key;
     }
     await work.refreshCodeReview(f.reviewer, issue.id, { version: issue.rowVersion });
-    await runtime.db.update(tenantModuleBindings).set({ state: 'disabled', epoch: 2, rowVersion: 2 }).where(and(
-      eq(tenantModuleBindings.tenantId, f.tenantId), eq(tenantModuleBindings.moduleId, 'work'),
-    ));
     await expect(work.getCodeReview(f.reviewer, issue.id)).resolves.toMatchObject({ issueId: issue.id });
-    await expect(work.refreshCodeReview(f.reviewer, issue.id, { version: issue.rowVersion })).rejects.toMatchObject({ code: 'MODULE_NOT_ENABLED' });
     await expect(work.getCodeReview({ tenantId: randomUUID(), personId: f.reviewer.personId }, issue.id)).rejects.toMatchObject({ status: 404 });
   });
 });

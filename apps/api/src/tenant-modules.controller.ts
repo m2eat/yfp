@@ -1,4 +1,4 @@
-import { Body, Controller, Get, HttpCode, Param, Post, Req } from '@nestjs/common';
+import { Controller, Get, HttpCode, Param, Post, Req } from '@nestjs/common';
 import { AuthService } from '@yfp/backend/auth';
 import { ExternalOperationControlService } from '@yfp/backend/external-operation-control';
 import { TenantModuleService } from '@yfp/backend/tenant-modules';
@@ -10,11 +10,6 @@ export class TenantModulesController {
     private readonly tenantModules: TenantModuleService,
     private readonly externalOperations: ExternalOperationControlService,
   ) {}
-
-  @Get('modules')
-  overview(@Req() request: Request) {
-    return this.tenantModules.overview(this.auth.requireActor(request));
-  }
 
   @Get('modules/jobs')
   jobs(@Req() request: Request) {
@@ -32,9 +27,4 @@ export class TenantModulesController {
     return this.externalOperations.reconcile(this.auth.requireActor(request), operationId);
   }
 
-  @Post('modules/operations')
-  @HttpCode(200)
-  command(@Req() request: Request, @Body() body: unknown) {
-    return this.tenantModules.command(this.auth.requireActor(request), body);
-  }
 }

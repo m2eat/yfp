@@ -566,41 +566,6 @@ describe('真实隔离数据库中的管理闭环', () => {
     })).rejects.toMatchObject({ status: 409 });
   });
 
-  it('停用期保留项目成员读取，重新启用后旧 Epoch 待审提案不会阻塞成员移除', async () => {
-    const f = await fixture();
-    await work.setCapacity(f.manager, f.projectId, {
-      personId: f.member.personId, weekStart, grossHours: 24, unavailableHours: 0, fixedHours: 4, bufferHours: 4, expectedVersion: null,
-    });
-    const issue = await work.createIssue(f.manager, f.projectId, issueInput);
-    const stale = await work.createProposal(f.manager, f.projectId, {
-      issueId: issue.id,
-      personId: f.member.personId,
-      weekStart,
-      hours: 8,
-      dueAt,
-      rationale: '停用前保留的待审安排不得永久锁定成员关系',
-    });
-    const member = (await administration.listMembers(f.admin, f.projectId)).find(person => person.id === f.member.personId)!;
-
-    await runtime.db.update(tenantModuleBindings).set({ state: 'disabled', epoch: 2, rowVersion: 2 }).where(and(
-      eq(tenantModuleBindings.tenantId, f.tenantId),
-      eq(tenantModuleBindings.moduleId, 'work'),
-    ));
-    await expect(administration.listMembers(f.admin, f.projectId)).resolves.toContainEqual(expect.objectContaining({ id: f.member.personId }));
-    await expect(administration.removeMember(f.admin, f.projectId, f.member.personId, member.membershipVersion))
-      .rejects.toMatchObject({ code: 'MODULE_NOT_ENABLED' });
-
-    await runtime.db.update(tenantModuleBindings).set({ state: 'enabled', epoch: 3, rowVersion: 3 }).where(and(
-      eq(tenantModuleBindings.tenantId, f.tenantId),
-      eq(tenantModuleBindings.moduleId, 'work'),
-    ));
-    await expect(administration.removeMember(f.admin, f.projectId, f.member.personId, member.membershipVersion)).resolves.toBeUndefined();
-    expect((await administration.listMembers(f.admin, f.projectId)).some(person => person.id === f.member.personId)).toBe(false);
-    await expect(work.listProposals(f.manager, f.projectId)).resolves.toContainEqual(
-      expect.objectContaining({ id: stale.id, status: 'pending', contentHash: stale.contentHash }),
-    );
-  });
-
   it('维护成员角色时拒绝陈旧版本，并在存在待确认工作时拒绝移除成员', async () => {
     const f = await fixture();
     const before = await administration.listMembers(f.admin, f.projectId);

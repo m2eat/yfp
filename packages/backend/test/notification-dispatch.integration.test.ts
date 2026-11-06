@@ -294,27 +294,6 @@ async function cleanup(tenantId: string): Promise<void> {
 }
 
 describe('NotificationService external operation dispatch', () => {
-  it('does not restore an old preview after Work is disabled and re-enabled with unchanged issue content', async () => {
-    const f = await fixture();
-    const input = {
-      action: 'open' as const, attachmentIds: [], bindingIds: [],
-      content: '停用前保存的提醒不能在重新启用后恢复发送权限。',
-      personIds: [f.recipient.personId], resource: workIssueResource(f.issueId),
-    };
-    const old = await notificationService.createPreview(f.manager, input);
-    await closeWork(f);
-    await runtime.db.update(tenantModuleBindings).set({ state: 'enabled', epoch: 3, rowVersion: 3 }).where(and(
-      eq(tenantModuleBindings.tenantId, f.tenantId), eq(tenantModuleBindings.moduleId, 'work'),
-    ));
-    await expect(notificationService.confirmPreview(f.manager, old.id, old.confirmationHash))
-      .rejects.toMatchObject({ code: 'MODULE_EPOCH_CHANGED' });
-    expect(await runtime.db.select().from(notificationDeliveries).where(eq(notificationDeliveries.tenantId, f.tenantId))).toEqual([]);
-    expect(requests('/open-apis/im/v1/messages')).toBe(0);
-    const fresh = await notificationService.createPreview(f.manager, input);
-    await notificationService.confirmPreview(f.manager, fresh.id, fresh.confirmationHash);
-    expect(await runtime.db.select({ eventKey: notificationDeliveries.eventKey }).from(notificationDeliveries)
-      .where(eq(notificationDeliveries.tenantId, f.tenantId))).toEqual([{ eventKey: `manual:${fresh.id}` }]);
-  });
 
   it('fails closed for inbox reads and dispatch when no source owner is registered', async () => {
     const f = await fixture();
@@ -334,24 +313,6 @@ describe('NotificationService external operation dispatch', () => {
     expect(await runtime.db.select({ status: notificationDeliveries.status }).from(notificationDeliveries)
       .where(eq(notificationDeliveries.id, delivery.id))).toEqual([{ status: 'cancelled' }]);
     expect(requests('/open-apis/im/v1/messages')).toBe(0);
-  });
-  it('fences a comment notification when its underlying resource owner closes', async () => {
-    const f = await fixture();
-    const backend = createBackend(runtime, backendModuleDefinitions.map(definition => definition.id === 'notifications'
-      ? { ...definition, create: composedRuntime => ({ notifications: new NotificationService(composedRuntime, { httpInstance: protocol.httpInstance() }) }) }
-      : definition));
-    await backend.get('collaboration').publishComment(f.manager, workIssueResource(f.issueId), {
-      content: { version: 2, markdown: `Resource owner must remain current [recipient](mention:${f.recipient.personId})` },
-      parentId: null, idempotencyKey: randomUUID(),
-    });
-    const [delivery] = await runtime.db.select().from(notificationDeliveries).where(eq(notificationDeliveries.tenantId, f.tenantId));
-    expect(delivery?.jobId).toBeTruthy();
-    protocol.plan('POST', '/open-apis/im/v1/messages', { body: { code: 0, data: { message_id: 'om_must_not_send' } } });
-    await closeWork(f);
-    await runModuleJobForTest(runtime, 'notification', { deliveryId: delivery!.id }, undefined, backend, delivery!.jobId!);
-    expect(requests('/open-apis/im/v1/messages')).toBe(0);
-    expect(await runtime.db.select({ status: notificationDeliveries.status }).from(notificationDeliveries)
-      .where(eq(notificationDeliveries.id, delivery!.id))).toEqual([{ status: 'cancelled' }]);
   });
 
 
@@ -592,32 +553,6 @@ describe('NotificationService external operation dispatch', () => {
       hold.release({ body: { code: 0, data: { message_id: 'om_after_client_timeout' } } });
       await Promise.allSettled([running]);
     }
-  });
-
-  it('retains accepted upload evidence and sends no message when Work closes before the message gate', async () => {
-    const f = await fixture();
-    const attachmentId = await readyAttachment(f);
-    const delivery = await createDelivery(f, attachmentId);
-    const hold = protocol.hold('POST', '/open-apis/im/v1/files');
-    const dispatch = runDelivery(delivery);
-    await hold.waitForRequest();
-    const uploadedRequest = protocol.requests.find(request => request.path === '/open-apis/im/v1/files')!;
-    expect(uploadedRequest.headers['content-type']).toContain('multipart/form-data; boundary=');
-    expect(uploadedRequest.body.includes(Buffer.from('controlled forwarding evidence\n', 'utf8'))).toBe(true);
-    await closeWork(f);
-    hold.release({ body: { code: 0, data: { file_key: 'file_retained_after_close' } } });
-    await dispatch.catch(() => undefined);
-
-    expect(requests('/open-apis/im/v1/files')).toBe(1);
-    expect(requests('/open-apis/im/v1/messages')).toBe(0);
-    expect(await runtime.db.select({ action: externalOperations.action, externalId: externalOperations.externalId, status: externalOperations.status })
-      .from(externalOperations).where(eq(externalOperations.sourceId, delivery.id)))
-      .toEqual([{ action: 'feishu.file.create', externalId: 'file_retained_after_close', status: 'accepted' }]);
-    expect(await runtime.db.select({
-      externalId: notificationDeliveries.externalId,
-      status: notificationDeliveries.status,
-    }).from(notificationDeliveries).where(eq(notificationDeliveries.id, delivery.id)))
-      .toEqual([{ externalId: null, status: 'cancelled' }]);
   });
 
   it('never replays an upload whose provider response was disconnected', async () => {

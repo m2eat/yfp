@@ -134,62 +134,6 @@ describe('M07 compiled Worker process protocol', () => {
     }
   }, 60_000);
 
-  it('normal-ACKs a delayed stale transport after close and test-only epoch reactivation without calling the provider', async () => {
-    const fixture = await createQueuedAgentRun('closed-stale-job');
-    const queued = await moduleJob(fixture.jobId);
-    if (!queued) throw new Error('The source intent was not persisted');
-    // Fixture the original broker publication while no consumer is running; retain its canonical pointer across close.
-    const delayedTransport = await activeRuntime().boss.send(queued.queueName, { jobId: fixture.jobId }, {
-      startAfter: new Date(Date.now() + 250),
-    });
-    if (!delayedTransport) throw new Error('The stale test transport was not created');
-    await activeRuntime().pool.query('update module_jobs set transport_id=$1 where id=$2', [delayedTransport, fixture.jobId]);
-    const tenantModules = fixture.backend.get('tenantModules');
-    await tenantModules.closeAdmission(fixture.manager, {
-      moduleIds: ['work'],
-      includeDependents: true,
-      requestId: randomUUID(),
-      expectedVersion: 1,
-      expectedManifestHash: fixture.backend.moduleManifest.hash,
-    });
-    const cancelled = await waitForCondition(
-      'the closed source job cancellation',
-      () => moduleJob(fixture.jobId),
-      job => job?.status === 'cancelled',
-    );
-    const closedBinding = await binding(fixture.tenantId, 'work');
-    await reactivateDrainingBindingsForTest(activeRuntime().pool, databaseUrl, fixture.tenantId);
-    const reactivatedBinding = await binding(fixture.tenantId, 'work');
-    expect(closedBinding).toMatchObject({ state: 'draining' });
-    expect(reactivatedBinding).toMatchObject({ state: 'enabled', epoch: closedBinding!.epoch + 1 });
-    expect(cancelled).toMatchObject({
-      id: fixture.jobId,
-      reason: expect.any(String),
-      sourceActorId: fixture.manager.personId,
-      transportId: delayedTransport,
-    });
-
-    let worker: CapturedProcess | undefined;
-    try {
-      worker = (await startWorker()).process;
-      const completedTransport = await waitForCondition(
-        'normal completion of the stale transport',
-        () => brokerJob(delayedTransport),
-        transport => transport?.state === 'completed',
-        30_000,
-      );
-      expect(completedTransport).toMatchObject({ retryCount: 0 });
-      expect(await moduleJob(fixture.jobId)).toMatchObject({
-        status: 'cancelled',
-        reason: cancelled!.reason,
-        sourceActorId: fixture.manager.personId,
-      });
-      expect(completionProvider().requests).toHaveLength(0);
-    } finally {
-      await stopWorker(worker);
-    }
-  }, 60_000);
-
   it('fences a stopped Worker after lease recovery so only the replacement Worker can publish the agent result', async () => {
     const fixture = await createQueuedAgentRun('lease-recovery');
     completionProvider().queueText('stale Worker result');

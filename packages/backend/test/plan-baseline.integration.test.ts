@@ -177,14 +177,10 @@ describe('D03.3 immutable approved plan baselines', () => {
     await expect(work.comparePlanBaseline(f.manager, baseline.id, {})).rejects.toMatchObject({ status: 403 });
   });
 
-  it('rejects cross-tenant history access and stale module-epoch approvals', async () => {
+  it('rejects cross-tenant history access', async () => {
     const f = await fixture(), foreign = await fixture();
     await create(f); const baseline = await freeze(f);
     await expect(work.comparePlanBaseline(foreign.manager, baseline.id, {})).rejects.toMatchObject({ status: 404 });
-    const input = { scope: scope(f), expectedBaselineId: baseline.id, reason: '明确新版本' };
-    const preview = await work.previewPlanBaseline(f.manager, input);
-    await runtime.db.update(tenantModuleBindings).set({ epoch: sql`${tenantModuleBindings.epoch} + 1`, rowVersion: sql`${tenantModuleBindings.rowVersion} + 1` }).where(and(eq(tenantModuleBindings.tenantId, f.tenantId), eq(tenantModuleBindings.moduleId, 'work')));
-    await expect(work.approvePlanBaseline(f.manager, { ...input, contentHash: preview.contentHash })).rejects.toMatchObject({ status: 409 });
     expect((await work.comparePlanBaseline(f.manager, baseline.id, {})).baseline.id).toBe(baseline.id);
   });
 
@@ -230,15 +226,6 @@ describe('D03.3 immutable approved plan baselines', () => {
     const unknown = [...first.items, ...second.items, ...third.items].find(item => item.original !== null)!;
     expect(unknown.original).toMatchObject({ owner: null, estimateHours: null, plannedStart: null, plannedEnd: null, allocation: null });
     expect(unknown.actual.startedAt).toBeNull();
-  });
-
-  it('retains disabled-module history', async () => {
-    const f = await fixture();
-    await create(f);
-    const baseline = await freeze(f);
-    await runtime.db.update(tenantModuleBindings).set({ state: 'disabled', epoch: 2, rowVersion: 2 }).where(and(eq(tenantModuleBindings.tenantId, f.tenantId), eq(tenantModuleBindings.moduleId, 'work')));
-    expect((await work.comparePlanBaseline(f.manager, baseline.id, {})).baseline.id).toBe(baseline.id);
-    await expect(work.previewPlanBaseline(f.manager, { scope: scope(f), expectedBaselineId: baseline.id, reason: '停用后禁止创建' })).rejects.toMatchObject({ status: 409 });
   });
 
   it('preserves a real project move out of a baseline subtree and back into it', async () => {

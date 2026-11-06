@@ -14,7 +14,7 @@ export function AdministrationPage() {
   const settings = getAdminSettings(session);
   const requestedTab = params.get("tab");
   const activeSetting = settings.find((setting) => setting.id === requestedTab)
-    ?? settings.find((setting) => setting.id === "modules")
+    ?? settings.find((setting) => setting.id === "people")
     ?? settings[0];
 
   function changeTab(next: string) {

@@ -1,5 +1,3 @@
-import { randomUUID } from 'node:crypto';
-import { builtinModuleCatalog } from '@yfp/contracts';
 import pg from 'pg';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { and, eq, sql } from 'drizzle-orm';
@@ -7,11 +5,10 @@ import { assistantModels } from './assistant-schema.js';
 import { encryptAssistantModelApiKey } from './model-secret.js';
 import * as moduleSchema from './module-schema.js';
 import { invalidateModuleJobs } from './module-jobs.js';
-import { applyTenantModuleCommand, createModuleManifest, lockTenantModuleGraph, type TenantModuleTransaction } from './tenant-modules.js';
+import type { TenantModuleTransaction } from './tenant-modules.js';
 import { roleGrants } from './authorization-schema.js';
 import * as schema from './schema.js';
 
-const moduleManifest = createModuleManifest(Object.values(builtinModuleCatalog), 'standard');
 const required = ['DATABASE_URL', 'FEISHU_APP_ID', 'FEISHU_TENANT_KEY', 'BOOTSTRAP_ADMIN_OPEN_ID', 'BOOTSTRAP_ADMIN_NAME', 'BOOTSTRAP_TENANT_NAME'] as const;
 for (const key of [...required, 'BOOTSTRAP_TEAM_NAME'] as const) if (!process.env[key]?.trim()) throw new Error(`${key} is required for explicit administrator provisioning`);
 if (!/^ou_[A-Za-z0-9_-]+$/.test(process.env.BOOTSTRAP_ADMIN_OPEN_ID!)) throw new Error('BOOTSTRAP_ADMIN_OPEN_ID must be an app-scoped Feishu open_id');
@@ -22,7 +19,6 @@ try {
     await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${process.env.FEISHU_TENANT_KEY!}, 0))`);
     let [tenant] = await tx.select().from(schema.tenants).where(eq(schema.tenants.feishuTenantKey, process.env.FEISHU_TENANT_KEY!));
     if (!tenant) [tenant] = await tx.insert(schema.tenants).values({ name: process.env.BOOTSTRAP_TENANT_NAME!, feishuTenantKey: process.env.FEISHU_TENANT_KEY! }).returning();
-    const graph = await lockTenantModuleGraph(tx as TenantModuleTransaction, tenant.id, 'write');
     const [identity] = await tx.select().from(schema.externalIdentities).where(and(
       eq(schema.externalIdentities.providerTenantKey, tenant.feishuTenantKey),
       eq(schema.externalIdentities.appId, process.env.FEISHU_APP_ID!), eq(schema.externalIdentities.openId, process.env.BOOTSTRAP_ADMIN_OPEN_ID!),
@@ -81,29 +77,7 @@ try {
       }
     }
     await tx.insert(schema.auditEvents).values({ tenantId: tenant.id, actorId: personId, action: 'tenant.bootstrap', entityId: personId, details: { source: 'operator-cli', teamId } });
-    const operation = await applyTenantModuleCommand(tx as TenantModuleTransaction, {
-      tenantId: tenant.id,
-      actorId: personId,
-      source: 'bootstrap',
-      manifest: moduleManifest,
-      input: {
-        kind: 'provision',
-        requestId: randomUUID(),
-        expectedVersion: graph.version,
-        expectedManifestHash: moduleManifest.hash,
-      },
-    });
-    if (operation.status === 'failed') {
-      const [failure] = operation.blockers;
-      throw new Error(`Module provisioning failed: ${failure?.code ?? 'UNKNOWN'}`);
-    }
-    return {
-      tenantId: tenant.id,
-      personId,
-      teamId,
-      moduleControlVersion: operation.afterVersion,
-      moduleOperationId: operation.id,
-    };
+    return { tenantId: tenant.id, personId, teamId };
   });
   console.log(JSON.stringify({ event: 'administrator_provisioned', ...result }));
 } finally { await pool.end(); }

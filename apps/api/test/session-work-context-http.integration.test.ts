@@ -156,10 +156,10 @@ describe('session and work context HTTP boundary', () => {
     expect(session.tenant).toMatchObject({ id: member.tenantId, name: '基础会话租户' });
     expect(session.csrfToken).toBe(member.csrfToken);
     expect(session.modules).toMatchObject({
-      version: 0,
+      version: 1,
       items: expect.arrayContaining([
-        { id: 'identity', state: 'not_provisioned', epoch: 0, available: false },
-        { id: 'reports', state: 'not_provisioned', epoch: 0, available: false },
+        { id: 'identity', state: 'enabled', epoch: 1, available: true },
+        { id: 'reports', state: 'enabled', epoch: 1, available: true },
       ]),
     });
     expect(await workContext(member)).toEqual({ projects: [], projectAncestors: [] });

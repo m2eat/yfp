@@ -180,65 +180,6 @@ describe('项目管理风险工作流', () => {
     expect(() => unconfigured.setWorkCheckingContribution(checking)).toThrow('already registered');
   });
 
-  it('does not schedule while Work is disabled or revive a pre-disable scan after Work resumes', async () => {
-    const f = await fixture();
-    const initial = await management.getPolicy(f.manager, f.projectId);
-    const policy = await management.updatePolicy(f.manager, f.projectId, {
-      version: initial.version,
-      enabled: true,
-      analysisGranted: false,
-      intervalMinutes: 60,
-      cooldownMinutes: 30,
-      analysisBudgetUsd: null,
-    });
-    await management.requestEventScan({
-      tenantId: f.tenantId,
-      projectId: f.projectId,
-      eventKey: 'issue:before-work-disable',
-      sourceOwner: 'work',
-    });
-    const [queued] = (await runtime.db.select().from(moduleJobs).where(and(
-      eq(moduleJobs.tenantId, f.tenantId),
-      eq(moduleJobs.key, 'agent-management'),
-    ))).filter(job => job.payload.eventKey === 'issue:before-work-disable');
-    if (!queued) throw new Error('Expected a management scan intent before Work disable');
-
-    await runtime.db.update(tenantModuleBindings).set({ state: 'disabled', epoch: 2, rowVersion: 2 }).where(and(
-      eq(tenantModuleBindings.tenantId, f.tenantId),
-      eq(tenantModuleBindings.moduleId, 'work'),
-    ));
-    await management.enqueueScheduled();
-    await management.requestEventScan({
-      tenantId: f.tenantId,
-      projectId: f.projectId,
-      eventKey: 'issue:while-work-disabled',
-      sourceOwner: 'work',
-    });
-    expect((await runtime.db.select().from(moduleJobs).where(eq(moduleJobs.tenantId, f.tenantId)))
-      .filter(job => job.key === 'agent-management')).toEqual([expect.objectContaining({ id: queued.id })]);
-    await expect(management.getPolicy(f.manager, f.projectId)).resolves.toMatchObject({ id: policy.id, enabled: true });
-
-    await runtime.db.update(tenantModuleBindings).set({ state: 'enabled', epoch: 3, rowVersion: 3 }).where(and(
-      eq(tenantModuleBindings.tenantId, f.tenantId),
-      eq(tenantModuleBindings.moduleId, 'work'),
-    ));
-    await runManagementJob(policy, 'issue:before-work-disable');
-    const [cancelled] = await runtime.db.select().from(moduleJobs).where(eq(moduleJobs.id, queued.id));
-    expect(cancelled).toMatchObject({ status: 'cancelled', reason: 'MODULE_EPOCH_CHANGED' });
-
-    await management.requestEventScan({
-      tenantId: f.tenantId,
-      projectId: f.projectId,
-      eventKey: 'issue:after-work-enable',
-      sourceOwner: 'work',
-    });
-    const [fresh] = (await runtime.db.select().from(moduleJobs).where(and(
-      eq(moduleJobs.tenantId, f.tenantId),
-      eq(moduleJobs.key, 'agent-management'),
-    ))).filter(job => job.payload.eventKey === 'issue:after-work-enable');
-    expect(fresh?.epochs.find(epoch => epoch.moduleId === 'work')).toMatchObject({ epoch: 3 });
-  });
-
   it('读取全量受权事实、对风险去重并保留人工动作状态', async () => {
     const f = await fixture();
     const issueRows = Array.from({ length: 101 }, (_, index) => ({

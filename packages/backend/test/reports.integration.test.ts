@@ -424,17 +424,6 @@ describe('ReportService unified personal reports', () => {
     expect(published?.content.references).toEqual([]);
   });
 
-  it('rejects a report draft before writing facts when Reports admission is closed', async () => {
-    const f = await fixture();
-    await runtime.db.update(tenantModuleBindings).set({ state: 'draining', epoch: 2, rowVersion: 2 }).where(and(
-      eq(tenantModuleBindings.tenantId, f.tenantId),
-      eq(tenantModuleBindings.moduleId, 'reports'),
-    ));
-
-    await expect(service.prepareDraft(f.employee, { kind: 'daily', date: chinaToday() })).rejects.toMatchObject({ status: 409 });
-    await expect(runtime.db.select({ id: reports.id }).from(reports).where(eq(reports.tenantId, f.tenantId))).resolves.toEqual([]);
-  });
-
   it('supports personal draft, submission, policy history, and report-reader enforcement without Work', async () => {
     const f = await reportsOnlyFixture();
     const reportsOnly = new ReportService(runtime);
@@ -456,27 +445,6 @@ describe('ReportService unified personal reports', () => {
     expect((await reportsOnly.listMine(f.employee)).items.map(item => item.id)).toContain(submitted.id);
     expect((await reportsOnly.getReport(f.reportManager, submitted.id)).revisions.at(-1)?.sections.progress).toBe('无项目依赖的报告正文');
     await expect(reportsOnly.getReport(f.admin, submitted.id)).rejects.toMatchObject({ status: 403 });
-  });
-
-  it('rejects disabled submissions while retaining read-only personal draft history', async () => {
-    const f = await fixture();
-    const draft = await service.prepareDraft(f.employee, { kind: 'daily', date: chinaToday() });
-    const saved = await service.updateDraft(f.employee, draft.id, {
-      version: draft.rowVersion, sections: { ...emptySections, progress: '停用期间保留的草稿正文' }, projectIds: [], references: [],
-    });
-    await runtime.db.update(tenantModuleBindings).set({ state: 'disabled', epoch: 2, rowVersion: 2 }).where(and(
-      eq(tenantModuleBindings.tenantId, f.tenantId),
-      eq(tenantModuleBindings.moduleId, 'reports'),
-    ));
-
-    await expect(service.confirmRevision(f.employee, saved.id, {
-      version: saved.rowVersion, contentHash: saved.draft!.contentHash, confirmed: true,
-    })).rejects.toMatchObject({ status: 409 });
-    const history = await service.getReport(f.employee, saved.id);
-    expect(history).toMatchObject({ canEdit: false, draft: { sections: { progress: '停用期间保留的草稿正文' } } });
-    expect((await service.listMine(f.employee)).items.map(item => item.id)).toContain(saved.id);
-    expect((await service.calendar(f.employee, { view: 'mine', kind: 'daily', date: chinaToday() })).cells)
-      .toContainEqual(expect.objectContaining({ reportId: saved.id, status: 'draft' }));
   });
 
   it('keeps submitted body but redacts revoked project and task metadata for the author', async () => {

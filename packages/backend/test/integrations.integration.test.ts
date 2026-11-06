@@ -71,7 +71,7 @@ type Fixture = {
 };
 
 type CallbackAction = {
-  action: 'accept_assignment';
+  action: 'accept_assignment' | 'accept_review';
   idempotencyKey: string;
   objectId: string;
   version: number;
@@ -252,7 +252,7 @@ async function preparePendingAssignment(f: Fixture): Promise<number> {
 
 async function createDelivery(
   f: Fixture,
-  input: { action?: 'open' | 'respond_assignment' | 'review' | null; attemptCount?: number; error?: string | null; objectVersion?: number; status: 'accepted' | 'queued' | 'unknown_external' },
+  input: { action?: 'open' | 'respond_assignment' | 'review' | 'accept_review' | null; attemptCount?: number; error?: string | null; objectVersion?: number; status: 'accepted' | 'queued' | 'unknown_external' },
 ): Promise<{ id: string; eventKey: string }> {
   const eventKey = `integration:${randomUUID()}`;
   const notificationId = randomUUID();
@@ -507,6 +507,28 @@ describe('受控飞书提醒和卡片回调边界', () => {
       eq(auditEvents.action, 'assignment.responded'),
       eq(auditEvents.entityId, f.issueId),
     ))).toHaveLength(1);
+    expect(await runtime.db.select({ status: feishuCallbackEvents.status }).from(feishuCallbackEvents)
+      .where(and(eq(feishuCallbackEvents.tenantId, f.tenantId), eq(feishuCallbackEvents.eventId, eventId)))).toEqual([{ status: 'accepted' }]);
+  });
+
+  it('lets the acceptor accept a work item in review from the card, once, and refuses mismatched card actions', async () => {
+    const f = await fixture();
+    await runtime.db.update(issues).set({ status: 'review', acceptorId: f.recipient.personId, rowVersion: 3 })
+      .where(and(eq(issues.tenantId, f.tenantId), eq(issues.id, f.issueId)));
+    const delivery = await createDelivery(f, { action: 'accept_review', objectVersion: 3, status: 'accepted' });
+
+    const wrongAction = callbackRequest(randomUUID(), f.recipientOpenId, { action: 'accept_assignment', idempotencyKey: delivery.id, objectId: f.issueId, version: 3 });
+    await expect(integrations.handleFeishuCallback(wrongAction.body, wrongAction.headers)).rejects.toMatchObject({ code: 'FEISHU_CALLBACK_REJECTED' });
+
+    const eventId = randomUUID();
+    const request = callbackRequest(eventId, f.recipientOpenId, { action: 'accept_review', idempotencyKey: delivery.id, objectId: f.issueId, version: 3 });
+    expect((await integrations.handleFeishuCallback(request.body, request.headers)).toast).toMatchObject({ type: 'success', content: '已收到验收请求，正在处理。' });
+    await runModuleJobForTest(runtime, 'feishu-callback', { eventId }, () => integrations.processFeishuCallback());
+    await runModuleJobForTest(runtime, 'feishu-callback', { eventId }, () => integrations.processFeishuCallback());
+
+    const [issue] = await runtime.db.select({ status: issues.status, rowVersion: issues.rowVersion }).from(issues)
+      .where(and(eq(issues.tenantId, f.tenantId), eq(issues.id, f.issueId)));
+    expect(issue).toEqual({ status: 'done', rowVersion: 4 });
     expect(await runtime.db.select({ status: feishuCallbackEvents.status }).from(feishuCallbackEvents)
       .where(and(eq(feishuCallbackEvents.tenantId, f.tenantId), eq(feishuCallbackEvents.eventId, eventId)))).toEqual([{ status: 'accepted' }]);
   });

@@ -400,6 +400,13 @@
       "when": 1793981003105,
       "tag": "0056_m4_4_notification_preferences",
       "breakpoints": true
+    },
+    {
+      "idx": 57,
+      "version": "7",
+      "when": 1793981537780,
+      "tag": "0057_m4_5_accept_review_card",
+      "breakpoints": true
     }
   ]
 }

@@ -453,7 +453,10 @@ export class NotificationService {
 
   private messagePayload(text: string, record: DeliveryRecord, access: NotificationDispatchAccess, targetUrl: string): { content: Record<string, unknown>; msgType: 'interactive' | 'text' } {
     const elements: Record<string, unknown>[] = [{ tag: 'div', text: { content: text, tag: 'plain_text' } }];
-    if (record.targetType === 'person' && record.action === 'respond_assignment' && access.assignment) {
+    if (record.targetType === 'person' && record.action === 'accept_review' && access.assignment) {
+      elements.push({ behaviors: [{ type: 'callback', value: { action: 'accept_review', idempotencyKey: record.id, objectId: access.assignment.objectId, version: access.assignment.version } }], element_id: 'acceptReview', tag: 'button', text: { content: '验收通过', tag: 'plain_text' }, type: 'primary_filled' });
+      elements.push({ behaviors: [{ default_url: targetUrl, type: 'open_url' }], element_id: 'openObject', tag: 'button', text: { content: '查看并退回', tag: 'plain_text' }, type: 'default' });
+    } else if (record.targetType === 'person' && record.action === 'respond_assignment' && access.assignment) {
       elements.push({ behaviors: [{ type: 'callback', value: { action: 'accept_assignment', idempotencyKey: record.id, objectId: access.assignment.objectId, version: access.assignment.version } }], element_id: 'acceptTask', tag: 'button', text: { content: '确认接受任务', tag: 'plain_text' }, type: 'primary_filled' });
       elements.push({ behaviors: [{ default_url: this.intentUrl(targetUrl, access.assignment.version, 'report-conflict'), type: 'open_url' }], element_id: 'reportConflict', tag: 'button', text: { content: '反馈冲突', tag: 'plain_text' }, type: 'default' });
     } else {

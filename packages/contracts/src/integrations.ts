@@ -4,7 +4,7 @@ import { resourceRefSchema, type NotificationSource } from './resources.js';
 const id = z.uuid();
 const shortText = (max: number) => z.string().trim().min(1).max(max);
 
-export const notificationActionSchema = z.enum(['open', 'respond_assignment', 'review']).nullable();
+export const notificationActionSchema = z.enum(['open', 'respond_assignment', 'review', 'accept_review']).nullable();
 export const notificationDeliveryStatusSchema = z.enum([
   'queued',
   'accepted',
@@ -26,7 +26,8 @@ export const projectChatBindingInputSchema = z.object({
 }).strict();
 
 export const manualNotificationPreviewInputSchema = z.object({
-  action: notificationActionSchema.optional(),
+  // Acceptance cards are only sent by the review workflow, never as manual reminders.
+  action: z.enum(['open', 'respond_assignment', 'review']).nullable().optional(),
   attachmentIds: z.array(id).max(10).default([]),
   bindingIds: z.array(id).max(20).default([]),
   content: shortText(2_000),
@@ -38,8 +39,9 @@ export const notificationPreviewConfirmInputSchema = z.object({
   confirmationHash: z.string().regex(/^[a-f0-9]{64}$/),
 }).strict();
 
+/** `accept_assignment` answers an assignment card; `accept_review` accepts a work item in review as its acceptor. */
 export const cardActionInputSchema = z.object({
-  action: z.literal('accept_assignment'),
+  action: z.enum(['accept_assignment', 'accept_review']),
   idempotencyKey: id,
   objectId: id,
   version: z.number().int().positive(),

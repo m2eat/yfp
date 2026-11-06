@@ -18,6 +18,8 @@ export type NotificationEventInput = {
   message: string;
   personIds: readonly string[];
   source: NotificationSource;
+  /** Per-recipient card action (e.g. `accept_review` for the acceptor); others get the kind's default. */
+  actionByPerson?: Readonly<Record<string, NotificationAction>>;
 };
 
 export async function enqueueNotification(
@@ -40,6 +42,15 @@ export async function enqueueNotification(
   const recipients = await sourceOwner.qualifyEventRecipients(input.actor, input.source, recipientIds, action, tx);
   if (recipients.length !== recipientIds.length) {
     throw new DomainError(409, 'NOTIFICATION_RECIPIENTS_CHANGED', '有收件人已失去当前来源的读取资格。');
+  }
+  const actionFor = new Map<string, NotificationAction>();
+  for (const recipient of recipients) {
+    const special = input.actionByPerson?.[recipient.id];
+    if (special && special !== action) {
+      // A per-person action must qualify on its own (e.g. only the current acceptor may accept from a card).
+      await sourceOwner.qualifyEventRecipients(input.actor, input.source, [recipient.id], special, tx);
+      actionFor.set(recipient.id, special);
+    }
   }
   const participants = await notificationSourceParticipants(sourceOwner, input.actor.tenantId, input.source.resource, tx);
 
@@ -70,7 +81,7 @@ export async function enqueueNotification(
       targetPersonId: recipient.id,
       content: input.message.trim(),
       contentHash: contentHash(input.message.trim()),
-      action,
+      action: actionFor.get(recipient.id) ?? action,
       sendUuid: randomUUID(),
       status: 'queued',
     }).onConflictDoNothing().returning({ id: notificationDeliveries.id });

@@ -32,6 +32,11 @@ type CallbackResult = { challenge?: string; toast?: { content: string; type: 'er
 type CallbackEvent = typeof feishuCallbackEvents.$inferSelect;
 type JobRecord = { id: string; tenantId: string; payload: Record<string, unknown> };
 
+/** The delivery a card action must come from. */
+function deliveryActionFor(action: 'accept_assignment' | 'accept_review' | string): 'respond_assignment' | 'accept_review' {
+  return action === 'accept_review' ? 'accept_review' : 'respond_assignment';
+}
+
 export class IntegrationService {
   private bot?: FeishuBotService;
 
@@ -154,7 +159,7 @@ export class IntegrationService {
         if (!delivery
           || !source?.success
           || delivery.status !== 'accepted'
-          || delivery.action !== 'respond_assignment'
+          || delivery.action !== deliveryActionFor(command.action)
           || source.data.resource.owner !== 'work'
           || source.data.resource.type !== 'issue'
           || source.data.resource.contractVersion !== 1
@@ -193,7 +198,7 @@ export class IntegrationService {
       },
     );
     return inserted
-      ? { toast: { type: 'success', content: '已收到确认请求，正在处理。' } }
+      ? { toast: { type: 'success', content: command.action === 'accept_review' ? '已收到验收请求，正在处理。' : '已收到确认请求，正在处理。' } }
       : { toast: { type: 'info', content: '该卡片动作已处理或正在处理，请回到工作项查看当前状态。' } };
   }
 
@@ -216,7 +221,8 @@ export class IntegrationService {
       quarantineModuleJob('飞书回调任务不保留原始项目协作来源。');
     }
     if (event.status === 'accepted' || event.status === 'rejected') return;
-    if (event.status !== 'queued') {
+    // An acceptance runs after its own validation commits, so a retry may find it `processing`.
+    if (event.status !== 'queued' && !(event.status === 'processing' && event.action === 'accept_review')) {
       quarantineModuleJob('飞书回调事件不是可执行的排队状态。');
     }
 
@@ -235,6 +241,7 @@ export class IntegrationService {
 
     try {
       const frozenWorkEpoch = await this.deliveryWorkEpoch(event.tenantId, event.deliveryId);
+      let acceptAs = null as Actor | null;
       await tenantTransaction(
         this.runtime,
         actorAuthority,
@@ -247,7 +254,7 @@ export class IntegrationService {
             eq(feishuCallbackEvents.jobId, execution.id),
           )).for('update');
           if (!current || current.status === 'accepted' || current.status === 'rejected') return;
-          if (current.status !== 'queued') {
+          if (current.status !== 'queued' && !(current.status === 'processing' && current.action === 'accept_review')) {
             quarantineModuleJob('飞书回调事件状态与任务执行不匹配。');
           }
 
@@ -256,6 +263,14 @@ export class IntegrationService {
             quarantineModuleJob('飞书回调当前身份不再与任务原始操作者匹配。');
           }
           await this.assertCallbackDelivery(current, actor, frozenWorkEpoch, tx);
+          if (current.action === 'accept_review') {
+            // Acceptance refreshes code evidence outside any transaction; it runs once this validation commits.
+            await tx.update(feishuCallbackEvents).set({ status: 'processing' }).where(and(
+              eq(feishuCallbackEvents.eventId, current.eventId), eq(feishuCallbackEvents.tenantId, execution.tenantId),
+            ));
+            acceptAs = actor;
+            return;
+          }
           await work.respondToIssue(actor, current.objectId, {
             note: '',
             response: 'accept',
@@ -269,6 +284,7 @@ export class IntegrationService {
           ));
         },
       );
+      if (acceptAs) await this.applyAcceptance(execution, event, acceptAs);
     } catch (error) {
       if (error instanceof DomainError) {
         await this.rejectCallback(execution, event, error.message);
@@ -276,6 +292,24 @@ export class IntegrationService {
       }
       throw error;
     }
+  }
+
+  /** Accepts the work item as the verified acceptor, then settles the callback event. */
+  private async applyAcceptance(execution: ModuleJobExecution, event: CallbackEvent, actor: Actor): Promise<void> {
+    const work = this.workService();
+    try {
+      await work.transitionIssue(actor, event.objectId, { status: 'done', version: event.objectVersion });
+    } catch (error) {
+      // A retry after the acceptance already went through finds the item done at the next version.
+      const issue = await work.getIssue(actor, event.objectId).catch(() => null);
+      if (!(issue?.status === 'done' && issue.rowVersion === event.objectVersion + 1)) throw error;
+    }
+    await this.runtime.db.update(feishuCallbackEvents).set({ status: 'accepted', error: null }).where(and(
+      eq(feishuCallbackEvents.eventId, event.eventId),
+      eq(feishuCallbackEvents.tenantId, execution.tenantId),
+      eq(feishuCallbackEvents.jobId, execution.id),
+      eq(feishuCallbackEvents.status, 'processing'),
+    ));
   }
 
   async settleCallbackJob(tx: ModuleTransaction, job: JobRecord, reason: string): Promise<void> {
@@ -295,7 +329,7 @@ export class IntegrationService {
         eq(feishuCallbackEvents.eventId, event.eventId),
         eq(feishuCallbackEvents.tenantId, execution.tenantId),
         eq(feishuCallbackEvents.jobId, execution.id),
-        eq(feishuCallbackEvents.status, 'queued'),
+        inArray(feishuCallbackEvents.status, ['queued', 'processing']),
       ));
     });
   }
@@ -390,7 +424,7 @@ export class IntegrationService {
         eq(notificationDeliveries.targetPersonId, actor.personId),
         eq(notificationDeliveries.status, 'accepted'),
         eq(notificationDeliveries.deliveryPart, 'message'),
-        eq(notificationDeliveries.action, 'respond_assignment'),
+        eq(notificationDeliveries.action, deliveryActionFor(event.action)),
       ));
     const [delivery] = tx ? await query.for('share') : await query;
     const source = delivery ? notificationSourceSchema.safeParse(delivery.source) : null;
@@ -400,8 +434,7 @@ export class IntegrationService {
       || source.data.resource.type !== 'issue'
       || source.data.resource.contractVersion !== 1
       || source.data.resource.id !== event.objectId
-      || source.data.version !== event.objectVersion
-      || event.action !== 'accept_assignment') {
+      || source.data.version !== event.objectVersion) {
       throw new DomainError(403, 'FEISHU_CALLBACK_REJECTED', '飞书卡片动作的收件人、来源或版本已不再有效。');
     }
     if (await this.deliveryWorkEpoch(actor.tenantId, event.deliveryId, tx) !== frozenWorkEpoch) {

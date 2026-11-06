@@ -524,6 +524,12 @@ export class WorkService {
     ) {
       throw new DomainError(409, 'ASSIGNMENT_NOTIFICATION_TARGET_INVALID', '待确认任务通知只能发送给当前唯一待确认负责人。');
     }
+    if (
+      action === 'accept_review'
+      && (requestedIds.length !== 1 || issue.acceptorId !== requestedIds[0] || issue.status !== 'review' || issue.workflow.preset !== 'strict')
+    ) {
+      throw new DomainError(409, 'REVIEW_NOTIFICATION_TARGET_INVALID', '验收卡只能发送给审核中工作项的当前验收人。');
+    }
     const byId = new Map(candidates.map(candidate => [candidate.id, candidate]));
     return requestedIds.map(id => byId.get(id)!);
   }
@@ -595,7 +601,7 @@ export class WorkService {
       await this.authorizeNotificationRecipients(authority, source, [target.targetPersonId], input.action, tx);
       return {
         objectPath: `/tasks/${issue.id}`,
-        assignment: input.action === 'respond_assignment' ? { objectId: issue.id, version: issue.rowVersion } : null,
+        assignment: input.action === 'respond_assignment' || input.action === 'accept_review' ? { objectId: issue.id, version: issue.rowVersion } : null,
         groupReceiveId: null,
       };
     }
@@ -1660,6 +1666,8 @@ export class WorkService {
           kind: 'issue_review_pending',
           message: `${issue.title} 已提交审核`,
           personIds: [updated.reviewerId, updated.acceptorId].filter((personId): personId is string => personId !== null),
+          // The acceptor can accept straight from the Feishu card.
+          ...(updated.acceptorId && updated.workflow.preset === 'strict' ? { actionByPerson: { [updated.acceptorId]: 'accept_review' } } : {}),
         });
       }
       return (await this.toIssueViews(actor, [updated], await this.authorizedProjectIds(actor), tx))[0]!;

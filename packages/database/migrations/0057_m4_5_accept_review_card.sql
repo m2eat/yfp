@@ -1,0 +1,2 @@
+ALTER TABLE "notification_deliveries" DROP CONSTRAINT "notification_delivery_action";--> statement-breakpoint
+ALTER TABLE "notification_deliveries" ADD CONSTRAINT "notification_delivery_action" CHECK ("notification_deliveries"."action" is null or "notification_deliveries"."action" in ('open','respond_assignment','review','accept_review'));

@@ -43,6 +43,7 @@ export class LocalCompletionProvider {
   private readonly server: Server;
   private address = '';
   readonly requests: Array<Record<string, unknown>> = [];
+  readonly requestHeaders: IncomingMessage['headers'][] = [];
   private readonly replies: LocalCompletionPlannedReply[] = [];
   private nextRequestResolver: (() => void) | null = null;
   private hold = false;
@@ -76,6 +77,7 @@ export class LocalCompletionProvider {
 
   reset(): void {
     this.requests.length = 0;
+    this.requestHeaders.length = 0;
     this.replies.length = 0;
     this.finishReason = 'stop';
   }
@@ -121,6 +123,7 @@ export class LocalCompletionProvider {
     for await (const chunk of request) chunks.push(Buffer.from(chunk));
     const payload = JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>;
     this.requests.push(payload);
+    this.requestHeaders.push(request.headers);
     this.nextRequestResolver?.();
     this.nextRequestResolver = null;
     const reply = this.replies.shift() ?? {

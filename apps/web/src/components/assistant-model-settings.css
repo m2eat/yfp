@@ -95,3 +95,16 @@
 .administration-models__sync-toolbar .semi-input-wrapper {
   width: min(320px, 100%);
 }
+
+.administration-models__catalog-sync {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: 6px;
+  background: var(--semi-color-fill-0);
+  color: var(--semi-color-text-2);
+  font-size: 12px;
+}

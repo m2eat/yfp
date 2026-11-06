@@ -56,7 +56,7 @@ import {
   type AgentTaskDefinition,
   type AgentToolContext,
 } from './agent-contributions.js';
-import { createPiRuntime, hasKnownPiCost } from './agent-context.js';
+import { compressionBudget, createPiRuntime, hasKnownPiCost, modeRequestOptions } from './agent-context.js';
 import { AssistantSettingsService } from './assistant-settings.js';
 import { DomainError } from './errors.js';
 import { ModelRegistryService } from './model-registry.js';
@@ -70,6 +70,8 @@ import {
 } from './module-jobs.js';
 
 const MAX_HISTORY_IMAGE_BYTES = 12 * 1024 * 1024;
+/** A request under a cost cap starts only when the budget still covers this much output. */
+const MIN_AFFORDABLE_OUTPUT_TOKENS = 1_024;
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const sourceEventSchema = z.object({ sources: z.array(assistantSourceRefSchema) }).strict();
 const emptyTaskCapabilitySnapshot: AssistantCapabilitySnapshot = {
@@ -691,6 +693,12 @@ export class AgentService {
         return;
       }
       const finalMessage: { value: AssistantMessage | null } = { value: null };
+      /** Under a cost cap, each request may only produce as much output as the remaining budget pays for. */
+      const affordableOutputTokens = (requestMessages: Parameters<typeof estimateTokens>[0]): number => {
+        if (config.maxCostUsd === null || piRuntime.model.cost.output <= 0) return config.maxOutputTokens;
+        const remainingUsd = config.maxCostUsd - (usage?.costUsd ?? 0) - estimateTokens(requestMessages) * piRuntime.model.cost.input / 1_000_000;
+        return Math.max(1, Math.min(config.maxOutputTokens, Math.floor(remainingUsd * 1_000_000 / piRuntime.model.cost.output)));
+      };
       const messages = await this.modelMessages(claimed, context, token, signal);
       const agent = new PiAgent({
         initialState: {
@@ -704,8 +712,9 @@ export class AgentService {
           const { reasoning: _reasoning, ...requestOptions } = options ?? {};
           return piRuntime.models.streamSimple(model, requestContext, {
             ...requestOptions,
+            ...modeRequestOptions(config),
             ...(config.reasoning === 'default' || config.reasoning === 'off' ? {} : { reasoning: config.reasoning }),
-            maxTokens: config.maxOutputTokens,
+            maxTokens: affordableOutputTokens(requestContext.messages),
             timeoutMs: config.timeoutMs,
             maxRetries: 0,
           });
@@ -727,7 +736,7 @@ export class AgentService {
           if (config.maxCostUsd !== null) {
             const reservedCost = (
               estimateTokens(requestContext.messages) * piRuntime.model.cost.input
-              + config.maxOutputTokens * piRuntime.model.cost.output
+              + Math.min(config.maxOutputTokens, MIN_AFFORDABLE_OUTPUT_TOKENS) * piRuntime.model.cost.output
             ) / 1_000_000;
             if ((usage?.costUsd ?? 0) + reservedCost > config.maxCostUsd) {
               throw new DomainError(409, 'assistant_cost_limit_reached', '运行已达到模型配置的费用上限');
@@ -1532,7 +1541,7 @@ export class AgentService {
   ): Promise<AgentMessage[]> {
     const config = context.modelConfig;
     if (!config) return messages;
-    const budget = Math.max(1, Math.floor(config.contextWindow * config.compressionThreshold) - config.maxOutputTokens);
+    const budget = compressionBudget(config);
     if (estimateTokens(messages) <= budget) return messages;
     if (config.contextStrategy === 'summary' && context.sessionId) {
       try {

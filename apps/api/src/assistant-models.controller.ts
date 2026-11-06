@@ -51,6 +51,11 @@ export class AssistantModelsController {
     return this.models.check(this.auth.requireActor(request), idSchema.parse(id));
   }
 
+  @Post('admin/assistant-models/:id/sync-catalog')
+  syncCatalog(@Req() request: Request, @Param('id') id: unknown) {
+    return this.models.syncCatalog(this.auth.requireActor(request), idSchema.parse(id));
+  }
+
   @Patch('admin/assistant-models/:id')
   update(@Req() request: Request, @Param('id') id: unknown, @Body() body: unknown) {
     return this.models.update(this.auth.requireActor(request), idSchema.parse(id), assistantModelInputSchema.parse(body));

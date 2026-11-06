@@ -1,4 +1,4 @@
-import { createProvider, createModels, getSupportedThinkingLevels, type Api, type Model, type MutableModels, type ProviderStreams, Type } from '@earendil-works/pi-ai';
+import { createProvider, createModels, getSupportedThinkingLevels, type Api, type Model, type MutableModels, type ProviderStreams, type SimpleStreamOptions, Type } from '@earendil-works/pi-ai';
 import { openAIResponsesApi } from '@earendil-works/pi-ai/api/openai-responses.lazy';
 import { openAICompletionsApi } from '@earendil-works/pi-ai/api/openai-completions.lazy';
 import { anthropicMessagesApi } from '@earendil-works/pi-ai/api/anthropic-messages.lazy';
@@ -64,6 +64,36 @@ export function validatePiModelCapabilities(config: AssistantRunModelConfig): vo
   }
 }
 
+/** Prompt tokens a run may use before history is compressed; output keeps at most a quarter of the window. */
+export function compressionBudget(config: AssistantRunModelConfig): number {
+  const outputReserve = Math.min(config.maxOutputTokens, Math.floor(config.contextWindow / 4));
+  const inputLimit = Math.min(config.maxInputTokens ?? Number.POSITIVE_INFINITY, config.contextWindow - outputReserve);
+  return Math.max(1, Math.floor(inputLimit * config.compressionThreshold));
+}
+
+/**
+ * Applies the configured catalog mode (e.g. `service_tier: priority`) to each request. Headers are appended at the
+ * transport so library-managed values such as `anthropic-beta` keep their own features.
+ */
+export function modeRequestOptions(config: AssistantRunModelConfig): Pick<SimpleStreamOptions, 'onPayload' | 'fetch'> {
+  const mode = config.mode;
+  if (!mode) return {};
+  const headerEntries = Object.entries(mode.headers);
+  return {
+    onPayload: payload => payload && typeof payload === 'object' && !Array.isArray(payload) ? { ...payload, ...mode.body } : undefined,
+    ...(headerEntries.length === 0 ? {} : {
+      fetch: (input: RequestInfo | URL, init?: RequestInit) => {
+        const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
+        for (const [name, value] of headerEntries) {
+          const existing = headers.get(name);
+          headers.set(name, existing && name === 'anthropic-beta' ? [...new Set([...existing.split(','), value].map(item => item.trim()))].join(',') : value);
+        }
+        return fetch(input, { ...init, headers });
+      },
+    }),
+  };
+}
+
 export function hasKnownPiCost(model: Model<Api>): boolean {
   return Object.values(model.cost).some(value => typeof value === 'number' && value > 0);
 }
@@ -81,7 +111,7 @@ export function createPiRuntime(config: AssistantRunModelConfig, apiKey: string)
     baseUrl,
     reasoning: config.reasoning === 'off' ? false : (catalog?.reasoning ?? config.reasoning !== 'default'),
     input: config.supportsImages ? ['text', 'image'] : ['text'],
-    cost: catalog?.cost ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    cost: config.mode?.cost ?? catalog?.cost ?? config.cost ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     contextWindow: config.contextWindow,
     maxTokens: config.maxOutputTokens,
     ...(catalog?.thinkingLevelMap ? { thinkingLevelMap: catalog.thinkingLevelMap } : {}),

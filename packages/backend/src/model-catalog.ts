@@ -1,4 +1,5 @@
-import type { AssistantModelProvider, ModelCatalogProviderView } from '@yfp/contracts';
+import type { AssistantModelProvider, AssistantReasoning, ModelCatalogProviderView } from '@yfp/contracts';
+import type { AssistantModelCost, AssistantModelMode } from '@yfp/database';
 
 const DEFAULT_CATALOG_URL = 'https://models.dev/api.json';
 const CACHE_TTL_MS = 6 * 60 * 60 * 1000;
@@ -7,8 +8,10 @@ const MAX_CATALOG_BYTES = 32 * 1024 * 1024;
 /** Defaults applied when a model has no catalog entry; editable afterwards. */
 export const DEFAULT_CONTEXT_WINDOW = 128_000;
 export const DEFAULT_MAX_OUTPUT_TOKENS = 4_096;
-/** Caps the auto-filled output budget; very large catalog limits (e.g. 384k) are rarely wanted per turn. */
-const AUTO_MAX_OUTPUT_TOKENS = 32_000;
+const REASONING_LEVELS: readonly AssistantReasoning[] = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+/** Only these request fields may come from catalog modes; anything else in a mode is ignored. */
+const MODE_BODY_FIELDS = new Set(['service_tier', 'speed']);
+const MODE_HEADERS = new Set(['anthropic-beta']);
 
 export type CatalogModel = {
   id: string;
@@ -17,9 +20,12 @@ export type CatalogModel = {
   reasoning: boolean;
   toolCall: boolean;
   contextWindow: number;
+  maxInputTokens: number | null;
   maxOutputTokens: number;
-  costInputPerMtok: number | null;
-  costOutputPerMtok: number | null;
+  /** Levels from the catalog's effort options (`none` → `off`); null when the catalog does not say. */
+  reasoningLevels: AssistantReasoning[] | null;
+  modes: Record<string, AssistantModelMode>;
+  cost: AssistantModelCost | null;
 };
 export type CatalogProvider = {
   id: string;
@@ -138,19 +144,54 @@ function catalogModel(id: string, value: Record<string, unknown> | null): Catalo
   const output = Array.isArray(modalities?.output) ? modalities.output : ['text'];
   if (!output.includes('text')) return null;
   const limit = record(value.limit);
-  const cost = record(value.cost);
-  const context = positiveNumber(limit?.context);
-  const outputLimit = positiveNumber(limit?.output);
+  const context = clamp(positiveNumber(limit?.context) ?? DEFAULT_CONTEXT_WINDOW, 2_048, 2_000_000);
+  const inputLimit = positiveNumber(limit?.input);
   return {
     id,
     name: typeof value.name === 'string' ? value.name : id,
     supportsImages: input.includes('image'),
     reasoning: value.reasoning === true,
     toolCall: value.tool_call === true,
-    contextWindow: clamp(context ?? DEFAULT_CONTEXT_WINDOW, 2_048, 2_000_000),
-    maxOutputTokens: clamp(Math.min(outputLimit ?? DEFAULT_MAX_OUTPUT_TOKENS, AUTO_MAX_OUTPUT_TOKENS), 1, 200_000),
-    costInputPerMtok: typeof cost?.input === 'number' ? cost.input : null,
-    costOutputPerMtok: typeof cost?.output === 'number' ? cost.output : null,
+    contextWindow: context,
+    maxInputTokens: inputLimit && inputLimit < context ? Math.max(inputLimit, 1_024) : null,
+    maxOutputTokens: clamp(positiveNumber(limit?.output) ?? DEFAULT_MAX_OUTPUT_TOKENS, 1, 2_000_000),
+    reasoningLevels: value.reasoning === true ? reasoningLevels(value.reasoning_options) : ['off'],
+    modes: catalogModes(record(record(value.experimental)?.modes)),
+    cost: modelCost(record(value.cost)),
+  };
+}
+
+function reasoningLevels(options: unknown): AssistantReasoning[] | null {
+  if (!Array.isArray(options)) return null;
+  const effort = options.map(record).find(option => option?.type === 'effort');
+  if (!effort || !Array.isArray(effort.values)) return null;
+  const levels = new Set(effort.values.map(level => level === 'none' ? 'off' : level));
+  const known = REASONING_LEVELS.filter(level => levels.has(level));
+  return known.length > 0 ? known : null;
+}
+
+function catalogModes(raw: Record<string, unknown> | null): Record<string, AssistantModelMode> {
+  const modes: Record<string, AssistantModelMode> = {};
+  for (const [name, value] of Object.entries(raw ?? {})) {
+    const provider = record(record(value)?.provider);
+    const body = Object.fromEntries(Object.entries(record(provider?.body) ?? {})
+      .filter(([key, field]) => MODE_BODY_FIELDS.has(key) && typeof field === 'string'));
+    const headers = Object.fromEntries(Object.entries(record(provider?.headers) ?? {})
+      .filter((entry): entry is [string, string] => MODE_HEADERS.has(entry[0].toLowerCase()) && typeof entry[1] === 'string')
+      .map(([key, field]) => [key.toLowerCase(), field]));
+    if (Object.keys(body).length === 0 || name.length > 40) continue;
+    modes[name] = { body, headers, cost: modelCost(record(record(value)?.cost)) };
+  }
+  return modes;
+}
+
+function modelCost(cost: Record<string, unknown> | null): AssistantModelCost | null {
+  if (typeof cost?.input !== 'number' || typeof cost.output !== 'number') return null;
+  return {
+    input: cost.input,
+    output: cost.output,
+    cacheRead: typeof cost.cache_read === 'number' ? cost.cache_read : 0,
+    cacheWrite: typeof cost.cache_write === 'number' ? cost.cache_write : 0,
   };
 }
 

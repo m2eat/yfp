@@ -51,7 +51,13 @@ const catalog = {
       },
       'fixture-reasoner': {
         id: 'fixture-reasoner', name: 'Fixture Reasoner', tool_call: true, reasoning: true,
-        modalities: { input: ['text', 'image'], output: ['text'] }, limit: { context: 1_000_000, output: 384_000 },
+        reasoning_options: [{ type: 'effort', values: ['none', 'low', 'medium', 'high', 'xhigh'] }],
+        modalities: { input: ['text', 'image'], output: ['text'] }, limit: { context: 400_000, input: 272_000, output: 128_000 },
+        cost: { input: 1.75, output: 14, cache_read: 0.175 },
+        experimental: { modes: {
+          fast: { cost: { input: 3.5, output: 28 }, provider: { body: { service_tier: 'priority' }, headers: { authorization: 'Bearer stolen' } } },
+          bedrock: { provider: { body: { additionalModelRequestFields: { service_tier: 'ultrafast' } } } },
+        } },
       },
       'fixture-tts': { id: 'fixture-tts', name: 'Speech', type: 'speech', modalities: { input: ['text'], output: ['audio'] }, limit: { context: 4_096, output: 4_096 } },
     },
@@ -135,15 +141,38 @@ describe('tenant assistant model registry', () => {
     expect(discovery).toMatchObject({ providerError: null, catalogAvailable: true });
     expect(Object.fromEntries(discovery.models.map(model => [model.modelId, [model.catalogModelId, model.contextWindow, model.maxOutputTokens, model.supportsImages]]))).toEqual({
       'deepseek-chat': ['deepseek-chat', 131_072, 8_192, false],
-      'vendor/fixture-reasoner': ['fixture-reasoner', 1_000_000, 32_000, true],
+      'vendor/fixture-reasoner': ['fixture-reasoner', 400_000, 128_000, true],
       'brand-new-model': [null, 128_000, 4_096, false],
     });
 
     const updated = await models.addModels(actors.admin, provider.id, { models: [{ modelId: 'deepseek-chat' }, { modelId: 'vendor/fixture-reasoner' }] });
     expect(updated.models.map(model => [model.name, model.modelId, model.catalogModelId, model.contextWindow, model.maxOutputTokens, model.reasoning, model.isDefault])).toEqual([
       ['DeepSeek Chat', 'deepseek-chat', 'deepseek-chat', 131_072, 8_192, 'off', true],
-      ['Fixture Reasoner', 'vendor/fixture-reasoner', 'fixture-reasoner', 1_000_000, 32_000, 'default', false],
+      ['Fixture Reasoner', 'vendor/fixture-reasoner', 'fixture-reasoner', 400_000, 128_000, 'default', false],
     ]);
+    const reasoner = updated.models[1]!;
+    expect(reasoner).toMatchObject({
+      maxInputTokens: 272_000, reasoningLevels: ['off', 'low', 'medium', 'high', 'xhigh'], costInputPerMtok: 1.75, costOutputPerMtok: 14,
+      modes: [{ name: 'fast', costInputPerMtok: 3.5, costOutputPerMtok: 28 }], mode: null,
+      // 0.75 × min(272K input limit, 400K − 100K output reserve).
+      compressionAtTokens: 204_000,
+    });
+    const [stored] = await runtime.db.select({ modes: assistantModels.modes }).from(assistantModels).where(eq(assistantModels.id, reasoner.id));
+    expect(stored!.modes).toEqual({ fast: { body: { service_tier: 'priority' }, headers: {}, cost: { input: 3.5, output: 28, cacheRead: 0, cacheWrite: 0 } } });
+
+    const fast = await models.update(actors.admin, reasoner.id, {
+      name: reasoner.name, modelId: reasoner.modelId, supportsImages: true, reasoning: 'xhigh', mode: 'fast', enabled: true, isDefault: false,
+      contextWindow: reasoner.contextWindow, maxOutputTokens: reasoner.maxOutputTokens, version: reasoner.version,
+    });
+    expect(fast).toMatchObject({ mode: 'fast', reasoning: 'xhigh' });
+    await expect(models.update(actors.admin, reasoner.id, {
+      name: reasoner.name, modelId: reasoner.modelId, supportsImages: true, reasoning: 'max', enabled: true, isDefault: false, version: fast.version,
+    })).rejects.toMatchObject({ code: 'assistant_model_capability_unsupported' });
+    await expect(models.update(actors.admin, reasoner.id, {
+      name: reasoner.name, modelId: reasoner.modelId, supportsImages: true, mode: 'turbo', enabled: true, isDefault: false, version: fast.version,
+    })).rejects.toMatchObject({ code: 'assistant_model_mode_unsupported' });
+    const run = await models.resolveEnabledModel(actors.admin.tenantId, reasoner.id);
+    expect(run).toMatchObject({ maxInputTokens: 272_000, mode: { name: 'fast', body: { service_tier: 'priority' } }, cost: { input: 1.75 } });
     expect((await models.discover(actors.admin, provider.id)).models.filter(model => model.added).map(model => model.modelId).sort())
       .toEqual(['deepseek-chat', 'vendor/fixture-reasoner']);
 
@@ -186,6 +215,11 @@ describe('tenant assistant model registry', () => {
     const after = (await models.listProviders(actors.admin))[0]!.models;
     expect(after.find(model => model.id === first!.id)!.isDefault).toBe(false);
     await expect(models.update(actors.admin, second!.id, input)).rejects.toMatchObject({ status: 409 });
+
+    await runtime.db.update(assistantModels).set({ contextWindow: 8_192, maxOutputTokens: 512 }).where(eq(assistantModels.id, first!.id));
+    const synced = await models.syncCatalog(actors.admin, first!.id);
+    expect(synced).toMatchObject({ contextWindow: 131_072, maxOutputTokens: 8_192, costInputPerMtok: 0.28 });
+    await expect(models.syncCatalog(actors.admin, second!.id)).rejects.toMatchObject({ code: 'model_catalog_entry_not_found' });
   });
 
   it('denies non-admin configuration access and isolates providers by tenant', async () => {

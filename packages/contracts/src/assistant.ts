@@ -119,8 +119,12 @@ export const assistantModelInputSchema = z.object({
   modelId: z.string().trim().min(1).max(200),
   supportsImages: z.boolean(),
   contextWindow: z.number().int().min(2_048).max(2_000_000).optional(),
-  maxOutputTokens: z.number().int().min(1).max(200_000).optional(),
+  /** Input limit when the provider caps prompts below the context window (e.g. 272K of a 400K window). */
+  maxInputTokens: z.number().int().min(1_024).max(2_000_000).nullable().optional(),
+  maxOutputTokens: z.number().int().min(1).max(2_000_000).optional(),
   reasoning: assistantReasoningSchema.optional(),
+  /** A speed or service mode from the catalog, such as `fast` or `flex`; null for the standard mode. */
+  mode: z.string().trim().min(1).max(40).nullable().optional(),
   maxSteps: z.number().int().min(1).max(100).optional(),
   timeoutMs: z.number().int().min(1_000).max(600_000).optional(),
   contextStrategy: assistantContextStrategySchema.optional(),
@@ -196,19 +200,30 @@ export type AssistantModelView = {
   supportsImages: boolean;
   isDefault: boolean;
   contextWindow: number;
+  maxInputTokens: number | null;
   maxOutputTokens: number;
   reasoning: AssistantReasoning;
+  mode: string | null;
   maxSteps: number;
   timeoutMs: number;
   contextStrategy: AssistantContextStrategy;
   compressionThreshold: number;
   maxCostUsd: number | null;
 };
+/** A catalog speed/service mode; prices are USD per million tokens. */
+export type AssistantModelModeView = { name: string; costInputPerMtok: number | null; costOutputPerMtok: number | null };
 export type AssistantModelAdminView = AssistantModelView & {
   api: AssistantModelApi;
   providerId: string;
   providerName: string;
   catalogModelId: string | null;
+  /** Reasoning levels the catalog lists for the model; null when unknown. */
+  reasoningLevels: AssistantReasoning[] | null;
+  modes: AssistantModelModeView[];
+  costInputPerMtok: number | null;
+  costOutputPerMtok: number | null;
+  /** Tokens at which history is compressed: the threshold applied to the input budget. */
+  compressionAtTokens: number;
   enabled: boolean;
   version: number;
 };
@@ -240,8 +255,11 @@ export type DiscoveredModelView = {
   added: boolean;
   supportsImages: boolean;
   contextWindow: number;
+  maxInputTokens: number | null;
   maxOutputTokens: number;
   reasoning: boolean;
+  reasoningLevels: AssistantReasoning[] | null;
+  modes: string[];
   toolCall: boolean | null;
   costInputPerMtok: number | null;
   costOutputPerMtok: number | null;

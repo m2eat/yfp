@@ -59,6 +59,10 @@ export const assistantApi = {
     csrfToken,
     body: input,
   }),
+  syncModelCatalog: (modelId: string, csrfToken: string) => request<AssistantModelAdminView>(`/admin/assistant-models/${modelId}/sync-catalog`, {
+    method: 'POST',
+    csrfToken,
+  }),
   checkAdminModel: (modelId: string, csrfToken: string) => request<AssistantModelCheckView>(`/admin/assistant-models/${modelId}/check`, {
     method: 'POST',
     csrfToken,

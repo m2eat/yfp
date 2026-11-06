@@ -51,7 +51,16 @@ export type AssistantRunModelConfig = {
   compressionThreshold: number;
   maxCostUsd: number | null;
   version: number;
+  /** Absent on runs snapshotted before these were configurable. */
+  maxInputTokens?: number | null;
+  cost?: AssistantModelCost | null;
+  mode?: (AssistantModelMode & { name: string }) | null;
 };
+
+/** USD per million tokens. */
+export type AssistantModelCost = { input: number; output: number; cacheRead: number; cacheWrite: number };
+/** Request changes for a catalog mode (e.g. `fast` → `service_tier: priority`), limited to known fields. */
+export type AssistantModelMode = { body: Record<string, unknown>; headers: Record<string, string>; cost: AssistantModelCost | null };
 
 /** Endpoint and credential shared by a provider's models. */
 export const assistantModelProviders = pgTable('assistant_model_providers', {
@@ -83,8 +92,13 @@ export const assistantModels = pgTable('assistant_models', {
   catalogModelId: text('catalog_model_id'),
   supportsImages: boolean('supports_images').notNull().default(false),
   contextWindow: integer('context_window').notNull().default(128_000),
+  maxInputTokens: integer('max_input_tokens'),
   maxOutputTokens: integer('max_output_tokens').notNull().default(4_096),
   reasoning: text().$type<AssistantReasoning>().notNull().default('default'),
+  reasoningLevels: jsonb('reasoning_levels').$type<AssistantReasoning[]>(),
+  modes: jsonb().$type<Record<string, AssistantModelMode>>().notNull().default({}),
+  mode: text(),
+  cost: jsonb().$type<AssistantModelCost>(),
   maxSteps: integer('max_steps').notNull().default(8),
   timeoutMs: integer('timeout_ms').notNull().default(90_000),
   contextStrategy: text('context_strategy').$type<AssistantContextStrategy>().notNull().default('summary'),
@@ -103,7 +117,9 @@ export const assistantModels = pgTable('assistant_models', {
   foreignKey({ columns: [table.tenantId, table.providerId], foreignColumns: [assistantModelProviders.tenantId, assistantModelProviders.id] }),
   check('assistant_models_api', sql`${table.api} in ('openai-responses','openai-completions','anthropic-messages','google-generative-ai')`),
   check('assistant_models_context_window', sql`${table.contextWindow} between 2048 and 2000000`),
-  check('assistant_models_max_output_tokens', sql`${table.maxOutputTokens} between 1 and 200000`),
+  check('assistant_models_max_output_tokens', sql`${table.maxOutputTokens} between 1 and 2000000`),
+  check('assistant_models_max_input_tokens', sql`${table.maxInputTokens} is null or ${table.maxInputTokens} between 1024 and 2000000`),
+  check('assistant_models_mode', sql`${table.mode} is null or jsonb_exists(${table.modes}, ${table.mode})`),
   check('assistant_models_reasoning', sql`${table.reasoning} in ('default','off','minimal','low','medium','high','xhigh','max')`),
   check('assistant_models_max_steps', sql`${table.maxSteps} between 1 and 100`),
   check('assistant_models_timeout', sql`${table.timeoutMs} between 1000 and 600000`),

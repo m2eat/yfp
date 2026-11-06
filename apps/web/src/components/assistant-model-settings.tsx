@@ -20,8 +20,10 @@ type ModelFormValues = {
   enabled?: boolean;
   isDefault?: boolean;
   maxCostUsd?: string;
+  maxInputTokens?: string;
   maxOutputTokens?: string;
   maxSteps?: string;
+  mode?: string;
   modelId?: string;
   name?: string;
   reasoning?: AssistantModelInput['reasoning'] | '';
@@ -72,6 +74,8 @@ function advancedInput(values: ModelFormValues) {
   return {
     ...(values.contextWindow === undefined || values.contextWindow === '' ? {} : { contextWindow: numberOrUndefined(values.contextWindow) }),
     ...(values.maxOutputTokens === undefined || values.maxOutputTokens === '' ? {} : { maxOutputTokens: numberOrUndefined(values.maxOutputTokens) }),
+    ...(values.maxInputTokens === undefined ? {} : { maxInputTokens: numberOrUndefined(values.maxInputTokens) ?? null }),
+    ...(values.mode === undefined ? {} : { mode: values.mode || null }),
     ...(values.reasoning ? { reasoning: values.reasoning } : {}),
     ...(values.maxSteps === undefined || values.maxSteps === '' ? {} : { maxSteps: numberOrUndefined(values.maxSteps) }),
     ...(values.timeoutMs === undefined || values.timeoutMs === '' ? {} : { timeoutMs: numberOrUndefined(values.timeoutMs) }),
@@ -86,6 +90,7 @@ const advancedModelFields: Array<keyof ModelFormValues> = [
   'contextStrategy',
   'contextWindow',
   'maxCostUsd',
+  'maxInputTokens',
   'maxOutputTokens',
   'maxSteps',
   'reasoning',
@@ -144,14 +149,44 @@ function kindLabel(kind: AssistantProviderInput['kind']) {
   return providerOptions.find(option => option.value === kind)?.label ?? kind;
 }
 
-function ModelForm({ error, initialValues, pending, onCancel, onSubmit }: {
+const modeLabels: Record<string, string> = {
+  fast: '快速（fast）',
+  priority: '优先（priority）',
+  flex: '弹性（flex，更便宜、更慢）',
+  pro: '专业（pro）',
+  ultrafast: '极速（ultrafast）',
+};
+
+function price(input: number | null, output: number | null) {
+  return input === null ? '' : `$${input} / $${output ?? '—'}`;
+}
+
+/** Mirrors the server: output keeps at most a quarter of the window, then the threshold applies to the input budget. */
+function compressionAt(values: ModelFormValues) {
+  const contextWindow = Number(values.contextWindow) || 0;
+  const maxOutput = Number(values.maxOutputTokens) || 0;
+  const maxInput = Number(values.maxInputTokens) || Number.POSITIVE_INFINITY;
+  const threshold = Number(values.compressionThreshold) || 0.75;
+  const inputLimit = Math.min(maxInput, contextWindow - Math.min(maxOutput, Math.floor(contextWindow / 4)));
+  return Math.max(1, Math.floor(inputLimit * threshold));
+}
+
+function ModelForm({ error, initialValues, model, pending, onCancel, onSubmit }: {
   error: string | null;
   initialValues: ModelFormValues;
+  model: AssistantModelAdminView;
   pending: boolean;
   onCancel: () => void;
   onSubmit: (values: ModelFormValues) => void;
 }) {
-  const [advancedOpen, setAdvancedOpen] = useState(true);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [live, setLive] = useState(initialValues);
+  const levels = model.reasoningLevels;
+  const reasoningChoices = reasoningOptions.filter(option => option.value === 'default' || (option.value !== '' && (!levels || levels.includes(option.value))));
+  const modeChoices = [
+    { label: `标准${model.costInputPerMtok === null ? '' : `（${price(model.costInputPerMtok, model.costOutputPerMtok)}）`}`, value: '' },
+    ...model.modes.map(mode => ({ label: `${modeLabels[mode.name] ?? mode.name}${mode.costInputPerMtok === null ? '' : `（${price(mode.costInputPerMtok, mode.costOutputPerMtok)}）`}`, value: mode.name })),
+  ];
   return <Form<ModelFormValues>
     autoScrollToError
     className="administration-dialog__form administration-models__form"
@@ -161,6 +196,7 @@ function ModelForm({ error, initialValues, pending, onCancel, onSubmit }: {
       if (advancedModelFields.some(field => Boolean(errors[field]))) setAdvancedOpen(true);
       focusFirstInvalidField(errors, values, event);
     }}
+    onValueChange={values => setLive(values)}
   >
     <section className="administration-models__form-section">
       <div className="grid gap-4 sm:grid-cols-2">
@@ -173,18 +209,35 @@ function ModelForm({ error, initialValues, pending, onCancel, onSubmit }: {
         <Form.Switch disabled={pending} field="isDefault" label="设为默认" />
       </div>
     </section>
-    <details className="administration-models__advanced" onToggle={event => setAdvancedOpen(event.currentTarget.open)} open={advancedOpen}>
-      <summary>参数</summary>
-      <p>添加时已按 models.dev 自动填入上下文窗口、最大输出、图片输入与推理能力；可按需调整。</p>
+    <section className="administration-models__form-section">
+      <div className="administration-models__form-heading">
+        <h3>思考与速度</h3>
+        <p>{levels ? '只列出模型支持的思考等级。' : '目录未注明支持的等级，保存时由服务端校验。'}{model.modes.length > 0 ? ' 快速模式按目录价格计费，费用上限会相应收紧。' : ''}</p>
+      </div>
+      <div className="grid gap-4 sm:grid-cols-2">
+        <Form.Select disabled={pending} extraText="「默认」不发送思考参数，由模型自行决定。" field="reasoning" label="思考等级" optionList={reasoningChoices} style={{ width: '100%' }} />
+        <Form.Select disabled={pending || model.modes.length === 0} extraText={model.modes.length === 0 ? '该模型在目录中没有可选的速度模式。' : '价格为每百万 tokens 输入 / 输出。'} field="mode" label="速度模式" optionList={modeChoices} style={{ width: '100%' }} />
+      </div>
+    </section>
+    <section className="administration-models__form-section">
+      <div className="administration-models__form-heading">
+        <h3>上下文与压缩</h3>
+        <p>当前设置约在 <strong>{compressionAt(live).toLocaleString()}</strong> tokens 时压缩较早的对话。输出最多占用窗口的四分之一用于预留。</p>
+      </div>
       <div className="grid gap-4 sm:grid-cols-2">
         <Form.Input disabled={pending} field="contextWindow" label="上下文窗口（tokens）" type="number" validator={optionalIntegerValidator(2_048, 2_000_000, '上下文窗口')} />
-        <Form.Input disabled={pending} field="maxOutputTokens" label="最大输出（tokens）" type="number" validator={optionalIntegerValidator(1, 200_000, '最大输出')} />
-        <Form.Select disabled={pending} field="reasoning" label="推理级别" optionList={reasoningOptions} />
+        <Form.Input disabled={pending} extraText="供应商限制输入时填写；留空表示不单独限制。" field="maxInputTokens" label="最大输入（tokens）" type="number" validator={optionalIntegerValidator(1_024, 2_000_000, '最大输入')} />
+        <Form.Input disabled={pending} extraText="单次回复的上限，不足时自动按剩余上下文收紧。" field="maxOutputTokens" label="最大输出（tokens）" type="number" validator={optionalIntegerValidator(1, 2_000_000, '最大输出')} />
+        <Form.Input disabled={pending} extraText="占输入预算的比例，0.1–0.95。" field="compressionThreshold" label="压缩阈值" type="number" validator={optionalNumberValidator(0.1, 0.95, '压缩阈值')} />
+        <Form.Select disabled={pending} field="contextStrategy" label="压缩方式" optionList={contextStrategyOptions.filter(option => option.value !== '')} style={{ width: '100%' }} />
+      </div>
+    </section>
+    <details className="administration-models__advanced" onToggle={event => setAdvancedOpen(event.currentTarget.open)} open={advancedOpen}>
+      <summary>运行限制</summary>
+      <div className="grid gap-4 sm:grid-cols-2">
         <Form.Input disabled={pending} extraText="每次运行允许的最大步骤。" field="maxSteps" label="最大步骤" type="number" validator={optionalIntegerValidator(1, 100, '最大步骤')} />
         <Form.Input disabled={pending} extraText="总请求超时。" field="timeoutMs" label="超时（毫秒）" type="number" validator={optionalIntegerValidator(1_000, 600_000, '超时')} />
-        <Form.Select disabled={pending} extraText="截断会明确省略较早历史。" field="contextStrategy" label="上下文策略" optionList={contextStrategyOptions} />
-        <Form.Input disabled={pending} extraText="达到窗口比例时压缩。" field="compressionThreshold" label="压缩阈值" type="number" validator={optionalNumberValidator(0.1, 0.95, '压缩阈值')} />
-        <Form.Input disabled={pending} extraText="留空表示不设置单次成本上限（USD）。" field="maxCostUsd" label="单次成本上限" type="number" validator={optionalNumberValidator(Number.MIN_VALUE, 10_000, '单次成本上限')} />
+        <Form.Input disabled={pending} extraText="留空表示不设上限（USD）；每次请求的输出会限制在剩余预算内。" field="maxCostUsd" label="单次运行费用上限" type="number" validator={optionalNumberValidator(Number.MIN_VALUE, 10_000, '单次成本上限')} />
       </div>
     </details>
     {error ? <Banner bordered description={error} fullMode={false} title="无法保存模型配置" type="danger" /> : null}
@@ -209,10 +262,25 @@ function EditModelDialog({ model }: { model: AssistantModelAdminView }) {
     },
     onError: error => setFormError(errorText(error, '更新模型配置失败')),
   });
+  const sync = useMutation({
+    mutationFn: () => assistantApi.syncModelCatalog(model.id, session.csrfToken),
+    onSuccess: updated => {
+      invalidate();
+      setFormError(null);
+      Toast.success({ content: `已按 models.dev 更新“${updated.name}”的参数。`, stack: true });
+    },
+    onError: error => setFormError(errorText(error, '同步参数失败')),
+  });
   return <>
     <Button icon={<IconEditStroked />} onClick={() => { setFormError(null); setOpen(true); }} size="small" theme="outline">参数</Button>
     <Modal bodyStyle={modalBodyStyle} centered closable={!update.isPending} footer={null} maskClosable={!update.isPending} onCancel={() => { if (!update.isPending) setOpen(false); }} title={`${model.name} · 参数`} visible={open} width={modalWidth}>
-      <div className="administration-dialog administration-dialog--model"><ModelForm initialValues={{ compressionThreshold: String(model.compressionThreshold), contextStrategy: model.contextStrategy, contextWindow: String(model.contextWindow), enabled: model.enabled, isDefault: model.isDefault, maxCostUsd: model.maxCostUsd === null ? '' : String(model.maxCostUsd), maxOutputTokens: String(model.maxOutputTokens), maxSteps: String(model.maxSteps), modelId: model.modelId, name: model.name, reasoning: model.reasoning, supportsImages: model.supportsImages, timeoutMs: String(model.timeoutMs) }} error={formError} key={`${model.id}:${model.version}:${open}`} onCancel={() => setOpen(false)} onSubmit={values => { setFormError(null); update.mutate(modelInput(values, model.version)); }} pending={update.isPending} /></div>
+      <div className="administration-dialog administration-dialog--model">
+        <div className="administration-models__catalog-sync">
+          <span>{model.catalogModelId ? `参数来自 models.dev：${model.catalogModelId}` : '未匹配 models.dev 目录，参数为默认值'}</span>
+          <Button icon={<IconRefresh />} loading={sync.isPending} onClick={() => sync.mutate()} size="small" theme="borderless">从目录同步参数</Button>
+        </div>
+        <ModelForm model={model} initialValues={{ compressionThreshold: String(model.compressionThreshold), contextStrategy: model.contextStrategy, contextWindow: String(model.contextWindow), enabled: model.enabled, isDefault: model.isDefault, maxCostUsd: model.maxCostUsd === null ? '' : String(model.maxCostUsd), maxInputTokens: model.maxInputTokens === null ? '' : String(model.maxInputTokens), maxOutputTokens: String(model.maxOutputTokens), maxSteps: String(model.maxSteps), mode: model.mode ?? '', modelId: model.modelId, name: model.name, reasoning: model.reasoning, supportsImages: model.supportsImages, timeoutMs: String(model.timeoutMs) }} error={formError} key={`${model.id}:${model.version}:${open}`} onCancel={() => setOpen(false)} onSubmit={values => { setFormError(null); update.mutate(modelInput(values, model.version)); }} pending={update.isPending} />
+      </div>
     </Modal>
   </>;
 }
@@ -385,6 +453,7 @@ function SyncModelsDialog({ provider, open, onClose }: { provider: AssistantProv
         {model.catalogModelId ? null : <Tag color="orange" size="small">未匹配目录，使用默认参数</Tag>}
         {model.supportsImages ? <Tag color="violet" size="small">图片</Tag> : null}
         {model.reasoning ? <Tag color="blue" size="small">推理</Tag> : null}
+        {model.modes.map(mode => <Tag color="orange" key={mode} size="small">{mode}</Tag>)}
         {model.toolCall === false ? <Tag color="red" size="small">不支持工具调用</Tag> : null}
       </div>,
     },
@@ -431,7 +500,8 @@ function ProviderCard({ provider, syncOpen, onSync, onSyncClose }: { provider: A
         <Tag color={model.enabled ? 'green' : 'grey'} size="small" type={model.enabled ? 'light' : 'ghost'}>{model.enabled ? '已启用' : '已停用'}</Tag>
         {model.isDefault ? <Tag color="blue" size="small" type="light">默认</Tag> : null}
         {model.supportsImages ? <Tag color="violet" size="small" type="light">图片</Tag> : null}
-        {model.reasoning !== 'off' ? <Tag color="cyan" size="small" type="light">推理</Tag> : null}
+        {model.reasoning !== 'off' ? <Tag color="cyan" size="small" type="light">{model.reasoning === 'default' ? '思考' : `思考 · ${reasoningOptions.find(option => option.value === model.reasoning)?.label ?? model.reasoning}`}</Tag> : null}
+        {model.mode ? <Tag color="orange" size="small" type="light">{modeLabels[model.mode] ?? model.mode}</Tag> : null}
       </div>,
     },
     { title: '操作', align: 'right', width: 250, render: (_value: unknown, model: AssistantModelAdminView) => <div className="administration-models__row-actions"><ModelCheck key={model.version} model={model} /><EditModelDialog model={model} /></div> },

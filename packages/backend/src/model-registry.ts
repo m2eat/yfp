@@ -28,7 +28,7 @@ import {
 } from '@yfp/database';
 import { DomainError } from './errors.js';
 import {
-  createPiRuntime, defaultModelBaseUrl, effectiveModelApi, knownModelLimits, validatePiModelCapabilities,
+  compressionBudget, createPiRuntime, defaultModelBaseUrl, effectiveModelApi, knownModelLimits, modeRequestOptions, validatePiModelCapabilities,
 } from './agent-context.js';
 import {
   DEFAULT_CONTEXT_WINDOW, DEFAULT_MAX_OUTPUT_TOKENS, ModelCatalogService, type CatalogModel,
@@ -200,15 +200,51 @@ export class ModelRegistryService {
         eq(assistantModels.tenantId, actor.tenantId), eq(assistantModels.name, parsed.name), sql`${assistantModels.id} <> ${current.id}`,
       )).limit(1);
       if (nameConflict) throw new DomainError(409, 'assistant_model_name_conflict', '已存在同名模型配置');
+      const mode = parsed.mode === undefined ? current.mode : parsed.mode;
+      if (mode !== null && !current.modes[mode]) throw new DomainError(400, 'assistant_model_mode_unsupported', '该模型不支持所选模式');
       const effective = effectiveModelSettings(provider, parsed);
+      if (effective.reasoning !== 'default' && current.reasoningLevels && !current.reasoningLevels.includes(effective.reasoning)) {
+        throw new DomainError(400, 'assistant_model_capability_unsupported', '该模型不支持所选思考等级');
+      }
       if (parsed.isDefault) await this.clearDefault(tx, actor.tenantId, current.id);
       const [updated] = await tx.update(assistantModels).set({
         name: parsed.name, modelId: parsed.modelId, supportsImages: parsed.supportsImages, ...effective,
+        maxInputTokens: parsed.maxInputTokens === undefined ? current.maxInputTokens : parsed.maxInputTokens, mode,
         enabled: parsed.enabled, isDefault: parsed.isDefault, version: current.version + 1, updatedAt: new Date().toISOString(),
       }).where(and(eq(assistantModels.id, current.id), eq(assistantModels.version, current.version))).returning();
       if (!updated) throw new DomainError(409, 'assistant_model_version_conflict', '模型配置已被其他管理员更新，请刷新后重试');
       await this.audit(tx, actor, 'assistant_model.update', updated.id, modelAuditDetails(updated, provider));
       return toAdminView({ model: updated, provider });
+    });
+  }
+
+  /** Re-reads the catalog entry and replaces the model's capability parameters, keeping run settings. */
+  async syncCatalog(actor: Actor, id: string): Promise<AssistantModelAdminView> {
+    await this.requireAdmin(actor);
+    const [row] = await this.modelsWithProvider(actor.tenantId, false, id);
+    if (!row) throw new DomainError(404, 'assistant_model_not_found', '未找到模型配置');
+    let entry: CatalogModel | null;
+    try {
+      entry = await this.catalog.match(row.model.modelId, row.provider.catalogId);
+    } catch {
+      throw new DomainError(502, 'model_catalog_unavailable', '暂时无法读取 models.dev 模型目录');
+    }
+    if (!entry) throw new DomainError(404, 'model_catalog_entry_not_found', 'models.dev 目录中没有匹配的模型');
+    const settings = autoSettings(row.provider, row.model.modelId, entry);
+    return tenantTransaction(this.runtime, actor, 'models', 'sync_catalog', async tx => {
+      await this.requireAdmin(actor, tx);
+      const [current] = await tx.select().from(assistantModels)
+        .where(and(eq(assistantModels.tenantId, actor.tenantId), eq(assistantModels.id, id))).for('update');
+      if (!current) throw new DomainError(404, 'assistant_model_not_found', '未找到模型配置');
+      const reasoning = current.reasoning === 'default' || !settings.reasoningLevels || settings.reasoningLevels.includes(current.reasoning)
+        ? current.reasoning : settings.reasoning;
+      const [updated] = await tx.update(assistantModels).set({
+        ...settings, reasoning, catalogModelId: entry!.id,
+        mode: current.mode && settings.modes[current.mode] ? current.mode : null,
+        version: current.version + 1, updatedAt: new Date().toISOString(),
+      }).where(eq(assistantModels.id, id)).returning();
+      await this.audit(tx, actor, 'assistant_model.sync_catalog', id, modelAuditDetails(updated!, row.provider));
+      return toAdminView({ model: updated!, provider: row.provider });
     });
   }
 
@@ -223,7 +259,7 @@ export class ModelRegistryService {
         const runtime = createPiRuntime(config, this.decryptRunModelApiKey(config));
         const result = await runtime.models.completeSimple(runtime.model, {
           messages: [{ role: 'user', content: 'Reply with OK.', timestamp: Date.now() }],
-        }, { maxTokens: Math.min(16, config.maxOutputTokens), maxRetries: 0, timeoutMs: Math.min(config.timeoutMs, 15_000) });
+        }, { ...modeRequestOptions(config), maxTokens: Math.min(16, config.maxOutputTokens), maxRetries: 0, timeoutMs: Math.min(config.timeoutMs, 15_000) });
         const ok = result.stopReason === 'stop' || result.stopReason === 'length';
         return { ok, message: ok ? '模型连接成功' : '模型未完成检查请求', latencyMs: Date.now() - startedAt, provider: config.provider, modelId: config.modelId };
       } catch {
@@ -378,11 +414,14 @@ function discovered(modelId: string, name: string | null, source: 'provider' | '
     modelId, name: name ?? entry?.name ?? modelId, source, catalogModelId: entry?.id ?? null, added,
     supportsImages: entry?.supportsImages ?? false,
     contextWindow: entry?.contextWindow ?? DEFAULT_CONTEXT_WINDOW,
+    maxInputTokens: entry?.maxInputTokens ?? null,
     maxOutputTokens: entry?.maxOutputTokens ?? DEFAULT_MAX_OUTPUT_TOKENS,
     reasoning: entry?.reasoning ?? false,
+    reasoningLevels: entry?.reasoningLevels ?? null,
+    modes: Object.keys(entry?.modes ?? {}),
     toolCall: entry ? entry.toolCall : null,
-    costInputPerMtok: entry?.costInputPerMtok ?? null,
-    costOutputPerMtok: entry?.costOutputPerMtok ?? null,
+    costInputPerMtok: entry?.cost?.input ?? null,
+    costOutputPerMtok: entry?.cost?.output ?? null,
   };
 }
 
@@ -400,8 +439,12 @@ function autoSettings(provider: ProviderRecord, modelId: string, entry: CatalogM
   return {
     supportsImages,
     contextWindow: Math.max(contextWindow, 2_048),
+    maxInputTokens: entry?.maxInputTokens && entry.maxInputTokens < contextWindow ? entry.maxInputTokens : null,
     maxOutputTokens: Math.max(maxOutputTokens, 1),
     reasoning: entry?.reasoning === false ? 'off' as const : 'default' as const,
+    reasoningLevels: entry?.reasoningLevels ?? null,
+    modes: entry?.modes ?? {},
+    cost: entry?.cost ?? null,
   };
 }
 
@@ -475,8 +518,10 @@ function toPublicView({ model, provider }: ModelWithProvider): AssistantModelVie
     supportsImages: model.supportsImages,
     isDefault: model.isDefault,
     contextWindow: model.contextWindow,
+    maxInputTokens: model.maxInputTokens,
     maxOutputTokens: model.maxOutputTokens,
     reasoning: model.reasoning,
+    mode: model.mode,
     maxSteps: model.maxSteps,
     timeoutMs: model.timeoutMs,
     contextStrategy: model.contextStrategy,
@@ -492,6 +537,11 @@ function toAdminView(row: ModelWithProvider): AssistantModelAdminView {
     providerId: row.provider.id,
     providerName: row.provider.name,
     catalogModelId: row.model.catalogModelId,
+    reasoningLevels: row.model.reasoningLevels,
+    modes: Object.entries(row.model.modes).map(([name, mode]) => ({ name, costInputPerMtok: mode.cost?.input ?? null, costOutputPerMtok: mode.cost?.output ?? null })),
+    costInputPerMtok: row.model.cost?.input ?? null,
+    costOutputPerMtok: row.model.cost?.output ?? null,
+    compressionAtTokens: compressionBudget(toRunModelConfig(row)),
     enabled: row.model.enabled,
     version: row.model.version,
   };
@@ -515,6 +565,9 @@ function toRunModelConfig({ model, provider }: ModelWithProvider): AssistantRunM
     compressionThreshold: model.compressionThreshold,
     maxCostUsd: model.maxCostUsd,
     version: model.version,
+    maxInputTokens: model.maxInputTokens,
+    cost: model.cost,
+    mode: model.mode && model.modes[model.mode] ? { name: model.mode, ...model.modes[model.mode]! } : null,
   };
 }
 
@@ -525,8 +578,8 @@ function providerAuditDetails(provider: ProviderRecord): Record<string, unknown>
 function modelAuditDetails(model: ModelRecord, provider: ProviderRecord): Record<string, unknown> {
   return {
     providerId: provider.id, provider: provider.kind, api: model.api, modelId: model.modelId, catalogModelId: model.catalogModelId,
-    supportsImages: model.supportsImages, contextWindow: model.contextWindow, maxOutputTokens: model.maxOutputTokens,
-    reasoning: model.reasoning, maxSteps: model.maxSteps, timeoutMs: model.timeoutMs, contextStrategy: model.contextStrategy,
+    supportsImages: model.supportsImages, contextWindow: model.contextWindow, maxInputTokens: model.maxInputTokens,
+    maxOutputTokens: model.maxOutputTokens, reasoning: model.reasoning, reasoningLevels: model.reasoningLevels, mode: model.mode, maxSteps: model.maxSteps, timeoutMs: model.timeoutMs, contextStrategy: model.contextStrategy,
     compressionThreshold: model.compressionThreshold, maxCostUsd: model.maxCostUsd, enabled: model.enabled, isDefault: model.isDefault,
     version: model.version,
   };

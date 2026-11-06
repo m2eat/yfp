@@ -1,8 +1,5 @@
 import { z } from 'zod';
-import { modulePresetSchema, type ModuleDeploymentManifest } from './module-catalog.js';
-
-const requestId = z.uuid();
-const summary = z.string().trim().min(1).max(500);
+import type { ModuleDeploymentManifest } from './module-catalog.js';
 
 /** Deployment authority is platform-scoped, never an organization-admin role. */
 export type DeploymentOperator = Readonly<{ tenantId: string; personId: string; source: 'environment' }>;
@@ -13,20 +10,6 @@ export const deploymentReleaseStatusSchema = z.enum(['draft', 'reviewed', 'execu
 export const deploymentControlModeSchema = z.enum(['enrollment', 'active', 'maintenance']);
 export const deploymentInstanceRoleSchema = z.enum(['client', 'worker']);
 
-const reviewedPreset = modulePresetSchema;
-export const deploymentReleaseEnrollSchema = z.object({
-  requestId,
-  preset: reviewedPreset,
-  summary,
-}).strict();
-export const deploymentReleaseRetireSchema = z.object({
-  requestId,
-  targetPreset: reviewedPreset,
-  summary,
-}).strict();
-
-export type DeploymentReleaseEnrollInput = z.output<typeof deploymentReleaseEnrollSchema>;
-export type DeploymentReleaseRetireInput = z.output<typeof deploymentReleaseRetireSchema>;
 export type DeploymentReleaseStepKind = z.output<typeof deploymentReleaseStepKindSchema>;
 export type DeploymentReleaseStepStatus = z.output<typeof deploymentReleaseStepStatusSchema>;
 export type DeploymentReleaseStatus = z.output<typeof deploymentReleaseStatusSchema>;
@@ -108,4 +91,3 @@ export function reviewedDeploymentManifest(manifest: ModuleDeploymentManifest): 
     }))),
   });
 }
-

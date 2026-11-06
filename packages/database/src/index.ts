@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { builtinModuleCatalog, builtinModuleJobContracts, modulePresetIds, resolveModulePreset, type ModuleDeploymentManifest } from '@yfp/contracts';
+import { builtinModuleCatalog, builtinModuleJobContracts, type ModuleDeploymentManifest } from '@yfp/contracts';
 import { describeModuleJobContract, MODULE_JOB_BROKER_HEARTBEAT_SECONDS } from './module-jobs.js';
 import { createModuleManifest } from './tenant-modules.js';
 import { heartbeatRuntimeDeployment, registerRuntimeDeployment, stopRuntimeDeployment, type RuntimeDeployment } from './deployment-runtime.js';
@@ -65,11 +65,7 @@ export async function createRuntime(connectionString = process.env.DATABASE_URL,
   try {
     await pool.query('select 1');
     const db = drizzle(pool, { schema });
-    let moduleManifest = options.moduleManifest;
-    if (!moduleManifest) {
-      const preset = resolveModulePreset(process.env.YFP_MODULE_PRESET);
-      moduleManifest = createModuleManifest(modulePresetIds(preset).map(id => builtinModuleCatalog[id]), preset);
-    }
+    const moduleManifest = options.moduleManifest ?? createModuleManifest(Object.values(builtinModuleCatalog), 'standard');
     const deployment = await registerRuntimeDeployment({ db, pool, boss, instanceId, role, moduleManifest });
     runtime = { db, pool, boss, instanceId, role, moduleManifest, deployment };
     await boss.start();

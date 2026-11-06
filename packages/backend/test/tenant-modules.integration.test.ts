@@ -22,7 +22,7 @@ import {
   tenants,
   type Runtime,
 } from '@yfp/database';
-import { builtinModuleCatalog, modulePresetIds, type Actor, type ModuleControlCommand, type ModuleControlView, type ModuleOperationView } from '@yfp/contracts';
+import { builtinModuleCatalog, type Actor, type ModuleControlCommand, type ModuleControlView, type ModuleOperationView } from '@yfp/contracts';
 import { TenantModuleService } from '../src/tenant-modules.js';
 import { WorkService } from '../src/work.js';
 import { organizationAdminGrant, projectGrant } from '../../../test/authorization-fixtures.js';
@@ -30,7 +30,7 @@ import { backendModuleDefinitions, createBackend, createBackendManifest } from '
 import { moduleTransaction, withModuleInvocation } from '../src/module-admission.js';
 import { finalizeModuleJob } from '../src/module-job-worker.js';
 import { authorizeExternalOperation, dispatchExternalOperation } from '../src/external-operations.js';
-import { clearTestModuleState } from './module-fixtures.js';
+import { clearTestModuleState, testModuleIds } from './module-fixtures.js';
 
 const standardManifest = createBackendManifest(backendModuleDefinitions);
 let runtime: Runtime;
@@ -499,7 +499,7 @@ describe('Work public lifecycle', () => {
 
 async function reportsFixture() {
   const f = await fixture();
-  const ids = new Set<string>(modulePresetIds('reports'));
+  const ids = new Set<string>(testModuleIds('reports'));
   const definitions = backendModuleDefinitions.filter(definition => ids.has(definition.id));
   const reportsRuntime = await createOwnedRuntime(createBackendManifest(definitions));
   const backend = createBackend(reportsRuntime, definitions);

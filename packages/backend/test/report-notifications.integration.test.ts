@@ -21,13 +21,13 @@ import {
   tenants,
   type Runtime,
 } from '@yfp/database';
-import { builtinModuleCatalog, modulePresetIds, type Actor, type ReportPolicyRules } from '@yfp/contracts';
+import { builtinModuleCatalog, type Actor, type ReportPolicyRules } from '@yfp/contracts';
 import { NotificationService } from '../src/notifications.js';
 import { createReportNotificationSourceOwner, ReportNotificationService } from '../src/report-notifications.js';
 import { ReportService } from '../src/reports.js';
 import { FeishuCapabilityService } from '../src/feishu-capabilities.js';
 import { projectExternalOperation } from '../src/external-operations.js';
-import { clearTestModuleState, provisionTestModules } from './module-fixtures.js';
+import { clearTestModuleState, provisionTestModules, testModuleIds } from './module-fixtures.js';
 import { enqueueJobForTest, runModuleJobForTest } from './module-job-fixtures.js';
 import { organizationAdminGrant } from '../../../test/authorization-fixtures.js';
 import { FeishuProtocolServer } from './feishu-protocol-server.js';
@@ -546,7 +546,7 @@ describe('ReportNotificationService', () => {
 
   it('does not catch up missed reminders or digests after public resume while another tenant still schedules', async () => {
     const reminder = await fixture(), digest = await fixture('00:00', true), unaffected = await fixture('00:00', true);
-    const manifest = createModuleManifest(modulePresetIds('reports').map(id => builtinModuleCatalog[id]), 'reports');
+    const manifest = createModuleManifest(testModuleIds('reports').map(id => builtinModuleCatalog[id]), 'custom');
     const control = new TenantModuleService(runtime, manifest);
     for (const f of [reminder, digest]) {
       for (const kind of ['disable', 'enable'] as const) {

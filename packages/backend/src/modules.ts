@@ -1,4 +1,4 @@
-import { builtinModuleCatalog, builtinModuleJobContracts, modulePresetIds, resolveModulePreset, type ModuleDeploymentManifest, type ModuleDeploymentPreset, type ModuleJobContract, type ModuleJobKey } from '@yfp/contracts';
+import { builtinModuleCatalog, builtinModuleJobContracts, type ModuleDeploymentManifest, type ModuleDeploymentPreset, type ModuleJobContract, type ModuleJobKey } from '@yfp/contracts';
 import { createModuleManifest, describeModuleJobContract, moduleJobFingerprint, type ModuleJobRecord, type Runtime } from '@yfp/database';
 import { z } from 'zod';
 import type { ModuleTransaction } from './module-admission.js';
@@ -535,27 +535,17 @@ export const backendModuleDefinitions: readonly BackendModuleDefinition[] = Obje
   },
 ]);
 
-export function deployedBackendModuleDefinitions(): readonly BackendModuleDefinition[] {
-  const preset = resolveModulePreset(process.env.YFP_MODULE_PRESET);
-  if (preset === 'standard') return backendModuleDefinitions;
-  const ids = new Set<string>(modulePresetIds(preset));
-  return backendModuleDefinitions.filter(definition => ids.has(definition.id));
-}
-
 function deploymentPreset(definitions: readonly BackendModuleDefinition[]): ModuleDeploymentPreset {
   const ids = new Set(definitions.map(definition => definition.id));
-  for (const preset of ['standard', 'core', 'reports', 'without-work', 'without-business'] as const) {
-    const expected = modulePresetIds(preset);
-    if (expected.length === ids.size && expected.every(id => ids.has(id))) return preset;
-  }
-  return 'custom';
+  const standard = Object.keys(builtinModuleCatalog);
+  return standard.length === ids.size && standard.every(id => ids.has(id)) ? 'standard' : 'custom';
 }
 
 export function validateBackendModules(definitions: readonly BackendModuleDefinition[]): void {
   orderModules(definitions);
 }
 
-export function createBackendManifest(definitions: readonly BackendModuleDefinition[] = deployedBackendModuleDefinitions()): ModuleDeploymentManifest {
+export function createBackendManifest(definitions: readonly BackendModuleDefinition[] = backendModuleDefinitions): ModuleDeploymentManifest {
   return normalizeBackendModules(definitions).moduleManifest;
 }
 
@@ -578,7 +568,7 @@ function normalizeBackendModules(definitions: readonly BackendModuleDefinition[]
   }
 }
 
-export function createBackend(runtime: Runtime, definitions: readonly BackendModuleDefinition[] = deployedBackendModuleDefinitions()): BackendAssembly {
+export function createBackend(runtime: Runtime, definitions: readonly BackendModuleDefinition[] = backendModuleDefinitions): BackendAssembly {
   const { ordered, moduleManifest: assemblyManifest } = normalizeBackendModules(definitions);
   if (runtime.moduleManifest.hash !== assemblyManifest.hash) {
     throw new BackendCompositionError(

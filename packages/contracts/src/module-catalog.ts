@@ -1,5 +1,3 @@
-import { z } from 'zod';
-
 export type ModuleDeploymentDescriptor = {
   id: string;
   name: string;
@@ -28,22 +26,3 @@ export const builtinModuleCatalog = {
   management: { ...release, version: '0.2.0', id: 'management', name: '管理检查', protected: false, dependencies: ['identity', 'agent', 'notifications'] },
 } as const satisfies Record<string, ModuleDeploymentDescriptor>;
 export type BuiltinModuleId = keyof typeof builtinModuleCatalog;
-
-export const modulePresetSchema = z.enum(['standard', 'core', 'reports', 'without-work', 'without-business']);
-export type ModulePreset = z.infer<typeof modulePresetSchema>;
-const standardIds = Object.freeze(Object.keys(builtinModuleCatalog) as BuiltinModuleId[]);
-const coreIds = Object.freeze(['identity', 'models', 'agent'] as const);
-const reportsIds = Object.freeze(['identity', 'models', 'agent', 'notifications', 'feishu', 'reports'] as const);
-const withoutWorkIds = Object.freeze(standardIds.filter(id => id !== 'work'));
-const withoutBusinessIds = Object.freeze(standardIds.filter(id => id !== 'work' && id !== 'reports'));
-
-export function resolveModulePreset(value: unknown = undefined): ModulePreset {
-  return value === undefined ? 'standard' : modulePresetSchema.parse(value);
-}
-export function modulePresetIds(preset: ModulePreset): readonly BuiltinModuleId[] {
-  if (preset === 'core') return coreIds;
-  if (preset === 'reports') return reportsIds;
-  if (preset === 'without-work') return withoutWorkIds;
-  if (preset === 'without-business') return withoutBusinessIds;
-  return standardIds;
-}

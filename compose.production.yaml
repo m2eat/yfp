@@ -18,7 +18,6 @@ services:
       APP_ORIGIN: ${APP_ORIGIN:?Configure the public HTTPS origin}
       HOST: 0.0.0.0
       PORT: 3000
-      YFP_MODULE_PRESET: ${YFP_MODULE_PRESET:-standard}
       FEISHU_APP_ID: ${FEISHU_APP_ID:-}
       FEISHU_APP_SECRET: ${FEISHU_APP_SECRET:-}
       FEISHU_TENANT_KEY: ${FEISHU_TENANT_KEY:-}

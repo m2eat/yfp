@@ -4,9 +4,10 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import pg from 'pg';
+import { builtinModuleCatalog } from '@yfp/contracts';
 
 const execFileAsync = promisify(execFile);
-const tenantKey = `bootstrap_core_${randomUUID()}`;
+const tenantKey = `bootstrap_${randomUUID()}`;
 const appId = `bootstrap-test-${randomUUID()}`;
 const openId = `ou_${randomUUID().replaceAll('-', '')}`;
 let testDatabaseUrl: string;
@@ -39,28 +40,27 @@ afterAll(async () => {
   await pool.end();
 });
 
-async function runCoreBootstrap(): Promise<void> {
+async function runBootstrap(): Promise<void> {
   const env = { ...process.env };
-  delete env.BOOTSTRAP_TEAM_NAME;
   delete env.OPENAI_API_KEY;
   delete env.OPENAI_MODEL;
   await execFileAsync(process.execPath, [fileURLToPath(new URL('../dist/bootstrap.js', import.meta.url))], {
     env: {
       ...env,
       DATABASE_URL: testDatabaseUrl,
-      YFP_MODULE_PRESET: 'core',
       FEISHU_APP_ID: appId,
       FEISHU_TENANT_KEY: tenantKey,
       BOOTSTRAP_ADMIN_OPEN_ID: openId,
-      BOOTSTRAP_ADMIN_NAME: '核心预置管理员',
-      BOOTSTRAP_TENANT_NAME: '核心预置租户',
+      BOOTSTRAP_ADMIN_NAME: '预置管理员',
+      BOOTSTRAP_TENANT_NAME: '预置租户',
+      BOOTSTRAP_TEAM_NAME: '预置团队',
     },
   });
 }
 
-describe('core bootstrap module control', () => {
-  it('creates only the core module bindings and remains idempotent on a second CLI invocation', async () => {
-    await runCoreBootstrap();
+describe('bootstrap module control', () => {
+  it('provisions every builtin module and the first team, and remains idempotent on a second CLI invocation', async () => {
+    await runBootstrap();
     const db = pool!;
     const tenant = await db.query<{ id: string }>('select id from tenants where feishu_tenant_key=$1', [tenantKey]);
     const tenantId = tenant.rows[0]?.id;
@@ -70,7 +70,7 @@ describe('core bootstrap module control', () => {
       'select version,preset,manifest_hash from tenant_module_graphs where tenant_id=$1',
       [tenantId],
     );
-    expect(graph.rows).toEqual([expect.objectContaining({ version: 1, preset: 'core', manifest_hash: expect.stringMatching(/^[a-f0-9]{64}$/) })]);
+    expect(graph.rows).toEqual([expect.objectContaining({ version: 1, preset: 'standard', manifest_hash: expect.stringMatching(/^[a-f0-9]{64}$/) })]);
     const bindings = await db.query<{
       module_id: string;
       state: string;
@@ -82,15 +82,12 @@ describe('core bootstrap module control', () => {
       'select module_id,state,epoch,configuration_version,row_version,protected from tenant_module_bindings where tenant_id=$1 order by module_id',
       [tenantId],
     );
-    expect(bindings.rows).toEqual([
-      { module_id: 'agent', state: 'enabled', epoch: 1, configuration_version: 1, row_version: 1, protected: true },
-      { module_id: 'identity', state: 'enabled', epoch: 1, configuration_version: 1, row_version: 1, protected: true },
-      { module_id: 'models', state: 'enabled', epoch: 1, configuration_version: 1, row_version: 1, protected: true },
-    ]);
+    expect(bindings.rows.map(row => row.module_id)).toEqual(Object.keys(builtinModuleCatalog).sort());
+    expect(bindings.rows.every(row => row.state === 'enabled' && row.epoch === 1)).toBe(true);
     const teams = await db.query<{ count: string }>('select count(*)::text as count from teams where tenant_id=$1', [tenantId]);
-    expect(teams.rows[0]?.count).toBe('0');
+    expect(teams.rows[0]?.count).toBe('1');
 
-    await runCoreBootstrap();
+    await runBootstrap();
     const replayGraph = await db.query<{ version: number; preset: string; manifest_hash: string }>(
       'select version,preset,manifest_hash from tenant_module_graphs where tenant_id=$1',
       [tenantId],

@@ -91,7 +91,7 @@ type NotificationState = {
 const appId = 'cli_worker_process_external_operation';
 const appSecret = 'worker-process-fixture-secret';
 const appOrigin = 'https://worker-process.test';
-const environmentNames = ['APP_ORIGIN', 'FEISHU_APP_ID', 'FEISHU_APP_SECRET', 'FEISHU_TENANT_KEY', 'YFP_MODULE_PRESET'] as const;
+const environmentNames = ['APP_ORIGIN', 'FEISHU_APP_ID', 'FEISHU_APP_SECRET', 'FEISHU_TENANT_KEY'] as const;
 const workers = new Set<CapturedProcess>();
 const servers = new Set<FeishuProtocolServer>();
 let postgres: IsolatedPostgres | undefined;
@@ -105,7 +105,6 @@ beforeAll(async () => {
   process.env.APP_ORIGIN = appOrigin;
   process.env.FEISHU_APP_ID = appId;
   process.env.FEISHU_APP_SECRET = appSecret;
-  process.env.YFP_MODULE_PRESET = 'standard';
   encryptionKey = randomBytes(32).toString('base64url');
   try {
     postgres = await startIsolatedPostgres();

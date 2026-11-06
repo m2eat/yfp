@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { builtinModuleCatalog, modulePresetIds, resolveModulePreset } from '@yfp/contracts';
+import { builtinModuleCatalog } from '@yfp/contracts';
 import pg from 'pg';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { and, eq, sql } from 'drizzle-orm';
@@ -11,11 +11,9 @@ import { applyTenantModuleCommand, createModuleManifest, lockTenantModuleGraph, 
 import { roleGrants } from './authorization-schema.js';
 import * as schema from './schema.js';
 
-const modulePreset = resolveModulePreset(process.env.YFP_MODULE_PRESET);
-const moduleManifest = createModuleManifest(modulePresetIds(modulePreset).map(id => builtinModuleCatalog[id]), modulePreset);
+const moduleManifest = createModuleManifest(Object.values(builtinModuleCatalog), 'standard');
 const required = ['DATABASE_URL', 'FEISHU_APP_ID', 'FEISHU_TENANT_KEY', 'BOOTSTRAP_ADMIN_OPEN_ID', 'BOOTSTRAP_ADMIN_NAME', 'BOOTSTRAP_TENANT_NAME'] as const;
-const requiredWithTeam = modulePreset === 'core' ? required : [...required, 'BOOTSTRAP_TEAM_NAME'] as const;
-for (const key of requiredWithTeam) if (!process.env[key]?.trim()) throw new Error(`${key} is required for explicit administrator provisioning`);
+for (const key of [...required, 'BOOTSTRAP_TEAM_NAME'] as const) if (!process.env[key]?.trim()) throw new Error(`${key} is required for explicit administrator provisioning`);
 if (!/^ou_[A-Za-z0-9_-]+$/.test(process.env.BOOTSTRAP_ADMIN_OPEN_ID!)) throw new Error('BOOTSTRAP_ADMIN_OPEN_ID must be an app-scoped Feishu open_id');
 const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL, max: 1 });
 const db = drizzle(pool, { schema: { ...schema, ...moduleSchema } });
@@ -55,15 +53,12 @@ try {
         status: 'invalidated', failureCode: 'AUTHORIZATION_VERSION_CHANGED', completedAt: new Date().toISOString(),
       }).where(and(eq(moduleSchema.moduleInvocations.tenantId, tenant.id), eq(moduleSchema.moduleInvocations.status, 'active')));
     }
-    let teamId: string | null = null;
-    if (modulePreset !== 'core') {
-      let [team] = await tx.select().from(schema.teams).where(and(
-        eq(schema.teams.tenantId, tenant.id),
-        eq(schema.teams.name, process.env.BOOTSTRAP_TEAM_NAME!),
-      ));
-      if (!team) [team] = await tx.insert(schema.teams).values({ tenantId: tenant.id, name: process.env.BOOTSTRAP_TEAM_NAME! }).returning();
-      teamId = team.id;
-    }
+    let [team] = await tx.select().from(schema.teams).where(and(
+      eq(schema.teams.tenantId, tenant.id),
+      eq(schema.teams.name, process.env.BOOTSTRAP_TEAM_NAME!),
+    ));
+    if (!team) [team] = await tx.insert(schema.teams).values({ tenantId: tenant.id, name: process.env.BOOTSTRAP_TEAM_NAME! }).returning();
+    const teamId = team.id;
     const legacyOpenAIKey = process.env.OPENAI_API_KEY?.trim();
     const legacyOpenAIModel = process.env.OPENAI_MODEL?.trim();
     if (legacyOpenAIKey || legacyOpenAIModel) {
@@ -106,7 +101,6 @@ try {
       tenantId: tenant.id,
       personId,
       teamId,
-      modulePreset,
       moduleControlVersion: operation.afterVersion,
       moduleOperationId: operation.id,
     };

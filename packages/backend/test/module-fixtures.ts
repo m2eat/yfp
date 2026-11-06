@@ -1,4 +1,14 @@
-import { builtinModuleCatalog, modulePresetIds, type ModulePreset } from '@yfp/contracts';
+import { builtinModuleCatalog, type BuiltinModuleId } from '@yfp/contracts';
+
+export type TestModuleSet = 'standard' | 'core' | 'reports';
+const testModuleSets: Record<TestModuleSet, readonly BuiltinModuleId[]> = {
+  standard: Object.keys(builtinModuleCatalog) as BuiltinModuleId[],
+  core: ['identity', 'models', 'agent'],
+  reports: ['identity', 'models', 'agent', 'notifications', 'feishu', 'reports'],
+};
+export function testModuleIds(set: TestModuleSet): readonly BuiltinModuleId[] {
+  return testModuleSets[set];
+}
 import {
   createModuleManifest,
   externalOperations,
@@ -14,10 +24,10 @@ import { eq, sql } from 'drizzle-orm';
 
 type Executor = Runtime['db'] | Parameters<Parameters<Runtime['db']['transaction']>[0]>[0];
 
-export async function provisionTestModules(runtime: Runtime, tenantId: string, preset: ModulePreset = 'standard'): Promise<void> {
-  const manifest = createModuleManifest(modulePresetIds(preset).map(id => builtinModuleCatalog[id]), preset);
+export async function provisionTestModules(runtime: Runtime, tenantId: string, preset: TestModuleSet = 'standard'): Promise<void> {
+  const manifest = createModuleManifest(testModuleIds(preset).map(id => builtinModuleCatalog[id]), preset === 'standard' ? 'standard' : 'custom');
   await runtime.db.transaction(async tx => {
-    await tx.insert(tenantModuleGraphs).values({ tenantId, version: 1, preset, manifestHash: manifest.hash });
+    await tx.insert(tenantModuleGraphs).values({ tenantId, version: 1, preset: manifest.preset, manifestHash: manifest.hash });
     await tx.insert(tenantModuleBindings).values(manifest.modules.map(module => ({
       tenantId, moduleId: module.id, state: 'enabled' as const, installedVersion: module.version,
       contractVersion: module.contractVersion, protected: module.protected, dependencies: [...module.dependencies],

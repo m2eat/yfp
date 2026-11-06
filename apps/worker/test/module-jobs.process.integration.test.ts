@@ -110,11 +110,7 @@ describe('M07 compiled Worker process protocol', () => {
     });
 
     let worker: CapturedProcess | undefined;
-    let incompatibleWorker: CapturedProcess | undefined;
     try {
-      incompatibleWorker = (await startWorker('core')).process;
-      expect(await moduleJob(fixture.jobId)).toMatchObject({ status: 'queued', transportId: null });
-      expect(completionProvider().requests).toHaveLength(0);
       const started = await startWorker();
       worker = started.process;
       await waitForModelRequests(fixture, 1, worker);
@@ -135,7 +131,6 @@ describe('M07 compiled Worker process protocol', () => {
       expect(completionProvider().requests).toHaveLength(1);
     } finally {
       await stopWorker(worker);
-      await stopWorker(incompatibleWorker);
     }
   }, 60_000);
 
@@ -391,12 +386,11 @@ async function createQueuedAgentRun(label: string): Promise<AgentFixture> {
   return { tenantId, manager, runId: submission.run.id, jobId: run.jobId, backend };
 }
 
-async function startWorker(preset: 'standard' | 'core' = 'standard') {
+async function startWorker() {
   const started = await startCompiledWorker({
     databaseUrl,
     modelBaseUrl: completionProvider().baseUrl,
     encryptionKey,
-    preset,
   });
   workers.add(started.process);
   return started;

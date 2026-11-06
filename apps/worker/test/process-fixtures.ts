@@ -1,7 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { spawn, type ChildProcess, type SpawnOptions } from 'node:child_process';
 import type { Runtime } from '@yfp/database';
-import type { ModulePreset } from '@yfp/contracts';
 import { stat } from 'node:fs/promises';
 import { dirname, isAbsolute, resolve, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -209,7 +208,6 @@ export async function startCompiledWorker(input: {
   databaseUrl: string;
   modelBaseUrl: string;
   encryptionKey: string;
-  preset?: ModulePreset;
   testPreload?: {
     path: string;
     environment?: Readonly<Record<string, string>>;
@@ -221,7 +219,6 @@ export async function startCompiledWorker(input: {
   const env = { ...process.env };
   delete env.TEST_DATABASE_URL;
   env.DATABASE_URL = input.databaseUrl;
-  env.YFP_MODULE_PRESET = input.preset ?? 'standard';
   env.ASSISTANT_MODEL_ENCRYPTION_KEY = input.encryptionKey;
   env.ASSISTANT_ALLOW_LOOPBACK_MODEL_URLS = 'true';
   const preload = input.testPreload

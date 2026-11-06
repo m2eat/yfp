@@ -156,6 +156,14 @@ export type AuditEntryView = {
   via: "ui" | "agent" | null; runId: string | null; entityId: string | null; details: Record<string, unknown>;
 };
 
+export type IssueImportResult = {
+  rows: Array<{
+    line: number; title: string; kind: "feature" | "issue"; priority: "low" | "normal" | "high"; labels: string[];
+    estimateHours: number | null; targetDate: string | null; moduleName: string | null; milestoneName: string | null; errors: string[];
+  }>;
+  valid: number; invalid: number; created: number; ignoredColumns: string[];
+};
+
 export const api = {
   session: () => request<SessionView>("/session"),
 
@@ -196,6 +204,8 @@ export const api = {
   updateTeam: (teamId: string, csrfToken: string, input: TeamUpdateInput) =>
     workWrite<TeamView>("PUT", `/teams/${teamId}`, csrfToken, input),
 
+  importIssues: (projectId: string, csrfToken: string, input: { csv: string; dryRun: boolean }) =>
+    write<IssueImportResult>("POST", `/projects/${encodeURIComponent(projectId)}/import/issues`, csrfToken, input),
   customCommands: () => request<AgentCustomCommandView[]>("/agent/commands/custom"),
   createCustomCommand: (csrfToken: string, input: AgentCustomCommandInput) => write<AgentCustomCommandView>("POST", "/agent/commands/custom", csrfToken, input),
   updateCustomCommand: (id: string, csrfToken: string, input: AgentCustomCommandInput) =>

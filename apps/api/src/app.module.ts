@@ -17,6 +17,7 @@ import { OutboundWebhookService } from '@yfp/backend/outbound-webhooks';
 import { AutomationService } from '@yfp/backend/automations';
 import { AuditSearchService } from '@yfp/backend/audit-search';
 import { AgentCustomCommandService } from '@yfp/backend/agent-custom-commands';
+import { IssueImportService } from '@yfp/backend/data-export';
 import { CollaborationService } from '@yfp/backend/collaboration';
 import { DirectoryService } from '@yfp/backend/directory';
 import { IntegrationService } from '@yfp/backend/integrations';
@@ -86,6 +87,7 @@ const serviceTokens: { [K in BackendServiceKey]: Type<BackendServices[K]> } = {
   automations: AutomationService,
   auditSearch: AuditSearchService,
   agentCustomCommands: AgentCustomCommandService,
+  issueImport: IssueImportService,
   collaboration: CollaborationService,
   directory: DirectoryService,
   integrations: IntegrationService,

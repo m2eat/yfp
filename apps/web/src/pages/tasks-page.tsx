@@ -43,6 +43,7 @@ import {
 } from "@/lib/work-api";
 import "./tasks-page.css";
 import { endpoint } from "@/lib/api";
+import { IssueImportDialog } from "@/components/issue-import-dialog";
 
 type TransitionStatus = "active" | "review" | "done" | "cancelled";
 const statusTransitions: Record<WorkStatus, TransitionStatus[]> = {
@@ -884,6 +885,7 @@ export function TasksPage() {
     <PageHeader
       actions={<>
         {canAnalyze ? <Button aria-pressed={analysisOpen} onClick={toggleAnalysis} theme={analysisOpen ? "solid" : "outline"}>管理分析</Button> : null}
+        {manager && !analysisOpen ? <IssueImportDialog csrfToken={session.csrfToken} disabled={archived} projectId={projectId} /> : null}
         {session.capabilities.includes("data.export") ? <a className="semi-button semi-button-tertiary semi-button-outline" download href={endpoint(`/projects/${encodeURIComponent(projectId)}/export/issues.csv`)}>导出 CSV</a> : null}
         {!analysisOpen && canWrite ? <IntakeTriage onOpenDetail={id => openDetail(id)} onReview={() => change({ ...parsed.state, page: 1, statuses: ["review"] })} projectId={projectId} scenario={project.scenario} /> : null}
         {!analysisOpen ? manager ? <Dropdown clickToHide position="bottomRight" trigger="click" render={<Dropdown.Menu><Dropdown.Item disabled={archived} onClick={() => panel.openCreate("issue")}>新建需求</Dropdown.Item><Dropdown.Item disabled={archived} onClick={() => panel.openCreate("intake")}>提交需求请求</Dropdown.Item></Dropdown.Menu>}><Button theme="solid" disabled={archived} icon={<IconPlus />}>新建需求</Button></Dropdown> : <Button theme="solid" disabled={archived} icon={<IconPlus />} onClick={() => panel.openCreate("intake")}>提交需求</Button> : null}

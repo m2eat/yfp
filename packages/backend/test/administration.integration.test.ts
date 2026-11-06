@@ -551,6 +551,31 @@ describe('真实隔离数据库中的管理闭环', () => {
     expect(csvCell('a,b')).toBe('"a,b"');
   });
 
+  it('导入工作项 CSV：先预览校验，全部有效才一次性创建，导出的文件可原样导入', async () => {
+    const f = await fixture();
+    const backend = createBackend(runtime);
+    const importer = backend.get('issueImport');
+    await work.createModule(f.manager, f.projectId, { name: '支付' });
+    const csv = '\uFEFF标题,类型,优先级,标签,估算工时,目标日期,模块,备注\r\n"对账, 二期",缺陷,高,支付、后端,6,2026-12-01,支付,x\r\n"\'=SUM(1)",需求,,,,,,\r\n';
+    await expect(importer.importIssues(f.member, f.projectId, { csv })).rejects.toMatchObject({ status: 403 });
+    const preview = await importer.importIssues(f.manager, f.projectId, { csv });
+    expect(preview).toMatchObject({ valid: 2, invalid: 0, created: 0, ignoredColumns: ['备注'] });
+    expect(preview.rows[0]).toMatchObject({ line: 2, title: '对账, 二期', kind: 'issue', priority: 'high', labels: ['支付', '后端'], estimateHours: 6, moduleName: '支付' });
+    expect(preview.rows[1]!.title).toBe('=SUM(1)');
+    expect(await work.listIssues(f.manager, f.projectId)).toEqual([]);
+
+    const broken = await importer.importIssues(f.manager, f.projectId, { csv: '标题,优先级,模块\n好的,高,\n,急,不存在\n', dryRun: false });
+    expect(broken).toMatchObject({ valid: 1, invalid: 1, created: 0 });
+    expect(broken.rows[1]!.errors).toEqual(['标题为空', '优先级“急”应为高、中或低', '模块“不存在”不存在']);
+    expect(await work.listIssues(f.manager, f.projectId)).toEqual([]);
+
+    expect(await importer.importIssues(f.manager, f.projectId, { csv, dryRun: false })).toMatchObject({ created: 2 });
+    const created = await work.listIssues(f.manager, f.projectId);
+    expect(created.map(issue => issue.title).sort()).toEqual(['=SUM(1)', '对账, 二期']);
+    const exported = await new DataExportService(work, backend.get('access')).projectIssuesCsv(f.manager, f.projectId);
+    expect(await importer.importIssues(f.manager, f.projectId, { csv: exported.csv })).toMatchObject({ valid: 2, invalid: 0 });
+  });
+
   it('审计检索需要查看审计能力，按人员和关键字筛选', async () => {
     const f = await fixture();
     const audit = createBackend(runtime).get('auditSearch');

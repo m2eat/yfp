@@ -42,7 +42,7 @@ import { AccessService } from '@yfp/backend/access';
 import { AgentPolicyService } from '@yfp/backend/agent-policy';
 import { OutboundWebhookService, outboundWebhookInputSchema } from '@yfp/backend/outbound-webhooks';
 import { AutomationService } from '@yfp/backend/automations';
-import { DataExportService } from '@yfp/backend/data-export';
+import { DataExportService, IssueImportService, issueImportInputSchema } from '@yfp/backend/data-export';
 import { AuditSearchService, auditQuerySchema } from '@yfp/backend/audit-search';
 import { AgentCustomCommandService } from '@yfp/backend/agent-custom-commands';
 import { AuthService } from '@yfp/backend/auth';
@@ -68,6 +68,7 @@ export class AdministrationController {
     private readonly automations: AutomationService,
     private readonly auditSearch: AuditSearchService,
     private readonly agentCustomCommands: AgentCustomCommandService,
+    private readonly issueImport: IssueImportService,
   ) {}
 
   private command<T>(request: Request, action: string, command: (actor: Actor) => Promise<T>): Promise<T> {
@@ -193,6 +194,11 @@ export class AdministrationController {
   @Get('admin/audit')
   searchAudit(@Req() request: Request, @Query() query: Record<string, unknown>) {
     return this.auditSearch.search(this.auth.requireActor(request), auditQuerySchema.parse(query));
+  }
+
+  @Post('projects/:projectId/import/issues')
+  importProjectIssues(@Req() request: Request, @Param('projectId') projectId: unknown, @Body() body: unknown) {
+    return this.issueImport.importIssues(this.auth.requireActor(request), idSchema.parse(projectId), issueImportInputSchema.parse(body));
   }
 
   @Get('projects/:projectId/export/issues.csv')

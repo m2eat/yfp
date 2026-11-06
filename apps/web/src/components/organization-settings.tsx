@@ -8,7 +8,7 @@ import type { AdminPersonUpdateInput, AdminPersonView, TeamInput, TeamUpdateInpu
 
 import { api } from "@/lib/api";
 import { focusFirstInvalidField, modalBodyStyle } from "@/lib/form";
-import { useWorkCommandEpoch, useWorkspace } from "@/components/workspace";
+import { useWorkspace } from "@/components/workspace";
 import { ErrorPanel, LoadingPanel } from "@/components/states";
 import { DirectorySettings } from "@/components/directory-settings";
 
@@ -244,9 +244,8 @@ function CreateTeamDialog() {
   const [open, setOpen] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const scope = scopeFor(session.tenant.id, session.person.id);
-  const workCommand = useWorkCommandEpoch();
   const createTeam = useMutation({
-    mutationFn: (input: TeamInput) => api.createTeam(session.csrfToken, input, workCommand.requireCurrent()),
+    mutationFn: (input: TeamInput) => api.createTeam(session.csrfToken, input),
     onSuccess: async (team) => {
       queryClient.invalidateQueries({ queryKey: ["teams", ...scope] });
       queryClient.invalidateQueries({ queryKey: ["projects", ...scope] });
@@ -258,15 +257,14 @@ function CreateTeamDialog() {
   });
 
   return <>
-    <Button disabled={workCommand.stale && !workAvailable} icon={<IconPlus />} onClick={() => { if (workCommand.stale) { workCommand.captureCurrent(); return; } setFormError(null); setOpen(true); }} theme="solid">{workCommand.stale ? "重新载入团队表单" : "新建团队"}</Button>
+    <Button icon={<IconPlus />} onClick={() => { setFormError(null); setOpen(true); }} theme="solid">新建团队</Button>
     <Modal bodyStyle={modalBodyStyle} centered closable={!createTeam.isPending} footer={null} maskClosable={!createTeam.isPending} onCancel={() => { if (!createTeam.isPending) setOpen(false); }} title="新建团队" visible={open} width={compactModalWidth}>
       <div className="administration-dialog">
         <p className="administration-dialog__intro">团队用于项目归属。成员、报告管理员和提醒策略会在工作报告中另行配置。</p>
-        {workCommand.stale ? <Banner bordered description={<span>Work 能力已在此表单载入后变更。当前输入不会保存；<Button onClick={() => { setOpen(false); workCommand.captureCurrent(); }} size="small" theme="borderless">放弃输入</Button></span>} fullMode={false} title="团队表单当前只读" type="warning" /> : null}
         <Form<TeamValues> autoScrollToError className="administration-dialog__form" initValues={{ name: "" }} key={open ? "open" : "closed"} onSubmit={(values) => { setFormError(null); createTeam.mutate({ name: String(values.name ?? "").trim() }); }} onSubmitFail={focusFirstInvalidField}>
-          <Form.Input disabled={workCommand.stale} field="name" label="团队名称" maxLength={200} rules={[{ message: "请输入团队名称。", required: true }]} />
+          <Form.Input field="name" label="团队名称" maxLength={200} rules={[{ message: "请输入团队名称。", required: true }]} />
           {formError ? <Banner bordered description={formError} fullMode={false} title="无法创建团队" type="danger" /> : null}
-          <div className="administration-dialog__actions"><Button disabled={createTeam.isPending} onClick={() => setOpen(false)} theme="borderless">取消</Button><Button disabled={workCommand.stale || createTeam.isPending} htmlType="submit" loading={createTeam.isPending} theme="solid">创建团队</Button></div>
+          <div className="administration-dialog__actions"><Button disabled={createTeam.isPending} onClick={() => setOpen(false)} theme="borderless">取消</Button><Button disabled={createTeam.isPending} htmlType="submit" loading={createTeam.isPending} theme="solid">创建团队</Button></div>
         </Form>
       </div>
     </Modal>
@@ -279,9 +277,8 @@ function EditTeamDialog({ team }: { team: TeamView }) {
   const [open, setOpen] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const scope = scopeFor(session.tenant.id, session.person.id);
-  const workCommand = useWorkCommandEpoch();
   const updateTeam = useMutation({
-    mutationFn: (input: TeamUpdateInput) => api.updateTeam(team.id, session.csrfToken, input, workCommand.requireCurrent()),
+    mutationFn: (input: TeamUpdateInput) => api.updateTeam(team.id, session.csrfToken, input),
     onSuccess: async (updated) => {
       queryClient.invalidateQueries({ queryKey: ["teams", ...scope] });
       queryClient.invalidateQueries({ queryKey: ["projects", ...scope] });
@@ -293,15 +290,14 @@ function EditTeamDialog({ team }: { team: TeamView }) {
   });
 
   return <>
-    <Button disabled={workCommand.stale && !workAvailable} icon={<IconEditStroked />} onClick={() => { if (workCommand.stale) { workCommand.captureCurrent(); return; } setFormError(null); setOpen(true); }} size="small" theme="outline">{workCommand.stale ? "重新载入团队表单" : "编辑"}</Button>
+    <Button icon={<IconEditStroked />} onClick={() => { setFormError(null); setOpen(true); }} size="small" theme="outline">编辑</Button>
     <Modal bodyStyle={modalBodyStyle} centered closable={!updateTeam.isPending} footer={null} maskClosable={!updateTeam.isPending} onCancel={() => { if (!updateTeam.isPending) setOpen(false); }} title={`编辑 ${team.name}`} visible={open} width={compactModalWidth}>
       <div className="administration-dialog">
         <p className="administration-dialog__intro">更名会更新项目归属显示，不会改变成员资格、访问权限或报告规则。</p>
-        {workCommand.stale ? <Banner bordered description={<span>Work 能力已在此表单载入后变更。当前输入不会保存；<Button onClick={() => { setOpen(false); workCommand.captureCurrent(); }} size="small" theme="borderless">放弃输入</Button></span>} fullMode={false} title="团队表单当前只读" type="warning" /> : null}
         <Form<TeamValues> autoScrollToError className="administration-dialog__form" initValues={{ name: team.name }} key={`${team.rowVersion}:${open ? "open" : "closed"}`} onSubmit={(values) => { setFormError(null); updateTeam.mutate({ name: String(values.name ?? "").trim(), version: team.rowVersion }); }} onSubmitFail={focusFirstInvalidField}>
-          <Form.Input disabled={workCommand.stale} field="name" label="团队名称" maxLength={200} rules={[{ message: "请输入团队名称。", required: true }]} />
+          <Form.Input field="name" label="团队名称" maxLength={200} rules={[{ message: "请输入团队名称。", required: true }]} />
           {formError ? <Banner bordered description={formError} fullMode={false} title="无法更新团队" type="danger" /> : null}
-          <div className="administration-dialog__actions"><Button disabled={updateTeam.isPending} onClick={() => setOpen(false)} theme="borderless">取消</Button><Button disabled={workCommand.stale || updateTeam.isPending} htmlType="submit" loading={updateTeam.isPending} theme="solid">保存更改</Button></div>
+          <div className="administration-dialog__actions"><Button disabled={updateTeam.isPending} onClick={() => setOpen(false)} theme="borderless">取消</Button><Button disabled={updateTeam.isPending} htmlType="submit" loading={updateTeam.isPending} theme="solid">保存更改</Button></div>
         </Form>
       </div>
     </Modal>

@@ -56,10 +56,6 @@ export const assistantScopeInputSchema = z.object({
   data: z.record(z.string(), z.unknown()),
 }).strict();
 
-const assistantExpectedModuleEpochsSchema = z.record(contributionKey, z.number().int().positive()).refine(
-  value => Object.keys(value).length <= 16,
-  '最多可固定 16 个模块执行版本',
-);
 
 export const assistantSessionInputSchema = z.object({
   title: z.string().trim().min(1).max(120).optional(),
@@ -92,7 +88,6 @@ export const assistantMessageInputSchema = z.object({
   images: z.array(assistantImageInputSchema).max(4).optional(),
   clientMessageId: id,
   expectedScopeVersion: z.number().int().positive(),
-  expectedModuleEpochs: assistantExpectedModuleEpochsSchema.optional(),
 }).strict().superRefine((input, context) => {
   if (!input.content && !input.images?.length) {
     context.addIssue({ code: 'custom', path: ['content'], message: '消息内容或图片至少需要一项' });

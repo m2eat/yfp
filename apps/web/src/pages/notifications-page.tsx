@@ -5,7 +5,7 @@ import { IconCheckCircleStroked, IconExternalOpen, IconRefresh } from "@douyinfe
 import { Banner, Button, Tag } from "@douyinfe/semi-ui";
 import type { NotificationDeliveryStatus, NotificationView } from "@yfp/contracts";
 
-import { useWorkCommandEpoch, useWorkspace } from "@/components/workspace";
+import { useWorkspace } from "@/components/workspace";
 import { EmptyPanel, ErrorPanel, LoadingPanel, PageHeader } from "@/components/states";
 import { formatDateTime } from "@/lib/format";
 import { api } from "@/lib/api";
@@ -36,12 +36,11 @@ const deliveryLabel: Record<NotificationDeliveryStatus, string> = {
 
 function NotificationCard({ notification }: { notification: NotificationView }) {
   const { session } = useWorkspace();
-  const workCommand = useWorkCommandEpoch();
   const workSubject = notification.source.resource.owner === "work";
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const markRead = useMutation({
-    mutationFn: () => integrationApi.markNotificationRead(notification.id, session.csrfToken, workSubject ? workCommand.requireCurrent() : undefined),
+    mutationFn: () => integrationApi.markNotificationRead(notification.id, session.csrfToken),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["notifications"] }),
   });
   const deliveryErrors = notification.deliveries.filter((delivery) => delivery.error).map((delivery) => delivery.error).filter((error): error is string => Boolean(error));
@@ -70,12 +69,11 @@ function NotificationCard({ notification }: { notification: NotificationView }) 
         {notification.deliveries.length > 0 ? <div className="flex flex-wrap gap-2">{notification.deliveries.map((delivery, index) => <Tag color={deliveryColor[delivery.status]} key={`${delivery.deliveryPart}:${delivery.targetType}:${delivery.updatedAt}:${index}`} size="small" type="light">{delivery.deliveryPart === "attachment" ? `附件 · ${deliveryLabel[delivery.status]}` : deliveryLabel[delivery.status]}</Tag>)}</div> : <Tag color="grey" size="small" type="ghost">仅应用内通知</Tag>}
         {deliveryErrors.map((error) => <Banner bordered description={error} fullMode={false} key={error} title="外部投递详情" type="warning" />)}
         {notification.deliveries.some((delivery) => delivery.status === "unknown_external") ? <Banner bordered description="飞书请求可能已被平台接受但结果未能安全确认。为避免重复打扰，系统不会自动重发。" fullMode={false} title="外部结果未知" type="warning" /> : null}
-        {workSubject && workCommand.stale ? <Banner bordered description="Work 能力已在此通知载入后变更。该 Work 通知仍可查看，但不会标记为已读或跳转执行 Work 操作；重新打开通知页后可重新确认。" fullMode={false} title="Work 通知当前只读" type="warning" /> : null}
         {!objectPath ? <Banner bordered description="关联资源当前不可用；系统不会猜测或跳转到无关页面。" fullMode={false} title="关联资源不可用" type="warning" /> : null}
         {markRead.isError ? <Banner bordered description={markRead.error instanceof Error ? markRead.error.message : "无法标记为已读"} fullMode={false} title="状态未更新" type="danger" /> : null}
         <div className="notification-item__actions">
-          {objectPath ? <Button disabled={workSubject && workCommand.stale} icon={<IconExternalOpen />} loading={markRead.isPending} onClick={() => void openObject()} theme="outline">打开关联资源</Button> : null}
-          {!notification.readAt ? <Button disabled={workSubject && workCommand.stale} icon={<IconCheckCircleStroked />} loading={markRead.isPending} onClick={() => markRead.mutate()} theme="borderless">标记已读</Button> : null}
+          {objectPath ? <Button icon={<IconExternalOpen />} loading={markRead.isPending} onClick={() => void openObject()} theme="outline">打开关联资源</Button> : null}
+          {!notification.readAt ? <Button icon={<IconCheckCircleStroked />} loading={markRead.isPending} onClick={() => markRead.mutate()} theme="borderless">标记已读</Button> : null}
         </div>
       </div>
     </article>

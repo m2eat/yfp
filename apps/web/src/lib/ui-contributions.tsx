@@ -88,6 +88,7 @@ const AdministrationPage = lazy(() => import("@/pages/administration-page").then
 const ReportsPage = lazy(() => import("@/pages/reports-page").then(module => ({ default: module.ReportsPage })));
 const SettingsPage = lazy(() => import("@/pages/settings-page").then(module => ({ default: module.SettingsPage })));
 const AgentPage = lazy(() => import("@/pages/agent-page").then(module => ({ default: module.AgentPage })));
+const AgentHomePage = lazy(() => import("@/pages/agent-home-page").then(module => ({ default: module.AgentHomePage })));
 const NotificationsPage = lazy(() => import("@/pages/notifications-page").then(module => ({ default: module.NotificationsPage })));
 const WorkspaceIndex = lazy(() => import("@/components/workspace").then(module => ({ default: module.WorkspaceIndex })));
 
@@ -114,6 +115,7 @@ function isModuleAvailable(session: SessionView, moduleId: UiContributionOwner):
 
 const routes = [
   { id: "work.index", owner: "work", order: 10, index: true, workspaceContent: true, render: () => <WorkspaceIndex /> },
+  { id: "agent.landing", owner: "agent", order: 15, path: "/home", render: () => <AgentHomePage /> },
   { id: "work.workbench", owner: "work", order: 20, path: "/workbench", workspaceContent: true, render: () => <WorkbenchPage /> },
   { id: "work.projects", owner: "work", order: 30, path: "/projects", workspaceContent: true, render: () => <ProjectsPage /> },
   { id: "work.project", owner: "work", order: 40, path: "/projects/:projectId", workspaceContent: true, render: () => <ProjectPage /> },
@@ -133,6 +135,7 @@ const routes = [
 ] as const satisfies readonly UiRouteContribution[];
 
 const navigation = [
+  { id: "agent.landing-nav", owner: "agent", order: 0, to: "/home", label: "首页", activePaths: ["/home"], available: () => true },
   { id: "work.workbench-nav", owner: "work", order: 10, to: "/workbench", label: "我的工作", activePaths: ["/workbench"], available: session => isModuleAvailable(session, "work") },
   { id: "work.projects-nav", owner: "work", order: 20, to: "/projects", label: "项目", projectScoped: true, activePaths: ["/projects", "/tasks", "/proposals", "/review"], available: session => isModuleAvailable(session, "work") },
   { id: "reports.home-nav", owner: "reports", order: 30, to: "/reports", label: "工作报告", activePaths: ["/reports"], available: session => isModuleAvailable(session, "reports") },

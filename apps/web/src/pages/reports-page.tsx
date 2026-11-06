@@ -41,7 +41,7 @@ import type {
   UpdateReportInput,
 } from "@yfp/contracts";
 
-import { moduleEpoch, useWorkspace } from "@/components/workspace";
+import { useWorkspace } from "@/components/workspace";
 import { usePanelDraft } from "@/components/workspace-panel";
 import { EmptyPanel, ErrorPanel, LoadingPanel, PageHeader } from "@/components/states";
 import { api, isApiClientError } from "@/lib/api";
@@ -61,18 +61,17 @@ const weekdays = [
 
 type ReportMode = "mine" | "team";
 type ReportSectionKey = (typeof sectionKeys)[number];
-type ReasonAction = { kind: "amend" | "withdraw"; reportsEpoch: number; workAuthorizationEpoch: number } | null;
+type ReasonAction = { kind: "amend" | "withdraw"; workAuthorizationEpoch: number } | null;
 type DraftEditorState = {
   contentHash: string;
   formEpoch: number;
   projectIds: string[];
   references: ReportReferenceInput[];
-  reportsEpoch: number;
   sections: ReportSections;
   version: number;
   workAuthorizationEpoch: number;
 };
-type SettingsDraft = ReportSettingsInput & { reportsEpoch: number };
+type SettingsDraft = ReportSettingsInput;
 
 const sectionLabels: Record<ReportSectionKey, { daily: string; weekly: string; monthly: string; placeholder: string }> = {
   progress: { daily: "今日推进", weekly: "本周目标与进展", monthly: "阶段目标与进展", placeholder: "说明目标、已推进的工作和当前状态。" },
@@ -101,14 +100,13 @@ function cloneEditor(editor: DraftEditorState): DraftEditorState {
   };
 }
 
-function editorFromDetail(detail: ReportDetailView, epoch: number, reportsEpoch: number, workAuthorizationEpoch: number): DraftEditorState | null {
+function editorFromDetail(detail: ReportDetailView, epoch: number, workAuthorizationEpoch: number): DraftEditorState | null {
   if (!detail.draft) return null;
   return {
     contentHash: detail.draft.contentHash,
     formEpoch: epoch,
     projectIds: [...detail.draft.projectIds],
     references: detail.draft.references.map(({ id, kind, title, url, issueId }) => ({ id, kind, title, url, issueId })),
-    reportsEpoch,
     sections: { ...detail.draft.sections },
     version: detail.rowVersion,
     workAuthorizationEpoch,
@@ -366,25 +364,21 @@ function ReportDetailPanel({ context, reportId, onClose }: { context?: ReportCon
   const [saved, setSaved] = useState<DraftEditorState | null>(null);
   const [operationError, setOperationError] = useState<string | null>(null);
   const [conflict, setConflict] = useState(false);
-  const [epochRejected, setEpochRejected] = useState(false);
   const [reasonAction, setReasonAction] = useState<ReasonAction>(null);
   const [reasonText, setReasonText] = useState("");
   const [closeRequested, setCloseRequested] = useState(false);
   const initializedId = useRef<string | null>(null);
   const epoch = useRef(0);
-  const reportsEpoch = moduleEpoch(session, "reports");
   const dirty = Boolean(reasonText.trim() || editor && saved && !sameEditor(editor, saved));
   const reportsEnabled = context?.enabled === true;
-  const editorStale = Boolean(editor && (epochRejected || editor.reportsEpoch !== reportsEpoch || editor.workAuthorizationEpoch !== workAuthorizationEpoch));
-  const reasonActionStale = Boolean(reasonAction && (epochRejected || reasonAction.reportsEpoch !== reportsEpoch));
+  const editorStale = Boolean(editor && editor.workAuthorizationEpoch !== workAuthorizationEpoch);
   const clearUnsaved = usePanelDraft(`report:${reportId}`, dirty);
 
-  function adopt(detail: ReportDetailView, capturedReportsEpoch = reportsEpoch, capturedWorkAuthorizationEpoch = workAuthorizationEpoch) {
-    const next = editorFromDetail(detail, ++epoch.current, capturedReportsEpoch, capturedWorkAuthorizationEpoch);
+  function adopt(detail: ReportDetailView, capturedWorkAuthorizationEpoch = workAuthorizationEpoch) {
+    const next = editorFromDetail(detail, ++epoch.current, capturedWorkAuthorizationEpoch);
     setEditor(next);
     setSaved(next ? cloneEditor(next) : null);
     setConflict(false);
-    setEpochRejected(false);
     setOperationError(null);
   }
 
@@ -394,26 +388,21 @@ function ReportDetailPanel({ context, reportId, onClose }: { context?: ReportCon
     adopt(detailQuery.data);
   }, [detailQuery.data]);
 
-  const saveDraft = useMutation({ mutationFn: ({ input, reportsEpoch: expectedReportsEpoch }: { input: UpdateReportInput; reportsEpoch: number }) => reportsApi.updateDraft(reportId, input, session.csrfToken, expectedReportsEpoch) });
-  const refresh = useMutation({ mutationFn: ({ reportsEpoch: expectedReportsEpoch, version }: { reportsEpoch: number; version: number }) => reportsApi.refreshEvidence(reportId, version, session.csrfToken, expectedReportsEpoch) });
-  const discard = useMutation({ mutationFn: ({ reportsEpoch: expectedReportsEpoch, version }: { reportsEpoch: number; version: number }) => reportsApi.discard(reportId, version, session.csrfToken, expectedReportsEpoch) });
-  const submit = useMutation({ mutationFn: ({ input, reportsEpoch: expectedReportsEpoch }: { input: { contentHash: string; version: number }; reportsEpoch: number }) => reportsApi.confirm(reportId, { ...input, confirmed: true }, session.csrfToken, expectedReportsEpoch) });
-  const amend = useMutation({ mutationFn: ({ input, reportsEpoch: expectedReportsEpoch }: { input: AmendReportInput; reportsEpoch: number }) => reportsApi.amend(reportId, input, session.csrfToken, expectedReportsEpoch) });
-  const withdraw = useMutation({ mutationFn: ({ input, reportsEpoch: expectedReportsEpoch }: { input: AmendReportInput; reportsEpoch: number }) => reportsApi.withdraw(reportId, input, session.csrfToken, expectedReportsEpoch) });
+  const saveDraft = useMutation({ mutationFn: ({ input }: { input: UpdateReportInput }) => reportsApi.updateDraft(reportId, input, session.csrfToken) });
+  const refresh = useMutation({ mutationFn: ({ version }: { version: number }) => reportsApi.refreshEvidence(reportId, version, session.csrfToken) });
+  const discard = useMutation({ mutationFn: ({ version }: { version: number }) => reportsApi.discard(reportId, version, session.csrfToken) });
+  const submit = useMutation({ mutationFn: ({ input }: { input: { contentHash: string; version: number } }) => reportsApi.confirm(reportId, { ...input, confirmed: true }, session.csrfToken) });
+  const amend = useMutation({ mutationFn: ({ input }: { input: AmendReportInput }) => reportsApi.amend(reportId, input, session.csrfToken) });
+  const withdraw = useMutation({ mutationFn: ({ input }: { input: AmendReportInput }) => reportsApi.withdraw(reportId, input, session.csrfToken) });
 
   function recordFailure(error: unknown, fallback: string) {
     setOperationError(error instanceof Error ? error.message : fallback);
-    if (isApiClientError(error) && error.code === "MODULE_EPOCH_CHANGED") {
-      setEpochRejected(true);
-      void refreshSession();
-      void queryClient.invalidateQueries({ queryKey: ["reports", "context"] });
-    }
     if (isApiClientError(error) && (error.code === "REPORT_VERSION_CONFLICT" || error.code === "REPORT_CONFIRMATION_STALE")) setConflict(true);
   }
 
-  function accept(next: ReportDetailView, message?: string, source?: Pick<DraftEditorState, "reportsEpoch" | "workAuthorizationEpoch">) {
+  function accept(next: ReportDetailView, message?: string, source?: Pick<DraftEditorState, "workAuthorizationEpoch">) {
     queryClient.setQueryData(["reports", "detail", reportId], next);
-    adopt(next, source?.reportsEpoch ?? reportsEpoch, source?.workAuthorizationEpoch ?? workAuthorizationEpoch);
+    adopt(next, source?.workAuthorizationEpoch ?? workAuthorizationEpoch);
     void queryClient.invalidateQueries({ queryKey: ["reports", "mine"] });
     void queryClient.invalidateQueries({ queryKey: ["reports", "team"] });
     void queryClient.invalidateQueries({ queryKey: ["reports", "calendar"] });
@@ -438,7 +427,7 @@ function ReportDetailPanel({ context, reportId, onClose }: { context?: ReportCon
     }
     setOperationError(null);
     setConflict(false);
-    saveDraft.mutate({ input: editorInput(editor), reportsEpoch: editor.reportsEpoch }, { onSuccess: next => accept(next, "草稿已保存。", editor), onError: error => recordFailure(error, "无法保存草稿。") });
+    saveDraft.mutate({ input: editorInput(editor) }, { onSuccess: next => accept(next, "草稿已保存。", editor), onError: error => recordFailure(error, "无法保存草稿。") });
   }
 
   function refreshReferences() {
@@ -447,7 +436,7 @@ function ReportDetailPanel({ context, reportId, onClose }: { context?: ReportCon
       return;
     }
     if (!editor || editorStale || dirty) return;
-    refresh.mutate({ reportsEpoch: editor.reportsEpoch, version: editor.version }, { onSuccess: next => accept(next, "任务引用已按当前权限刷新。", editor), onError: error => recordFailure(error, "无法刷新任务引用。") });
+    refresh.mutate({ version: editor.version }, { onSuccess: next => accept(next, "任务引用已按当前权限刷新。", editor), onError: error => recordFailure(error, "无法刷新任务引用。") });
   }
 
   function submitReport() {
@@ -457,7 +446,7 @@ function ReportDetailPanel({ context, reportId, onClose }: { context?: ReportCon
     }
     if (!editor || editorStale || dirty) return;
     setOperationError(null);
-    submit.mutate({ input: { contentHash: editor.contentHash, version: editor.version }, reportsEpoch: editor.reportsEpoch }, { onSuccess: next => accept(next, "报告已提交。", editor), onError: error => recordFailure(error, "无法提交报告。") });
+    submit.mutate({ input: { contentHash: editor.contentHash, version: editor.version } }, { onSuccess: next => accept(next, "报告已提交。", editor), onError: error => recordFailure(error, "无法提交报告。") });
   }
 
   function discardDraft() {
@@ -469,7 +458,7 @@ function ReportDetailPanel({ context, reportId, onClose }: { context?: ReportCon
       setOperationError("这份表单来自已变更的报告能力版本；本地输入仍保留，请明确重新载入后再删除服务器草稿。");
       return;
     }
-    discard.mutate({ reportsEpoch: editor.reportsEpoch, version: editor.version }, { onSuccess: () => { clearUnsaved(); void queryClient.invalidateQueries({ queryKey: ["reports"] }); onClose(); Toast.success("草稿已放弃。"); }, onError: error => recordFailure(error, "无法放弃草稿。") });
+    discard.mutate({ version: editor.version }, { onSuccess: () => { clearUnsaved(); void queryClient.invalidateQueries({ queryKey: ["reports"] }); onClose(); Toast.success("草稿已放弃。"); }, onError: error => recordFailure(error, "无法放弃草稿。") });
   }
 
   function submitReason() {
@@ -479,13 +468,12 @@ function ReportDetailPanel({ context, reportId, onClose }: { context?: ReportCon
     }
     const reason = reasonText.trim();
     const action = reasonAction;
-    if (!reason || !action || reasonActionStale) {
-      if (reasonActionStale) setOperationError("这项操作来自已变更的报告能力版本；原因仍保留，请放弃后重新发起操作。");
+    if (!reason || !action) {
       return;
     }
     const input = { version: detail.rowVersion, reason };
-    if (action.kind === "amend") amend.mutate({ input, reportsEpoch: action.reportsEpoch }, { onSuccess: next => { setReasonAction(null); setReasonText(""); accept(next, "已创建修订草稿。", action); }, onError: error => recordFailure(error, "无法创建修订草稿。") });
-    else withdraw.mutate({ input, reportsEpoch: action.reportsEpoch }, { onSuccess: next => { setReasonAction(null); setReasonText(""); accept(next, "报告已撤回。", action); }, onError: error => recordFailure(error, "无法撤回报告。") });
+    if (action.kind === "amend") amend.mutate({ input }, { onSuccess: next => { setReasonAction(null); setReasonText(""); accept(next, "已创建修订草稿。", action); }, onError: error => recordFailure(error, "无法创建修订草稿。") });
+    else withdraw.mutate({ input }, { onSuccess: next => { setReasonAction(null); setReasonText(""); accept(next, "报告已撤回。", action); }, onError: error => recordFailure(error, "无法撤回报告。") });
   }
 
   function requestClose() {
@@ -502,13 +490,13 @@ function ReportDetailPanel({ context, reportId, onClose }: { context?: ReportCon
         {isAuthor && editor && saved && detail.draft && !detail.legacy ? <DraftEditor conflict={conflict} context={context} detail={detail} discarding={discard.isPending} editor={editor} error={operationError} onChange={setEditor} onDiscard={discardDraft} onRefresh={refreshReferences} onReload={() => { void detailQuery.refetch().then(result => { if (result.data) adopt(result.data); }); }} onSave={save} onSubmit={submitReport} refreshing={refresh.isPending} saved={saved} saving={saveDraft.isPending} stale={editorStale} submitting={submit.isPending} /> : <>
           {operationError ? <Banner closeIcon={null} description={operationError} fullMode={false} title="操作未完成" type="danger" /> : null}
           {currentRevision ? <><p className="report-version-meta">当前提交版本 {currentRevision.revision} · 内容哈希 {currentRevision.contentHash}</p><ContentView content={currentRevision} kind={detail.kind} /></> : detail.draft ? <ContentView content={detail.draft} kind={detail.kind} /> : <EmptyPanel description="当前没有可展示的提交版本。" title="没有报告内容" />}
-          {isAuthor && reportsEnabled && !detail.legacy && detail.canEdit && detail.status === "submitted" ? <div className="report-detail__actions"><Button icon={<IconEditStroked />} onClick={() => { setOperationError(null); setReasonText(""); setReasonAction({ kind: "amend", reportsEpoch, workAuthorizationEpoch }); }} theme="outline">修订报告</Button><Button onClick={() => { setOperationError(null); setReasonText(""); setReasonAction({ kind: "withdraw", reportsEpoch, workAuthorizationEpoch }); }} theme="borderless" type="danger">撤回报告</Button></div> : null}
+          {isAuthor && reportsEnabled && !detail.legacy && detail.canEdit && detail.status === "submitted" ? <div className="report-detail__actions"><Button icon={<IconEditStroked />} onClick={() => { setOperationError(null); setReasonText(""); setReasonAction({ kind: "amend", workAuthorizationEpoch }); }} theme="outline">修订报告</Button><Button onClick={() => { setOperationError(null); setReasonText(""); setReasonAction({ kind: "withdraw", workAuthorizationEpoch }); }} theme="borderless" type="danger">撤回报告</Button></div> : null}
         </>}
         <ReportHistory kind={detail.kind} revisions={detail.revisions} />
       </Card></section></div>
     </SideSheet>
     <Modal bodyStyle={{ padding: "var(--yfp-modal-body-padding)" }} centered closable={!amend.isPending && !withdraw.isPending} footer={null} maskClosable={!amend.isPending && !withdraw.isPending} onCancel={() => { if (!amend.isPending && !withdraw.isPending) { setReasonAction(null); setReasonText(""); } }} title={reasonAction?.kind === "withdraw" ? "撤回已提交报告" : "创建修订草稿"} visible={reasonAction !== null} width={modalWidth}>
-      <Form autoScrollToError className="report-reason-form" initValues={{ reason: reasonText }} key={reasonAction?.kind ?? "closed"} onSubmit={() => submitReason()} onValueChange={values => setReasonText(String(values.reason ?? ""))}><p>{reasonAction?.kind === "withdraw" ? "撤回会从后续团队视图中移除该报告；历史修订不会被篡改。" : "修订会创建只属于你的新草稿；上一个提交版本保持可审计。"}</p>{!reportsEnabled || reasonActionStale ? <Banner closeIcon={null} description={reasonActionStale ? "报告能力已在此操作开始后变更。原因仍保留，但不能提交；请明确取消后重新发起操作。" : "工作报告已停用。原因仍保留，但不能提交或自动重放。"} fullMode={false} title="此操作当前只读" type="warning" /> : null}<Form.TextArea disabled={!reportsEnabled || reasonActionStale || amend.isPending || withdraw.isPending} field="reason" label="原因" maxLength={1000} rows={4} rules={[{ message: "请说明原因。", required: true }]} /><div className="report-modal-actions"><Button disabled={amend.isPending || withdraw.isPending} onClick={() => { setReasonAction(null); setReasonText(""); }} theme="borderless">取消并放弃原因</Button><Button disabled={!reportsEnabled || reasonActionStale} htmlType="submit" loading={amend.isPending || withdraw.isPending} type={reasonAction?.kind === "withdraw" ? "danger" : "primary"}>{reasonAction?.kind === "withdraw" ? "确认撤回" : "创建草稿"}</Button></div></Form>
+      <Form autoScrollToError className="report-reason-form" initValues={{ reason: reasonText }} key={reasonAction?.kind ?? "closed"} onSubmit={() => submitReason()} onValueChange={values => setReasonText(String(values.reason ?? ""))}><p>{reasonAction?.kind === "withdraw" ? "撤回会从后续团队视图中移除该报告；历史修订不会被篡改。" : "修订会创建只属于你的新草稿；上一个提交版本保持可审计。"}</p>{!reportsEnabled ? <Banner closeIcon={null} description="工作报告已停用。原因仍保留，但不能提交或自动重放。" fullMode={false} title="此操作当前只读" type="warning" /> : null}<Form.TextArea disabled={!reportsEnabled || amend.isPending || withdraw.isPending} field="reason" label="原因" maxLength={1000} rows={4} rules={[{ message: "请说明原因。", required: true }]} /><div className="report-modal-actions"><Button disabled={amend.isPending || withdraw.isPending} onClick={() => { setReasonAction(null); setReasonText(""); }} theme="borderless">取消并放弃原因</Button><Button disabled={!reportsEnabled} htmlType="submit" loading={amend.isPending || withdraw.isPending} type={reasonAction?.kind === "withdraw" ? "danger" : "primary"}>{reasonAction?.kind === "withdraw" ? "确认撤回" : "创建草稿"}</Button></div></Form>
     </Modal>
     <Modal centered footer={null} maskClosable title="放弃未保存的报告编辑？" visible={closeRequested} width={modalWidth} onCancel={() => setCloseRequested(false)}><div className="report-close-confirm"><p>关闭会丢弃当前未保存的正文、项目、引用或修订/撤回原因。你可以继续编辑，或明确放弃这些本地修改。</p><div className="report-modal-actions"><Button onClick={() => setCloseRequested(false)} theme="borderless">继续编辑</Button><Button onClick={() => { clearUnsaved(); onClose(); }} type="danger">放弃修改并关闭</Button></div></div></Modal>
   </>;
@@ -517,7 +505,6 @@ function ReportDetailPanel({ context, reportId, onClose }: { context?: ReportCon
 function PersonalPanel({ context, date, kind, onDateChange, onOpen }: { context?: ReportContextView; date: string; kind: ReportKind; onDateChange: (date: string) => void; onOpen: (id: string) => void }) {
   const { session } = useWorkspace();
   const [page, setPage] = useState(1);
-  const reportsEpoch = moduleEpoch(session, "reports");
   const reportsEnabled = context?.enabled === true;
   const mine = useQuery({ queryKey: ["reports", "mine", kind, date, page], queryFn: () => reportsApi.listMine({ date, kind, page, pageSize }) });
   const calendar = useQuery({
@@ -525,7 +512,7 @@ function PersonalPanel({ context, date, kind, onDateChange, onOpen }: { context?
     queryFn: () => reportsApi.calendar({ view: "mine", kind, date }),
     enabled: reportsEnabled,
   });
-  const prepare = useMutation({ mutationFn: (expectedReportsEpoch: number) => reportsApi.prepare({ kind, date }, session.csrfToken, expectedReportsEpoch) });
+  const prepare = useMutation({ mutationFn: () => reportsApi.prepare({ kind, date }, session.csrfToken) });
   const existing = mine.data?.items.find(item => item.kind === kind && !item.legacy) ?? null;
   const detail = useQuery({
     queryKey: ["reports", "detail", existing?.id],
@@ -541,7 +528,7 @@ function PersonalPanel({ context, date, kind, onDateChange, onOpen }: { context?
   function prepareDraft() {
     if (existing) { onOpen(existing.id); return; }
     if (!reportsEnabled) return;
-    prepare.mutate(reportsEpoch, { onSuccess: report => onOpen(report.id), onError: error => Toast.error(error instanceof Error ? error.message : "无法准备报告草稿。") });
+    prepare.mutate(undefined, { onSuccess: report => onOpen(report.id), onError: error => Toast.error(error instanceof Error ? error.message : "无法准备报告草稿。") });
   }
   return <div className="report-mode-panel">
     {context?.enabled === false ? <Banner closeIcon={null} description="工作报告已停用。你仍可查看自己有权访问的历史；本地编辑不会提交，也不会在重新启用后自动重放。" fullMode={false} title="报告当前只读" type="warning" /> : !context ? <Banner closeIcon={null} description="正在确认报告能力状态。历史仍会加载；在服务端确认可用前不会创建、保存或提交报告。" fullMode={false} title="报告状态待确认" type="warning" /> : null}
@@ -614,13 +601,12 @@ function DateListEditor({ dates, disabled, label, onChange }: { dates: string[];
   return <section className="report-date-list"><label>{label}</label><div><Input disabled={disabled} onChange={setValue} placeholder="YYYY-MM-DD" value={value} /><Button disabled={disabled || !/^\d{4}-\d{2}-\d{2}$/.test(value) || dates.includes(value)} onClick={() => { onChange([...dates, value].sort()); setValue(""); }} theme="outline">添加日期</Button></div>{dates.length ? <div className="report-date-list__tags">{dates.map(date => <Tag closable={!disabled} key={date} onClose={() => onChange(dates.filter(item => item !== date))}>{date}</Tag>)}</div> : <p>未设置。</p>}</section>;
 }
 
-function settingsDraft(settings: ReportSettingsView, timezone: string, reportsEpoch: number): SettingsDraft {
+function settingsDraft(settings: ReportSettingsView, timezone: string): SettingsDraft {
   return {
     version: settings.version,
     effectiveFrom: settings.version > 0 ? tomorrow(timezone) : dateForTimezone(timezone),
     memberIds: settings.members.map(person => person.id),
     managerIds: settings.managers.map(person => person.id),
-    reportsEpoch,
     rules: {
       ...settings.rules,
       workdays: [...settings.rules.workdays],
@@ -645,13 +631,11 @@ function DeliveryList({ teamId }: { teamId: string }) {
 
 function ReportSettingsPanel({ canRead, date, feishuAvailable, kind, reportsEnabled, teamId, timezone }: { canRead: boolean; date: string; feishuAvailable: boolean; kind: ReportKind; reportsEnabled: boolean; teamId: string; timezone: string }) {
   const { refreshSession, session } = useWorkspace();
-  const reportsEpoch = moduleEpoch(session, "reports");
   const queryClient = useQueryClient();
   const settingsQuery = useQuery({ queryKey: ["reports", "settings", teamId], queryFn: () => reportsApi.settings(teamId) });
   const [draft, setDraft] = useState<SettingsDraft | null>(null);
   const [settingsError, setSettingsError] = useState<string | null>(null);
-  const [epochRejected, setEpochRejected] = useState(false);
-  const [confirmTestOpen, setConfirmTestOpen] = useState<{ reportsEpoch: number } | null>(null);
+  const [confirmTestOpen, setConfirmTestOpen] = useState(false);
   const [nudgePeople, setNudgePeople] = useState<string[]>([]);
   const [settingsTab, setSettingsTab] = useState<"people" | "rules" | "deliveries">("people");
   const initialized = useRef<string | null>(null);
@@ -660,39 +644,31 @@ function ReportSettingsPanel({ canRead, date, feishuAvailable, kind, reportsEnab
     const key = `${settingsQuery.data.teamId}:${settingsQuery.data.version}`;
     if (initialized.current === key) return;
     initialized.current = key;
-    setDraft(settingsDraft(settingsQuery.data, timezone, reportsEpoch));
+    setDraft(settingsDraft(settingsQuery.data, timezone));
     setNudgePeople([]);
     setSettingsError(null);
-  }, [reportsEpoch, settingsQuery.data, timezone]);
-  const save = useMutation({ mutationFn: ({ input, reportsEpoch: expectedReportsEpoch }: { input: ReportSettingsInput; reportsEpoch: number }) => reportsApi.saveSettings(teamId, input, session.csrfToken, expectedReportsEpoch) });
-  const testFeishu = useMutation({ mutationFn: (expectedReportsEpoch: number) => reportsApi.testFeishu(teamId, session.csrfToken, expectedReportsEpoch) });
-  const nudge = useMutation({ mutationFn: ({ input, reportsEpoch: expectedReportsEpoch }: { input: ReportNudgeInput; reportsEpoch: number }) => reportsApi.nudge(teamId, input, session.csrfToken, expectedReportsEpoch) });
+  }, [settingsQuery.data, timezone]);
+  const save = useMutation({ mutationFn: ({ input }: { input: ReportSettingsInput }) => reportsApi.saveSettings(teamId, input, session.csrfToken) });
+  const testFeishu = useMutation({ mutationFn: () => reportsApi.testFeishu(teamId, session.csrfToken) });
+  const nudge = useMutation({ mutationFn: ({ input }: { input: ReportNudgeInput }) => reportsApi.nudge(teamId, input, session.csrfToken) });
   if (settingsQuery.isPending) return <LoadingPanel rows={8} />;
   if (settingsQuery.isError) return <ErrorPanel error={settingsQuery.error} onRetry={() => void settingsQuery.refetch()} title="无法读取团队报告设置" />;
   const settings = settingsQuery.data;
   if (!settings || !draft) return null;
   const settingsDraftValue = draft;
-  const settingsStale = epochRejected || draft.reportsEpoch !== reportsEpoch;
-  const testActionStale = Boolean(confirmTestOpen && (epochRejected || confirmTestOpen.reportsEpoch !== reportsEpoch));
-  const disabled = settingsStale || !reportsEnabled || !settings.canEdit || save.isPending;
+  const disabled = !reportsEnabled || !settings.canEdit || save.isPending;
   const updateRules = (update: (rules: ReportPolicyRules) => ReportPolicyRules) => setDraft(current => current ? { ...current, rules: update(current.rules) } : current);
   const roster = [...settings.members, ...settings.managers].filter((person, index, people) => people.findIndex(candidate => candidate.id === person.id) === index);
   function recordSettingsFailure(error: unknown, fallback: string) {
     setSettingsError(error instanceof Error ? error.message : fallback);
-    if (isApiClientError(error) && error.code === "MODULE_EPOCH_CHANGED") {
-      setEpochRejected(true);
-      void refreshSession();
-      void queryClient.invalidateQueries({ queryKey: ["reports", "context"] });
-    }
   }
   function reloadSettings() {
     void settingsQuery.refetch().then(result => {
       if (!result.data) return;
       initialized.current = `${result.data.teamId}:${result.data.version}`;
-      setDraft(settingsDraft(result.data, timezone, reportsEpoch));
+      setDraft(settingsDraft(result.data, timezone));
       setNudgePeople([]);
-      setEpochRejected(false);
-      setSettingsError(null);
+        setSettingsError(null);
     });
   }
   function saveSettings() {
@@ -700,17 +676,13 @@ function ReportSettingsPanel({ canRead, date, feishuAvailable, kind, reportsEnab
       setSettingsError("工作报告已停用；当前设置草稿没有保存，也不会自动重放。");
       return;
     }
-    if (settingsStale) {
-      setSettingsError("设置草稿来自已变更的报告能力版本；当前输入仍保留，请明确重新载入后再保存。");
-      return;
-    }
-    const { reportsEpoch: expectedReportsEpoch, ...input } = settingsDraftValue;
+    const input = settingsDraftValue;
     setSettingsError(null);
-    save.mutate({ input, reportsEpoch: expectedReportsEpoch }, {
+    save.mutate({ input }, {
       onSuccess: next => {
         queryClient.setQueryData(["reports", "settings", teamId], next);
         initialized.current = `${next.teamId}:${next.version}`;
-        setDraft(settingsDraft(next, timezone, expectedReportsEpoch));
+        setDraft(settingsDraft(next, timezone));
         void queryClient.invalidateQueries({ queryKey: ["reports", "context"] });
         void queryClient.invalidateQueries({ queryKey: ["authorization", session.tenant.id, session.person.id] });
         Toast.success(`报告设置已保存，将于 ${settingsDraftValue.effectiveFrom} 起生效。`);
@@ -723,12 +695,8 @@ function ReportSettingsPanel({ canRead, date, feishuAvailable, kind, reportsEnab
       setSettingsError("工作报告已停用；不能请求提醒。");
       return;
     }
-    if (settingsStale) {
-      setSettingsError("提醒操作来自已变更的报告能力版本；所选人员仍保留，请明确重新载入后再请求提醒。");
-      return;
-    }
     if (nudgePeople.length === 0) return;
-    nudge.mutate({ input: { kind, date, personIds: nudgePeople }, reportsEpoch: settingsDraftValue.reportsEpoch }, { onSuccess: result => { Toast.success(`已提醒 ${result.queued} 人，跳过 ${result.skipped} 人；飞书是否发送以渠道设置与投递记录为准。`); setNudgePeople([]); void queryClient.invalidateQueries({ queryKey: ["reports", "deliveries", teamId] }); }, onError: error => recordSettingsFailure(error, "无法请求提醒。") });
+    nudge.mutate({ input: { kind, date, personIds: nudgePeople } }, { onSuccess: result => { Toast.success(`已提醒 ${result.queued} 人，跳过 ${result.skipped} 人；飞书是否发送以渠道设置与投递记录为准。`); setNudgePeople([]); void queryClient.invalidateQueries({ queryKey: ["reports", "deliveries", teamId] }); }, onError: error => recordSettingsFailure(error, "无法请求提醒。") });
   }
   return <div className="report-settings">
     <div className="report-settings__navigation" role="group" aria-label="报告设置分类">
@@ -737,7 +705,7 @@ function ReportSettingsPanel({ canRead, date, feishuAvailable, kind, reportsEnab
       <Button aria-pressed={settingsTab === "deliveries"} onClick={() => setSettingsTab("deliveries")} theme="borderless">投递记录</Button>
     </div>
     <p className="report-muted">报告权限独立于项目。保存后创建新策略版本，不追溯更改历史周期。</p>
-    {!reportsEnabled ? <Banner closeIcon={null} description="工作报告已停用。可查看当前策略和投递记录，但不能修改设置、测试飞书或请求提醒；本地设置草稿不会自动保存或重放。" fullMode={false} title="报告设置当前只读" type="warning" /> : settingsStale ? <Banner closeIcon={null} description={<span>报告能力已在设置草稿载入后变更。当前输入仍保留且不会提交；选择重新载入会明确放弃本地设置和提醒选择。<Button onClick={reloadSettings} size="small" theme="borderless">放弃本地设置并重新载入</Button></span>} fullMode={false} title="设置版本已过期" type="warning" /> : !settings.canEdit ? <Banner closeIcon={null} description="你可以查看当前设置，但只有组织管理员可以修改成员、报告管理员和规则。" fullMode={false} title="只读设置" type="warning" /> : null}
+    {!reportsEnabled ? <Banner closeIcon={null} description="工作报告已停用。可查看当前策略和投递记录，但不能修改设置、测试飞书或请求提醒；本地设置草稿不会自动保存或重放。" fullMode={false} title="报告设置当前只读" type="warning" /> : !settings.canEdit ? <Banner closeIcon={null} description="你可以查看当前设置，但只有组织管理员可以修改成员、报告管理员和规则。" fullMode={false} title="只读设置" type="warning" /> : null}
     {settingsError ? <Banner closeIcon={null} description={settingsError} fullMode={false} title="设置未保存" type="danger" /> : null}
       <div className="report-settings__effective"><label>生效日期<Input disabled={disabled} onChange={value => setDraft(current => current ? { ...current, effectiveFrom: value } : current)} type="date" value={draft.effectiveFrom} /></label><p>更改已有策略默认从明天开始；服务端会拒绝过去日期，保留当前版本的历史周期。</p></div>
     <div className="report-settings__body" hidden={settingsTab !== "people"}>
@@ -748,28 +716,28 @@ function ReportSettingsPanel({ canRead, date, feishuAvailable, kind, reportsEnab
       <section className="report-schedules"><h3>提交周期与提醒</h3><CycleSettings disabled={disabled} label="日报" onChange={daily => updateRules(rules => ({ ...rules, daily }))} rule={draft.rules.daily} /><CycleSettings disabled={disabled} label="周报" onChange={weekly => updateRules(rules => ({ ...rules, weekly: { ...rules.weekly, ...weekly } }))} rule={draft.rules.weekly}><label>截止日<Select disabled={disabled || !draft.rules.weekly.enabled} onChange={value => { if (typeof value === "number") updateRules(rules => ({ ...rules, weekly: { ...rules.weekly, weekday: value } })); }} optionList={weekdays.map(day => ({ ...day }))} value={draft.rules.weekly.weekday} /></label></CycleSettings><CycleSettings disabled={disabled} label="月报" onChange={monthly => updateRules(rules => ({ ...rules, monthly: { ...rules.monthly, ...monthly } }))} rule={draft.rules.monthly}><label>截止日<Select<ReportPolicyRules["monthly"]["day"]> disabled={disabled || !draft.rules.monthly.enabled} onChange={value => { if (value === "last_workday" || value === "last_day" || typeof value === "number") updateRules(rules => ({ ...rules, monthly: { ...rules.monthly, day: value } })); }} optionList={[{ label: "最后一个工作日", value: "last_workday" }, { label: "自然月最后一天", value: "last_day" }, ...Array.from({ length: 28 }, (_, index) => ({ label: `${index + 1} 日`, value: index + 1 }))]} value={draft.rules.monthly.day} /></label></CycleSettings></section>
       <section className="report-workdays"><h3>工作日和例外</h3><p>节假日、调休和免填均由这套团队规则决定，不依赖外部节假日服务。</p><div className="report-weekdays">{weekdays.map(day => <Checkbox checked={draft.rules.workdays.includes(day.value)} disabled={disabled} key={day.value} onChange={event => updateRules(rules => ({ ...rules, workdays: event.target.checked ? [...rules.workdays, day.value].sort() : rules.workdays.filter(value => value !== day.value) }))}>{day.label}</Checkbox>)}</div><DateListEditor dates={draft.rules.skipDates} disabled={disabled} label="跳过日期（例如法定假日）" onChange={skipDates => updateRules(rules => ({ ...rules, skipDates }))} /><DateListEditor dates={draft.rules.extraDates} disabled={disabled} label="额外工作日（例如调休）" onChange={extraDates => updateRules(rules => ({ ...rules, extraDates }))} /></section>
       <section className="report-exemptions"><h3>免填时段</h3><p>免填只对指定成员和日期范围生效，不会改写过去周期的应提交人数。</p>{draft.rules.exemptions.map((exemption, index) => <article key={`${exemption.personId}:${index}`}><Select aria-label="免填成员" disabled={disabled} onChange={value => { if (typeof value === "string") updateRules(rules => ({ ...rules, exemptions: rules.exemptions.map((item, current) => current === index ? { ...item, personId: value } : item) })); }} optionList={roster.map(person => ({ label: person.name, value: person.id }))} value={exemption.personId} /><Input aria-label="免填开始日期" disabled={disabled} onChange={value => updateRules(rules => ({ ...rules, exemptions: rules.exemptions.map((item, current) => current === index ? { ...item, startDate: value } : item) }))} type="date" value={exemption.startDate} /><Input aria-label="免填结束日期" disabled={disabled} onChange={value => updateRules(rules => ({ ...rules, exemptions: rules.exemptions.map((item, current) => current === index ? { ...item, endDate: value } : item) }))} type="date" value={exemption.endDate} /><Button disabled={disabled} onClick={() => updateRules(rules => ({ ...rules, exemptions: rules.exemptions.filter((_, current) => current !== index) }))} size="small" theme="borderless" type="danger">移除</Button></article>)}<Button disabled={disabled || draft.memberIds.length === 0} onClick={() => updateRules(rules => ({ ...rules, exemptions: [...rules.exemptions, { personId: draft.memberIds[0], startDate: dateForTimezone(timezone), endDate: dateForTimezone(timezone) }] }))} theme="outline">添加免填时段</Button>{draft.memberIds.length === 0 ? <p className="report-muted">先选择应提交成员，才能配置免填时段。</p> : null}</section>
-      <section className="report-channels"><h3>提交通知与飞书</h3><Checkbox checked={draft.rules.notifyOnSubmit} disabled={disabled} onChange={event => updateRules(rules => ({ ...rules, notifyOnSubmit: event.target.checked === true }))}>提交时写入应用内通知</Checkbox><Checkbox checked={draft.rules.managerDigest} disabled={disabled} onChange={event => updateRules(rules => ({ ...rules, managerDigest: event.target.checked === true }))}>截止时发送报告管理员摘要</Checkbox><Checkbox checked={draft.rules.feishuEnabled} disabled={disabled || !feishuAvailable || !settings.feishuReady} onChange={event => updateRules(rules => ({ ...rules, feishuEnabled: event.target.checked === true }))}>启用飞书个人提醒与摘要</Checkbox><p>{!feishuAvailable ? "当前部署未提供飞书能力，不能测试或启用飞书提醒。" : settings.feishuReady ? `飞书验证通过${settings.feishuTestedAt ? `：${formatDateTime(settings.feishuTestedAt)}` : ""}。` : "尚未完成飞书测试，不能启用飞书提醒。"}</p><Button disabled={disabled || !feishuAvailable || testFeishu.isPending} loading={testFeishu.isPending} onClick={() => setConfirmTestOpen({ reportsEpoch })} theme="outline">测试飞书</Button></section>
+      <section className="report-channels"><h3>提交通知与飞书</h3><Checkbox checked={draft.rules.notifyOnSubmit} disabled={disabled} onChange={event => updateRules(rules => ({ ...rules, notifyOnSubmit: event.target.checked === true }))}>提交时写入应用内通知</Checkbox><Checkbox checked={draft.rules.managerDigest} disabled={disabled} onChange={event => updateRules(rules => ({ ...rules, managerDigest: event.target.checked === true }))}>截止时发送报告管理员摘要</Checkbox><Checkbox checked={draft.rules.feishuEnabled} disabled={disabled || !feishuAvailable || !settings.feishuReady} onChange={event => updateRules(rules => ({ ...rules, feishuEnabled: event.target.checked === true }))}>启用飞书个人提醒与摘要</Checkbox><p>{!feishuAvailable ? "当前部署未提供飞书能力，不能测试或启用飞书提醒。" : settings.feishuReady ? `飞书验证通过${settings.feishuTestedAt ? `：${formatDateTime(settings.feishuTestedAt)}` : ""}。` : "尚未完成飞书测试，不能启用飞书提醒。"}</p><Button disabled={disabled || !feishuAvailable || testFeishu.isPending} loading={testFeishu.isPending} onClick={() => setConfirmTestOpen(true)} theme="outline">测试飞书</Button></section>
     </div>
     <div className="report-settings__body" hidden={settingsTab !== "deliveries"}>
     {canRead ? <Card title="手动提醒"><div className="report-settings__body"><p className="report-muted">针对当前选择的{kindLabel(kind)}周期（{date}）请求提醒。实际投递仍受当前策略、一小时冷却、提交状态与飞书验证限制。</p><Select aria-label="选择需要提醒的成员" disabled={disabled} maxTagCount={3} multiple onChange={value => setNudgePeople(stringList(value))} optionList={settings.members.map(person => ({ label: person.name, value: person.id }))} placeholder="选择成员" value={nudgePeople} /><Button disabled={disabled || nudgePeople.length === 0 || nudge.isPending} loading={nudge.isPending} onClick={startNudge} theme="outline">请求提醒</Button></div></Card> : null}
     <Card title="最近投递状态"><p className="report-muted">显示最近 50 条真实投递结果；等待、失败和外部结果未知不会被伪装为成功。</p><DeliveryList teamId={teamId} /></Card>
     </div>
     <div className="report-settings__actions"><span>更改将于 {draft.effectiveFrom} 起生效</span><Button disabled={disabled} loading={save.isPending} onClick={saveSettings} theme="solid">保存报告设置</Button></div>
-    <Modal centered confirmLoading={testFeishu.isPending} maskClosable={!testFeishu.isPending} onCancel={() => { if (!testFeishu.isPending) setConfirmTestOpen(null); }} onOk={() => {
-      if (!confirmTestOpen || !reportsEnabled || !feishuAvailable || testActionStale) {
-        setSettingsError(testActionStale ? "飞书测试操作来自已变更的报告能力版本；没有发送测试消息。请取消后重新发起测试。" : "当前报告或飞书能力不可用；没有发送测试消息。");
+    <Modal centered confirmLoading={testFeishu.isPending} maskClosable={!testFeishu.isPending} onCancel={() => { if (!testFeishu.isPending) setConfirmTestOpen(false); }} onOk={() => {
+      if (!confirmTestOpen || !reportsEnabled || !feishuAvailable) {
+        setSettingsError("当前报告或飞书能力不可用；没有发送测试消息。");
         return;
       }
-      testFeishu.mutate(confirmTestOpen.reportsEpoch, {
+      testFeishu.mutate(undefined, {
         onSuccess: result => {
-          setConfirmTestOpen(null);
+          setConfirmTestOpen(false);
           if (result.status === "accepted") Toast.success("飞书已接受测试消息；验证状态已刷新。");
           else setSettingsError(`${result.status === "unknown" ? "外部结果未知，不会自动重发" : "飞书未接受测试"}：${result.message}`);
           void settingsQuery.refetch();
         },
         onError: error => recordSettingsFailure(error, "飞书测试失败。"),
       });
-    }} okText="确认发送测试" title="确认向自己发送飞书报告测试" visible={confirmTestOpen !== null} width={modalWidth}><div className="report-confirm">{!reportsEnabled || !feishuAvailable || testActionStale ? <Banner closeIcon={null} description={testActionStale ? "报告能力已在此测试操作开始后变更。不会发送测试消息；请取消后重新发起测试。" : "当前报告或飞书能力不可用。不会发送测试消息。"} fullMode={false} title="测试当前只读" type="warning" /> : null}<p>将向当前管理员本人发送一条真实测试消息，并记录验证结果。系统不会在未确认时发送飞书消息。</p><p>收件人：{session.person.name}</p></div></Modal>
+    }} okText="确认发送测试" title="确认向自己发送飞书报告测试" visible={confirmTestOpen} width={modalWidth}><div className="report-confirm">{!reportsEnabled || !feishuAvailable ? <Banner closeIcon={null} description="当前报告或飞书能力不可用。不会发送测试消息。" fullMode={false} title="测试当前只读" type="warning" /> : null}<p>将向当前管理员本人发送一条真实测试消息，并记录验证结果。系统不会在未确认时发送飞书消息。</p><p>收件人：{session.person.name}</p></div></Modal>
   </div>;
 }
 
@@ -787,15 +755,12 @@ function TeamPanel({ context, date, initialTeamId, kind, onDateChange, onOpen, o
   const { refreshSession, session } = useWorkspace();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const reportsEpoch = moduleEpoch(session, "reports");
   const usableTeams = context.teams.filter(team => context.canConfigure || team.canRead || team.canConfigure);
   const usableTeamIds = usableTeams.map(team => team.id).join(",");
   const [teamId, setTeamId] = useState(initialTeamId && usableTeams.some(team => team.id === initialTeamId) ? initialTeamId : usableTeams[0]?.id ?? "");
   const [personId, setPersonId] = useState<string | undefined>();
   const [status, setStatus] = useState<"submitted" | "pending" | "overdue" | "not_required" | undefined>();
   const [page, setPage] = useState(1);
-  const [nudgeEpoch, setNudgeEpoch] = useState<number | null>(null);
-  const [nudgeRejected, setNudgeRejected] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(settingsRequested);
   const team = usableTeams.find(candidate => candidate.id === teamId) ?? null;
   const reportsEnabled = context.enabled;
@@ -825,21 +790,14 @@ function TeamPanel({ context, date, initialTeamId, kind, onDateChange, onOpen, o
     enabled: Boolean(team?.canRead),
   });
   const nudge = useMutation({
-    mutationFn: ({ person, reportsEpoch: expectedReportsEpoch }: { person: ReportPerson; reportsEpoch: number }) => reportsApi.nudge(teamId, { kind, date, personIds: [person.id] }, session.csrfToken, expectedReportsEpoch),
+    mutationFn: ({ person }: { person: ReportPerson }) => reportsApi.nudge(teamId, { kind, date, personIds: [person.id] }, session.csrfToken),
   });
-  useEffect(() => {
-    if (reports.data) {
-      setNudgeEpoch(reportsEpoch);
-      setNudgeRejected(false);
-    }
-  }, [reports.dataUpdatedAt]);
 
   if (!usableTeams.length) return <EmptyPanel description={context.canConfigure ? "先在管理后台创建团队；随后可回到这里配置报告成员和管理员。" : "你当前没有可查看或可配置的团队报告范围。报告查看权由团队报告管理员单独授予。"} title="没有团队报告范围" />;
   if (!team) return null;
   const canConfigure = team.canConfigure || context.canConfigure;
   const people = [...new Map([...(teamSettings.data?.members ?? []), ...(reports.data?.rows.map(row => row.person) ?? [])].map(person => [person.id, person])).values()];
   const historyReports = reports.data && !reportsEnabled ? { ...reports.data, rows: reports.data.rows.filter(row => row.report?.status === "submitted") } : reports.data;
-  const nudgeStale = nudgeRejected || nudgeEpoch === null || nudgeEpoch !== reportsEpoch;
 
   return <div className="report-mode-panel">
     <div className="report-team-controls">
@@ -868,18 +826,14 @@ function TeamPanel({ context, date, initialTeamId, kind, onDateChange, onOpen, o
       {reportsEnabled ? calendar.isPending ? <LoadingPanel rows={3} /> : calendar.isError ? <ErrorPanel error={calendar.error} onRetry={() => void calendar.refetch()} title="无法加载团队填报日历" /> : calendar.data ? <CalendarGrid calendar={calendar.data} date={date} onSelect={onDateChange} /> : null : <Banner closeIcon={null} description="报告停用期间不显示待提交日历；下方仍显示你有权查看的已提交历史。" fullMode={false} title="仅显示历史报告" type="info" />}
       {reports.isPending ? <LoadingPanel rows={6} /> : reports.isError ? <ErrorPanel error={reports.error} onRetry={() => void reports.refetch()} title="无法加载团队报告" /> : historyReports ? <>
         {reportsEnabled ? <div className="report-team-summary"><div><h2><PeriodLabel period={historyReports} showTimezone={false} /></h2><span>{kindLabel(kind)} · {historyReports.total} 位成员</span></div><dl><div><dt>应提交</dt><dd>{historyReports.required}</dd></div><div className="report-metric--submitted"><dt>已提交</dt><dd>{historyReports.submitted}</dd></div><div><dt>待提交</dt><dd>{historyReports.pending}</dd></div><div className="report-metric--overdue"><dt>逾期</dt><dd>{historyReports.overdue}</dd></div></dl></div> : <div className="report-team-summary"><div><h2><PeriodLabel period={historyReports} showTimezone={false} /></h2><span>{kindLabel(kind)} · 停用期间的已提交历史</span></div></div>}
-        <TeamReportList reportsEnabled={reportsEnabled && !nudgeStale} onNudge={person => {
-          if (!reportsEnabled || nudgeEpoch === null || nudgeEpoch !== reportsEpoch) return;
-          nudge.mutate({ person, reportsEpoch: nudgeEpoch }, {
+        <TeamReportList reportsEnabled={reportsEnabled} onNudge={person => {
+          if (!reportsEnabled) return;
+          nudge.mutate({ person }, {
             onSuccess: result => {
               Toast.success(`已提醒 ${result.queued} 人，跳过 ${result.skipped} 人；飞书是否发送以渠道设置与投递记录为准。`);
               void queryClient.invalidateQueries({ queryKey: ["reports", "deliveries", teamId] });
             },
             onError: error => {
-              if (isApiClientError(error) && error.code === "MODULE_EPOCH_CHANGED") {
-                setNudgeRejected(true);
-                void refreshSession();
-              }
               Toast.error(error instanceof Error ? error.message : "无法请求提醒。");
             },
           });

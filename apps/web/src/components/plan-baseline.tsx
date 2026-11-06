@@ -14,7 +14,7 @@ import type {
 } from "@yfp/contracts";
 
 import { ErrorPanel, LoadingPanel } from "@/components/states";
-import { useWorkCommandEpoch, useWorkspace } from "@/components/workspace";
+import { useWorkspace } from "@/components/workspace";
 import { workStatusMeta } from "@/components/work-view";
 import { workApi } from "@/lib/work-api";
 
@@ -237,14 +237,13 @@ function VersionList({ baselines, selectedBaselineId, timezone, onSelect }: { ba
 
 export function PlanBaselinePanel({ comparisonPage, changedOnly, detailSourceActive, enabled, onChangedOnlyChange, onComparisonLoadedItems, onComparisonPageChange, onOpenDetail, onSelectBaseline, scope, scopeIdentity, selectedBaselineId }: PlanBaselinePanelProps) {
   const { session, workAuthorizationEpoch } = useWorkspace();
-  const workCommand = useWorkCommandEpoch();
   const queryClient = useQueryClient();
   const [reason, setReason] = useState("");
   const [preview, setPreview] = useState<PlanBaselinePreview | null>(null);
   const [previewSourceKey, setPreviewSourceKey] = useState<string | null>(null);
   const [approvalConfirmed, setApprovalConfirmed] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
-  const previewKey = `${session.tenant.id}:${session.person.id}:${workAuthorizationEpoch}:${workCommand.capturedEpoch}:${workCommand.currentEpoch}:${scopeIdentity}:${reason}`;
+  const previewKey = `${session.tenant.id}:${session.person.id}:${workAuthorizationEpoch}:${scopeIdentity}:${reason}`;
   const previewKeyRef = useRef(previewKey);
   previewKeyRef.current = previewKey;
 
@@ -316,7 +315,7 @@ export function PlanBaselinePanel({ comparisonPage, changedOnly, detailSourceAct
       expectedBaselineId: next.expectedBaselineId,
       reason: next.reason,
       contentHash: next.contentHash,
-    }, session.csrfToken, workCommand.requireCurrent()),
+    }, session.csrfToken),
     onSuccess: (approved, request) => {
       if (request.key !== previewKeyRef.current) return;
       setPreview(null);
@@ -337,8 +336,8 @@ export function PlanBaselinePanel({ comparisonPage, changedOnly, detailSourceAct
 
   const currentPreview = preview !== null && previewSourceKey === previewKey ? preview : null;
   const previewCurrent = currentPreview !== null;
-  const canPreview = enabled && baselineList.isSuccess && Boolean(reason.trim()) && !workCommand.stale && !previewBaseline.isPending && !approveBaseline.isPending;
-  const canApprove = previewCurrent && approvalConfirmed && !workCommand.stale && !approveBaseline.isPending && !previewBaseline.isPending;
+  const canPreview = enabled && baselineList.isSuccess && Boolean(reason.trim()) && !previewBaseline.isPending && !approveBaseline.isPending;
+  const canApprove = previewCurrent && approvalConfirmed && !approveBaseline.isPending && !previewBaseline.isPending;
   const timezone = comparison.isSuccess ? comparison.data.timezone : session.tenant.timezone;
   const comparisonVersion = comparison.isSuccess ? comparison.data.baseline.version : selectedBaseline?.version ?? null;
 
@@ -358,7 +357,6 @@ export function PlanBaselinePanel({ comparisonPage, changedOnly, detailSourceAct
   return <section className="plan-baseline" aria-labelledby="plan-baseline-title">
     <header className="plan-baseline__header"><div><h2 id="plan-baseline-title">计划基线与实际对比</h2><p>版本固定完整工作台账，而非当前分析列表的筛选结果。</p></div></header>
     <Banner bordered closeIcon={null} description={`基线范围采用当前“${scopeLabel(scope)}”和统计周 ${scope.weekStart}；它忽略人员、类型、优先级、状态、搜索、指标和分析分页。统计周只是版本周期标签，不筛掉不在该周的需求。空值会显示为“未知”，不会由缺失历史推算预测。`} fullMode={false} title="完整范围说明" type="info" />
-    {workCommand.stale ? <Banner bordered closeIcon={null} description="Work 能力已在本页载入后变更。预览和批准已暂停，当前预览不会被批准；请重新读取当前范围。" fullMode={false} title="基线当前只读" type="warning" /> : null}
     {!enabled ? <Banner bordered closeIcon={null} description="管理分析范围尚未有效读取，因此不会读取、保留或创建计划基线。" fullMode={false} title="未读取计划基线" type="warning" /> : null}
     {enabled && baselineList.isPending ? <LoadingPanel rows={3} /> : null}
     {enabled && baselineList.isError ? <ErrorPanel error={baselineList.error} onRetry={() => void baselineList.refetch()} title="无法读取我的范围基线版本列表；此前列表数据已隐藏" /> : null}
@@ -366,11 +364,11 @@ export function PlanBaselinePanel({ comparisonPage, changedOnly, detailSourceAct
       <section className="plan-baseline__creation" aria-labelledby="plan-baseline-create-title">
         <header><div><h3 id="plan-baseline-create-title">建立新版本</h3><p>{latestBaselineId ? "重新建立会保留所有已批准版本，并以当前最新版本为前序。" : "首次建立会固定当前完整范围。"}</p></div></header>
         <label htmlFor="plan-baseline-reason">建立原因</label>
-        <Input disabled={previewBaseline.isPending || approveBaseline.isPending || workCommand.stale} id="plan-baseline-reason" maxLength={2000} onChange={setReason} placeholder="说明为何建立或重新建立此完整范围的基线" showClear value={reason} />
+        <Input disabled={previewBaseline.isPending || approveBaseline.isPending} id="plan-baseline-reason" maxLength={2000} onChange={setReason} placeholder="说明为何建立或重新建立此完整范围的基线" showClear value={reason} />
         {actionError ? <Banner bordered closeIcon={null} description={actionError} fullMode={false} title="基线操作未完成" type="danger" /> : null}
         {currentPreview ? <>
           <PreviewContent preview={currentPreview} />
-          <Checkbox checked={approvalConfirmed} disabled={approveBaseline.isPending || workCommand.stale} onChange={event => setApprovalConfirmed(event.target.checked === true)}>我已核对完整预览、范围、未知字段和内容指纹，并明确批准建立此不可变版本。</Checkbox>
+          <Checkbox checked={approvalConfirmed} disabled={approveBaseline.isPending} onChange={event => setApprovalConfirmed(event.target.checked === true)}>我已核对完整预览、范围、未知字段和内容指纹，并明确批准建立此不可变版本。</Checkbox>
           <div className="plan-baseline__actions"><Button disabled={previewBaseline.isPending || approveBaseline.isPending} onClick={() => { setPreview(null); setPreviewSourceKey(null); setApprovalConfirmed(false); setActionError(null); }} theme="borderless">返回修改原因</Button><Button disabled={!canApprove} loading={approveBaseline.isPending} onClick={() => approveBaseline.mutate({ key: previewKey, preview: currentPreview })}>明确批准并建立版本</Button></div>
         </> : <div className="plan-baseline__actions"><Button disabled={!canPreview} loading={previewBaseline.isPending} onClick={requestPreview}>生成完整预览</Button></div>}
       </section>

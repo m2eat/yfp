@@ -14,7 +14,7 @@ import type { ApproveInput, ProposalInput, ProposalView, ProjectView } from "@yf
 
 import { api } from "@/lib/api";
 import { dueAtInWeek, formatDateTime, formatHours, mondayFor, toShanghaiIso } from "@/lib/format";
-import { projectHref, useWorkCommandEpoch, useWorkspace } from "@/components/workspace";
+import { projectHref, useWorkspace } from "@/components/workspace";
 import { EmptyPanel, ErrorPanel, LoadingPanel, PageHeader } from "@/components/states";
 import { workApi } from "@/lib/work-api";
 import { invalidateWorkData } from "@/components/work-view";
@@ -56,9 +56,8 @@ function ManualProposalDialog({ project }: { project: ProjectView }) {
     queryFn: () => api.capacity(project.id, weekStart),
     enabled: open && weekIsMonday,
   });
-  const workCommand = useWorkCommandEpoch();
   const createProposal = useMutation({
-    mutationFn: (input: ProposalInput) => api.createProposal(project.id, session.csrfToken, input, workCommand.requireCurrent()),
+    mutationFn: (input: ProposalInput) => api.createProposal(project.id, session.csrfToken, input),
     onSuccess: (proposal) => {
       queryClient.invalidateQueries({ queryKey: ["proposals", project.id] });
       setOpen(false);
@@ -263,9 +262,8 @@ function ProposalActions({ proposal, project }: { proposal: ProposalView; projec
   const queryClient = useQueryClient();
   const [confirmation, setConfirmation] = useState<"approve" | "reject" | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const workCommand = useWorkCommandEpoch();
   const approve = useMutation({
-    mutationFn: (input: ApproveInput) => api.approveProposal(proposal.id, session.csrfToken, input, workCommand.requireCurrent()),
+    mutationFn: (input: ApproveInput) => api.approveProposal(proposal.id, session.csrfToken, input),
     onSuccess: () => {
       invalidateWorkData(queryClient, project.id, proposal.content.issueId);
       queryClient.invalidateQueries({ queryKey: ["capacity", project.id] });
@@ -276,7 +274,7 @@ function ProposalActions({ proposal, project }: { proposal: ProposalView; projec
     onError: (reason) => setError(reason instanceof Error ? reason.message : "批准提案失败"),
   });
   const reject = useMutation({
-    mutationFn: (input: ApproveInput) => api.rejectProposal(proposal.id, session.csrfToken, input, workCommand.requireCurrent()),
+    mutationFn: (input: ApproveInput) => api.rejectProposal(proposal.id, session.csrfToken, input),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["proposals", project.id] });
       setConfirmation(null);

@@ -51,7 +51,7 @@ import { formatDateTime, runStatusLabel } from '@/lib/format';
 import { modalBodyStyle } from '@/lib/form';
 import { AgentActivityList, LatestAgentAction } from '@/components/agent-activity';
 import { activityQueryKey } from '@/lib/activity-api';
-import { moduleAvailable, moduleEpoch, useWorkCommandEpoch, useWorkspace } from '@/components/workspace';
+import { moduleAvailable, useWorkspace } from '@/components/workspace';
 import { usePanelDraft } from '@/components/workspace-panel';
 import { invalidateWorkData } from '@/components/work-view';
 import { AgentWorkContext } from '@/components/agent-work-context';
@@ -132,7 +132,6 @@ type PendingMessage = {
   draftRevision: number;
   images: AssistantImageInput[];
   modelId: string;
-  expectedModuleEpochs?: Record<string, number>;
   workAuthorizationEpoch: number;
 };
 
@@ -159,8 +158,6 @@ export function AgentAssistant({ open, suggestedScope, presentation = 'panel', i
   const [draftClientMessageId, setDraftClientMessageId] = useState<string | null>(null);
   const [draftResetKey, setDraftResetKey] = useState(0);
   const [draftWorkAuthorizationEpoch, setDraftWorkAuthorizationEpoch] = useState(workAuthorizationEpoch);
-  const [draftReportsEpoch, setDraftReportsEpoch] = useState<number | null>(null);
-  const [draftWorkEpoch, setDraftWorkEpoch] = useState<number | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [runEvents, setRunEvents] = useState<Record<string, RunEventView>>({});
   const [streamErrors, setStreamErrors] = useState<Record<string, string>>({});
@@ -171,13 +168,7 @@ export function AgentAssistant({ open, suggestedScope, presentation = 'panel', i
   const draftImagesRef = useRef<DraftImage[]>([]);
   const draftRevisionRef = useRef(0);
   const selectedSessionIdRef = useRef<string | null>(initialSessionId);
-  const reportsEpochRef = useRef(moduleEpoch(workspaceSession, "reports"));
-  const reportsAvailableRef = useRef(moduleAvailable(workspaceSession, "reports"));
-  const workEpochRef = useRef(moduleEpoch(workspaceSession, "work"));
-  const workAvailableRef = useRef(moduleAvailable(workspaceSession, "work"));
   const workAuthorizationEpochRef = useRef(workAuthorizationEpoch);
-  const draftReportsEpochRef = useRef<number | null>(null);
-  const draftWorkEpochRef = useRef<number | null>(null);
   usePanelDraft(`${presentation}-agent-input`, Boolean(draft.trim()) || draftImages.length > 0, 'agent');
   const capabilitiesQuery = useQuery({
     queryKey: ['assistant', 'capabilities'],
@@ -216,19 +207,9 @@ export function AgentAssistant({ open, suggestedScope, presentation = 'panel', i
   const reportsAvailable = moduleAvailable(workspaceSession, "reports");
   const reportsExecutionDisabled = Boolean(reportsTeamScopeData(executionScope)) && !reportsAvailable;
   const executionAvailable = !reportsExecutionDisabled && scopeHasInstalledCapabilities(capabilitiesQuery.data, executionScope);
-  const reportsEpoch = moduleEpoch(workspaceSession, "reports");
-  const workEpoch = moduleEpoch(workspaceSession, "work");
-  const workAvailable = moduleAvailable(workspaceSession, "work");
-  reportsEpochRef.current = reportsEpoch;
-  reportsAvailableRef.current = reportsAvailable;
-  workEpochRef.current = workEpoch;
-  workAvailableRef.current = workAvailable;
   workAuthorizationEpochRef.current = workAuthorizationEpoch;
   const draftHasContent = Boolean(draft.trim()) || draftImages.length > 0;
-  const draftReportsStale = draftHasContent && draftReportsEpoch !== null && draftReportsEpoch !== reportsEpoch;
-  const draftWorkEpochStale = draftHasContent && draftWorkEpoch !== null && (!workAvailable || draftWorkEpoch !== workEpoch);
-  const draftWorkStale = draftHasContent && draftWorkAuthorizationEpoch !== workAuthorizationEpoch;
-  const draftStale = draftReportsStale || draftWorkEpochStale || draftWorkStale;
+  const draftStale = draftHasContent && draftWorkAuthorizationEpoch !== workAuthorizationEpoch;
 
   useEffect(() => {
     if (!modelsQuery.data) return;
@@ -254,19 +235,15 @@ export function AgentAssistant({ open, suggestedScope, presentation = 'panel', i
   function clearSubmittedDraft() {
     draftRef.current = '';
     draftImagesRef.current = [];
-    draftReportsEpochRef.current = null;
-    draftWorkEpochRef.current = null;
     setDraft('');
     setDraftImages([]);
     setDraftClientMessageId(null);
-    setDraftReportsEpoch(null);
-    setDraftWorkEpoch(null);
     setDraftResetKey(value => value + 1);
     setDraftWorkAuthorizationEpoch(workAuthorizationEpochRef.current);
   }
 
   const sendMessage = useMutation({
-    mutationFn: ({ sessionId, scopeVersion, content, clientMessageId, draftRevision, images, modelId, expectedModuleEpochs, workAuthorizationEpoch: _workAuthorizationEpoch }: PendingMessage & {
+    mutationFn: ({ sessionId, scopeVersion, content, clientMessageId, draftRevision, images, modelId, workAuthorizationEpoch: _workAuthorizationEpoch }: PendingMessage & {
       originSessionId: string | null;
       scopeVersion: number;
       sessionId: string;
@@ -274,7 +251,6 @@ export function AgentAssistant({ open, suggestedScope, presentation = 'panel', i
       content,
       clientMessageId,
       expectedScopeVersion: scopeVersion,
-      expectedModuleEpochs,
       images,
       modelId,
     }),
@@ -302,16 +278,6 @@ export function AgentAssistant({ open, suggestedScope, presentation = 'panel', i
       setFormError(null);
       void queryClient.invalidateQueries({ queryKey: ['assistant', 'sessions'] });
       if (input.pendingMessage) {
-        const expectedReportsEpoch = input.pendingMessage.expectedModuleEpochs?.reports;
-        if (expectedReportsEpoch !== undefined && expectedReportsEpoch !== reportsEpochRef.current) {
-          setFormError("工作报告能力已在新建会话期间变更。你的本地输入已保留，未自动发送；请在确认当前范围后手动发送或放弃它。");
-          return;
-        }
-        const expectedWorkEpoch = input.pendingMessage.expectedModuleEpochs?.work;
-        if (expectedWorkEpoch !== undefined && (!workAvailableRef.current || expectedWorkEpoch !== workEpochRef.current)) {
-          setFormError("Work 能力已在新建会话期间变更。你的本地输入已保留，未自动发送；请在确认当前范围后手动发送或放弃它。");
-          return;
-        }
         if (input.pendingMessage.workAuthorizationEpoch !== workAuthorizationEpochRef.current) {
           setFormError("Work 访问范围已在新建会话期间变更。你的本地输入已保留，未自动发送；请确认当前范围后放弃并重新输入。");
           return;
@@ -427,12 +393,6 @@ export function AgentAssistant({ open, suggestedScope, presentation = 'panel', i
     draftRef.current = value;
     setDraft(value);
     if (wasEmpty && (value.trim() || draftImagesRef.current.length > 0)) {
-      const capturedReportsEpoch = reportsAvailableRef.current ? reportsEpochRef.current : null;
-      const capturedWorkEpoch = workAvailableRef.current ? workEpochRef.current : null;
-      draftReportsEpochRef.current = capturedReportsEpoch;
-      draftWorkEpochRef.current = capturedWorkEpoch;
-      setDraftReportsEpoch(capturedReportsEpoch);
-      setDraftWorkEpoch(capturedWorkEpoch);
       setDraftWorkAuthorizationEpoch(workAuthorizationEpochRef.current);
     }
     if (formError) setFormError(null);
@@ -440,7 +400,6 @@ export function AgentAssistant({ open, suggestedScope, presentation = 'panel', i
 
   async function addDraftImages(files: File[]) {
     const originatingWorkAuthorizationEpoch = workAuthorizationEpochRef.current;
-    const originatingReportsEpoch = reportsAvailableRef.current ? reportsEpochRef.current : null;
     if (!selectedModel) {
       setFormError(modelsQuery.isError ? '无法确认可用模型，请先重试加载模型列表。' : '请先选择可用模型后再添加图片。');
       return;
@@ -490,11 +449,6 @@ export function AgentAssistant({ open, suggestedScope, presentation = 'panel', i
       draftImagesRef.current = next;
       setDraftImages(next);
       if (wasEmpty) {
-        draftReportsEpochRef.current = originatingReportsEpoch;
-        setDraftReportsEpoch(originatingReportsEpoch);
-        const originatingWorkEpoch = workAvailableRef.current ? workEpochRef.current : null;
-        draftWorkEpochRef.current = originatingWorkEpoch;
-        setDraftWorkEpoch(originatingWorkEpoch);
         setDraftWorkAuthorizationEpoch(originatingWorkAuthorizationEpoch);
       }
       markDraftChanged();
@@ -608,15 +562,10 @@ export function AgentAssistant({ open, suggestedScope, presentation = 'panel', i
     if (!requireExecutionCapability(current?.scope ?? suggestedScope?.scope ?? null)) return;
 
     const clientMessageId = draftClientMessageId ?? crypto.randomUUID();
-    const expectedModuleEpochs = {
-      ...(draftReportsEpochRef.current === null ? {} : { reports: draftReportsEpochRef.current }),
-      ...(draftWorkEpochRef.current === null ? {} : { work: draftWorkEpochRef.current }),
-    };
     const pendingMessage: PendingMessage = {
       clientMessageId,
       content,
       draftRevision: draftRevisionRef.current,
-      expectedModuleEpochs: Object.keys(expectedModuleEpochs).length === 0 ? undefined : expectedModuleEpochs,
       images: draftImagesRef.current.map(({ bytes: _bytes, id: _id, ...image }) => image),
       modelId: selectedModelId,
       workAuthorizationEpoch: draftWorkAuthorizationEpoch,
@@ -973,7 +922,7 @@ function AssistantPanel({
       type="info"
     /> : null}
     {reportsExecutionDisabled ? <Banner bordered closeIcon={null} description="工作报告已停用。会话与历史仍可查看；你的本地 Agent 输入未提交，重新启用后也不会自动发送。" fullMode={false} title="报告范围已停止执行" type="warning" /> : null}
-    {draftStale ? <Banner bordered closeIcon={null} description={<span>Reports 能力或 Work 访问范围已在当前输入开始后变更。输入仍保留且不会发送；放弃后可按当前范围重新输入。<Button onClick={onDiscardDraft} size="small" theme="borderless">放弃当前输入</Button></span>} fullMode={false} title="Agent 输入版本已过期" type="warning" /> : null}
+    {draftStale ? <Banner bordered closeIcon={null} description={<span>Work 访问范围已在当前输入开始后变更。输入仍保留且不会发送；放弃后可按当前范围重新输入。<Button onClick={onDiscardDraft} size="small" theme="borderless">放弃当前输入</Button></span>} fullMode={false} title="Agent 输入版本已过期" type="warning" /> : null}
     {capabilitiesLoading ? <p className="agent-assistant-model-notice" role="status">正在确认已部署的助手能力…</p> : null}
     {capabilitiesError ? <p className="agent-assistant-model-notice" role="alert"><IconAlertCircle />无法确认已部署的助手能力；普通执行已停用，会话、历史和设置仍可使用。</p> : null}
     {capabilityUnavailable ? <p className="agent-assistant-model-notice" role="status"><IconAlertCircle />当前范围没有可用的助手能力。普通执行已停用；会话、历史和设置仍可使用。</p> : null}
@@ -1358,7 +1307,6 @@ function ProposalConfirmation({
   proposals: ProposalView[];
 }) {
   const { workContext } = useWorkspace();
-  const workCommand = useWorkCommandEpoch();
   const projects = workContext?.projects ?? [];
   const canApprove = (projectId: string) => projects.some(project => project.id === projectId && !project.archived && project.role === 'manager');
   const queryClient = useQueryClient();
@@ -1368,7 +1316,7 @@ function ProposalConfirmation({
     mutationFn: (proposal: ProposalView) => api.approveProposal(proposal.id, csrfToken, {
       contentHash: proposal.contentHash,
       version: proposal.version,
-    }, workCommand.requireCurrent()),
+    }),
     onSuccess: proposal => {
       setConfirmation(null);
       setMutationError(null);
@@ -1383,7 +1331,7 @@ function ProposalConfirmation({
     mutationFn: (proposal: ProposalView) => api.rejectProposal(proposal.id, csrfToken, {
       contentHash: proposal.contentHash,
       version: proposal.version,
-    }, workCommand.requireCurrent()),
+    }),
     onSuccess: proposal => {
       setConfirmation(null);
       setMutationError(null);
@@ -1402,7 +1350,6 @@ function ProposalConfirmation({
   const pending = approve.isPending || reject.isPending;
   return <section className="agent-assistant-proposals" aria-label="Agent 提案">
     <strong>Agent 提案</strong>
-    {workCommand.stale ? <Banner bordered closeIcon={null} description="Work 能力已在这些提案载入后变更。提案内容仍可查看，但批准或拒绝不会执行；请放弃当前确认并重新载入后再操作。" fullMode={false} title="提案当前只读" type="warning" /> : null}
     {proposals.map(proposal => <article className="agent-assistant-proposal" key={proposal.id}>
       <div>
         <Tag color={proposal.status === 'pending' ? 'orange' : proposal.status === 'applied' ? 'green' : 'grey'} type="light">
@@ -1419,8 +1366,8 @@ function ProposalConfirmation({
       </dl>
       <p className="agent-assistant-muted">创建于 {formatDateTime(proposal.createdAt)} · 内容哈希和版本会在服务端重新校验。</p>
       {proposal.status === 'pending' && canApprove(proposal.projectId) ? <div className="agent-assistant-proposal-actions">
-        <Button disabled={pending || workCommand.stale} onClick={() => { setMutationError(null); setConfirmation({ action: 'approve', proposal }); }} size="small" theme="solid">批准并分配</Button>
-        <Button disabled={pending || workCommand.stale} onClick={() => { setMutationError(null); setConfirmation({ action: 'reject', proposal }); }} size="small" theme="outline" type="danger">拒绝</Button>
+        <Button disabled={pending} onClick={() => { setMutationError(null); setConfirmation({ action: 'approve', proposal }); }} size="small" theme="solid">批准并分配</Button>
+        <Button disabled={pending} onClick={() => { setMutationError(null); setConfirmation({ action: 'reject', proposal }); }} size="small" theme="outline" type="danger">拒绝</Button>
       </div> : null}
       {proposal.status === 'pending' && !canApprove(proposal.projectId) ? <p className="agent-assistant-muted">此提案等待项目负责人确认。</p> : null}
       {confirmation?.proposal.id === proposal.id ? <div className="agent-assistant-proposal-confirm">
@@ -1428,7 +1375,7 @@ function ProposalConfirmation({
         <p>{confirmation.action === 'approve' ? '服务端会重新校验任务、容量、版本和内容哈希；通过后才会生效。' : '拒绝后原提案不会被修改。'}</p>
         <div className="agent-assistant-proposal-actions">
           <Button disabled={pending} onClick={() => setConfirmation(null)} size="small" theme="borderless">返回</Button>
-          <Button disabled={workCommand.stale} loading={pending} onClick={() => confirmation.action === 'approve' ? approve.mutate(proposal) : reject.mutate(proposal)} size="small" theme="solid" type={confirmation.action === 'approve' ? 'primary' : 'danger'}>
+          <Button loading={pending} onClick={() => confirmation.action === 'approve' ? approve.mutate(proposal) : reject.mutate(proposal)} size="small" theme="solid" type={confirmation.action === 'approve' ? 'primary' : 'danger'}>
             {confirmation.action === 'approve' ? '确认批准' : '确认拒绝'}
           </Button>
         </div>

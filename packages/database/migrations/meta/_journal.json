@@ -260,6 +260,13 @@
       "when": 1793946837979,
       "tag": "0036_p2_3_command_confirmations",
       "breakpoints": true
+    },
+    {
+      "idx": 37,
+      "version": "7",
+      "when": 1793947440476,
+      "tag": "0037_p3_agent_home_default",
+      "breakpoints": true
     }
   ]
 }

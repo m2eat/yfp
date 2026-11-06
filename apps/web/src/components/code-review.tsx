@@ -5,7 +5,7 @@ import { Banner, Button, Form, Modal, Tag, Toast } from "@douyinfe/semi-ui";
 import type { CodeConnectionList, CodeEvidenceSnapshot, CodePullLinkView, CodeReviewDecisionView, IssueCodeReviewView } from "@yfp/contracts";
 
 import { ErrorPanel, LoadingPanel } from "@/components/states";
-import { useWorkCommandEpoch, useWorkspace } from "@/components/workspace";
+import { useWorkspace } from "@/components/workspace";
 import { invalidateWorkData } from "@/components/work-view";
 import { formatDateTime } from "@/lib/format";
 import { focusFirstInvalidField, modalBodyStyle } from "@/lib/form";
@@ -105,24 +105,22 @@ function LinkDialog({
   scopeKey: string;
 }) {
   const { session, workAuthorizationEpoch } = useWorkspace();
-  const workCommand = useWorkCommandEpoch();
   const [open, setOpen] = useState(false);
   const [formEpoch, setFormEpoch] = useState(0);
   const [formError, setFormError] = useState<string | null>(null);
   const scopeRef = useRef(scopeKey);
   scopeRef.current = scopeKey;
   const connections = useQuery({
-    queryKey: ["code-connections", projectId, session.tenant.id, session.person.id, workAuthorizationEpoch, workCommand.currentEpoch],
+    queryKey: ["code-connections", projectId, session.tenant.id, session.person.id, workAuthorizationEpoch],
     queryFn: () => workApi.listCodeConnections(projectId),
     enabled: open,
   });
   const link = useMutation({
-    mutationFn: (input: { connectionId: string; number: number }) => workApi.linkCodePull(issueId, { ...input, version: issueVersion }, session.csrfToken, workCommand.requireCurrent()),
+    mutationFn: (input: { connectionId: string; number: number }) => workApi.linkCodePull(issueId, { ...input, version: issueVersion }, session.csrfToken),
   });
   const usableConnections = (connections.data as CodeConnectionList | undefined)?.connections.filter(connection => connection.enabled && connection.canManage) ?? [];
 
   function openDialog() {
-    workCommand.captureCurrent();
     setFormError(null);
     setFormEpoch(value => value + 1);
     setOpen(true);
@@ -151,7 +149,6 @@ function LinkDialog({
     <Modal bodyStyle={modalBodyStyle} centered closable={!link.isPending} footer={null} maskClosable={!link.isPending} onCancel={() => { if (!link.isPending) setOpen(false); }} title="关联代码 PR/MR" visible={open} width={modalWidth}>
       <div className="code-review-dialog">
         <p>关联会以当前需求版本 v{issueVersion} 保存。随后请使用“刷新实际证据”读取平台当前状态；保存关联不代表证据读取成功。不会执行平台写入、评论、合并或运行仓库代码。</p>
-        {workCommand.stale ? <Banner bordered description="Work 能力版本已变更。此输入已保留但不能提交；关闭后重新打开并核对当前需求。" fullMode={false} title="关联当前只读" type="warning" /> : null}
         {connections.isError ? <Banner bordered description={errorMessage(connections.error, "无法读取可管理代码连接")} fullMode={false} title="连接列表不可用" type="danger" /> : null}
         <Form<LinkValues> autoScrollToError className="code-review-dialog__form" initValues={{ connectionId: undefined, number: "" }} key={`${open ? "open" : "closed"}:${formEpoch}`} onSubmit={submit} onSubmitFail={focusFirstInvalidField}>
           <Form.Select disabled={connections.isPending || link.isPending || usableConnections.length === 0} field="connectionId" label="已启用的代码连接" optionList={usableConnections.map(connection => ({ label: `${connection.name} · ${connection.repository} → ${connection.targetBranch}`, value: connection.id }))} rules={[{ message: "请选择代码连接。", required: true }]} />
@@ -170,9 +167,8 @@ function HistoricalDecisionEvidenceDialog({ decision, issueId, onClose }: {
   onClose: () => void;
 }) {
   const { session, workAuthorizationEpoch } = useWorkspace();
-  const workCommand = useWorkCommandEpoch();
   const evidence = useQuery({
-    queryKey: ["code-decision-evidence", issueId, decision?.id ?? "none", session.tenant.id, session.person.id, workAuthorizationEpoch, workCommand.currentEpoch],
+    queryKey: ["code-decision-evidence", issueId, decision?.id ?? "none", session.tenant.id, session.person.id, workAuthorizationEpoch],
     queryFn: () => workApi.getCodeDecisionEvidence(issueId, decision!.id),
     enabled: Boolean(decision),
   });
@@ -203,12 +199,11 @@ function HistoricalDecisionEvidenceDialog({ decision, issueId, onClose }: {
 
 export function CodeReviewSurface({ issueId, projectId, readOnly = false }: { issueId: string; projectId: string; readOnly?: boolean }) {
   const { session, workAuthorizationEpoch } = useWorkspace();
-  const workCommand = useWorkCommandEpoch();
   const queryClient = useQueryClient();
-  const scopeKey = `${session.tenant.id}:${session.person.id}:${workAuthorizationEpoch}:${workCommand.currentEpoch}`;
+  const scopeKey = `${session.tenant.id}:${session.person.id}:${workAuthorizationEpoch}`;
   const scopeRef = useRef(scopeKey);
   scopeRef.current = scopeKey;
-  const reviewKey = ["issue-code-review", issueId, session.tenant.id, session.person.id, workAuthorizationEpoch, workCommand.currentEpoch] as const;
+  const reviewKey = ["issue-code-review", issueId, session.tenant.id, session.person.id, workAuthorizationEpoch] as const;
   const review = useQuery({ queryKey: reviewKey, queryFn: () => workApi.getCodeReview(issueId) });
   const [removeLink, setRemoveLink] = useState<CodePullLinkView | null>(null);
   const [removeFormEpoch, setRemoveFormEpoch] = useState(0);
@@ -216,13 +211,13 @@ export function CodeReviewSurface({ issueId, projectId, readOnly = false }: { is
   const [decisionError, setDecisionError] = useState<string | null>(null);
   const [decisionEvidence, setDecisionEvidence] = useState<CodeReviewDecisionView | null>(null);
   const unlink = useMutation({
-    mutationFn: ({ linkId, version, reason }: { linkId: string; version: number; reason: string }) => workApi.unlinkCodePull(issueId, linkId, { reason, version }, session.csrfToken, workCommand.requireCurrent()),
+    mutationFn: ({ linkId, version, reason }: { linkId: string; version: number; reason: string }) => workApi.unlinkCodePull(issueId, linkId, { reason, version }, session.csrfToken),
   });
   const refresh = useMutation({
-    mutationFn: (version: number) => workApi.refreshCodeReview(issueId, version, session.csrfToken, workCommand.requireCurrent()),
+    mutationFn: (version: number) => workApi.refreshCodeReview(issueId, version, session.csrfToken),
   });
   const decide = useMutation({
-    mutationFn: (input: { acknowledgedLimitations: true; contentHash: string; decision: "approved" | "changes_requested"; reason: string; version: number }) => workApi.decideCodeReview(issueId, input, session.csrfToken, workCommand.requireCurrent()),
+    mutationFn: (input: { acknowledgedLimitations: true; contentHash: string; decision: "approved" | "changes_requested"; reason: string; version: number }) => workApi.decideCodeReview(issueId, input, session.csrfToken),
   });
 
   async function acceptReviewResult(next: IssueCodeReviewView) {
@@ -232,7 +227,6 @@ export function CodeReviewSurface({ issueId, projectId, readOnly = false }: { is
   }
 
   function openRemove(link: CodePullLinkView) {
-    workCommand.captureCurrent();
     setRemoveError(null);
     setRemoveFormEpoch(value => value + 1);
     setRemoveLink(link);
@@ -258,7 +252,6 @@ export function CodeReviewSurface({ issueId, projectId, readOnly = false }: { is
   }
 
   function refreshEvidence(version: number) {
-    workCommand.captureCurrent();
     refresh.mutate(version, {
       onSuccess: next => {
         if (scopeRef.current !== scopeKey) return;
@@ -298,7 +291,7 @@ export function CodeReviewSurface({ issueId, projectId, readOnly = false }: { is
   if (review.isPending) return <LoadingPanel rows={5} />;
   if (review.isError) return <ErrorPanel error={review.error} onRetry={() => review.refetch()} title="无法读取代码评审证据" />;
   const data = review.data;
-  const disabled = readOnly || workCommand.stale;
+  const disabled = readOnly;
   const activeLinks = data.links.filter(link => link.active);
   const hasActiveCodeLinks = activeLinks.length > 0;
   const hasRestrictedEvidence = data.links.some(link => link.restricted);
@@ -315,7 +308,6 @@ export function CodeReviewSurface({ issueId, projectId, readOnly = false }: { is
         <Button data-testid="code-review-refresh" disabled={disabled || refresh.isPending || activeLinks.length === 0} icon={<IconRefresh />} loading={refresh.isPending} onClick={() => refreshEvidence(data.issueVersion)} size="small" theme="outline">刷新实际证据</Button>
       </div>
     </header>
-    {workCommand.stale ? <Banner bordered description="Work 能力版本已变更。当前证据只读，关联、移除、刷新和技术决定已暂停；重新打开需求后再操作。" fullMode={false} title="代码评审当前只读" type="warning" /> : null}
     {readOnly ? <Banner bordered description="项目已归档或 Work 当前只读。历史代码证据仍可查看，但不会读取平台或写入技术决定。" fullMode={false} title="代码评审只读" type="warning" /> : null}
     {!data.canManage ? <Banner bordered description="只有当前项目管理员可以关联或移除 PR/MR。管理员本身仍必须在连接的明确读取者名单中才能查看非受限证据。" fullMode={false} title="关联管理不可用" type="info" /> : null}
     {hasActiveCodeLinks && !data.canReview ? <Banner bordered description="只有此需求当前指定的技术评审人，并且同时拥有当前项目职责与该连接的明确读取资格，才能记录本地技术决定。" fullMode={false} title="技术决定不可用" type="info" /> : null}

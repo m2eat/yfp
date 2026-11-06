@@ -22,7 +22,7 @@ import {
   type WorkStatus,
   workApi,
 } from "@/lib/work-api";
-import { useWorkCommandEpoch, useWorkspace } from "@/components/workspace";
+import { useWorkspace } from "@/components/workspace";
 import { usePanelDraft } from "@/components/workspace-panel";
 import { api } from "@/lib/api";
 import { focusFirstInvalidField } from "@/lib/form";
@@ -346,7 +346,6 @@ export function ScheduleProposalSurface({ item, people, canApprove, initialDates
   onDone?: () => void;
 }) {
   const { session } = useWorkspace();
-  const workCommand = useWorkCommandEpoch();
   const queryClient = useQueryClient();
   const [error, setError] = useState<string | null>(null);
   const [proposal, setProposal] = useState<ScheduleProposal | null>(null);
@@ -388,7 +387,6 @@ export function ScheduleProposalSurface({ item, people, canApprove, initialDates
 
   function submit(input: ScheduleFormValues) {
     if (submitting) return;
-    if (workCommand.stale) return setError("Work 能力已在安排表单载入后变更。当前输入仍保留，请返回详情后重新打开安排。");
     if (!allowedStatus || missing.length || changed) return setError("请先核对最新需求并补齐交付信息。");
     const plannedStart = dateValue(input.plannedStart);
     const plannedEnd = dateValue(input.plannedEnd);
@@ -405,7 +403,7 @@ export function ScheduleProposalSurface({ item, people, canApprove, initialDates
     void workApi.createScheduleProposal(item.projectId, {
       issueId: item.id, personId: input.personId, weekStart, hours,
       dueAt: toShanghaiIso(dueAt), plannedStart, plannedEnd, rationale,
-    }, session.csrfToken, workCommand.requireCurrent()).then(created => {
+    }, session.csrfToken).then(created => {
       setProposal(created);
       void queryClient.invalidateQueries({ queryKey: ["proposals", item.projectId] });
       setDirty(false);
@@ -414,10 +412,10 @@ export function ScheduleProposalSurface({ item, people, canApprove, initialDates
   }
 
   function approve() {
-    if (!proposal || submitting || workCommand.stale) return;
+    if (!proposal || submitting) return;
     setError(null);
     setSubmitting(true);
-    void workApi.approveSchedule(proposal.id, { version: proposal.version, contentHash: proposal.contentHash }, session.csrfToken, workCommand.requireCurrent()).then(() => {
+    void workApi.approveSchedule(proposal.id, { version: proposal.version, contentHash: proposal.contentHash }, session.csrfToken).then(() => {
       invalidateWorkData(queryClient, item.projectId, item.id);
       setDirty(false);
       markClean();
@@ -427,7 +425,6 @@ export function ScheduleProposalSurface({ item, people, canApprove, initialDates
   }
 
   return <section className="work-schedule-surface">
-    {workCommand.stale ? <Banner closeIcon={null} description="Work 能力已在这份安排表单载入后变更。当前输入不会提交；返回详情会明确放弃本地安排输入。" fullMode={false} title="安排当前只读" type="warning" /> : null}
     {proposal ? <div className="flex flex-col gap-4">
       <Banner bordered closeIcon={null} description="审批会重新核对需求版本、容量与资格；成员接受后才形成正式承诺。" fullMode={false} title="核对安排提案" type="info" />
       <dl className="work-plan-dates">
@@ -440,7 +437,7 @@ export function ScheduleProposalSurface({ item, people, canApprove, initialDates
       <p className="whitespace-pre-wrap text-sm">{proposal.content.rationale}</p>
       {error ? <Banner bordered description={error} fullMode={false} title="无法处理安排" type="danger" /> : null}
       <div className="flex flex-wrap gap-2">
-        {canApprove ? <Button disabled={submitting || workCommand.stale} loading={submitting} onClick={approve}>审批并应用</Button> : <span>等待有权管理者审批。</span>}
+        {canApprove ? <Button disabled={submitting} loading={submitting} onClick={approve}>审批并应用</Button> : <span>等待有权管理者审批。</span>}
         <Button disabled={submitting} onClick={onDone} theme="outline">返回详情</Button>
       </div>
     </div> : <Form<ScheduleFormValues> autoScrollToError onSubmitFail={focusFirstInvalidField} initValues={initialValues} onValueChange={next => { setValues({ ...next }); setDirty(true); }} onSubmit={submit}><Banner bordered closeIcon={null} description="先生成提案，核对后批准，再由成员确认；不会自动派单。" fullMode={false} title="安排执行" type="info" />

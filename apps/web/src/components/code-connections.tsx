@@ -6,7 +6,7 @@ import type { ColumnProps } from "@douyinfe/semi-ui/lib/es/table/interface";
 import type { CodeConnectionView, CodePlatformDescriptor, CodePlatformId, CreateCodeConnectionInput, UpdateCodeConnectionInput } from "@yfp/contracts";
 
 import { ErrorPanel, LoadingPanel } from "@/components/states";
-import { useWorkCommandEpoch, useWorkspace } from "@/components/workspace";
+import { useWorkspace } from "@/components/workspace";
 import { formatDateTime } from "@/lib/format";
 import { focusFirstInvalidField, modalBodyStyle } from "@/lib/form";
 import { type ProjectMemberDuty, workApi } from "@/lib/work-api";
@@ -122,7 +122,6 @@ function ConnectionDialog({
   scopeKey: string;
 }) {
   const { session } = useWorkspace();
-  const workCommand = useWorkCommandEpoch();
   const queryClient = useQueryClient();
   const [open, setOpen] = useState(false);
   const [formEpoch, setFormEpoch] = useState(0);
@@ -138,12 +137,11 @@ function ConnectionDialog({
   const providerOptions = platforms.map(platform => ({ label: platform.name, value: platform.id }));
   const save = useMutation({
     mutationFn: (input: CreateCodeConnectionInput | UpdateCodeConnectionInput) => connection
-      ? workApi.updateCodeConnection(connection.id, input as UpdateCodeConnectionInput, session.csrfToken, workCommand.requireCurrent())
-      : workApi.createCodeConnection(projectId, input as CreateCodeConnectionInput, session.csrfToken, workCommand.requireCurrent()),
+      ? workApi.updateCodeConnection(connection.id, input as UpdateCodeConnectionInput, session.csrfToken)
+      : workApi.createCodeConnection(projectId, input as CreateCodeConnectionInput, session.csrfToken),
   });
 
   function openDialog() {
-    workCommand.captureCurrent();
     setChecksOpen(false);
     setFormError(null);
     setFormEpoch(value => value + 1);
@@ -198,10 +196,10 @@ function ConnectionDialog({
   }
 
   const button = editing
-    ? <Button data-testid={`code-connection-edit-${connection.id}`} disabled={workCommand.stale || !canCreate || !connection.canManage} icon={<IconEditStroked />} size="small" theme="borderless">编辑</Button>
-    : <Button data-testid="code-connection-create" disabled={!canCreate || !credentialsReady || workCommand.stale} icon={<IconPlus />} size="small">添加代码连接</Button>;
+    ? <Button data-testid={`code-connection-edit-${connection.id}`} disabled={!canCreate || !connection.canManage} icon={<IconEditStroked />} size="small" theme="borderless">编辑</Button>
+    : <Button data-testid="code-connection-create" disabled={!canCreate || !credentialsReady} icon={<IconPlus />} size="small">添加代码连接</Button>;
   return <>
-    <span onClick={() => { if (!save.isPending && !workCommand.stale && (editing ? canCreate && connection.canManage : canCreate && credentialsReady)) openDialog(); }}>{button}</span>
+    <span onClick={() => { if (!save.isPending && (editing ? canCreate && connection.canManage : canCreate && credentialsReady)) openDialog(); }}>{button}</span>
     <Modal
       bodyStyle={modalBodyStyle}
       centered
@@ -215,7 +213,6 @@ function ConnectionDialog({
     >
       <div className="code-connection-dialog">
         <p className="code-connection-dialog__intro">服务端令牌使用部署密钥加密保存，永不返回到页面或审计记录。连接只允许受部署管理员批准的实例来源；检查会真实请求所选平台，不会模拟成功。</p>
-        {workCommand.stale ? <Banner bordered description="Work 能力在表单载入后已变更。当前输入保留但不能提交；关闭后重新打开并重新核对。" fullMode={false} title="连接配置当前只读" type="warning" /> : null}
         {!credentialsReady ? <Banner bordered description="服务器缺少代码平台加密密钥，不能安全保存访问令牌。请由部署管理员配置 CODE_PLATFORM_ENCRYPTION_KEY 后再创建连接。" fullMode={false} title="缺少加密前提" type="danger" /> : null}
         <Form<ConnectionFormValues>
           autoScrollToError
@@ -277,7 +274,7 @@ function ConnectionDialog({
               {formError ? <Banner bordered description={formError} fullMode={false} title={editing ? "连接未更新" : "连接未创建"} type="danger" /> : null}
               <div className="code-connection-dialog__actions">
                 <Button disabled={save.isPending} onClick={() => setOpen(false)} theme="borderless">取消</Button>
-                <Button disabled={workCommand.stale || save.isPending || !credentialsReady} htmlType="submit" loading={save.isPending} theme="solid">{editing ? "保存连接" : "保存并等待测试"}</Button>
+                <Button disabled={save.isPending || !credentialsReady} htmlType="submit" loading={save.isPending} theme="solid">{editing ? "保存连接" : "保存并等待测试"}</Button>
               </div>
             </>;
           }}
@@ -289,26 +286,24 @@ function ConnectionDialog({
 
 export function CodeConnections({ canManage, projectId }: { canManage: boolean; projectId: string }) {
   const { session, workAuthorizationEpoch } = useWorkspace();
-  const workCommand = useWorkCommandEpoch();
   const queryClient = useQueryClient();
-  const scopeKey = `${session.tenant.id}:${session.person.id}:${workAuthorizationEpoch}:${workCommand.currentEpoch}`;
+  const scopeKey = `${session.tenant.id}:${session.person.id}:${workAuthorizationEpoch}`;
   const scopeRef = useRef(scopeKey);
   scopeRef.current = scopeKey;
   const connections = useQuery({
-    queryKey: ["code-connections", projectId, session.tenant.id, session.person.id, workAuthorizationEpoch, workCommand.currentEpoch],
+    queryKey: ["code-connections", projectId, session.tenant.id, session.person.id, workAuthorizationEpoch],
     queryFn: () => workApi.listCodeConnections(projectId),
   });
   const members = useQuery({
-    queryKey: ["code-connection-members", projectId, session.tenant.id, session.person.id, workAuthorizationEpoch, workCommand.currentEpoch],
+    queryKey: ["code-connection-members", projectId, session.tenant.id, session.person.id, workAuthorizationEpoch],
     queryFn: () => workApi.projectMembers(projectId),
     enabled: canManage,
   });
   const check = useMutation({
-    mutationFn: (connection: CodeConnectionView) => workApi.checkCodeConnection(connection.id, connection.version, session.csrfToken, workCommand.requireCurrent()),
+    mutationFn: (connection: CodeConnectionView) => workApi.checkCodeConnection(connection.id, connection.version, session.csrfToken),
   });
 
   function checkConnection(connection: CodeConnectionView) {
-    workCommand.captureCurrent();
     check.mutate(connection, {
       onSuccess: async () => {
         if (scopeRef.current !== scopeKey) return;
@@ -360,14 +355,14 @@ export function CodeConnections({ canManage, projectId }: { canManage: boolean; 
       fixed: "right",
       title: "操作",
       width: 190,
-      render: (_id: string, connection) => canManage && connection.canManage ? <div className="code-connections__actions"><Button data-testid={`code-connection-check-${connection.id}`} disabled={workCommand.stale || !connection.enabled || check.isPending} icon={<IconRefresh />} loading={check.isPending && check.variables?.id === connection.id} onClick={() => checkConnection(connection)} size="small" theme="outline">测试连接</Button><ConnectionDialog canCreate={canManage} connection={connection} credentialsReady={connections.data?.credentialsReady ?? false} members={members.data ?? []} platforms={connections.data?.providers ?? []} projectId={projectId} scopeKey={scopeKey} /></div> : <span className="code-connections__muted">只读</span>,
+      render: (_id: string, connection) => canManage && connection.canManage ? <div className="code-connections__actions"><Button data-testid={`code-connection-check-${connection.id}`} disabled={!connection.enabled || check.isPending} icon={<IconRefresh />} loading={check.isPending && check.variables?.id === connection.id} onClick={() => checkConnection(connection)} size="small" theme="outline">测试连接</Button><ConnectionDialog canCreate={canManage} connection={connection} credentialsReady={connections.data?.credentialsReady ?? false} members={members.data ?? []} platforms={connections.data?.providers ?? []} projectId={projectId} scopeKey={scopeKey} /></div> : <span className="code-connections__muted">只读</span>,
     },
-  ], [canManage, check.isPending, check.variables, connections.data?.credentialsReady, connections.data?.providers, memberNames, members.data, projectId, scopeKey, workCommand.stale]);
+  ], [canManage, check.isPending, check.variables, connections.data?.credentialsReady, connections.data?.providers, memberNames, members.data, projectId, scopeKey]);
 
   if (connections.isPending) return <LoadingPanel rows={4} />;
   if (connections.isError) return <ErrorPanel error={connections.error} onRetry={() => connections.refetch()} title="无法读取代码连接" />;
   const data = connections.data;
-  const activeManager = canManage && !workCommand.stale;
+  const activeManager = canManage;
   return <section aria-labelledby="code-connections-heading" className="code-connections">
     <header className="code-connections__header">
       <div>
@@ -377,7 +372,6 @@ export function CodeConnections({ canManage, projectId }: { canManage: boolean; 
       {activeManager ? <ConnectionDialog canCreate={canManage} connection={null} credentialsReady={data.credentialsReady} members={members.data ?? []} platforms={data.providers} projectId={projectId} scopeKey={scopeKey} /> : null}
     </header>
     {!data.credentialsReady ? <Banner bordered description="服务器尚未配置代码平台加密密钥，不能安全保存新令牌或宣称连接可用。部署管理员需要配置 CODE_PLATFORM_ENCRYPTION_KEY；实例来源还必须在 CODE_PLATFORM_ALLOWED_ORIGINS 中获批准。" fullMode={false} title="部署前提未满足" type="danger" /> : null}
-    {workCommand.stale ? <Banner bordered description="Work 能力版本已变化。连接事实可查看，但创建、编辑和测试连接已暂停；重新打开项目管理后再操作。" fullMode={false} title="代码连接当前只读" type="warning" /> : null}
     {!canManage ? <Banner bordered description="仅当前项目管理员可维护连接。项目管理员不会自动获得仓库内容读取权；查看代码评审证据仍需列入每个连接的成员名单。" fullMode={false} title="连接配置只读" type="info" /> : null}
     {members.isError ? <Banner bordered description="无法验证当前项目成员，不能安全选择或维护可查看代码评审的成员。请恢复成员资料后再编辑连接。" fullMode={false} title="成员名单不可用" type="warning" /> : null}
     <div className="code-connections__table"><Table columns={columns} dataSource={data.connections} empty={<span>尚未配置代码连接。连接不会从项目成员资格或仓库 URL 自动推断。</span>} pagination={false} rowKey="id" scroll={tableScroll} size="small" /></div>

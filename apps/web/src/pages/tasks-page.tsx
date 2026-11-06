@@ -19,7 +19,7 @@ import {
   workPriorityMeta,
   workStatusMeta,
 } from "@/components/work-view";
-import { projectHref, useWorkCommandEpoch, useWorkContext, useWorkspace } from "@/components/workspace";
+import { projectHref, useWorkContext, useWorkspace } from "@/components/workspace";
 import { type DetailIntent, usePanelDraft, useWorkspacePanel } from "@/components/workspace-panel";
 import { EmptyPanel, ErrorPanel, LoadingPanel, PageHeader } from "@/components/states";
 import { formatDate, formatDateTime, formatHours } from "@/lib/format";
@@ -149,7 +149,6 @@ function IssueFields({ people, scenario, disabled = false, includePeople = true,
 
 export function CreateWorkSurface({ projectId, mode }: { projectId: string; mode: "issue" | "intake" }) {
   const { project, projectLineage, session, workAvailable } = useWorkspace();
-  const workCommand = useWorkCommandEpoch();
   const panel = useWorkspacePanel();
   const queryClient = useQueryClient();
   const currentProject = project?.id === projectId ? project : null;
@@ -162,8 +161,8 @@ export function CreateWorkSurface({ projectId, mode }: { projectId: string; mode
   const isArchived = Boolean(currentProject?.archived);
   const canCreateOfficial = currentProject?.role === "manager" && !isArchived;
   const members = useQuery({ queryKey: ["project-members", projectId], queryFn: () => workApi.projectMembers(projectId), enabled: mode === "issue" && canCreateOfficial && Boolean(projectId) });
-  const createIssue = useMutation({ mutationFn: (input: IssueCreateInput) => workApi.createIssue(projectId, input, session.csrfToken, workCommand.requireCurrent()) });
-  const createIntake = useMutation({ mutationFn: (input: { title: string; body: string; requestedDate: string | null }) => workApi.createIntake(projectId, input, session.csrfToken, workCommand.requireCurrent()) });
+  const createIssue = useMutation({ mutationFn: (input: IssueCreateInput) => workApi.createIssue(projectId, input, session.csrfToken) });
+  const createIntake = useMutation({ mutationFn: (input: { title: string; body: string; requestedDate: string | null }) => workApi.createIntake(projectId, input, session.csrfToken) });
   const currentName = currentProject?.name ?? projectLineage.at(-1)?.name ?? "当前项目";
   const currentScenario = currentProject?.scenario ?? null;
   const capturedScenarioVersion = capturedScenario?.version ?? null;
@@ -188,11 +187,9 @@ export function CreateWorkSurface({ projectId, mode }: { projectId: string; mode
     setCapturedScenario(currentProject?.scenario ?? null);
     markClean();
     setFormEpoch(epoch => epoch + 1);
-    workCommand.captureCurrent();
     void members.refetch();
   }
 
-  const staleNotice = workCommand.stale ? <Banner bordered closeIcon={null} description={<span>Work 能力已在此表单载入后变更。当前输入仍保留且不会提交；{workAvailable ? <Button onClick={discardStaleDraft} size="small" theme="borderless">放弃输入并重新载入</Button> : "重新启用 Work 后，可放弃输入并重新载入。"}</span>} fullMode={false} title="创建表单当前只读" type="warning" /> : null;
   const scenarioNotice = scenarioChanged ? <Banner bordered closeIcon={null} description={<span>此草稿已固定在配置 v{capturedScenarioVersion}；项目当前是 v{currentScenario?.version}。输入已保留，不会静默采用新规则。{workAvailable ? <Button onClick={discardStaleDraft} size="small" theme="borderless">放弃输入并重新载入</Button> : "重新启用 Work 后，可放弃输入并重新载入。"}</span>} fullMode={false} title="项目协作配置已更新" type="warning" /> : null;
 
   function createOfficial(values: IssueFormValues) {
@@ -245,14 +242,13 @@ export function CreateWorkSurface({ projectId, mode }: { projectId: string; mode
   if (!currentScenario || !capturedScenario) return <section className="work-create-surface work-create-surface--read-only"><Banner bordered closeIcon={null} description="尚未读取项目协作配置；不会以默认规则替代当前配置。" fullMode={false} title="暂不能创建" type="warning" /></section>;
   if (mode === "intake") return <section className="work-create-surface work-create-surface--intake">
     <p className="work-create-surface__intro">提交到 <strong>{currentName}</strong>，由项目管理者确认后转为正式需求。当前使用{capturedScenario.preset === "simple" ? "简洁协作" : "严格安排"}配置 v{capturedScenario.version}。</p>
-    {staleNotice}
     {scenarioNotice}
     {receipt ? <Banner bordered closeIcon={null} description={`请求编号 ${receipt.id}，正在等待项目管理者处理。`} fullMode={false} title={`已提交到 ${currentName}`} type="success" /> : <Form<IntakeValues> autoScrollToError onSubmitFail={focusFirstInvalidField} className="work-create-form" key={`${mode}:${projectId}:${formEpoch}`} onValueChange={() => setDirty(true)} onSubmit={submitIntake}>
-      <Form.Input disabled={workCommand.stale} field="title" label="请求标题" placeholder="一句话描述你的需求" maxLength={200} rules={[{ required: true, message: "请输入标题。" }]} />
-      <Form.TextArea disabled={workCommand.stale} field="body" label="说明" maxLength={8000} rows={5} />
-      <Form.DatePicker disabled={workCommand.stale} field="requestedDate" format="yyyy-MM-dd" label="期望日期" />
+      <Form.Input field="title" label="请求标题" placeholder="一句话描述你的需求" maxLength={200} rules={[{ required: true, message: "请输入标题。" }]} />
+      <Form.TextArea field="body" label="说明" maxLength={8000} rows={5} />
+      <Form.DatePicker field="requestedDate" format="yyyy-MM-dd" label="期望日期" />
       {error ? <Banner bordered description={error} fullMode={false} title="无法提交请求" type="danger" /> : null}
-      <Button className="work-create-form__submit" disabled={workCommand.stale} theme="solid" htmlType="submit" loading={createIntake.isPending}>提交需求</Button>
+      <Button className="work-create-form__submit" theme="solid" htmlType="submit" loading={createIntake.isPending}>提交需求</Button>
     </Form>}
   </section>;
   if (members.isPending) return <LoadingPanel rows={4} />;
@@ -261,19 +257,17 @@ export function CreateWorkSurface({ projectId, mode }: { projectId: string; mode
   return <section className="work-create-surface">
     <p className="work-create-surface__intro">创建到 <strong>{currentName}</strong>。此草稿固定使用{capturedScenario.preset === "simple" ? "简洁协作" : "严格安排"}配置 v{capturedScenario.version}。</p>
     {capturedScenario.preset === "simple" ? <Banner bordered closeIcon={null} description="保存后由项目管理者直接分派；实际负责人确认后可开始和完成，无需工时、容量或审核。" fullMode={false} title="简洁协作" type="info" /> : null}
-    {staleNotice}
     {scenarioNotice}
     <Form<IssueFormValues> autoScrollToError onSubmitFail={focusFirstInvalidField} className="work-create-form" initValues={{ kind: "feature", priority: "normal" }} key={`${mode}:${projectId}:${formEpoch}`} onValueChange={() => setDirty(true)} onSubmit={createOfficial}>
-      <IssueFields disabled={workCommand.stale || scenarioChanged} people={people} scenario={capturedScenario} />
+      <IssueFields disabled={scenarioChanged} people={people} scenario={capturedScenario} />
       {error ? <Banner bordered description={error} fullMode={false} title="无法创建需求" type="danger" /> : null}
-      <Button className="work-create-form__submit" disabled={workCommand.stale || scenarioChanged} theme="solid" htmlType="submit" loading={createIssue.isPending}>创建需求</Button>
+      <Button className="work-create-form__submit" disabled={scenarioChanged} theme="solid" htmlType="submit" loading={createIssue.isPending}>创建需求</Button>
     </Form>
   </section>;
 }
 
 function AssignmentActions({ item, onSaved }: { item: WorkItem; onSaved: (next: WorkItem) => void }) {
   const { session } = useWorkspace();
-  const workCommand = useWorkCommandEpoch();
   const [params] = useSearchParams();
   const [conflictVersion, setConflictVersion] = useState<number | null>(() =>
     params.get("intent") === "report-conflict" && Number(params.get("version")) === item.rowVersion
@@ -281,7 +275,7 @@ function AssignmentActions({ item, onSaved }: { item: WorkItem; onSaved: (next: 
   const [dirty, setDirty] = useState(false);
   const markClean = usePanelDraft(`assignment:${item.id}`, dirty);
   const [error, setError] = useState<string | null>(null);
-  const respond = useMutation({ mutationFn: (input: IssueResponseInput) => workApi.respondToIssue(item.id, input, session.csrfToken, workCommand.requireCurrent()) });
+  const respond = useMutation({ mutationFn: (input: IssueResponseInput) => workApi.respondToIssue(item.id, input, session.csrfToken) });
   if (conflictVersion === null && (item.assigneeId !== session.person.id || item.assignmentStatus !== "pending_ack")) return null;
   function respondToAssignment(input: IssueResponseInput) {
     setError(null);
@@ -303,12 +297,11 @@ function AssignmentActions({ item, onSaved }: { item: WorkItem; onSaved: (next: 
 }
 function SimpleAssignmentActions({ item, people, onSaved }: { item: WorkItem; people: ProjectMemberDuty[]; onSaved: (next: WorkItem) => void }) {
   const { session } = useWorkspace();
-  const workCommand = useWorkCommandEpoch();
   const [open, setOpen] = useState(false);
   const [dirty, setDirty] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const markClean = usePanelDraft(`simple-assignment:${item.id}`, dirty);
-  const assign = useMutation({ mutationFn: (input: { personId: string; reason: string }) => workApi.assignSimpleIssue(item.id, { version: item.rowVersion, ...input }, session.csrfToken, workCommand.requireCurrent()) });
+  const assign = useMutation({ mutationFn: (input: { personId: string; reason: string }) => workApi.assignSimpleIssue(item.id, { version: item.rowVersion, ...input }, session.csrfToken) });
   const peopleOptions = people
     .filter(person => person.active && person.acceptingWork && person.duties.includes("executor"))
     .map(person => ({ value: person.id, label: person.jobTitle ? `${person.name} · ${person.jobTitle}` : person.name }));
@@ -322,21 +315,20 @@ function SimpleAssignmentActions({ item, people, onSaved }: { item: WorkItem; pe
     assign.mutate({ personId, reason }, { onSuccess: updated => { setOpen(false); setDirty(false); markClean(); onSaved(updated); }, onError: failure => setError(issueError(failure, "无法分派；请核对需求状态、成员资格和最新版本。")) });
   }}>
     <Banner bordered closeIcon={null} description="不会创建工时、容量或审核记录。实际负责人会收到确认通知；确认后才可开始并完成。" fullMode={false} title="简洁协作直接分派" type="info" />
-    <Form.Select disabled={workCommand.stale} field="personId" filter label="实际负责人" optionList={peopleOptions} rules={[{ required: true, message: "请选择实际负责人。" }]} />
-    <Form.TextArea disabled={workCommand.stale} field="reason" label="分派原因" maxLength={2000} rows={3} rules={[{ required: true, message: "请填写分派原因。" }]} />
+    <Form.Select field="personId" filter label="实际负责人" optionList={peopleOptions} rules={[{ required: true, message: "请选择实际负责人。" }]} />
+    <Form.TextArea field="reason" label="分派原因" maxLength={2000} rows={3} rules={[{ required: true, message: "请填写分派原因。" }]} />
     {error ? <Banner bordered description={error} fullMode={false} title="无法分派" type="danger" /> : null}
-    <div className="flex gap-2"><Button disabled={workCommand.stale} htmlType="submit" loading={assign.isPending}>发送确认</Button><Button disabled={assign.isPending} onClick={() => { setOpen(false); setDirty(false); markClean(); }} theme="outline">取消</Button></div>
+    <div className="flex gap-2"><Button htmlType="submit" loading={assign.isPending}>发送确认</Button><Button disabled={assign.isPending} onClick={() => { setOpen(false); setDirty(false); markClean(); }} theme="outline">取消</Button></div>
   </Form>;
 }
 
 function WorkflowMigrationActions({ item, scenario, onSaved }: { item: WorkItem; scenario: WorkScenario; onSaved: (next: WorkItem) => void }) {
   const { session } = useWorkspace();
-  const workCommand = useWorkCommandEpoch();
   const [command, setCommand] = useState<{ version: number; scenarioVersion: number } | null>(null);
   const [dirty, setDirty] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const markClean = usePanelDraft(`workflow-migration:${item.id}`, dirty);
-  const migrate = useMutation({ mutationFn: (reason: string) => workApi.migrateIssueWorkflow(item.id, { version: command!.version, scenarioVersion: command!.scenarioVersion, reason }, session.csrfToken, workCommand.requireCurrent()) });
+  const migrate = useMutation({ mutationFn: (reason: string) => workApi.migrateIssueWorkflow(item.id, { version: command!.version, scenarioVersion: command!.scenarioVersion, reason }, session.csrfToken) });
   const needsMigration = item.workflow.preset !== scenario.preset || item.workflow.scenarioVersion !== scenario.version;
 
   if (!needsMigration) return null;
@@ -348,21 +340,20 @@ function WorkflowMigrationActions({ item, scenario, onSaved }: { item: WorkItem;
     migrate.mutate(reason, { onSuccess: updated => { setCommand(null); setDirty(false); markClean(); onSaved(updated); }, onError: failure => setError(issueError(failure, "无法迁移流程；服务端会保留不符合迁移条件的既有承诺和历史。")) });
   }}>
     <Banner bordered closeIcon={null} description={`目标为当前${scenario.preset === "simple" ? "简洁协作" : "严格安排"}配置 v${command.scenarioVersion}。仅未触及的待分诊或待规划需求可以迁移；已有分派、承诺、提案、实际开始或历史记录会被服务端拒绝。`} fullMode={false} title="显式迁移固定流程" type="warning" />
-    <Form.TextArea disabled={workCommand.stale} field="reason" label="迁移原因" maxLength={2000} rows={3} rules={[{ required: true, message: "请说明迁移原因。" }]} />
+    <Form.TextArea field="reason" label="迁移原因" maxLength={2000} rows={3} rules={[{ required: true, message: "请说明迁移原因。" }]} />
     {error ? <Banner bordered description={error} fullMode={false} title="迁移未完成" type="danger" /> : null}
-    <div className="flex gap-2"><Button disabled={workCommand.stale} htmlType="submit" loading={migrate.isPending}>确认迁移</Button><Button disabled={migrate.isPending} onClick={() => { setCommand(null); setDirty(false); markClean(); }} theme="outline">取消</Button></div>
+    <div className="flex gap-2"><Button htmlType="submit" loading={migrate.isPending}>确认迁移</Button><Button disabled={migrate.isPending} onClick={() => { setCommand(null); setDirty(false); markClean(); }} theme="outline">取消</Button></div>
   </Form>;
 }
 
 function DetailEditor({ item, people, scenario, onSaved }: { item: WorkItem; people: WorkPerson[]; scenario: WorkScenario; onSaved: (next: WorkItem) => void }) {
   const { session } = useWorkspace();
-  const workCommand = useWorkCommandEpoch();
   const queryClient = useQueryClient();
   const [draftItem, setDraftItem] = useState<WorkItem | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [dirty, setDirty] = useState(false);
   const markClean = usePanelDraft(`issue-edit:${item.id}`, dirty);
-  const save = useMutation({ mutationFn: (input: IssueUpdateInput) => workApi.updateIssue(item.id, input, session.csrfToken, workCommand.requireCurrent()) });
+  const save = useMutation({ mutationFn: (input: IssueUpdateInput) => workApi.updateIssue(item.id, input, session.csrfToken) });
   function submit(values: IssueFormValues) {
     const input = issueInput(values);
     if (!input || !draftItem) return setError("请填写标题；工时估算须为大于 0 的数字或留空。");
@@ -389,18 +380,17 @@ function DetailEditor({ item, people, scenario, onSaved }: { item: WorkItem; peo
 
 function StatusActions({ item, onSaved, primary = false }: { item: WorkItem; onSaved: (next: WorkItem) => void; primary?: boolean }) {
   const { session, workAuthorizationEpoch } = useWorkspace();
-  const workCommand = useWorkCommandEpoch();
   const { projects } = useWorkContext();
   const [error, setError] = useState<string | null>(null);
   const manager = projects.some(project => project.id === item.projectId && project.role === "manager");
   const executor = item.assigneeId === session.person.id && item.assignmentStatus === "accepted";
   const simple = item.workflow.preset === "simple";
   const codeReview = useQuery({
-    queryKey: ["issue-code-review", item.id, session.tenant.id, session.person.id, workAuthorizationEpoch, workCommand.currentEpoch],
+    queryKey: ["issue-code-review", item.id, session.tenant.id, session.person.id, workAuthorizationEpoch],
     queryFn: () => workApi.getCodeReview(item.id),
     enabled: !simple && item.status === "review",
   });
-  const transition = useMutation({ mutationFn: (status: TransitionStatus) => workApi.transitionIssue(item.id, { version: item.rowVersion, status }, session.csrfToken, workCommand.requireCurrent()) });
+  const transition = useMutation({ mutationFn: (status: TransitionStatus) => workApi.transitionIssue(item.id, { version: item.rowVersion, status }, session.csrfToken) });
   const candidates = (simple ? simpleStatusTransitions : statusTransitions)[item.status].filter(status => (primary ? status !== "cancelled" : status === "cancelled") && (status === "cancelled" ? manager : status === "done" ? simple ? executor : manager || item.acceptorId === session.person.id : executor));
   if (!candidates.length) return null;
   const candidate = candidates[0];
@@ -420,12 +410,11 @@ function StatusActions({ item, onSaved, primary = false }: { item: WorkItem; onS
 
 function BlockActions({ item, onSaved }: { item: WorkItem; onSaved: (next: WorkItem) => void }) {
   const { session } = useWorkspace();
-  const workCommand = useWorkCommandEpoch();
   const [draftVersion, setDraftVersion] = useState<number | null>(null);
   const [dirty, setDirty] = useState(false);
   const markClean = usePanelDraft(`block:${item.id}`, dirty);
   const [error, setError] = useState<string | null>(null);
-  const save = useMutation({ mutationFn: (reason: string | null) => workApi.setIssueBlocked(item.id, { version: draftVersion ?? item.rowVersion, reason }, session.csrfToken, workCommand.requireCurrent()) });
+  const save = useMutation({ mutationFn: (reason: string | null) => workApi.setIssueBlocked(item.id, { version: draftVersion ?? item.rowVersion, reason }, session.csrfToken) });
   if (item.blockedReason && draftVersion === null) return <div className="flex flex-col gap-2"><Banner bordered closeIcon={null} description={item.blockedReason} fullMode={false} title="当前阻塞" type="danger" /><Button loading={save.isPending} onClick={() => save.mutate(null, { onSuccess: onSaved, onError: reason => setError(issueError(reason, "无法解除阻塞")) })} theme="outline">解除阻塞</Button>{error ? <Banner bordered description={error} fullMode={false} title="操作失败" type="danger" /> : null}</div>;
   if (draftVersion === null) return <Button icon={<IconAlertCircle />} onClick={() => setDraftVersion(item.rowVersion)} theme="outline">记录阻塞</Button>;
   return <Form<ReasonValues> autoScrollToError onSubmitFail={focusFirstInvalidField} onValueChange={() => setDirty(true)} onSubmit={values => {
@@ -440,12 +429,11 @@ function BlockActions({ item, onSaved }: { item: WorkItem; onSaved: (next: WorkI
 
 function DependencyActions({ item, onSaved }: { item: WorkItem; onSaved: (next: WorkItem) => void }) {
   const { session } = useWorkspace();
-  const workCommand = useWorkCommandEpoch();
   const [draftItem, setDraftItem] = useState<WorkItem | null>(null);
   const [dirty, setDirty] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const markClean = usePanelDraft(`issue-dependencies:${item.id}`, dirty);
-  const save = useMutation({ mutationFn: (dependencies: Array<{ dependsOnIssueId: string; kind: "blocks" | "relates" }>) => workApi.setIssueDependencies(item.id, { version: draftItem!.rowVersion, dependencies }, session.csrfToken, workCommand.requireCurrent()) });
+  const save = useMutation({ mutationFn: (dependencies: Array<{ dependsOnIssueId: string; kind: "blocks" | "relates" }>) => workApi.setIssueDependencies(item.id, { version: draftItem!.rowVersion, dependencies }, session.csrfToken) });
   const initialDependencies = draftItem?.dependencySummaries.map(dependency => `${dependency.id} ${dependency.kind}`).join("\n");
 
   function submit(values: DependencyValues) {
@@ -488,14 +476,13 @@ function DependencyActions({ item, onSaved }: { item: WorkItem; onSaved: (next: 
 
 function LifecycleActions({ item, onSaved }: { item: WorkItem; onSaved: (next: WorkItem) => void }) {
   const { session } = useWorkspace();
-  const workCommand = useWorkCommandEpoch();
   const [command, setCommand] = useState<{ kind: "return" | "reopen"; version: number } | null>(null);
   const [dirty, setDirty] = useState(false);
   const markClean = usePanelDraft(`lifecycle:${item.id}`, dirty);
   const [error, setError] = useState<string | null>(null);
   const mutation = useMutation({ mutationFn: (reason: string) => command!.kind === "return"
-    ? workApi.returnIssue(item.id, { version: command!.version, reason }, session.csrfToken, workCommand.requireCurrent())
-    : workApi.reopenIssue(item.id, { version: command!.version, reason }, session.csrfToken, workCommand.requireCurrent()) });
+    ? workApi.returnIssue(item.id, { version: command!.version, reason }, session.csrfToken)
+    : workApi.reopenIssue(item.id, { version: command!.version, reason }, session.csrfToken) });
   if (!command && item.status !== "review" && item.status !== "done") return null;
   return <div className="flex flex-col gap-2">{command ? <Form<ReasonValues> autoScrollToError onSubmitFail={focusFirstInvalidField} onValueChange={() => setDirty(true)} onSubmit={values => {
     const reason = String(values.reason ?? "").trim();
@@ -724,7 +711,6 @@ export function TaskDetailSurface({ taskId, initialIntent, embedded = false }: {
 
 function IntakeTriage({ projectId, scenario, onOpenDetail, onReview }: { projectId: string; scenario: WorkScenario; onOpenDetail: (id: string) => void; onReview: () => void }) {
   const { session } = useWorkspace();
-  const workCommand = useWorkCommandEpoch();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [params, setParams] = useSearchParams();
@@ -732,8 +718,8 @@ function IntakeTriage({ projectId, scenario, onOpenDetail, onReview }: { project
   const [open, setOpen] = useState(Boolean(requestedIntakeId));
   const [selected, setSelected] = useState<Intake | null>(null);
   const intakes = useQuery({ queryKey: ["intakes", projectId], queryFn: () => workApi.intakes(projectId), enabled: open });
-  const accept = useMutation({ mutationFn: ({ intake, issue }: { intake: Intake; issue: IssueCreateInput }) => workApi.acceptIntake(intake.id, { version: intake.rowVersion, issue }, session.csrfToken, workCommand.requireCurrent()) });
-  const reject = useMutation({ mutationFn: ({ intake, reason }: { intake: Intake; reason: string }) => workApi.rejectIntake(intake.id, { version: intake.rowVersion, reason }, session.csrfToken, workCommand.requireCurrent()) });
+  const accept = useMutation({ mutationFn: ({ intake, issue }: { intake: Intake; issue: IssueCreateInput }) => workApi.acceptIntake(intake.id, { version: intake.rowVersion, issue }, session.csrfToken) });
+  const reject = useMutation({ mutationFn: ({ intake, reason }: { intake: Intake; reason: string }) => workApi.rejectIntake(intake.id, { version: intake.rowVersion, reason }, session.csrfToken) });
   const pending = intakes.data?.filter(intake => intake.status === "open") ?? [];
   useEffect(() => {
     if (requestedIntakeId) setOpen(true);

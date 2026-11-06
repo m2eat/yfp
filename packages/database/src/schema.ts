@@ -13,8 +13,8 @@ export const people = pgTable('people', {
   name: text().notNull(), jobTitle: text('job_title').notNull().default(''), skills: text().array().notNull().default(sql`'{}'::text[]`),
   responsibilities: text().notNull().default(''), active: boolean().notNull().default(true),
   rowVersion: integer('row_version').notNull().default(1),
-  defaultPage: text('default_page').$type<'home' | 'projects' | 'tasks'>().notNull().default('home'),
-}, t => [unique().on(t.tenantId, t.id), check('people_default_page', sql`${t.defaultPage} in ('home', 'projects', 'tasks')`)]);
+  defaultPage: text('default_page').$type<'agent' | 'home' | 'projects' | 'tasks'>().notNull().default('agent'),
+}, t => [unique().on(t.tenantId, t.id), check('people_default_page', sql`${t.defaultPage} in ('agent', 'home', 'projects', 'tasks')`)]);
 export const externalIdentities = pgTable('external_identities', {
   id: uuid().defaultRandom().primaryKey(), tenantId: uuid('tenant_id').notNull(), personId: uuid('person_id').notNull(),
   providerTenantKey: text('provider_tenant_key').notNull(), appId: text('app_id').notNull(), openId: text('open_id').notNull(),

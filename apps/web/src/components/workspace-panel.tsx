@@ -144,7 +144,8 @@ export function WorkspacePanelProvider({ children }: { children: ReactNode }) {
   const { project, projectId, session, workAvailable, workContext, workContextState } = useWorkspace();
   const location = useLocation();
   const navigate = useNavigate();
-  const isAgentWorkspace = location.pathname === '/agent';
+  // Pages that embed the assistant themselves; the side Agent panel stays closed there.
+  const isAgentWorkspace = location.pathname === '/agent' || location.pathname === '/home';
   const workReady = workContextState === 'ready' || (!workAvailable && workContext !== null);
   const params = useMemo(() => new URLSearchParams(location.search), [location.search]);
   const requestedMode = panelMode(params);

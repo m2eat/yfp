@@ -20,7 +20,7 @@ import { assistantApi } from '@/lib/assistant-api';
 import { isApiClientError } from '@/lib/api';
 import { formatDateTime } from '@/lib/format';
 import { workApi } from '@/lib/work-api';
-import { useWorkCommandEpoch, useWorkspace } from '@/components/workspace';
+import { useWorkspace } from '@/components/workspace';
 
 type PolicyFormValues = {
   analysisBudgetUsd: string;
@@ -200,7 +200,6 @@ function isFollowUpOperation(operation: DecisionOperation) {
 
 export function AgentManagement({ projectId }: { projectId: string }) {
   const { session, workContext } = useWorkspace();
-  const workCommand = useWorkCommandEpoch();
   const queryClient = useQueryClient();
   const overviewQuery = useQuery({
     queryKey: ['assistant', 'management', 'overview', projectId],
@@ -240,7 +239,7 @@ export function AgentManagement({ projectId }: { projectId: string }) {
   }), [actions]);
 
   const scan = useMutation({
-    mutationFn: () => assistantApi.scanManagement(projectId, session.csrfToken, workCommand.requireCurrent()),
+    mutationFn: () => assistantApi.scanManagement(projectId, session.csrfToken),
     onSuccess: overview => {
       queryClient.setQueryData(['assistant', 'management', 'overview', projectId], overview);
       void queryClient.invalidateQueries({ queryKey: ['assistant', 'management', 'actions', projectId] });
@@ -251,7 +250,7 @@ export function AgentManagement({ projectId }: { projectId: string }) {
     onError: error => Toast.error({ content: errorMessage(error, '项目扫描失败'), stack: true }),
   });
   const updatePolicy = useMutation({
-    mutationFn: (input: ManagementPolicyUpdateInput) => assistantApi.updateManagementPolicy(projectId, session.csrfToken, input, workCommand.requireCurrent()),
+    mutationFn: (input: ManagementPolicyUpdateInput) => assistantApi.updateManagementPolicy(projectId, session.csrfToken, input),
     onSuccess: () => {
       setPolicyError(null);
       void queryClient.invalidateQueries({ queryKey: ['assistant', 'management'] });
@@ -293,12 +292,6 @@ export function AgentManagement({ projectId }: { projectId: string }) {
     });
   }
 
-  function discardStalePolicyChanges() {
-    setPolicyError(null);
-    setPolicyForm(null);
-    workCommand.captureCurrent();
-    void Promise.all([overviewQuery.refetch(), actionsQuery.refetch(), policyQuery.refetch()]);
-  }
 
   if (overviewQuery.isPending && actionsQuery.isPending && policyQuery.isPending) {
     return <p className="agent-assistant-muted" role="status">正在读取项目管理状态…</p>;
@@ -306,7 +299,6 @@ export function AgentManagement({ projectId }: { projectId: string }) {
 
   const overview = overviewQuery.data;
   return <section className="agent-management" aria-label="项目管理决策与行动">
-    {workCommand.stale ? <Banner bordered closeIcon={null} description={<span>Work 能力已在此管理视图载入后变更。现有决策、证据和历史仍可查看；所有处置及手工创建草稿都会保留且不会提交。策略输入可放弃后重新读取。</span>} fullMode={false} title="项目管理当前只读" type="warning" /> : null}
     <header className="agent-management__header">
       <div>
         <h3>决策与行动</h3>
@@ -314,7 +306,7 @@ export function AgentManagement({ projectId }: { projectId: string }) {
       </div>
       <div className="agent-management__header-actions">
         <Button icon={<IconRefresh />} loading={overviewQuery.isFetching || actionsQuery.isFetching || policyQuery.isFetching} onClick={() => { void Promise.all([overviewQuery.refetch(), actionsQuery.refetch(), policyQuery.refetch()]); void queryClient.invalidateQueries({ queryKey: ['assistant', 'management', 'detail'] }); }} size="small" theme="outline">刷新</Button>
-        <Button disabled={workCommand.stale || scan.isPending} loading={scan.isPending} onClick={() => scan.mutate()} size="small" theme="solid">扫描</Button>
+        <Button disabled={scan.isPending} loading={scan.isPending} onClick={() => scan.mutate()} size="small" theme="solid">扫描</Button>
       </div>
     </header>
     {overviewQuery.isError ? <Banner bordered description={errorMessage(overviewQuery.error, '无法读取项目管理概览')} fullMode={false} title="概览不可用" type="danger" /> : null}
@@ -340,24 +332,23 @@ export function AgentManagement({ projectId }: { projectId: string }) {
     {policy && policyForm ? <section className="agent-management__policy" aria-labelledby="agent-management-policy-heading">
       <div className="agent-management__section-heading"><div><h4 id="agent-management-policy-heading">项目策略</h4><p>扫描不会自动发通知；只有在此明确授权模型分析后，扫描才可能产生模型费用。</p></div><Tag color={policy.enabled ? 'green' : 'grey'} type="light">{policy.enabled ? '已启用' : '已停用'}</Tag></div>
       <div className="agent-management__policy-switches">
-        <label><Switch aria-label="启用项目扫描" checked={policyForm.enabled} disabled={workCommand.stale || updatePolicy.isPending} onChange={checked => setPolicyForm(current => current ? { ...current, enabled: Boolean(checked), analysisGranted: checked ? current.analysisGranted : false } : current)} /><span>启用项目扫描</span></label>
-        <label><Switch aria-label="允许模型分析" checked={policyForm.analysisGranted} disabled={workCommand.stale || !policyForm.enabled || updatePolicy.isPending} onChange={checked => setPolicyForm(current => current ? { ...current, analysisGranted: Boolean(checked) } : current)} /><span>允许模型分析</span></label>
+        <label><Switch aria-label="启用项目扫描" checked={policyForm.enabled} disabled={updatePolicy.isPending} onChange={checked => setPolicyForm(current => current ? { ...current, enabled: Boolean(checked), analysisGranted: checked ? current.analysisGranted : false } : current)} /><span>启用项目扫描</span></label>
+        <label><Switch aria-label="允许模型分析" checked={policyForm.analysisGranted} disabled={!policyForm.enabled || updatePolicy.isPending} onChange={checked => setPolicyForm(current => current ? { ...current, analysisGranted: Boolean(checked) } : current)} /><span>允许模型分析</span></label>
       </div>
       <div className="agent-management__policy-fields">
-        <label>扫描间隔（分钟）<Input disabled={workCommand.stale || updatePolicy.isPending} maxLength={4} type="number" value={policyForm.intervalMinutes} onChange={value => setPolicyForm(current => current ? { ...current, intervalMinutes: value } : current)} /></label>
-        <label>分析冷却（分钟）<Input disabled={workCommand.stale || updatePolicy.isPending} maxLength={4} type="number" value={policyForm.cooldownMinutes} onChange={value => setPolicyForm(current => current ? { ...current, cooldownMinutes: value } : current)} /></label>
-        <label>单次分析预算（USD，可空）<Input disabled={workCommand.stale || updatePolicy.isPending || !policyForm.analysisGranted} maxLength={12} type="number" value={policyForm.analysisBudgetUsd} onChange={value => setPolicyForm(current => current ? { ...current, analysisBudgetUsd: value } : current)} /></label>
+        <label>扫描间隔（分钟）<Input disabled={updatePolicy.isPending} maxLength={4} type="number" value={policyForm.intervalMinutes} onChange={value => setPolicyForm(current => current ? { ...current, intervalMinutes: value } : current)} /></label>
+        <label>分析冷却（分钟）<Input disabled={updatePolicy.isPending} maxLength={4} type="number" value={policyForm.cooldownMinutes} onChange={value => setPolicyForm(current => current ? { ...current, cooldownMinutes: value } : current)} /></label>
+        <label>单次分析预算（USD，可空）<Input disabled={updatePolicy.isPending || !policyForm.analysisGranted} maxLength={12} type="number" value={policyForm.analysisBudgetUsd} onChange={value => setPolicyForm(current => current ? { ...current, analysisBudgetUsd: value } : current)} /></label>
       </div>
       <p className="agent-management__policy-meta">下次扫描：{formatDateTime(policy.nextScanAt)} · 上次扫描：{formatDateTime(policy.lastScannedAt)} · 上次分析：{formatDateTime(policy.lastAnalysisAt)}（{analysisStatusLabel[policy.lastAnalysisStatus]}）</p>
       {policyError ? <Banner bordered description={policyError} fullMode={false} title="策略未保存" type="danger" /> : null}
-      <div className="agent-management__policy-actions"><Button disabled={workCommand.stale} loading={updatePolicy.isPending} onClick={savePolicy} size="small" theme="solid">保存策略</Button>{workCommand.stale ? <Button disabled={updatePolicy.isPending} onClick={discardStalePolicyChanges} size="small" theme="borderless">放弃策略修改并重新载入</Button> : null}</div>
+      <div className="agent-management__policy-actions"><Button loading={updatePolicy.isPending} onClick={savePolicy} size="small" theme="solid">保存策略</Button></div>
     </section> : null}
   </section>;
 }
 
 function DecisionItemCard({ action, policyEnabled, projectId }: { action: DecisionItemView; policyEnabled: boolean; projectId: string }) {
   const { session } = useWorkspace();
-  const workCommand = useWorkCommandEpoch();
   const queryClient = useQueryClient();
   const [expanded, setExpanded] = useState(false);
   const [draft, setDraft] = useState<DecisionDraft>(emptyDecisionDraft);
@@ -376,12 +367,9 @@ function DecisionItemCard({ action, policyEnabled, projectId }: { action: Decisi
   useEffect(() => {
     if (expanded && detail?.item && draftBase === null) setDraftBase(detail.item);
   }, [detail?.item, draftBase, expanded]);
-  useEffect(() => {
-    if (workCommand.stale) setRequiresReload(true);
-  }, [workCommand.stale]);
 
   const dispose = useMutation({
-    mutationFn: (input: DecisionDispositionInput) => assistantApi.disposeManagementAction(action.id, session.csrfToken, input, workCommand.requireCurrent()),
+    mutationFn: (input: DecisionDispositionInput) => assistantApi.disposeManagementAction(action.id, session.csrfToken, input),
     onSuccess: updated => {
       setFormError(null);
       setDraft(emptyDecisionDraft());
@@ -411,7 +399,6 @@ function DecisionItemCard({ action, policyEnabled, projectId }: { action: Decisi
   function reloadCurrentDecision() {
     if (detailQuery.isFetching) return;
     setFormError(null);
-    workCommand.captureCurrent();
     void detailQuery.refetch().then(result => {
       if (!result.data) return;
       setDraft(emptyDecisionDraft());
@@ -430,7 +417,7 @@ function DecisionItemCard({ action, policyEnabled, projectId }: { action: Decisi
       setFormError('此类型检查已停用；历史保持可读，恢复检查后才能继续处置。');
       return;
     }
-    if (workCommand.stale || requiresReload) {
+    if (requiresReload) {
       setFormError('当前草稿需要明确重新读取后才能提交；草稿内容没有丢失。');
       return;
     }
@@ -496,7 +483,7 @@ function DecisionItemCard({ action, policyEnabled, projectId }: { action: Decisi
     ['report', '查看报告'],
     ['notification', '通知预览'],
   ] as const;
-  const formBlocked = dispose.isPending || workCommand.stale || requiresReload || draftBase === null || detail?.checkEnabled === false;
+  const formBlocked = dispose.isPending || requiresReload || draftBase === null || detail?.checkEnabled === false;
   const showFollowUpWarning = isFollowUpOperation(draft.operation) && !policyEnabled;
 
   return <article className="agent-management__action" id={`decision-${action.id}`}>
@@ -543,7 +530,7 @@ function DecisionItemCard({ action, policyEnabled, projectId }: { action: Decisi
         {item.status === 'closed' ? <Banner bordered description="结案记录不可原地重新打开。若同一风险在未来再次出现，系统会建立链接到本项的新周期。" fullMode={false} title="此决策已结案，只读" type="info" /> : <form className="agent-management__disposition-form" onSubmit={submitDisposition}>
           <h5>记录人工处置</h5>
           <p className="agent-management__form-hint">处置不会批准排期提案或替代 Work 的正式命令。草稿基于决策版本 v{draftBase?.rowVersion ?? '—'}，来源版本为 {draftBase?.objectVersion ?? '无'}。</p>
-          {workCommand.stale || requiresReload ? <Banner bordered closeIcon={null} description={<span>当前输入和版本快照已保留，绝不会自动重放。<Button disabled={detailQuery.isFetching || dispose.isPending} onClick={reloadCurrentDecision} size="small" theme="borderless">放弃此草稿并重新读取当前版本</Button></span>} fullMode={false} title={workCommand.stale ? 'Work 能力已变更' : '决策版本需要重新读取'} type="warning" /> : null}
+          {requiresReload ? <Banner bordered closeIcon={null} description={<span>当前输入和版本快照已保留，绝不会自动重放。<Button disabled={detailQuery.isFetching || dispose.isPending} onClick={reloadCurrentDecision} size="small" theme="borderless">放弃此草稿并重新读取当前版本</Button></span>} fullMode={false} title="决策版本需要重新读取" type="warning" /> : null}
           <div className="agent-management__disposition-fields">
             <label htmlFor={`decision-operation-${action.id}`}>处置方式
               <Select aria-describedby={`decision-operation-help-${action.id}`} aria-label="处置方式" disabled={formBlocked} id={`decision-operation-${action.id}`} optionList={operationOptions} value={draft.operation} onChange={value => setDraft(current => ({ ...current, operation: value as DecisionOperation, ownerId: null, nextCheckAt: '', proposalId: null, scope: '' }))} />
@@ -572,7 +559,7 @@ function DecisionItemCard({ action, policyEnabled, projectId }: { action: Decisi
           </div>
           {showFollowUpWarning ? <Banner bordered description="此处置会创建需要按时执行的后续检查。请先在下方项目策略中启用扫描；停用的策略不能承诺持续跟进。" fullMode={false} title="需要启用项目策略" type="warning" /> : null}
           {formError ? <Banner bordered description={formError} fullMode={false} title="处置未记录" type="danger" /> : null}
-          <div className="agent-management__disposition-actions"><Button disabled={formBlocked || showFollowUpWarning} htmlType="submit" loading={dispose.isPending} size="small" theme="solid">记录处置</Button>{(requiresReload || workCommand.stale) ? null : <Button disabled={dispose.isPending} onClick={() => { setDraft(emptyDecisionDraft()); setFormError(null); }} size="small" theme="borderless">清空草稿</Button>}</div>
+          <div className="agent-management__disposition-actions"><Button disabled={formBlocked || showFollowUpWarning} htmlType="submit" loading={dispose.isPending} size="small" theme="solid">记录处置</Button>{(requiresReload) ? null : <Button disabled={dispose.isPending} onClick={() => { setDraft(emptyDecisionDraft()); setFormError(null); }} size="small" theme="borderless">清空草稿</Button>}</div>
         </form>}
       </> : null}
     </section> : null}
@@ -608,7 +595,6 @@ function DecisionHistory({ events }: { events: DecisionItemDetailView['events'] 
 
 function ManualDecisionCreator({ projectId, projectName }: { projectId: string; projectName: string }) {
   const { session } = useWorkspace();
-  const workCommand = useWorkCommandEpoch();
   const queryClient = useQueryClient();
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState<ManualDecisionDraft>(emptyManualDraft);
@@ -632,9 +618,6 @@ function ManualDecisionCreator({ projectId, projectName }: { projectId: string; 
     enabled: open,
   });
 
-  useEffect(() => {
-    if (workCommand.stale) setRequiresReload(true);
-  }, [workCommand.stale]);
 
   const ownerOptions = useMemo(() => (ownersQuery.data ?? [])
     .filter(member => member.active && member.role === 'manager' && (member.validUntil === null || new Date(member.validUntil).valueOf() > Date.now()))
@@ -647,7 +630,7 @@ function ManualDecisionCreator({ projectId, projectName }: { projectId: string; 
   const sourceLoading = draft.objectType === 'issue' ? issuesQuery.isPending : draft.objectType === 'intake' ? intakesQuery.isPending : false;
   const sourceError = draft.objectType === 'issue' ? issuesQuery.error : draft.objectType === 'intake' ? intakesQuery.error : null;
   const create = useMutation({
-    mutationFn: (input: DecisionCreateInput) => assistantApi.createManagementAction(projectId, session.csrfToken, input, workCommand.requireCurrent()),
+    mutationFn: (input: DecisionCreateInput) => assistantApi.createManagementAction(projectId, session.csrfToken, input),
     onSuccess: () => {
       setFormError(null);
       setDraft(emptyManualDraft());
@@ -666,13 +649,12 @@ function ManualDecisionCreator({ projectId, projectName }: { projectId: string; 
 
   function reloadSources() {
     setFormError(null);
-    workCommand.captureCurrent();
     void Promise.all([issuesQuery.refetch(), intakesQuery.refetch(), ownersQuery.refetch()]).then(() => setRequiresReload(false));
   }
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (workCommand.stale || requiresReload) {
+    if (requiresReload) {
       setFormError('当前草稿需要明确重新读取候选项后才能提交；输入内容没有丢失。');
       return;
     }
@@ -697,21 +679,21 @@ function ManualDecisionCreator({ projectId, projectName }: { projectId: string; 
   return <section className="agent-management__manual" aria-labelledby="manual-decision-heading">
     <div className="agent-management__section-heading"><div><h4 id="manual-decision-heading">手工创建决策</h4><p>只能选择当前项目中已获权的 Work 工作项、接单或项目本身；不能手填对象 ID 或绕过 Reports 权限。</p></div><Button aria-expanded={open} onClick={() => { setFormError(null); setOpen(current => !current); }} size="small" theme="outline">{open ? '收起创建表单' : '手工创建决策'}</Button></div>
     {open ? <form className="agent-management__manual-form" onSubmit={submit}>
-      {workCommand.stale || requiresReload ? <Banner bordered closeIcon={null} description={<span>候选对象、负责人和输入草稿已保留；不会自动提交或重放。<Button disabled={issuesQuery.isFetching || intakesQuery.isFetching || ownersQuery.isFetching || create.isPending} onClick={reloadSources} size="small" theme="borderless">重新读取候选项并保留草稿</Button></span>} fullMode={false} title={workCommand.stale ? 'Work 能力已变更' : '候选项需要重新读取'} type="warning" /> : null}
+      {requiresReload ? <Banner bordered closeIcon={null} description={<span>候选对象、负责人和输入草稿已保留；不会自动提交或重放。<Button disabled={issuesQuery.isFetching || intakesQuery.isFetching || ownersQuery.isFetching || create.isPending} onClick={reloadSources} size="small" theme="borderless">重新读取候选项并保留草稿</Button></span>} fullMode={false} title="候选项需要重新读取" type="warning" /> : null}
       {sourceError ? <Banner bordered description={errorMessage(sourceError, '无法读取来源对象')} fullMode={false} title="来源对象不可用" type="danger" /> : null}
       {ownersQuery.isError ? <Banner bordered description={errorMessage(ownersQuery.error, '无法读取负责人')} fullMode={false} title="负责人不可用" type="danger" /> : null}
       <div className="agent-management__manual-fields">
         <label htmlFor="manual-decision-source-type">来源类型
-          <Select aria-label="来源类型" disabled={create.isPending || workCommand.stale || requiresReload} id="manual-decision-source-type" optionList={[{ label: 'Work 工作项', value: 'issue' }, { label: 'Work 接单', value: 'intake' }, { label: '当前项目（容量）', value: 'project' }]} value={draft.objectType} onChange={value => {
+          <Select aria-label="来源类型" disabled={create.isPending || requiresReload} id="manual-decision-source-type" optionList={[{ label: 'Work 工作项', value: 'issue' }, { label: 'Work 接单', value: 'intake' }, { label: '当前项目（容量）', value: 'project' }]} value={draft.objectType} onChange={value => {
             const objectType = value as ManualSourceType;
             setDraft(current => ({ ...current, objectType, kind: manualKindsBySource[objectType][0].value, objectId: null }));
           }} />
         </label>
         {draft.objectType === 'issue' ? <label htmlFor="manual-decision-source-search">搜索工作项
-          <Input disabled={create.isPending || workCommand.stale || requiresReload} id="manual-decision-source-search" onChange={value => { setSourceSearch(value); setSourcePage(1); setDraft(current => ({ ...current, objectId: null })); }} placeholder="按标题搜索全部已获权工作项" value={sourceSearch} />
+          <Input disabled={create.isPending || requiresReload} id="manual-decision-source-search" onChange={value => { setSourceSearch(value); setSourcePage(1); setDraft(current => ({ ...current, objectId: null })); }} placeholder="按标题搜索全部已获权工作项" value={sourceSearch} />
         </label> : null}
         <label htmlFor="manual-decision-source">来源对象
-          <Select aria-label="来源对象" disabled={create.isPending || workCommand.stale || requiresReload || sourceLoading} filter id="manual-decision-source" loading={sourceLoading} optionList={sourceOptions} placeholder={sourceLoading ? '正在读取对象' : '选择当前来源对象'} value={draft.objectId ?? undefined} onChange={value => setDraft(current => ({ ...current, objectId: String(value) }))} />
+          <Select aria-label="来源对象" disabled={create.isPending || requiresReload || sourceLoading} filter id="manual-decision-source" loading={sourceLoading} optionList={sourceOptions} placeholder={sourceLoading ? '正在读取对象' : '选择当前来源对象'} value={draft.objectId ?? undefined} onChange={value => setDraft(current => ({ ...current, objectId: String(value) }))} />
         </label>
         {draft.objectType === 'issue' && issuesQuery.data ? <div className="agent-management__disposition-actions">
           <span>共 {issuesQuery.data.total} 项 · 第 {sourcePage} 页</span>
@@ -719,22 +701,22 @@ function ManualDecisionCreator({ projectId, projectName }: { projectId: string; 
           <Button disabled={sourcePage * 50 >= issuesQuery.data.total || issuesQuery.isFetching || create.isPending} onClick={() => { setSourcePage(current => current + 1); setDraft(current => ({ ...current, objectId: null })); }} size="small">下一页</Button>
         </div> : null}
         <label htmlFor="manual-decision-kind">决策类型
-          <Select aria-label="决策类型" disabled={create.isPending || workCommand.stale || requiresReload} id="manual-decision-kind" optionList={manualKindsBySource[draft.objectType]} value={draft.kind} onChange={value => setDraft(current => ({ ...current, kind: value as DecisionCreateInput['kind'] }))} />
+          <Select aria-label="决策类型" disabled={create.isPending || requiresReload} id="manual-decision-kind" optionList={manualKindsBySource[draft.objectType]} value={draft.kind} onChange={value => setDraft(current => ({ ...current, kind: value as DecisionCreateInput['kind'] }))} />
         </label>
         <label htmlFor="manual-decision-owner">当前处理负责人
-          <Select aria-label="当前处理负责人" disabled={create.isPending || workCommand.stale || requiresReload || ownersQuery.isPending || ownerOptions.length === 0} filter id="manual-decision-owner" loading={ownersQuery.isPending} optionList={ownerOptions} placeholder={ownerOptions.length === 0 ? '没有当前合格负责人' : '选择当前负责人'} value={draft.ownerId ?? undefined} onChange={value => setDraft(current => ({ ...current, ownerId: String(value) }))} />
+          <Select aria-label="当前处理负责人" disabled={create.isPending || requiresReload || ownersQuery.isPending || ownerOptions.length === 0} filter id="manual-decision-owner" loading={ownersQuery.isPending} optionList={ownerOptions} placeholder={ownerOptions.length === 0 ? '没有当前合格负责人' : '选择当前负责人'} value={draft.ownerId ?? undefined} onChange={value => setDraft(current => ({ ...current, ownerId: String(value) }))} />
         </label>
       </div>
       <div className="agent-management__manual-fields agent-management__manual-fields--wide">
         <label htmlFor="manual-decision-title">决策标题
-          <Input disabled={create.isPending || workCommand.stale || requiresReload} id="manual-decision-title" maxLength={300} onChange={title => setDraft(current => ({ ...current, title }))} placeholder="简要描述需要判断或处理的风险" required value={draft.title} />
+          <Input disabled={create.isPending || requiresReload} id="manual-decision-title" maxLength={300} onChange={title => setDraft(current => ({ ...current, title }))} placeholder="简要描述需要判断或处理的风险" required value={draft.title} />
         </label>
         <label htmlFor="manual-decision-explanation">事实说明
-          <TextArea disabled={create.isPending || workCommand.stale || requiresReload} id="manual-decision-explanation" maxLength={6000} onChange={explanation => setDraft(current => ({ ...current, explanation }))} placeholder="说明已知事实、影响和为什么需要人工决策。手工记录不是风险已解除的证据。" required rows={4} value={draft.explanation} />
+          <TextArea disabled={create.isPending || requiresReload} id="manual-decision-explanation" maxLength={6000} onChange={explanation => setDraft(current => ({ ...current, explanation }))} placeholder="说明已知事实、影响和为什么需要人工决策。手工记录不是风险已解除的证据。" required rows={4} value={draft.explanation} />
         </label>
       </div>
       {formError ? <Banner bordered description={formError} fullMode={false} title="人工决策未创建" type="danger" /> : null}
-      <div className="agent-management__disposition-actions"><Button disabled={create.isPending || workCommand.stale || requiresReload || sourceLoading || ownersQuery.isPending} htmlType="submit" loading={create.isPending} size="small" theme="solid">创建人工决策</Button><Button disabled={create.isPending} onClick={() => { setDraft(emptyManualDraft()); setFormError(null); }} size="small" theme="borderless">清空草稿</Button></div>
+      <div className="agent-management__disposition-actions"><Button disabled={create.isPending || requiresReload || sourceLoading || ownersQuery.isPending} htmlType="submit" loading={create.isPending} size="small" theme="solid">创建人工决策</Button><Button disabled={create.isPending} onClick={() => { setDraft(emptyManualDraft()); setFormError(null); }} size="small" theme="borderless">清空草稿</Button></div>
     </form> : null}
   </section>;
 }

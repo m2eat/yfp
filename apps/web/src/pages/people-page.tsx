@@ -8,7 +8,7 @@ import type { CapacityInput, CapacityView, PersonInput, ProjectMemberView, Proje
 import { api } from "@/lib/api";
 import { workApi } from "@/lib/work-api";
 import { formatDateTime, formatHours, mondayFor } from "@/lib/format";
-import { useWorkCommandEpoch, useWorkContext, useWorkspace } from "@/components/workspace";
+import { useWorkContext, useWorkspace } from "@/components/workspace";
 import { EmptyPanel, ErrorPanel, LoadingPanel, PageHeader } from "@/components/states";
 import { modalBodyStyle } from "@/lib/form";
 import "@/pages/people-page.css";
@@ -66,9 +66,8 @@ function AddPersonDialog({ project }: { project: ProjectView }) {
   const scope = [session.tenant.id, session.person.id] as const;
   const [open, setOpen] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
-  const workCommand = useWorkCommandEpoch();
   const addPerson = useMutation({
-    mutationFn: (input: PersonInput) => api.addPerson(project.id, session.csrfToken, input, workCommand.requireCurrent()),
+    mutationFn: (input: PersonInput) => api.addPerson(project.id, session.csrfToken, input),
     onSuccess: (person) => {
       queryClient.invalidateQueries({ queryKey: ["project-member-duties", project.id] });
       queryClient.invalidateQueries({ queryKey: ["capacity", project.id] });
@@ -166,9 +165,8 @@ function CapacityEditDialog({ capacity, project, weekStart }: { capacity: Capaci
   const queryClient = useQueryClient();
   const [open, setOpen] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
-  const workCommand = useWorkCommandEpoch();
   const setCapacity = useMutation({
-    mutationFn: (input: CapacityInput) => api.setCapacity(project.id, session.csrfToken, input, workCommand.requireCurrent()),
+    mutationFn: (input: CapacityInput) => api.setCapacity(project.id, session.csrfToken, input),
     onSuccess: (updated) => {
       queryClient.invalidateQueries({ queryKey: ["capacity", project.id, weekStart] });
       setOpen(false);

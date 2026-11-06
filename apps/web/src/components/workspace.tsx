@@ -17,16 +17,6 @@ import { getWorkspaceNavigation, isWorkspaceContentRouteOwnedBy } from "@/lib/ui
 
 type WorkContextState = "loading" | "error" | "ready" | "unavailable";
 
-const moduleStateCacheRoots: Record<string, true> = {
-  "agent-work-context": true,
-  assistant: true,
-  "external-operation-control": true,
-  "module-control": true,
-  "module-job-control": true,
-  reports: true,
-  work: true,
-  "work-context": true,
-};
 
 type WorkspaceValue = {
   session: SessionView;
@@ -59,38 +49,10 @@ export function moduleAvailable(session: SessionView, moduleId: string): boolean
   return session.modules.items.some(item => item.id === moduleId && item.available);
 }
 
-export function moduleEpoch(session: SessionView, moduleId: string): number {
-  return session.modules.items.find(item => item.id === moduleId)?.epoch ?? 0;
-}
 
-function workspaceLanding(session: SessionView): "/workbench" | "/reports" | "/agent" {
-  if (moduleAvailable(session, "work")) return "/workbench";
-  if (moduleAvailable(session, "reports")) return "/reports";
-  return "/agent";
-}
+const workspaceLanding = "/home";
 
-export type WorkCommandEpoch = {
-  capturedEpoch: number;
-  currentEpoch: number;
-  stale: boolean;
-  captureCurrent: () => void;
-  requireCurrent: () => number;
-};
 
-export function useWorkCommandEpoch(): WorkCommandEpoch {
-  const { session, workAvailable } = useWorkspace();
-  const currentEpoch = moduleEpoch(session, "work");
-  const [capturedEpoch, setCapturedEpoch] = useState(currentEpoch);
-  const stale = !workAvailable || capturedEpoch !== currentEpoch;
-  const captureCurrent = useCallback(() => {
-    if (workAvailable) setCapturedEpoch(currentEpoch);
-  }, [currentEpoch, workAvailable]);
-  const requireCurrent = useCallback(() => {
-    if (stale) throw new Error("Work 能力已在此表单载入后变更。当前输入仍保留，请明确重新载入后再提交。");
-    return capturedEpoch;
-  }, [capturedEpoch, stale]);
-  return { capturedEpoch, currentEpoch, stale, captureCurrent, requireCurrent };
-}
 
 export function useWorkspace(): WorkspaceValue {
   const value = useContext(WorkspaceContext);
@@ -157,7 +119,6 @@ function WorkspaceProvider({ session, onRefreshSession, children }: {
   const [refreshingWorkContext, setRefreshingWorkContext] = useState(false);
   const [workAuthorizationEpoch, setWorkAuthorizationEpoch] = useState(0);
   const previousWorkContext = useRef<string | null>(null);
-  const previousModuleVersion = useRef(session.modules.version);
   const scope = [session.tenant.id, session.person.id] as const;
   const contextKey = ["work-context", ...scope] as const;
   const workAvailable = moduleAvailable(session, "work");
@@ -176,19 +137,6 @@ function WorkspaceProvider({ session, onRefreshSession, children }: {
     });
   }, [queryClient]);
 
-  useEffect(() => {
-    const refreshEpoch = () => { void onRefreshSession(); };
-    window.addEventListener("yfp:work-epoch-changed", refreshEpoch);
-    return () => window.removeEventListener("yfp:work-epoch-changed", refreshEpoch);
-  }, [onRefreshSession]);
-
-  useEffect(() => {
-    if (previousModuleVersion.current === session.modules.version) return;
-    previousModuleVersion.current = session.modules.version;
-    void queryClient.invalidateQueries({
-      predicate: query => moduleStateCacheRoots[String(query.queryKey[0])] === true,
-    });
-  }, [queryClient, session.modules.version]);
   const workContextQuery = useQuery({
     queryKey: contextKey,
     queryFn: async () => {
@@ -382,7 +330,7 @@ function WorkspaceHeader() {
   </header>;
   return <header className="workspace-header">
     <div className="workspace-topbar">
-      <NavLink className="workspace-brand" to={workspaceLanding(session)} aria-label="研发协作首页">
+      <NavLink className="workspace-brand" to={workspaceLanding} aria-label="研发协作首页">
         <span className="workspace-brand-mark">研</span><span className="workspace-brand-name">研发协作</span>
       </NavLink>
       <WorkspaceNav />
@@ -434,25 +382,16 @@ export function WorkspaceShell({ session, onRefreshSession }: { session: Session
 function WorkspaceContent() {
   const { project, session, workAvailable, workContextError, workContextState, retryWorkContext } = useWorkspace();
   const { pathname } = useLocation();
-  const workEpoch = moduleEpoch(session, "work");
-  const previousWorkEpoch = useRef(workEpoch);
   const lastAvailableWorkPath = useRef<string | null>(null);
-  const [workEpochChanged, setWorkEpochChanged] = useState(false);
-  useEffect(() => {
-    if (previousWorkEpoch.current !== workEpoch) setWorkEpochChanged(true);
-    previousWorkEpoch.current = workEpoch;
-  }, [workEpoch]);
   const workRoute = isWorkspaceContentRouteOwnedBy("work", pathname);
   useEffect(() => {
     if (workAvailable && workRoute) lastAvailableWorkPath.current = pathname;
   }, [pathname, workAvailable, workRoute]);
   const qualifiedHistoryRoute = /^\/tasks\/[^/]+$/.test(pathname);
-  const staleWorkWarning = workEpochChanged ? <Banner closeIcon={null} description={<span>Work 能力已在当前页面载入后变更。本地输入仍保留且不会自动提交或重放；<Button onClick={() => window.location.reload()} size="small" theme="borderless">放弃本地输入并重新载入</Button></span>} fullMode={false} title="Work 页面当前只读" type="warning" /> : null;
-  if (pathname === "/" && !workAvailable) return <Navigate replace to={workspaceLanding(session)} />;
+  if (pathname === "/" && !workAvailable) return <Navigate replace to={workspaceLanding} />;
   if (workRoute && !workAvailable) return <>
-    {staleWorkWarning}
     <Banner closeIcon={null} description="Work 当前已停用。页面中已加载的合格历史和本地未保存输入会保留，但所有 Work 写入均已停止；重新启用不会自动提交或重放任何本地输入。" fullMode={false} title="项目协作当前只读" type="warning" />
-    {qualifiedHistoryRoute || lastAvailableWorkPath.current === pathname ? <Outlet /> : <EmptyPanel action={<Link to={workspaceLanding(session)}>{workspaceLanding(session) === "/reports" ? "前往工作报告" : "前往 Agent 工作台"}</Link>} description="当前没有可安全选择的 Work 项目。只有合格的历史任务链接可以继续以只读方式打开；系统不会自动选择其他项目。" title="Work 已停用" />}
+    {qualifiedHistoryRoute || lastAvailableWorkPath.current === pathname ? <Outlet /> : <EmptyPanel action={<Link to={workspaceLanding}>前往首页</Link>} description="当前没有可安全选择的 Work 项目。只有合格的历史任务链接可以继续以只读方式打开；系统不会自动选择其他项目。" title="Work 已停用" />}
   </>;
   if (workRoute && workContextState === "loading") {
     return <div className="flex flex-col gap-3"><p role="status">正在确认工作区访问范围…</p><LoadingPanel rows={4} /></div>;
@@ -460,7 +399,7 @@ function WorkspaceContent() {
   if (workRoute && workContextState === "error") {
     return <div className="flex flex-col gap-3">
       <ErrorPanel error={workContextError} onRetry={() => { void retryWorkContext(); }} title="无法加载工作区访问范围" />
-      <p className="text-sm text-tertiary">身份仍然有效。你可以前往 <Link className="text-primary" to="/settings">个人设置</Link>、<Link className="text-primary" to={workspaceLanding(session)}>{workspaceLanding(session) === "/agent" ? "Agent 工作台" : workspaceLanding(session) === "/reports" ? "工作报告" : "我的工作"}</Link> 或 <Link className="text-primary" to="/notifications">通知</Link>。</p>
+      <p className="text-sm text-tertiary">身份仍然有效。你可以前往 <Link className="text-primary" to="/settings">个人设置</Link>、<Link className="text-primary" to={workspaceLanding}>首页</Link> 或 <Link className="text-primary" to="/notifications">通知</Link>。</p>
     </div>;
   }
   const projectRequired = ["/tasks", "/proposals", "/review"].includes(pathname);
@@ -468,7 +407,6 @@ function WorkspaceContent() {
     <Link className="text-primary" to={session.isAdmin ? "/projects?create=1" : "/projects"}>{session.isAdmin ? "创建或维护项目" : "查看我的项目"}</Link>
   } />;
   return <>
-    {staleWorkWarning}
     {project?.archived && projectRequired ? <div className="mb-4"><Banner type="info" closeIcon={null} title="项目已归档" description="历史任务和记录仍可查看。需要继续协作时，请由有权人员在项目设置中恢复项目。" /></div> : null}
     <Outlet />
   </>;
@@ -476,12 +414,13 @@ function WorkspaceContent() {
 
 export function WorkspaceIndex() {
   const { session, workAvailable, workContext } = useWorkspace();
-  const [{ recent, invalid }] = useState(() => !workContext || session.preferences.defaultPage === "home"
+  const [{ recent, invalid }] = useState(() => !workContext || session.preferences.defaultPage === "home" || session.preferences.defaultPage === "agent"
     ? { recent: null, invalid: false }
     : readRecentWorkspace(session, workContext));
   useEffect(() => { if (invalid) Toast.info("最近工作区已不可用，请重新选择项目。"); }, [invalid]);
-  if (!workAvailable) return <Navigate replace to={workspaceLanding(session)} />;
+  if (!workAvailable) return <Navigate replace to={workspaceLanding} />;
   if (!workContext) return null;
+  if (session.preferences.defaultPage === "agent") return <Navigate replace to="/home" />;
   if (session.preferences.defaultPage === "home") {
     return <Navigate replace to="/workbench" />;
   }

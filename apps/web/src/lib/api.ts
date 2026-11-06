@@ -27,7 +27,6 @@ import type {
   TeamView,
   WorkbenchView,
 } from "@yfp/contracts";
-import { workEpochHeader } from "@/lib/work-epoch";
 
 const API_BASE = (import.meta.env.VITE_API_BASE ?? "/api/v1").replace(/\/$/, "");
 
@@ -93,9 +92,6 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
     } else if (path !== "/session" && (response.status === 403 || error.code === "PROJECT_ARCHIVED")) {
       window.dispatchEvent(new Event("yfp:authorization-changed"));
     }
-    if (path !== "/session" && (error.code === "MODULE_EPOCH_CHANGED" || error.code === "MODULE_NOT_ENABLED")) {
-      window.dispatchEvent(new Event("yfp:work-epoch-changed"));
-    }
     throw error;
   }
   if (response.status === 204) {
@@ -118,10 +114,9 @@ function workWrite<T>(
   method: "POST" | "PUT" | "DELETE",
   path: string,
   csrfToken: string,
-  workEpoch: number,
   body?: unknown,
 ): Promise<T> {
-  return request<T>(path, { method, csrfToken, headers: workEpochHeader(workEpoch), body });
+  return request<T>(path, { method, csrfToken, body });
 }
 
 export const api = {
@@ -142,27 +137,27 @@ export const api = {
   },
 
   projects: () => request<ProjectRecordView[]>("/projects"),
-  createProject: (csrfToken: string, input: ProjectCreateInput, workEpoch: number) =>
-    workWrite<ProjectRecordView>("POST", "/projects", csrfToken, workEpoch, input),
+  createProject: (csrfToken: string, input: ProjectCreateInput) =>
+    workWrite<ProjectRecordView>("POST", "/projects", csrfToken, input),
   project: (projectId: string) => request<ProjectRecordView>(`/projects/${projectId}`),
   workbench: (
     projectId: string,
     focus: "all" | "pending" | "conflict" | "review" | "overdue" = "all",
   ) => request<WorkbenchView>(`/projects/${projectId}/workbench?focus=${focus}`),
-  updateProject: (projectId: string, csrfToken: string, input: ProjectUpdateInput, workEpoch: number) =>
-    workWrite<ProjectRecordView>("PUT", `/projects/${projectId}`, csrfToken, workEpoch, input),
+  updateProject: (projectId: string, csrfToken: string, input: ProjectUpdateInput) =>
+    workWrite<ProjectRecordView>("PUT", `/projects/${projectId}`, csrfToken, input),
   projectMembers: (projectId: string) =>
     request<ProjectMemberView[]>(`/projects/${projectId}/members`),
-  setProjectMember: (projectId: string, csrfToken: string, input: MembershipInput, workEpoch: number) =>
-    workWrite<ProjectMemberView>("PUT", `/projects/${projectId}/members`, csrfToken, workEpoch, input),
-  removeProjectMember: (projectId: string, personId: string, csrfToken: string, version: number, workEpoch: number) =>
-    workWrite<void>("DELETE", `/projects/${projectId}/members/${personId}`, csrfToken, workEpoch, { version }),
+  setProjectMember: (projectId: string, csrfToken: string, input: MembershipInput) =>
+    workWrite<ProjectMemberView>("PUT", `/projects/${projectId}/members`, csrfToken, input),
+  removeProjectMember: (projectId: string, personId: string, csrfToken: string, version: number) =>
+    workWrite<void>("DELETE", `/projects/${projectId}/members/${personId}`, csrfToken, { version }),
 
   teams: () => request<TeamView[]>("/teams"),
-  createTeam: (csrfToken: string, input: TeamInput, workEpoch: number) =>
-    workWrite<TeamView>("POST", "/teams", csrfToken, workEpoch, input),
-  updateTeam: (teamId: string, csrfToken: string, input: TeamUpdateInput, workEpoch: number) =>
-    workWrite<TeamView>("PUT", `/teams/${teamId}`, csrfToken, workEpoch, input),
+  createTeam: (csrfToken: string, input: TeamInput) =>
+    workWrite<TeamView>("POST", "/teams", csrfToken, input),
+  updateTeam: (teamId: string, csrfToken: string, input: TeamUpdateInput) =>
+    workWrite<TeamView>("PUT", `/teams/${teamId}`, csrfToken, input),
 
   adminPeople: (page: number, search: string) =>
     request<DirectoryPage>(`/admin/people?page=${page}&search=${encodeURIComponent(search)}`),
@@ -180,22 +175,22 @@ export const api = {
   logout: (csrfToken: string) => write<void>("POST", "/auth/logout", csrfToken),
 
   people: (projectId: string) => request<PersonView[]>(`/projects/${projectId}/people`),
-  addPerson: (projectId: string, csrfToken: string, input: PersonInput, workEpoch: number) =>
-    workWrite<PersonView>("POST", `/projects/${projectId}/people`, csrfToken, workEpoch, input),
+  addPerson: (projectId: string, csrfToken: string, input: PersonInput) =>
+    workWrite<PersonView>("POST", `/projects/${projectId}/people`, csrfToken, input),
 
   capacity: (projectId: string, weekStart: string) =>
     request<CapacityView[]>(`/projects/${projectId}/capacity?weekStart=${encodeURIComponent(weekStart)}`),
-  setCapacity: (projectId: string, csrfToken: string, input: CapacityInput, workEpoch: number) =>
-    workWrite<CapacityView>("PUT", `/projects/${projectId}/capacity`, csrfToken, workEpoch, input),
+  setCapacity: (projectId: string, csrfToken: string, input: CapacityInput) =>
+    workWrite<CapacityView>("PUT", `/projects/${projectId}/capacity`, csrfToken, input),
 
 
   proposals: (projectId: string) => request<ProposalView[]>(`/projects/${projectId}/proposals`),
-  createProposal: (projectId: string, csrfToken: string, input: ProposalInput, workEpoch: number) =>
-    workWrite<ProposalView>("POST", `/projects/${projectId}/proposals`, csrfToken, workEpoch, input),
-  approveProposal: (proposalId: string, csrfToken: string, input: ApproveInput, workEpoch: number) =>
-    workWrite<ProposalView>("POST", `/proposals/${proposalId}/approve`, csrfToken, workEpoch, input),
-  rejectProposal: (proposalId: string, csrfToken: string, input: ApproveInput, workEpoch: number) =>
-    workWrite<ProposalView>("POST", `/proposals/${proposalId}/reject`, csrfToken, workEpoch, input),
+  createProposal: (projectId: string, csrfToken: string, input: ProposalInput) =>
+    workWrite<ProposalView>("POST", `/projects/${projectId}/proposals`, csrfToken, input),
+  approveProposal: (proposalId: string, csrfToken: string, input: ApproveInput) =>
+    workWrite<ProposalView>("POST", `/proposals/${proposalId}/approve`, csrfToken, input),
+  rejectProposal: (proposalId: string, csrfToken: string, input: ApproveInput) =>
+    workWrite<ProposalView>("POST", `/proposals/${proposalId}/reject`, csrfToken, input),
 
   notifications: () => request<NotificationView[]>("/notifications"),
 };

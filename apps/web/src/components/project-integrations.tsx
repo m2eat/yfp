@@ -13,7 +13,7 @@ import type {
   VisibleChatView,
 } from "@yfp/contracts";
 
-import { useWorkCommandEpoch, useWorkspace } from "@/components/workspace";
+import { useWorkspace } from "@/components/workspace";
 
 import { ErrorPanel, LoadingPanel } from "@/components/states";
 import { formatDateTime } from "@/lib/format";
@@ -75,7 +75,6 @@ function message(error: unknown, fallback: string) {
 
 function ChatBindingDialog({ projectId }: { projectId: string }) {
   const { session } = useWorkspace();
-  const workCommand = useWorkCommandEpoch();
   const queryClient = useQueryClient();
   const [open, setOpen] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
@@ -85,7 +84,7 @@ function ChatBindingDialog({ projectId }: { projectId: string }) {
     enabled: open,
   });
   const bindChat = useMutation({
-    mutationFn: (input: ProjectChatBindingInput) => integrationApi.bindChat(projectId, session.csrfToken, input, workCommand.requireCurrent()),
+    mutationFn: (input: ProjectChatBindingInput) => integrationApi.bindChat(projectId, session.csrfToken, input),
     onSuccess: async (binding) => {
       await queryClient.invalidateQueries({ queryKey: ["project-integrations", projectId] });
       setOpen(false);
@@ -106,7 +105,7 @@ function ChatBindingDialog({ projectId }: { projectId: string }) {
   const options = (chatsQuery.data ?? []).map((chat) => ({ label: `${chat.name}（${formatDateTime(chat.lastVerifiedAt)} 已验证）`, value: chat.chatId }));
   return (
     <>
-      <Button disabled={workCommand.stale} icon={<IconPlus />} onClick={() => { setFormError(null); setOpen(true); }} size="small">绑定已验证群</Button>
+      <Button icon={<IconPlus />} onClick={() => { setFormError(null); setOpen(true); }} size="small">绑定已验证群</Button>
       <Modal
         bodyStyle={modalBodyStyle}
         centered
@@ -120,7 +119,6 @@ function ChatBindingDialog({ projectId }: { projectId: string }) {
       >
         <div className="integration-dialog">
           <Banner bordered description="只能从最近同步出的机器人可见群中选择；不会接受手工输入的 chat_id。群消息仅发送最小协作提示和受权限保护的对象链接。" fullMode={false} title="受控群受众" type="info" />
-          {workCommand.stale ? <Banner bordered description="Work 能力已在绑定表单载入后变更。当前选择不会保存；关闭后重新打开绑定窗口以重新载入。" fullMode={false} title="群绑定当前只读" type="warning" /> : null}
           {chatsQuery.isError ? <Banner bordered description={message(chatsQuery.error, "无法读取机器人可见群")} fullMode={false} title="群列表不可用" type="danger" /> : null}
           <Form<BindingValues> className="integration-dialog__form" initValues={{ allowedEventKinds: ["manual"], purpose: "coordination" }} key={open ? "open" : "closed"} onSubmit={submit}>
             <Form.Select
@@ -145,7 +143,7 @@ function ChatBindingDialog({ projectId }: { projectId: string }) {
             />
             {options.length === 0 && !chatsQuery.isPending ? <Banner bordered description="先同步机器人可见群；缺少机器人权限或应用未发布时服务端会给出可处理状态。" fullMode={false} title="没有可绑定的群" type="warning" /> : null}
             {formError ? <Banner bordered description={formError} fullMode={false} title="无法绑定项目群" type="danger" /> : null}
-            <div className="integration-dialog__actions"><Button disabled={bindChat.isPending} onClick={() => setOpen(false)} theme="borderless">取消</Button><Button disabled={workCommand.stale || chatsQuery.isPending || options.length === 0} htmlType="submit" loading={bindChat.isPending}>保存绑定</Button></div>
+            <div className="integration-dialog__actions"><Button disabled={bindChat.isPending} onClick={() => setOpen(false)} theme="borderless">取消</Button><Button disabled={chatsQuery.isPending || options.length === 0} htmlType="submit" loading={bindChat.isPending}>保存绑定</Button></div>
           </Form>
         </div>
       </Modal>
@@ -165,7 +163,6 @@ export function ReminderDialog({
   trigger?: ReactNode;
 }) {
   const { session } = useWorkspace();
-  const workCommand = useWorkCommandEpoch();
   const queryClient = useQueryClient();
   const [open, setOpen] = useState(false);
   const [preview, setPreview] = useState<NotificationPreviewView | null>(null);
@@ -178,12 +175,12 @@ export function ReminderDialog({
     enabled: open,
   });
   const previewReminder = useMutation({
-    mutationFn: (input: ManualNotificationPreviewInput) => integrationApi.previewReminder(session.csrfToken, input, workCommand.requireCurrent()),
+    mutationFn: (input: ManualNotificationPreviewInput) => integrationApi.previewReminder(session.csrfToken, input),
     onSuccess: (next) => { setPreview(next); setFormError(null); },
     onError: (error) => setFormError(message(error, "无法生成提醒预览")),
   });
   const confirmReminder = useMutation({
-    mutationFn: (next: NotificationPreviewView) => integrationApi.confirmReminder(next.id, session.csrfToken, next.confirmationHash, workCommand.requireCurrent()),
+    mutationFn: (next: NotificationPreviewView) => integrationApi.confirmReminder(next.id, session.csrfToken, next.confirmationHash),
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: ["project-integrations", projectId] });
       await queryClient.invalidateQueries({ queryKey: ["notifications"] });
@@ -220,7 +217,7 @@ export function ReminderDialog({
   const attachmentOptions = sourceAttachments.map((attachment) => ({ label: attachment.label, value: attachment.id }));
   return (
     <>
-      <span onClick={() => { if (!workCommand.stale) { setFormError(null); setPreview(null); setOpen(true); } }}>{trigger ?? <Button disabled={workCommand.stale} icon={<IconBell />}>发送提醒</Button>}</span>
+      <span onClick={() => { setFormError(null); setPreview(null); setOpen(true); }}>{trigger ?? <Button icon={<IconBell />}>发送提醒</Button>}</span>
       <Modal
         bodyStyle={modalBodyStyle}
         centered
@@ -233,7 +230,6 @@ export function ReminderDialog({
         width={modalWidth}
       >
         <div className="integration-dialog reminder-dialog">
-          {workCommand.stale ? <Banner bordered description="Work 能力已在提醒表单载入后变更。当前内容和收件人选择不会投递；关闭后重新打开以重新载入。" fullMode={false} title="提醒当前只读" type="warning" /> : null}
           {!canManage && !integrationQuery.isPending ? <Banner bordered description="只有当前项目管理员可以选择通知对象并确认外部投递。" fullMode={false} title="没有管理权限" type="warning" /> : null}
           {preview ? (
             <>
@@ -246,7 +242,7 @@ export function ReminderDialog({
               {preview.attachments.length > 0 ? <section aria-label="明确转发附件" className="reminder-preview__content"><h3>明确转发附件</h3><p>{preview.attachments.map((attachment) => attachment.label).join("；")}</p></section> : null}
               <p className="integration-dialog__hint">确认前服务端会再次核对对象版本、项目成员资格与机器人群可见性。已确认的同一预览不会重复创建投递。</p>
               {formError ? <Banner bordered description={formError} fullMode={false} title="无法确认提醒" type="danger" /> : null}
-              <div className="integration-dialog__actions"><Button disabled={confirmReminder.isPending} onClick={() => setPreview(null)} theme="borderless">返回修改</Button><Button disabled={workCommand.stale} loading={confirmReminder.isPending} onClick={() => confirmReminder.mutate(preview)}>确认投递</Button></div>
+              <div className="integration-dialog__actions"><Button disabled={confirmReminder.isPending} onClick={() => setPreview(null)} theme="borderless">返回修改</Button><Button loading={confirmReminder.isPending} onClick={() => confirmReminder.mutate(preview)}>确认投递</Button></div>
             </>
           ) : (
             <Form<ReminderValues> className="integration-dialog__form" initValues={{ action: "open", attachmentIds: [], bindingIds: [], content: "", personIds: [] }} key={open ? "open" : "closed"} onSubmit={submit}>
@@ -259,7 +255,7 @@ export function ReminderDialog({
               {attachmentTimelineQuery.isError ? <Banner bordered description="附件列表暂不可用；不会转发任何附件。请稍后重新打开提醒。" fullMode={false} title="附件状态不可用" type="warning" /> : null}
               <Banner bordered description="“确认任务分派”只会为当前唯一待确认负责人创建私聊卡；服务端会拒绝群发或不匹配负责人。" fullMode={false} title="动作卡限制" type="info" />
               {formError ? <Banner bordered description={formError} fullMode={false} title="无法生成提醒预览" type="danger" /> : null}
-              <div className="integration-dialog__actions"><Button disabled={previewReminder.isPending} onClick={() => setOpen(false)} theme="borderless">取消</Button><Button disabled={workCommand.stale || !canManage} htmlType="submit" loading={previewReminder.isPending}>预览最终内容</Button></div>
+              <div className="integration-dialog__actions"><Button disabled={previewReminder.isPending} onClick={() => setOpen(false)} theme="borderless">取消</Button><Button disabled={!canManage} htmlType="submit" loading={previewReminder.isPending}>预览最终内容</Button></div>
             </Form>
           )}
         </div>
@@ -270,11 +266,10 @@ export function ReminderDialog({
 
 export function FeishuProjectIntegrations({ projectId, canManage }: { projectId: string; canManage: boolean }) {
   const { session } = useWorkspace();
-  const workCommand = useWorkCommandEpoch();
   const queryClient = useQueryClient();
   const integrationQuery = useQuery({ queryKey: ["project-integrations", projectId], queryFn: () => integrationApi.project(projectId) });
   const requestChatSync = useMutation({
-    mutationFn: () => integrationApi.requestChatSync(projectId, session.csrfToken, workCommand.requireCurrent()),
+    mutationFn: () => integrationApi.requestChatSync(projectId, session.csrfToken),
     onSuccess: async (next) => {
       await queryClient.invalidateQueries({ queryKey: ["project-integrations", projectId] });
       await queryClient.invalidateQueries({ queryKey: ["visible-feishu-chats", projectId] });
@@ -282,7 +277,7 @@ export function FeishuProjectIntegrations({ projectId, canManage }: { projectId:
     },
   });
   const unbindChat = useMutation({
-    mutationFn: (bindingId: string) => integrationApi.unbindChat(projectId, bindingId, session.csrfToken, workCommand.requireCurrent()),
+    mutationFn: (bindingId: string) => integrationApi.unbindChat(projectId, bindingId, session.csrfToken),
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: ["project-integrations", projectId] });
       Toast.success("已解除项目群绑定；历史投递记录仍保留供核对。");
@@ -294,8 +289,8 @@ export function FeishuProjectIntegrations({ projectId, canManage }: { projectId:
     { dataIndex: "purpose", title: "用途", width: 110, render: (value: ProjectChatBindingView["purpose"]) => ({ coordination: "协作", milestone: "里程碑", review: "评审" })[value] },
     { dataIndex: "allowedEventKinds", title: "允许事件", width: 220, render: (value: ProjectChatBindingView["allowedEventKinds"]) => <div className="flex flex-wrap gap-1">{value.map((kind) => <Tag key={kind} size="small" type="light">{({ manual: "手动提醒", milestone: "里程碑", review_requested: "请求评审", blocked: "受阻" })[kind]}</Tag>)}</div> },
     { dataIndex: "createdAt", title: "绑定时间", width: 170, render: (value: string) => formatDateTime(value) },
-    { dataIndex: "id", title: "", width: 100, fixed: "right", render: (bindingId: string) => <Button disabled={workCommand.stale} icon={<IconDelete />} loading={unbindChat.isPending && unbindChat.variables === bindingId} onClick={() => unbindChat.mutate(bindingId)} size="small" theme="borderless" type="danger">解除</Button> },
-  ], [unbindChat, workCommand.stale]);
+    { dataIndex: "id", title: "", width: 100, fixed: "right", render: (bindingId: string) => <Button icon={<IconDelete />} loading={unbindChat.isPending && unbindChat.variables === bindingId} onClick={() => unbindChat.mutate(bindingId)} size="small" theme="borderless" type="danger">解除</Button> },
+  ], [unbindChat]);
   const deliveryColumns = useMemo<ColumnProps<ProjectDeliveryView>[]>(() => [
     { dataIndex: "targetLabel", title: "投递目标", width: 190, render: (value: string, row: ProjectDeliveryView) => <span>{row.targetType === "person" ? "私聊 · " : "项目群 · "}{value}{row.deliveryPart === "attachment" ? " · 附件" : ""}</span> },
     { dataIndex: "status", title: "外部结果", width: 140, render: (value: ProjectDeliveryView["status"]) => <Tag color={deliveryColor[value]} size="small" type="light">{deliveryLabel[value]}</Tag> },
@@ -309,7 +304,6 @@ export function FeishuProjectIntegrations({ projectId, canManage }: { projectId:
   const manager = canManage && integration.canManage;
   return (
     <div className="project-integrations">
-      {workCommand.stale ? <Banner bordered description="Work 能力已在此项目集成视图载入后变更。现有绑定和投递记录仍可查看；同步、绑定或解除不会执行。重新打开项目设置后才可重新操作。" fullMode={false} title="项目集成当前只读" type="warning" /> : null}
       <section aria-labelledby="project-chat-integrations" className="project-integrations__section">
         <header className="project-integrations__header">
           <div className="project-integrations__heading">
@@ -321,7 +315,7 @@ export function FeishuProjectIntegrations({ projectId, canManage }: { projectId:
           </div>
           <div className="project-integrations__header-actions">
             <Tag color={integration.chatSync.configured ? "green" : "orange"} size="small" type="light">{integration.chatSync.configured ? "机器人已配置" : "机器人未配置"}</Tag>
-            {manager ? <Button disabled={workCommand.stale || requestChatSync.isPending || integration.chatSync.status === "running"} icon={<IconRefresh />} loading={requestChatSync.isPending} onClick={() => requestChatSync.mutate()} size="small" theme="outline">同步可见群</Button> : null}
+            {manager ? <Button disabled={requestChatSync.isPending || integration.chatSync.status === "running"} icon={<IconRefresh />} loading={requestChatSync.isPending} onClick={() => requestChatSync.mutate()} size="small" theme="outline">同步可见群</Button> : null}
           </div>
         </header>
         {integration.chatSync.error ? <Banner bordered description={integration.chatSync.error} fullMode={false} title="群同步状态" type={integration.chatSync.status === "failed" ? "danger" : "warning"} /> : null}

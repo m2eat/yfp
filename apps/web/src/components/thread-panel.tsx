@@ -32,7 +32,7 @@ import { markdownPlainText, markdownResources } from '@yfp/contracts';
 import { api } from '@/lib/api';
 import { collaborationApi, type ThreadTarget } from '@/lib/collaboration-api';
 import { modalBodyStyle } from '@/lib/form';
-import { useWorkCommandEpoch, useWorkspace } from '@/components/workspace';
+import { useWorkspace } from '@/components/workspace';
 import { usePanelDraft } from '@/components/workspace-panel';
 import { ErrorPanel, LoadingPanel } from '@/components/states';
 import { FeishuDocumentCard, MarkdownView } from '@/components/markdown-view';
@@ -63,8 +63,7 @@ export function ThreadPanel(props: ThreadPanelProps) {
 
 function ThreadContent({ projectId, resource, readOnly = false, openingPost }: ThreadPanelProps) {
   const { project, session, workContext } = useWorkspace();
-  const workCommand = useWorkCommandEpoch();
-  const writesBlocked = readOnly || workCommand.stale;
+  const writesBlocked = readOnly;
   const projects = workContext?.projects ?? [];
   const targetProject = project?.id === projectId ? project : projects.find(candidate => candidate.id === projectId);
   const queryClient = useQueryClient();
@@ -188,17 +187,16 @@ function ThreadContent({ projectId, resource, readOnly = false, openingPost }: T
 
   const publish = useMutation({
     mutationFn: async () => {
-      const workEpoch = workCommand.requireCurrent();
       const content: MarkdownContent = { version: 2, markdown };
       if (uploadsInProgress > 0) throw new Error('图片或附件仍在上传，请等待上传完成。');
       const notReady = draftAttachments.find(attachment => (attachment.localOnly || draftAttachmentIds.has(attachment.id)) && attachment.state !== 'ready');
       if (notReady) throw new Error(`附件“${notReady.name}”尚未可用；请重试或移除后再发布。`);
-      if (editing) return collaborationApi.update(editing.id, session.csrfToken, { content, expectedRevision: editing.revision }, workEpoch);
+      if (editing) return collaborationApi.update(editing.id, session.csrfToken, { content, expectedRevision: editing.revision });
       return collaborationApi.publish(target, session.csrfToken, {
         content,
         parentId: replyTo?.id ?? null,
         idempotencyKey: publicationKeyRef.current,
-      }, workEpoch);
+      });
     },
     onSuccess: async () => {
       if (targetKeyRef.current !== targetKey) return;
@@ -219,13 +217,13 @@ function ThreadContent({ projectId, resource, readOnly = false, openingPost }: T
   });
 
   const setSubscription = useMutation({
-    mutationFn: (subscribed: boolean) => collaborationApi.subscription(target, session.csrfToken, { subscribed }, workCommand.requireCurrent()),
+    mutationFn: (subscribed: boolean) => collaborationApi.subscription(target, session.csrfToken, { subscribed }),
     onSuccess: invalidate,
     onError: error => Toast.error(error instanceof Error ? error.message : '订阅状态更新失败'),
   });
 
   const deleteComment = useMutation({
-    mutationFn: (comment: ThreadCommentView) => collaborationApi.remove(comment.id, session.csrfToken, comment.revision, workCommand.requireCurrent()),
+    mutationFn: (comment: ThreadCommentView) => collaborationApi.remove(comment.id, session.csrfToken, comment.revision),
     onSuccess: async () => {
       replyGenerationRef.current += 1;
       replyRequestsRef.current.clear();
@@ -240,10 +238,8 @@ function ThreadContent({ projectId, resource, readOnly = false, openingPost }: T
 
   const startUpload = useCallback(async (files: File[]) => {
     if (writesBlocked || files.length === 0) {
-      if (workCommand.stale) setComposerError('Work 能力已在此讨论载入后变更。附件草稿不会上传；请重新载入后再继续。');
       return;
     }
-    const workEpoch = workCommand.requireCurrent();
     const uploadTargetKey = targetKey;
     setUploadsInProgress(current => current + 1);
     const generation = draftGenerationRef.current;
@@ -258,7 +254,7 @@ function ThreadContent({ projectId, resource, readOnly = false, openingPost }: T
           name: file.name,
           size: file.size,
           mimeType: file.type || null,
-        }, workEpoch);
+        });
         if (targetKeyRef.current !== uploadTargetKey || draftGenerationRef.current !== generation) {
           if (previewUrl) {
             previewUrlsRef.current.delete(previewUrl);
@@ -269,7 +265,7 @@ function ThreadContent({ projectId, resource, readOnly = false, openingPost }: T
         sessionAttachment = { ...started.attachment, file, previewUrl, state: 'scanning' };
         setDraftAttachments(current => [...current, sessionAttachment as DraftAttachment]);
         editorRef.current?.appendResource({ ...attachmentResource, id: started.attachment.id }, file.name);
-        const uploaded = await collaborationApi.uploadAttachment(started.attachment.id, session.csrfToken, file, workEpoch);
+        const uploaded = await collaborationApi.uploadAttachment(started.attachment.id, session.csrfToken, file);
         if (targetKeyRef.current !== uploadTargetKey || draftGenerationRef.current !== generation) {
           if (previewUrl) {
             previewUrlsRef.current.delete(previewUrl);
@@ -308,11 +304,10 @@ function ThreadContent({ projectId, resource, readOnly = false, openingPost }: T
       }
     }
     if (draftGenerationRef.current === generation) setUploadsInProgress(current => current - 1);
-  }, [session.csrfToken, target, targetKey, workCommand, writesBlocked]);
+  }, [session.csrfToken, target, targetKey, writesBlocked]);
 
   const retryUpload = useCallback(async (attachment: DraftAttachment) => {
     if (!attachment.file || writesBlocked) return;
-    const workEpoch = workCommand.requireCurrent();
     const retryTargetKey = targetKey;
     const generation = draftGenerationRef.current;
     if (attachment.localOnly) {
@@ -326,7 +321,7 @@ function ThreadContent({ projectId, resource, readOnly = false, openingPost }: T
     }
     setDraftAttachments(current => current.map(item => item.id === attachment.id ? { ...item, state: 'scanning', failureReason: null } : item));
     try {
-      const uploaded = await collaborationApi.uploadAttachment(attachment.id, session.csrfToken, attachment.file, workEpoch);
+      const uploaded = await collaborationApi.uploadAttachment(attachment.id, session.csrfToken, attachment.file);
       if (targetKeyRef.current !== retryTargetKey || draftGenerationRef.current !== generation) return;
       setDraftAttachments(current => current.map(item => item.id === attachment.id ? { ...item, ...uploaded.attachment } : item));
     } catch (error) {
@@ -335,14 +330,13 @@ function ThreadContent({ projectId, resource, readOnly = false, openingPost }: T
       setDraftAttachments(current => current.map(item => item.id === attachment.id ? { ...item, state: 'failed', failureReason: message } : item));
       setComposerError(message);
     }
-  }, [session.csrfToken, startUpload, targetKey, workCommand, writesBlocked]);
+  }, [session.csrfToken, startUpload, targetKey, writesBlocked]);
 
   const discardAttachment = useCallback(async (attachment: DraftAttachment) => {
     if (writesBlocked) return;
-    const workEpoch = workCommand.requireCurrent();
     const discardTargetKey = targetKey;
     try {
-      if (!attachment.localOnly && !attachment.existing) await collaborationApi.discardAttachment(attachment.id, session.csrfToken, workEpoch);
+      if (!attachment.localOnly && !attachment.existing) await collaborationApi.discardAttachment(attachment.id, session.csrfToken);
       if (targetKeyRef.current !== discardTargetKey) return;
       if (attachment.previewUrl) {
         previewUrlsRef.current.delete(attachment.previewUrl);
@@ -353,16 +347,15 @@ function ThreadContent({ projectId, resource, readOnly = false, openingPost }: T
     } catch (error) {
       if (targetKeyRef.current === discardTargetKey) setComposerError(error instanceof Error ? error.message : '无法移除附件');
     }
-  }, [session.csrfToken, targetKey, workCommand, writesBlocked]);
+  }, [session.csrfToken, targetKey, writesBlocked]);
 
   const addDocumentReference = useCallback(async () => {
     const url = documentUrl.trim();
     if (!url || writesBlocked) return;
-    const workEpoch = workCommand.requireCurrent();
     const referenceTargetKey = targetKey;
     const generation = draftGenerationRef.current;
     try {
-      const reference = await collaborationApi.createDocumentReference(target, session.csrfToken, { url }, workEpoch);
+      const reference = await collaborationApi.createDocumentReference(target, session.csrfToken, { url });
       if (targetKeyRef.current !== referenceTargetKey || draftGenerationRef.current !== generation) return;
       setDraftReferences(current => current.some(item => item.id === reference.id) ? current : [...current, reference]);
       editorRef.current?.appendResource({ ...documentResource, id: reference.id }, reference.title ?? documentKindLabel(reference.kind));
@@ -370,7 +363,7 @@ function ThreadContent({ projectId, resource, readOnly = false, openingPost }: T
     } catch (error) {
       if (targetKeyRef.current === referenceTargetKey) setComposerError(error instanceof Error ? error.message : '无法添加飞书文档引用');
     }
-  }, [documentUrl, session.csrfToken, target, targetKey, workCommand, writesBlocked]);
+  }, [documentUrl, session.csrfToken, target, targetKey, writesBlocked]);
 
   function clearComposer() {
     draftGenerationRef.current += 1;
@@ -630,7 +623,6 @@ function ThreadContent({ projectId, resource, readOnly = false, openingPost }: T
       </div>
 
       {!readOnly ? <section className="thread-panel__composer" aria-label="撰写探讨">
-        {workCommand.stale ? <Banner closeIcon={null} description={<span>Work 能力已在这份讨论载入后变更。当前评论、附件和文档草稿仍保留且不会提交；重新载入会明确放弃这些本地草稿。<Button onClick={() => { clearComposer(); workCommand.captureCurrent(); void threadQuery.refetch(); }} size="small" theme="borderless">放弃草稿并重新载入</Button></span>} fullMode={false} title="讨论当前只读" type="warning" /> : null}
         {replyTo ? <Banner closeIcon={null} fullMode={false} title={`正在回复 ${replyTo.author.name}`} type="info" description={<Button size="small" theme="borderless" onClick={() => setReplyTo(null)}>取消回复</Button>} /> : null}
         {editing ? <Banner closeIcon={null} fullMode={false} title="正在编辑评论" type="info" description={<Button size="small" theme="borderless" onClick={clearComposer}>取消编辑</Button>} /> : null}
         {mention ? <div className="thread-panel__mention-menu" id={`mention-list-${resource.id}`} role="listbox" aria-label="项目成员">

@@ -114,7 +114,7 @@ export const adminPersonUpdateInputSchema = z.object({
 export const profileUpdateInputSchema = z.object({
   version: z.number().int().positive(), name: text(100).min(1), jobTitle: text(100),
   skills: z.array(text(80).min(1)).max(30), responsibilities: text(2000),
-  defaultPage: z.enum(['home', 'projects', 'tasks']),
+  defaultPage: z.enum(['agent', 'home', 'projects', 'tasks']),
 }).strict();
 export const teamInputSchema = z.object({ name: text(200).min(1) }).strict();
 export const teamUpdateInputSchema = z.object({ version: z.number().int().positive(), name: text(200).min(1) }).strict();
@@ -171,7 +171,7 @@ export type AdminPersonView = PersonView & {
   isAdmin: boolean; rowVersion: number; openId: string | null; outstandingIssueCount: number;
 };
 export type ProfileSettingsView = {
-  person: PersonView; rowVersion: number; defaultPage: 'home' | 'projects' | 'tasks';
+  person: PersonView; rowVersion: number; defaultPage: 'agent' | 'home' | 'projects' | 'tasks';
 };
 export type DirectoryPage = { items: AdminPersonView[]; total: number };
 export type WorkContextView = {
@@ -180,7 +180,7 @@ export type WorkContextView = {
 };
 export type SessionView = {
   person: PersonView; tenant: { id: string; name: string; timezone: string };
-  isAdmin: boolean; preferences: { defaultPage: 'home' | 'projects' | 'tasks' };
+  isAdmin: boolean; preferences: { defaultPage: 'agent' | 'home' | 'projects' | 'tasks' };
   csrfToken: string; integrations: { feishu: boolean; model: boolean };
   modules: TenantModuleAvailabilityView;
 };

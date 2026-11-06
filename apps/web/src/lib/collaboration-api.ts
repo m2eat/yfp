@@ -17,7 +17,6 @@ import type {
   UpdateThreadCommentInput,
 } from '@yfp/contracts';
 import { ApiClientError, endpoint, request } from '@/lib/api';
-import { workEpochHeader } from '@/lib/work-epoch';
 
 export type ThreadTarget = ResourceRef;
 export type ResourcePreviewView = { resource: ResourceRef; version: number; label: string; href: string | null };
@@ -48,27 +47,27 @@ export const collaborationApi = {
     request<ThreadRepliesView>(`${threadPath(target)}/comments/${rootId}/replies${queryString(input)}`),
   forwardableAttachments: (target: ThreadTarget) =>
     request<ThreadAttachmentView[]>(`${threadPath(target)}/forwardable-attachments`),
-  publish: (target: ThreadTarget, csrfToken: string, input: CreateThreadCommentInput, workEpoch: number) =>
-    request<ThreadCommentView>(`${threadPath(target)}/comments`, { method: 'POST', csrfToken, headers: workEpochHeader(workEpoch), body: input }),
-  update: (commentId: string, csrfToken: string, input: UpdateThreadCommentInput, workEpoch: number) =>
-    request<ThreadCommentView>(`/comments/${commentId}`, { method: 'PUT', csrfToken, headers: workEpochHeader(workEpoch), body: input }),
-  remove: (commentId: string, csrfToken: string, expectedRevision: number, workEpoch: number) =>
-    request<void>(`/comments/${commentId}`, { method: 'DELETE', csrfToken, headers: workEpochHeader(workEpoch), body: { expectedRevision } }),
+  publish: (target: ThreadTarget, csrfToken: string, input: CreateThreadCommentInput) =>
+    request<ThreadCommentView>(`${threadPath(target)}/comments`, { method: 'POST', csrfToken, body: input }),
+  update: (commentId: string, csrfToken: string, input: UpdateThreadCommentInput) =>
+    request<ThreadCommentView>(`/comments/${commentId}`, { method: 'PUT', csrfToken, body: input }),
+  remove: (commentId: string, csrfToken: string, expectedRevision: number) =>
+    request<void>(`/comments/${commentId}`, { method: 'DELETE', csrfToken, body: { expectedRevision } }),
   revisions: (commentId: string) => request<ThreadCommentRevisionView[]>(`/comments/${commentId}/revisions`),
-  subscription: (target: ThreadTarget, csrfToken: string, input: ThreadSubscriptionInput, workEpoch: number) =>
-    request<ThreadView>(`${threadPath(target)}/subscription`, { method: 'PUT', csrfToken, headers: workEpochHeader(workEpoch), body: input }),
-  startAttachment: (target: ThreadTarget, csrfToken: string, input: AttachmentCreateInput, workEpoch: number) =>
-    request<AttachmentUploadView>(`${threadPath(target)}/attachments`, { method: 'POST', csrfToken, headers: workEpochHeader(workEpoch), body: input }),
-  discardAttachment: (attachmentId: string, csrfToken: string, workEpoch: number) =>
-    request<void>(`/attachments/${attachmentId}`, { method: 'DELETE', csrfToken, headers: workEpochHeader(workEpoch) }),
-  createDocumentReference: (target: ThreadTarget, csrfToken: string, input: DocumentReferenceCreateInput, workEpoch: number) =>
-    request<DocumentReferenceView>(`${threadPath(target)}/documents`, { method: 'POST', csrfToken, headers: workEpochHeader(workEpoch), body: input }),
+  subscription: (target: ThreadTarget, csrfToken: string, input: ThreadSubscriptionInput) =>
+    request<ThreadView>(`${threadPath(target)}/subscription`, { method: 'PUT', csrfToken, body: input }),
+  startAttachment: (target: ThreadTarget, csrfToken: string, input: AttachmentCreateInput) =>
+    request<AttachmentUploadView>(`${threadPath(target)}/attachments`, { method: 'POST', csrfToken, body: input }),
+  discardAttachment: (attachmentId: string, csrfToken: string) =>
+    request<void>(`/attachments/${attachmentId}`, { method: 'DELETE', csrfToken }),
+  createDocumentReference: (target: ThreadTarget, csrfToken: string, input: DocumentReferenceCreateInput) =>
+    request<DocumentReferenceView>(`${threadPath(target)}/documents`, { method: 'POST', csrfToken, body: input }),
   documentPreview: (target: ThreadTarget, url: string) =>
     request<DocumentReferencePreview>(`${threadPath(target)}/document-preview${queryString({ url })}`),
   previewUrl: (attachmentId: string) => endpoint(`/attachments/${attachmentId}/preview`),
   downloadUrl: (attachmentId: string) => endpoint(`/attachments/${attachmentId}/download`),
 
-  async uploadAttachment(attachmentId: string, csrfToken: string, file: File, workEpoch: number): Promise<AttachmentUploadView> {
+  async uploadAttachment(attachmentId: string, csrfToken: string, file: File): Promise<AttachmentUploadView> {
     const response = await fetch(endpoint(`/attachments/${attachmentId}/content`), {
       method: 'PUT',
       credentials: 'include',
@@ -76,7 +75,6 @@ export const collaborationApi = {
         Accept: 'application/json',
         'Content-Type': file.type || 'application/octet-stream',
         'x-csrf-token': csrfToken,
-        ...workEpochHeader(workEpoch),
       },
       body: file,
     });

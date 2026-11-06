@@ -8,7 +8,7 @@ import type { ColumnProps } from "@douyinfe/semi-ui/lib/es/table/interface";
 import type { MembershipInput, PersonInput, ProjectCreateInput, ProjectMemberView, ProjectRecordView, ProjectUpdateInput, ProjectView, TeamView, WorkScenarioCheck, WorkScenarioField, WorkScenarioUpdateInput } from "@yfp/contracts";
 
 import { getProjectIntegrationSlots } from "@/lib/ui-contributions";
-import { projectHref, useWorkCommandEpoch, useWorkContext, useWorkspace } from "@/components/workspace";
+import { projectHref, useWorkContext, useWorkspace } from "@/components/workspace";
 import { EmptyPanel, ErrorPanel, LoadingPanel, PageHeader } from "@/components/states";
 import { type MembershipDutyInput, type ProjectMemberDuty, type ProjectTreeNode, workApi } from "@/lib/work-api";
 import { api } from "@/lib/api";
@@ -108,9 +108,8 @@ function CreateProjectDialog({ teams = [], parentProject, open, onOpenChange, hi
     if (open === undefined) setUncontrolledOpen(next);
     onOpenChange?.(next);
   };
-  const workCommand = useWorkCommandEpoch();
   const createProject = useMutation({
-    mutationFn: (input: ProjectCreateInput) => api.createProject(session.csrfToken, input, workCommand.requireCurrent()),
+    mutationFn: (input: ProjectCreateInput) => api.createProject(session.csrfToken, input),
     onSuccess: async (created) => {
       queryClient.invalidateQueries({ queryKey: ["projects", ...scope] });
       queryClient.invalidateQueries({ queryKey: ["project", ...scope, created.id] });
@@ -186,9 +185,8 @@ function ProjectEditDialog({ project, triggerLabel = "编辑项目" }: { project
   const [formError, setFormError] = useState<string | null>(null);
   const [pendingArchiveStateChange, setPendingArchiveStateChange] = useState<ProjectFormValues | null>(null);
   const scope = scopeFor(session.tenant.id, session.person.id);
-  const workCommand = useWorkCommandEpoch();
   const updateProject = useMutation({
-    mutationFn: (input: ProjectUpdateInput) => api.updateProject(project.id, session.csrfToken, input, workCommand.requireCurrent()),
+    mutationFn: (input: ProjectUpdateInput) => api.updateProject(project.id, session.csrfToken, input),
     onSuccess: async (updated) => {
       queryClient.invalidateQueries({ queryKey: ["projects", ...scope] });
       queryClient.invalidateQueries({ queryKey: ["project", ...scope, project.id] });
@@ -288,9 +286,8 @@ function InviteMemberDialog({ project }: { project: ProjectRecordView }) {
   const [open, setOpen] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const scope = scopeFor(session.tenant.id, session.person.id);
-  const workCommand = useWorkCommandEpoch();
   const invite = useMutation({
-    mutationFn: (input: PersonInput) => api.addPerson(project.id, session.csrfToken, input, workCommand.requireCurrent()),
+    mutationFn: (input: PersonInput) => api.addPerson(project.id, session.csrfToken, input),
     onSuccess: async (person) => {
       queryClient.invalidateQueries({ queryKey: ["projectMembers", ...scope, project.id] });
       queryClient.invalidateQueries({ queryKey: ["projects", ...scope] });
@@ -367,9 +364,8 @@ function MemberRoleDialog({ member, project }: { member: ProjectMemberView; proj
   const [open, setOpen] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const scope = scopeFor(session.tenant.id, session.person.id);
-  const workCommand = useWorkCommandEpoch();
   const saveRole = useMutation({
-    mutationFn: (input: MembershipInput) => api.setProjectMember(project.id, session.csrfToken, input, workCommand.requireCurrent()),
+    mutationFn: (input: MembershipInput) => api.setProjectMember(project.id, session.csrfToken, input),
     onSuccess: async (updated) => {
       queryClient.invalidateQueries({ queryKey: ["projectMembers", ...scope, project.id] });
       queryClient.invalidateQueries({ queryKey: ["project", ...scope, project.id] });
@@ -436,9 +432,8 @@ function RemoveMemberDialog({ member, project }: { member: ProjectMemberView; pr
   const [open, setOpen] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const scope = scopeFor(session.tenant.id, session.person.id);
-  const workCommand = useWorkCommandEpoch();
   const removeMember = useMutation({
-    mutationFn: () => api.removeProjectMember(project.id, member.id, session.csrfToken, member.membershipVersion, workCommand.requireCurrent()),
+    mutationFn: () => api.removeProjectMember(project.id, member.id, session.csrfToken, member.membershipVersion),
     onSuccess: async () => {
       queryClient.invalidateQueries({ queryKey: ["projectMembers", ...scope, project.id] });
       queryClient.invalidateQueries({ queryKey: ["project", ...scope, project.id] });
@@ -495,7 +490,6 @@ function AddDirectoryMemberDialog({ project, members }: { project: ProjectRecord
     queryKey: ["adminPeople", session.tenant.id, session.person.id, page, search],
     queryFn: () => api.adminPeople(page, search), enabled: open,
   });
-  const workCommand = useWorkCommandEpoch();
   const add = useMutation({
     mutationFn: () => api.setProjectMember(project.id, session.csrfToken, {
       personId: personId as string,
@@ -506,7 +500,7 @@ function AddDirectoryMemberDialog({ project, members }: { project: ProjectRecord
       responsibleModules: "",
       acceptingWork: true,
       validUntil: null,
-    }, workCommand.requireCurrent()),
+    }),
     onSuccess: async () => {
       queryClient.invalidateQueries({ queryKey: ["projectMembers", ...scope, project.id] });
       queryClient.invalidateQueries({ queryKey: ["project", ...scope, project.id] });
@@ -855,9 +849,8 @@ function ProjectDutyDialog({ member, project, onSaved }: { member: ProjectMember
   const scope = scopeFor(session.tenant.id, session.person.id);
   const [open, setOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const workCommand = useWorkCommandEpoch();
   const save = useMutation({
-    mutationFn: (input: MembershipDutyInput) => workApi.setProjectMemberDuty(project.id, input, session.csrfToken, workCommand.requireCurrent()),
+    mutationFn: (input: MembershipDutyInput) => workApi.setProjectMemberDuty(project.id, input, session.csrfToken),
   });
 
   function submit(values: DutyValues) {
@@ -1036,13 +1029,12 @@ function ProjectDutiesPanel({ project }: { project: ProjectRecordView }) {
 }
 function ProjectScenarioSettings({ project }: { project: ProjectRecordView }) {
   const { refreshSession, session } = useWorkspace();
-  const workCommand = useWorkCommandEpoch();
   const queryClient = useQueryClient();
   const scope = scopeFor(session.tenant.id, session.person.id);
   const [formError, setFormError] = useState<string | null>(null);
   const scenarioQuery = useQuery({ queryKey: ["work-scenario", project.id], queryFn: () => workApi.scenario(project.id) });
   const save = useMutation({
-    mutationFn: (input: WorkScenarioUpdateInput) => workApi.updateScenario(project.id, input, session.csrfToken, workCommand.requireCurrent()),
+    mutationFn: (input: WorkScenarioUpdateInput) => workApi.updateScenario(project.id, input, session.csrfToken),
   });
 
   if (scenarioQuery.isPending) return <section aria-label="协作流程配置" className="project-manage-section"><LoadingPanel rows={3} /></section>;

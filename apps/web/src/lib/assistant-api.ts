@@ -24,7 +24,6 @@ import type {
   RunView,
 } from '@yfp/contracts';
 import { endpoint, request } from '@/lib/api';
-import { workEpochHeader } from '@/lib/work-epoch';
 
 export const assistantApi = {
   capabilities: () => request<AssistantCapabilitiesView>('/assistant/capabilities'),
@@ -81,28 +80,24 @@ export const assistantApi = {
   managementOverview: (projectId: string) => request<ManagementOverviewView>(`/assistant/management?${new URLSearchParams({ projectId }).toString()}`),
   managementActions: (projectId: string) => request<DecisionItemView[]>(`/assistant/management/${projectId}/actions`),
   managementAction: (actionId: string) => request<DecisionItemDetailView>(`/assistant/actions/${actionId}`),
-  scanManagement: (projectId: string, csrfToken: string, workEpoch: number) => request<ManagementOverviewView>(`/assistant/management/${projectId}/scan`, {
+  scanManagement: (projectId: string, csrfToken: string) => request<ManagementOverviewView>(`/assistant/management/${projectId}/scan`, {
     method: 'POST',
     csrfToken,
-    headers: workEpochHeader(workEpoch),
   }),
-  createManagementAction: (projectId: string, csrfToken: string, input: DecisionCreateInput, workEpoch: number) => request<DecisionItemView>(`/assistant/management/${projectId}/actions`, {
+  createManagementAction: (projectId: string, csrfToken: string, input: DecisionCreateInput) => request<DecisionItemView>(`/assistant/management/${projectId}/actions`, {
     method: 'POST',
     csrfToken,
-    headers: workEpochHeader(workEpoch),
     body: input,
   }),
-  disposeManagementAction: (actionId: string, csrfToken: string, input: DecisionDispositionInput, workEpoch: number) => request<DecisionItemView>(`/assistant/actions/${actionId}/dispositions`, {
+  disposeManagementAction: (actionId: string, csrfToken: string, input: DecisionDispositionInput) => request<DecisionItemView>(`/assistant/actions/${actionId}/dispositions`, {
     method: 'POST',
     csrfToken,
-    headers: workEpochHeader(workEpoch),
     body: input,
   }),
   managementPolicy: (projectId: string) => request<ManagementPolicyView>(`/assistant/management/${projectId}/policy`),
-  updateManagementPolicy: (projectId: string, csrfToken: string, input: ManagementPolicyUpdateInput, workEpoch: number) => request<ManagementPolicyView>(`/assistant/management/${projectId}/policy`, {
+  updateManagementPolicy: (projectId: string, csrfToken: string, input: ManagementPolicyUpdateInput) => request<ManagementPolicyView>(`/assistant/management/${projectId}/policy`, {
     method: 'PATCH',
     csrfToken,
-    headers: workEpochHeader(workEpoch),
     body: input,
   }),
 };

@@ -68,17 +68,11 @@ function SessionGate() {
 
   useEffect(() => {
     const refresh = () => { void sessionQuery.refetch({ cancelRefetch: false }); };
-    const channel = "BroadcastChannel" in window ? new BroadcastChannel("yfp:module-lifecycle") : null;
-    channel?.addEventListener("message", refresh);
     window.addEventListener("focus", refresh);
     window.addEventListener("yfp:authorization-changed", refresh);
-    window.addEventListener("yfp:modules-changed", refresh);
     return () => {
-      channel?.removeEventListener("message", refresh);
-      channel?.close();
       window.removeEventListener("focus", refresh);
       window.removeEventListener("yfp:authorization-changed", refresh);
-      window.removeEventListener("yfp:modules-changed", refresh);
     };
   }, [sessionQuery.refetch]);
 

@@ -99,3 +99,9 @@
 .people-accounts__add .semi-input-wrapper {
   flex: 1 1 140px;
 }
+
+.people-skills__tags {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}

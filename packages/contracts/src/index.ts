@@ -189,6 +189,31 @@ export type PersonView = {
   id: string; name: string; jobTitle: string; skills: string[]; skillLevels: Record<string, SkillLevel>;
   responsibilities: string; active: boolean;
 };
+/** Organization profile of a colleague the viewer may see. */
+export type PersonProfileView = {
+  id: string; name: string; jobTitle: string; active: boolean;
+  departmentId: string | null; departmentName: string | null;
+  positionId: string | null; positionName: string | null;
+  gradeId: string | null; gradeName: string | null; gradeRank: number | null;
+  managerId: string | null; managerName: string | null;
+  skills: string[]; skillLevels: Record<string, SkillLevel>;
+};
+export type ReportingChainView = {
+  person: PersonProfileView;
+  /** Direct manager first, up to the top; stops at people the viewer may not see or at a cycle. */
+  managers: PersonProfileView[];
+  directReports: PersonProfileView[];
+};
+export const directoryPeopleQuerySchema = z.object({
+  query: z.string().trim().max(100).optional(),
+  position: z.string().trim().max(60).optional(),
+  skill: z.string().trim().max(80).optional(),
+  department: z.string().trim().max(200).optional(),
+  minSkillLevel: skillLevelSchema.optional(),
+  includeInactive: z.boolean().optional(),
+  limit: z.number().int().min(1).max(200).optional(),
+}).strict();
+export type DirectoryPeopleQuery = z.input<typeof directoryPeopleQuerySchema>;
 export type CodePlatform = z.infer<typeof codePlatformSchema>;
 export type CodeAccountInput = z.input<typeof codeAccountInputSchema>;
 export type CodeAccountView = { id: string; platform: CodePlatform; host: string; username: string; createdAt: string };

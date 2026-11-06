@@ -23,6 +23,7 @@ import { and, eq } from 'drizzle-orm';
 import { z } from 'zod';
 import { zodPiTool } from './agent-context.js';
 import { DomainError } from './errors.js';
+import type { OrganizationDirectoryService } from './org-directory.js';
 import { isModuleEnabled, moduleReadDatabase, readModuleAvailability, type ModuleTransaction } from './tenant-transaction.js';
 
 const contributionKeyPattern = /^[a-z][a-z0-9-]*$/;
@@ -519,7 +520,82 @@ export class AgentContributionRegistry {
   }
 }
 
-export function createIdentityAgentContribution(runtime: Runtime): AgentContribution {
+const IDENTITY_TOOL_SCOPES = ['identity.personal', 'work.project', 'reports.team'] as const;
+const personRefSchema = z.object({
+  personId: z.uuid().optional().describe('人员 ID；与 name 二选一，都不填表示本人'),
+  name: z.string().trim().min(1).max(100).optional().describe('人员姓名，需在可见范围内唯一'),
+}).strict();
+const listPeopleToolSchema = z.object({
+  query: z.string().trim().max(100).optional().describe('按姓名或职位名称模糊匹配'),
+  position: z.string().trim().max(60).optional().describe('按岗位名称匹配，如“前端”'),
+  skill: z.string().trim().max(80).optional().describe('具备该技能'),
+  minSkillLevel: z.union([z.literal(1), z.literal(2), z.literal(3)]).optional().describe('技能最低熟练度：1 了解，2 熟练，3 精通'),
+  department: z.string().trim().max(200).optional().describe('按部门名称匹配'),
+  limit: z.number().int().min(1).max(50).optional(),
+}).strict();
+
+/** Resolves a tool's person reference against what the actor may see. */
+async function resolvePerson(directory: OrganizationDirectoryService, actor: Actor, input: z.infer<typeof personRefSchema>): Promise<string> {
+  if (input.personId) return input.personId;
+  if (!input.name) return actor.personId;
+  const matches = (await directory.listPeople(actor, { query: input.name, includeInactive: true, limit: 20 }))
+    .filter(person => person.name === input.name);
+  if (matches.length === 1) return matches[0]!.id;
+  throw new DomainError(400, 'PERSON_AMBIGUOUS', matches.length === 0 ? `可见范围内没有名为“${input.name}”的人员` : `有 ${matches.length} 位名为“${input.name}”的人员，请改用 personId`);
+}
+
+function identityTools(runtime: Runtime, directory: OrganizationDirectoryService): AgentToolDefinition[] {
+  const available = async (actor: Actor) => {
+    await requireActiveActor(runtime, actor);
+    return true;
+  };
+  return [
+    {
+      name: 'identity_get_person_profile',
+      contractVersion: supportedContractVersion,
+      action: 'get_person_profile',
+      scopes: IDENTITY_TOOL_SCOPES,
+      description: '读取可见人员的组织资料：部门、岗位、职级、直属上级、技能与熟练度。不填参数时读取本人。',
+      inputSchema: personRefSchema,
+      available,
+      execute: async (context, input) => {
+        const profile = await directory.profile(context.actor, await resolvePerson(directory, context.actor, personRefSchema.parse(input)));
+        await context.checkpoint();
+        return profile;
+      },
+    },
+    {
+      name: 'identity_get_reporting_chain',
+      contractVersion: supportedContractVersion,
+      action: 'get_reporting_chain',
+      scopes: IDENTITY_TOOL_SCOPES,
+      description: '读取可见人员的汇报链：从直属上级一路向上，以及其直属下属。用于风险升级、周报流转与“我的团队”。',
+      inputSchema: personRefSchema,
+      available,
+      execute: async (context, input) => {
+        const chain = await directory.reportingChain(context.actor, await resolvePerson(directory, context.actor, personRefSchema.parse(input)));
+        await context.checkpoint();
+        return chain;
+      },
+    },
+    {
+      name: 'identity_list_people',
+      contractVersion: supportedContractVersion,
+      action: 'list_people',
+      scopes: IDENTITY_TOOL_SCOPES,
+      description: '在可见范围内按岗位、技能（可限定熟练度）、部门或姓名查找在职人员，最多 50 人。可见范围为本人汇报线与所在项目成员；组织管理员可见全员。',
+      inputSchema: listPeopleToolSchema,
+      available,
+      execute: async (context, input) => {
+        const people = await directory.listPeople(context.actor, listPeopleToolSchema.parse(input));
+        await context.checkpoint();
+        return people;
+      },
+    },
+  ];
+}
+
+export function createIdentityAgentContribution(runtime: Runtime, directory?: OrganizationDirectoryService): AgentContribution {
   const scope = async (actor: Actor): Promise<AgentScopeResolution> => {
     await requireActiveActor(runtime, actor);
     return {
@@ -548,7 +624,7 @@ export function createIdentityAgentContribution(runtime: Runtime): AgentContribu
       },
     }],
     skills: [],
-    tools: [],
+    tools: directory ? identityTools(runtime, directory) : [],
   };
 }
 

@@ -34,6 +34,7 @@ import { ModelRegistryService } from './model-registry.js';
 import { NotificationService } from './notifications.js';
 import { ReportNotificationService } from './report-notifications.js';
 import { createReportsAgentContribution } from './agent-reports.js';
+import { OrganizationDirectoryService } from './org-directory.js';
 import { ReportService } from './reports.js';
 import { createWorkAgentContribution } from './agent-work.js';
 import { WorkService } from './work.js';
@@ -261,7 +262,8 @@ export function createBackend(runtime: Runtime, options: BackendOptions = {}): B
   const reports = new ReportService(runtime, work);
   const reportNotifications = new ReportNotificationService(runtime, reports, feishuCapabilities);
   const agent = new AgentService(runtime, agentRegistry, modelRegistry);
-  agent.setMentionSearch(new MentionSearchService(work));
+  const organizationDirectory = new OrganizationDirectoryService(runtime, work);
+  agent.setMentionSearch(new MentionSearchService(work, organizationDirectory));
   const management = new AgentManagementService(runtime);
   management.setWorkCheckingContribution(createWorkManagementCheckingContribution(runtime, work, { reports, collaboration }));
   management.setAnalysisDispatcher({
@@ -317,7 +319,7 @@ export function createBackend(runtime: Runtime, options: BackendOptions = {}): B
   notifications.sealSourceOwners();
 
   const agentContributions = [
-    createIdentityAgentContribution(runtime),
+    createIdentityAgentContribution(runtime, organizationDirectory),
     createWorkAgentContribution(runtime, work, commands),
     createReportsAgentContribution(reports),
     createManagementAgentContribution(management),

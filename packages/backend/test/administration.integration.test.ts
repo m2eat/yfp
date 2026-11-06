@@ -351,6 +351,25 @@ describe('真实隔离数据库中的管理闭环', () => {
       .rejects.toMatchObject({ code: 'INVALID_TEAM_LEADER' });
   });
 
+  it('人员资料只在汇报线、同项目成员与组织管理员范围内可见', async () => {
+    const f = await fixture();
+    await runtime.db.update(people).set({ managerId: f.admin.personId, managerSource: 'manual', skillLevels: { TypeScript: 3 } })
+      .where(eq(people.id, f.member.personId));
+    const visible = (await administration.directoryPeople(f.member, {})).map(person => person.name).sort();
+    expect(visible).toEqual(['组织管理员', '联合经理', '项目成员', '项目经理', '待调整成员'].sort());
+    expect((await administration.directoryPeople(f.admin, { limit: 200 })).map(person => person.name)).toContain('备用管理员');
+    expect((await administration.directoryPeople(f.manager, {})).map(person => person.name)).not.toContain('组织管理员');
+
+    expect((await administration.directoryPeople(f.manager, { skill: 'typescript', minSkillLevel: 3 })).map(person => person.id))
+      .toEqual([f.member.personId]);
+    const chain = await administration.reportingChain(f.member, f.member.personId);
+    expect(chain.managers.map(person => person.name)).toEqual(['组织管理员']);
+    expect((await administration.reportingChain(f.admin, f.admin.personId)).directReports.map(person => person.name)).toEqual(['项目成员']);
+    await expect(administration.reportingChain(f.manager, f.coAdmin.personId)).rejects.toMatchObject({ code: 'PERSON_NOT_VISIBLE' });
+    // The manager sees the member but not the member's manager, so the chain stops there.
+    expect((await administration.reportingChain(f.manager, f.member.personId)).managers).toEqual([]);
+  });
+
   it('项目负责人不能委派更广的后代范围或超过自己有效期的授权', async () => {
     const f = await fixture();
     const expiry = new Date(Date.now() + 3600000).toISOString();

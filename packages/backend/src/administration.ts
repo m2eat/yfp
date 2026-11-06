@@ -21,6 +21,9 @@ import {
   type CodeAccountInput,
   type CodeAccountView,
   type DirectoryPage,
+  type DirectoryPeopleQuery,
+  type PersonProfileView,
+  type ReportingChainView,
   type WorkCalendarInput,
   type WorkCalendarView,
   type GradeInput,
@@ -85,6 +88,7 @@ import {
 import { WorkService } from './work.js';
 import { directoryManager } from './directory.js';
 import { CodeAccountStore, normalizeSkillLevels } from './people-profile.js';
+import { OrganizationDirectoryService } from './org-directory.js';
 import { recordPlanChange } from './plan-baseline.js';
 
 type Transaction = Parameters<Parameters<Runtime['db']['transaction']>[0]>[0];
@@ -194,12 +198,23 @@ const MAX_REPORTING_DEPTH = 64;
 
 export class AdministrationService {
   private readonly codeAccounts: CodeAccountStore;
+  private readonly directory: OrganizationDirectoryService;
 
   constructor(
     private readonly runtime: Runtime,
     private readonly work: WorkService,
   ) {
     this.codeAccounts = new CodeAccountStore(runtime);
+    this.directory = new OrganizationDirectoryService(runtime, work);
+  }
+
+  /** Organization profiles of the colleagues the person may see. */
+  directoryPeople(actor: Actor, query: DirectoryPeopleQuery): Promise<PersonProfileView[]> {
+    return this.directory.listPeople(actor, query);
+  }
+
+  reportingChain(actor: Actor, personId: string): Promise<ReportingChainView> {
+    return this.directory.reportingChain(actor, personId);
   }
 
   async listProjects(actor: Actor): Promise<ProjectRecordView[]> {

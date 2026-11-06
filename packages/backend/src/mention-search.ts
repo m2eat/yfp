@@ -4,10 +4,11 @@ import {
   type AssistantMentionView,
   type ProjectView,
 } from '@yfp/contracts';
+import type { OrganizationDirectoryService } from './org-directory.js';
 import type { WorkService } from './work.js';
 
 const PER_GROUP = 6;
-/** Personal scope spans the person's projects; cap the fan-out for people and repositories. */
+/** Personal scope spans the person's projects; cap the fan-out for repositories. */
 const MAX_PROJECTS = 12;
 
 type MentionSource = (actor: Actor, query: string, projects: ProjectView[], projectId: string | null) => Promise<AssistantMentionView[]>;
@@ -23,7 +24,7 @@ function matches(text: string, query: string): boolean {
 export class MentionSearchService {
   private readonly sources: MentionSource[];
 
-  constructor(private readonly work: WorkService) {
+  constructor(private readonly work: WorkService, private readonly directory: OrganizationDirectoryService) {
     this.sources = [this.people, this.projects, this.issues, this.repositories];
   }
 
@@ -41,18 +42,13 @@ export class MentionSearchService {
     return projectId ? projects.filter(project => project.id === projectId) : projects.slice(0, MAX_PROJECTS);
   }
 
-  private people: MentionSource = async (actor, query, projects, projectId) => {
-    const seen = new Map<string, AssistantMentionView>();
-    for (const project of this.nearbyProjects(projects, projectId)) {
-      for (const person of await this.work.listPeople(actor, project.id)) {
-        if (!seen.has(person.id) && matches(person.name, query)) {
-          seen.set(person.id, { id: person.id, type: 'identity.person', label: person.name, detail: null, group: 'people' });
-        }
-      }
-      if (seen.size >= PER_GROUP) break;
-    }
-    return [...seen.values()];
-  };
+  /** Colleagues the person may see (reporting line and project co-members), labelled with position and department. */
+  private people: MentionSource = async (actor, query) => (await this.directory.listPeople(actor, { query: query || undefined, limit: PER_GROUP }))
+    .map(person => ({
+      id: person.id, type: 'identity.person', label: person.name,
+      detail: [person.positionName ?? (person.jobTitle || null), person.departmentName].filter(Boolean).join(' · ') || null,
+      group: 'people',
+    }));
 
   private projects: MentionSource = async (_actor, query, projects) => projects
     .filter(project => matches(project.name, query))

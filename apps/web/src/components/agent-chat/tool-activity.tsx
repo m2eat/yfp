@@ -5,6 +5,9 @@ import './tool-activity.css';
 
 /** Display names for the built-in tools; tools added later (MCP, custom skills) fall back to their own name. */
 const toolLabels: Record<string, string> = {
+  identity_get_person_profile: '读取人员资料',
+  identity_get_reporting_chain: '查看汇报链',
+  identity_list_people: '查找人员',
   management_compare_arrangements: '比较安排方案',
   management_create_intake_draft: '创建分诊草稿',
   management_create_notification_preview: '预览通知',

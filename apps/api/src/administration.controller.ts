@@ -14,6 +14,7 @@ import {
   adminPersonCreateInputSchema,
   adminPersonUpdateInputSchema,
   codeAccountInputSchema,
+  directoryPeopleQuerySchema,
   gradeInputSchema,
   gradeUpdateInputSchema,
   idSchema,
@@ -114,6 +115,25 @@ export class AdministrationController {
   updateTeam(@Req() request: Request, @Param('teamId') teamId: unknown, @Body() body: unknown) {
     return this.command(request, 'work.updateTeam', actor =>
       this.administration.updateTeam(actor, idSchema.parse(teamId), teamUpdateInputSchema.parse(body)));
+  }
+
+  @Get('directory/people')
+  directoryPeople(
+    @Req() request: Request,
+    @Query('query') query: unknown,
+    @Query('position') position: unknown,
+    @Query('skill') skill: unknown,
+    @Query('department') department: unknown,
+    @Query('limit') limit: unknown,
+  ) {
+    return this.administration.directoryPeople(this.auth.requireActor(request), directoryPeopleQuerySchema.parse({
+      query, position, skill, department, limit: limit === undefined ? 200 : Number(limit),
+    }));
+  }
+
+  @Get('directory/people/:personId/reporting-chain')
+  reportingChain(@Req() request: Request, @Param('personId') personId: unknown) {
+    return this.administration.reportingChain(this.auth.requireActor(request), idSchema.parse(personId));
   }
 
   @Get('work-calendar')

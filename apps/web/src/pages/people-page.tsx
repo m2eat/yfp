@@ -3,7 +3,7 @@ import { Link, useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { IconEditStroked, IconUserAdd, IconUserGroup } from "@douyinfe/semi-icons";
 import { Banner, Button, Form, Input, Modal, Tag, Toast } from "@douyinfe/semi-ui";
-import type { CapacityInput, CapacityView, PersonInput, ProjectMemberView, ProjectView, TeamView } from "@yfp/contracts";
+import type { CapacityInput, CapacityView, PersonInput, PersonProfileView, ProjectMemberView, ProjectView, TeamView } from "@yfp/contracts";
 
 import { api } from "@/lib/api";
 import { workApi } from "@/lib/work-api";
@@ -11,6 +11,7 @@ import { formatDateTime, formatHours, mondayFor } from "@/lib/format";
 import { useWorkContext, useWorkspace } from "@/components/workspace";
 import { EmptyPanel, ErrorPanel, LoadingPanel, PageHeader } from "@/components/states";
 import { modalBodyStyle } from "@/lib/form";
+import { SkillTags } from "@/components/people/skills-editor";
 import "@/pages/people-page.css";
 
 const wideModalWidth = "min(640px, calc(100vw - 32px))";
@@ -263,8 +264,24 @@ const dutyLabel: Record<ProjectMemberView["duties"][number], string> = {
   backup: "备援",
 };
 
+/** Position, grade and department when set, otherwise the synced job title. */
+function profileRole(profile: PersonProfileView | undefined, jobTitle: string) {
+  const role = [profile?.positionName, profile?.gradeName, profile?.departmentName].filter(Boolean).join(" · ");
+  return role || jobTitle;
+}
+
+function OrganizationRows({ profile, jobTitle }: { profile: PersonProfileView | undefined; jobTitle: string }) {
+  return <>
+    <div><dt>岗位与职级</dt><dd>{[profile?.positionName, profile?.gradeName].filter(Boolean).join(" · ") || "未设置"}</dd></div>
+    <div><dt>部门</dt><dd>{profile?.departmentName ?? "未分配部门"}</dd></div>
+    <div><dt>直属上级</dt><dd>{profile?.managerName ?? "无"}</dd></div>
+    <div><dt>职位名称</dt><dd>{jobTitle || "未填写"}</dd></div>
+  </>;
+}
+
 function MemberOverviewCard({
   member,
+  profile,
   capacity,
   canEditCapacity,
   project,
@@ -272,6 +289,7 @@ function MemberOverviewCard({
   weekStart,
 }: {
   member: ProjectMemberView;
+  profile: PersonProfileView | undefined;
   capacity: CapacityView | undefined;
   canEditCapacity: boolean;
   project: ProjectView;
@@ -285,7 +303,7 @@ function MemberOverviewCard({
           <IconUserGroup className="member-card__identity-icon" />
           <div className="min-w-0">
             <h3 className="member-card__member-name">{member.name}</h3>
-            {member.jobTitle ? <p className="member-card__job-title">{member.jobTitle}</p> : null}
+            {profileRole(profile, member.jobTitle) ? <p className="member-card__job-title">{profileRole(profile, member.jobTitle)}</p> : null}
           </div>
         </div>
         <div className="member-card__status">
@@ -327,8 +345,8 @@ function MemberOverviewCard({
               {showProfileLink ? <Link className="people-page__profile-edit" to="/settings">编辑我的资料</Link> : null}
             </div>
             <dl className="member-card__detail-list">
-              <div><dt>职位</dt><dd>{member.jobTitle || "未填写职位"}</dd></div>
-              <div><dt>技能</dt><dd>{member.skills.length > 0 ? <span className="member-card__skills">{member.skills.map(skill => <Tag color="grey" key={skill} size="small" type="ghost">{skill}</Tag>)}</span> : "未填写技能"}</dd></div>
+              <OrganizationRows jobTitle={member.jobTitle} profile={profile} />
+              <div><dt>技能</dt><dd><SkillTags levels={member.skillLevels} skills={member.skills} /></dd></div>
               <div><dt>职责与专长</dt><dd>{member.responsibilities || "未填写职责与专长"}</dd></div>
             </dl>
           </section>
@@ -379,6 +397,12 @@ export function PeoplePage() {
     queryFn: () => workApi.projectMembers(selectedProjectId as string),
     enabled: Boolean(selectedProjectId),
   });
+  const directoryQuery = useQuery({
+    queryKey: ["directoryPeople", session.tenant.id, session.person.id],
+    queryFn: api.directoryPeople,
+    staleTime: 60_000,
+  });
+  const profiles = useMemo(() => new Map((directoryQuery.data ?? []).map(profile => [profile.id, profile])), [directoryQuery.data]);
   const capacityQuery = useQuery({
     queryKey: ["capacity", selectedProjectId, weekStart],
     queryFn: () => api.capacity(selectedProjectId as string, weekStart),
@@ -461,8 +485,8 @@ export function PeoplePage() {
             <Link className="people-page__profile-edit" to="/settings">编辑资料</Link>
           </div>
           <dl className="people-page__profile-list">
-            <div><dt>职位</dt><dd>{profileQuery.data.person.jobTitle || "未填写职位"}</dd></div>
-            <div><dt>技能</dt><dd>{profileQuery.data.person.skills.length ? <span className="member-card__skills">{profileQuery.data.person.skills.map(skill => <Tag color="grey" key={skill} size="small" type="ghost">{skill}</Tag>)}</span> : "未填写技能"}</dd></div>
+            <OrganizationRows jobTitle={profileQuery.data.person.jobTitle} profile={profiles.get(session.person.id)} />
+            <div><dt>技能</dt><dd><SkillTags levels={profileQuery.data.person.skillLevels} skills={profileQuery.data.person.skills} /></dd></div>
             <div><dt>职责与专长</dt><dd>{profileQuery.data.person.responsibilities || "未填写职责与专长"}</dd></div>
           </dl>
         </section>}
@@ -503,6 +527,7 @@ export function PeoplePage() {
             canEditCapacity={!selectedProject.archived && (selectedProject.role === "manager" || member.id === session.person.id)}
             capacity={capacitiesByPerson.get(member.id)}
             key={member.id}
+            profile={profiles.get(member.id)}
             member={member}
             project={selectedProject}
             showProfileLink={member.id === session.person.id}

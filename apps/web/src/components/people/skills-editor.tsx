@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { IconClose } from "@douyinfe/semi-icons";
-import { Button, Input, Select } from "@douyinfe/semi-ui";
+import { Button, Input, Select, Tag } from "@douyinfe/semi-ui";
 import type { SkillLevel } from "@yfp/contracts";
 import "./people-editors.css";
 
@@ -65,4 +65,17 @@ export function SkillsEditor({ value, onChange, disabled }: { value: SkillsValue
       <Button disabled={disabled || !draft.trim()} onClick={() => add(draft)} theme="outline">添加</Button>
     </div>
   </div>;
+}
+
+const levelNames: Record<SkillLevel, string> = { 1: "了解", 2: "熟练", 3: "精通" };
+
+/** Read-only skills; levels other than the default are spelled out. */
+export function SkillTags({ skills, levels, empty = "未填写技能" }: { skills: string[]; levels: Record<string, SkillLevel>; empty?: string }) {
+  if (skills.length === 0) return <>{empty}</>;
+  return <span className="people-skills__tags">
+    {skills.map((skill) => {
+      const level = levels[skill] ?? DEFAULT_SKILL_LEVEL;
+      return <Tag color={level === 3 ? "blue" : "grey"} key={skill} size="small" type="ghost">{skill}{level === DEFAULT_SKILL_LEVEL ? "" : ` · ${levelNames[level]}`}</Tag>;
+    })}
+  </span>;
 }

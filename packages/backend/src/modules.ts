@@ -358,6 +358,9 @@ export function createBackend(runtime: Runtime, options: BackendOptions = {}): B
     jobWorker('notification', async () => { await notifications.processNotification(); }, {
       settle: (tx, job, reason) => notifications.settleJob(tx, job, reason),
     }),
+    jobWorker('code-poll', async () => {}, {
+      enqueueScheduled: async () => { await codeWebhooks.poll(); },
+    }),
     jobWorker('domain-events', async () => {}, {
       enqueueScheduled: async () => { await domainEvents.dispatch(); },
     }),

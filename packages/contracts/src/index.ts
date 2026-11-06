@@ -246,6 +246,7 @@ export const notificationKindLabels = {
   issue_review_pending: '待我审核',
   issue_blocked: '工作项被阻塞',
   issue_returned: '工作项被退回',
+  code_checks_failed: '关联代码检查失败',
 } as const;
 const hhmm = z.string().regex(/^([01][0-9]|2[0-3]):[0-5][0-9]$/, '时间格式为 HH:MM');
 export const notificationPreferencesInputSchema = z.object({

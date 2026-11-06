@@ -478,5 +478,30 @@ describe('code-platform webhooks', () => {
     const [after] = await runtime.db.select({ status: issues.status }).from(issues).where(eq(issues.id, issue.id));
     expect(after?.status).toBe('review');
   });
-});
 
+  it('polls stale links, notifies the assignee once when a check starts failing, and leaves fresh links alone', async () => {
+    const f = await fixture();
+    const notificationService = new NotificationService(runtime);
+    const notifyingWork = new WorkService(runtime, notificationService);
+    notificationService.registerSourceOwner(createWorkNotificationSourceOwner(notifyingWork));
+    notificationService.sealSourceOwners();
+    const webhooks = new CodeWebhookService(runtime, notifyingWork);
+    const { issue } = await linkedIssue(f);
+    await runtime.db.update(issues).set({ status: 'active', assigneeId: f.reviewer.personId, assignmentStatus: 'accepted' }).where(eq(issues.id, issue.id));
+    protocol.checkConclusion = 'failure';
+
+    expect(await webhooks.poll(new Date(), 500)).toBeGreaterThanOrEqual(1);
+    const sent = await runtime.db.select({ kind: notifications.kind, personId: notifications.personId }).from(notifications)
+      .where(and(eq(notifications.tenantId, f.tenantId), eq(notifications.kind, 'code_checks_failed')));
+    expect(sent).toEqual([{ kind: 'code_checks_failed', personId: f.reviewer.personId }]);
+    const [event] = await runtime.db.select().from(domainEvents).where(and(eq(domainEvents.tenantId, f.tenantId), eq(domainEvents.type, 'code.checks_failed')));
+    expect(event?.payload).toMatchObject({ checks: ['#7 verify'] });
+
+    // Just observed, so the next run skips it, and a later refresh with the same failure does not notify again.
+    const [link] = await runtime.db.select({ lastObservedAt: codePullLinks.lastObservedAt }).from(codePullLinks).where(eq(codePullLinks.issueId, issue.id));
+    expect(link?.lastObservedAt).not.toBeNull();
+    await runtime.db.update(codePullLinks).set({ lastObservedAt: new Date(Date.now() - 60 * 60_000).toISOString() }).where(eq(codePullLinks.issueId, issue.id));
+    await webhooks.poll(new Date(), 500);
+    expect(await runtime.db.select().from(notifications).where(and(eq(notifications.tenantId, f.tenantId), eq(notifications.kind, 'code_checks_failed')))).toHaveLength(1);
+  });
+});

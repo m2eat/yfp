@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { builtinModuleCatalog } from './module-catalog.js';
 
-export type ModuleJobKey = 'agent-run' | 'agent-management' | 'notification' | 'report-submitted' | 'report-reminder' | 'directory-sync' | 'chat-sync' | 'feishu-callback' | 'feishu-bot-reply' | 'daily-digest' | 'collaboration-attachment-cleanup' | 'domain-events';
+export type ModuleJobKey = 'agent-run' | 'agent-management' | 'notification' | 'report-submitted' | 'report-reminder' | 'directory-sync' | 'chat-sync' | 'feishu-callback' | 'feishu-bot-reply' | 'daily-digest' | 'collaboration-attachment-cleanup' | 'domain-events' | 'code-poll';
 export type ModuleJobPurpose = 'ordinary' | 'schedule' | 'cleanup';
 export type ModuleJobStatus = 'queued' | 'running' | 'retry_wait' | 'completed' | 'failed' | 'cancelled' | 'quarantined';
 export type ModuleJobContract = {
@@ -73,6 +73,12 @@ export const builtinModuleJobContracts: Readonly<Record<ModuleJobKey, Readonly<M
     key: 'domain-events', owner: 'notifications', action: 'dispatch', purposes: ['schedule'],
     input: z.object({}).strict(), localConcurrency: 1, retryLimit: 0, retryDelaySeconds: 0, expireSeconds: 120,
     schedule: { cron: '* * * * *', tz: 'UTC' },
+  }),
+  // Refreshes linked pull requests on a schedule, for platforms that cannot reach the deployment with webhooks.
+  'code-poll': defineJob({
+    key: 'code-poll', owner: 'work', action: 'poll', purposes: ['schedule'],
+    input: z.object({}).strict(), localConcurrency: 1, retryLimit: 0, retryDelaySeconds: 0, expireSeconds: 600,
+    schedule: { cron: '*/10 * * * *', tz: 'UTC' },
   }),
   'collaboration-attachment-cleanup': defineJob({
     key: 'collaboration-attachment-cleanup', owner: 'collaboration', action: 'attachment-cleanup', purposes: ['cleanup'],

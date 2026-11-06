@@ -2,6 +2,7 @@ import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypt
 import type { Actor } from '@yfp/contracts';
 import {
   codeConnections,
+  codeObservations,
   codePullLinks,
   codeWebhookDeliveries,
   issues,
@@ -11,7 +12,7 @@ import {
   encryptCodePlatformCredential,
   type Runtime,
 } from '@yfp/database';
-import { and, desc, eq, inArray } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNull, lt, notInArray, or, sql } from 'drizzle-orm';
 import { DomainError } from './errors.js';
 import { recordDomainEvent, type DomainEvent, type DomainEventSubscriber } from './domain-events.js';
 import { linkCodePull, refreshCodeReview } from './code-review.js';
@@ -21,6 +22,11 @@ import type { WorkService } from './work.js';
 type HeaderValue = string | string[] | undefined;
 type Headers = Record<string, HeaderValue>;
 type Provider = 'github' | 'gitlab' | 'gitea';
+
+/** Links not observed for this long are refreshed by polling. */
+const POLL_STALE_MS = 15 * 60_000;
+/** Work items refreshed per polling run, to stay within platform rate limits. */
+const POLL_BATCH = 50;
 
 /** A provider event reduced to what the work-item side needs. */
 export type NormalizedCodeEvent = {
@@ -236,6 +242,34 @@ export class CodeWebhookService {
     }
   }
 
+  /**
+   * Polling fallback: refreshes PRs linked to open work items that nothing has observed for a while, as each
+   * connection's creator. Links kept fresh by webhooks are skipped, so polling only fills the gaps.
+   */
+  async poll(now = new Date(), limit = POLL_BATCH): Promise<number> {
+    const staleBefore = new Date(now.getTime() - POLL_STALE_MS).toISOString();
+    const links = await this.runtime.db.select({
+      tenantId: codePullLinks.tenantId, issueId: codePullLinks.issueId, creatorId: codeConnections.createdBy,
+    }).from(codePullLinks)
+      .innerJoin(codeConnections, and(eq(codeConnections.tenantId, codePullLinks.tenantId), eq(codeConnections.id, codePullLinks.connectionId)))
+      .innerJoin(issues, and(eq(issues.tenantId, codePullLinks.tenantId), eq(issues.id, codePullLinks.issueId)))
+      .where(and(
+        eq(codePullLinks.active, true),
+        eq(codeConnections.enabled, true),
+        notInArray(issues.status, ['done', 'cancelled']),
+        or(isNull(codePullLinks.lastObservedAt), lt(codePullLinks.lastObservedAt, staleBefore)),
+      ))
+      // Random order keeps links that keep failing from starving the rest.
+      .orderBy(sql`random()`)
+      .limit(limit * 3);
+    const rows = [...new Map(links.map(link => [`${link.tenantId}:${link.issueId}`, link])).values()].slice(0, limit);
+    let refreshed = 0;
+    for (const row of rows) {
+      if (await this.refresh({ tenantId: row.tenantId, personId: row.creatorId }, row.issueId, []).catch(() => false)) refreshed += 1;
+    }
+    return refreshed;
+  }
+
   /** Open work items of the connection's project named by key (current or earlier prefix) in the PR. */
   private async issuesNamed(tenantId: string, projectId: string, event: NormalizedCodeEvent): Promise<string[]> {
     const keys = mentionedIssueKeys(event.title, event.body, event.branch);
@@ -269,16 +303,45 @@ export class CodeWebhookService {
     }
   }
 
-  private async refresh(actor: Actor, issueId: string, notes: string[]): Promise<void> {
+  /** Refreshes the item's code evidence; false when it could not. */
+  private async refresh(actor: Actor, issueId: string, notes: string[]): Promise<boolean> {
     const [issue] = await this.runtime.db.select({ key: issues.key, rowVersion: issues.rowVersion, status: issues.status }).from(issues)
       .where(and(eq(issues.tenantId, actor.tenantId), eq(issues.id, issueId)));
-    if (!issue || issue.status === 'done' || issue.status === 'cancelled') return;
+    if (!issue || issue.status === 'done' || issue.status === 'cancelled') return false;
+    const before = await this.failingChecks(actor.tenantId, issueId);
     try {
       await refreshCodeReview(this.runtime, this.work, actor, issueId, { version: issue.rowVersion });
     } catch (error) {
       if (!(error instanceof DomainError)) throw error;
       notes.push(`${issue.key} 未能刷新代码证据：${error.message}`);
+      return false;
     }
+    const newlyFailing = [...(await this.failingChecks(actor.tenantId, issueId)).entries()].filter(([id]) => !before.has(id)).map(([, label]) => label);
+    if (newlyFailing.length === 0) return true;
+    notes.push(`${issue.key} 检查失败：${newlyFailing.join('、')}`);
+    await recordDomainEvent(this.runtime.db, {
+      tenantId: actor.tenantId, type: 'code.checks_failed', actorId: null, via: 'webhook',
+      subject: { owner: 'work', type: 'issue', id: issueId }, payload: { checks: newlyFailing },
+    });
+    await this.work.notifyCodeChecksFailed(actor, issueId, newlyFailing).catch(() => undefined);
+    return true;
+  }
+
+  /** Failing checks of the latest observation of each active link, keyed by link, check and commit. */
+  private async failingChecks(tenantId: string, issueId: string): Promise<Map<string, string>> {
+    const rows = await this.runtime.db.select({ linkId: codePullLinks.id, number: codePullLinks.number, snapshot: codeObservations.snapshot }).from(codePullLinks)
+      .innerJoin(codeObservations, and(
+        eq(codeObservations.tenantId, codePullLinks.tenantId), eq(codeObservations.linkId, codePullLinks.id),
+        eq(codeObservations.generation, codePullLinks.observationGeneration),
+      ))
+      .where(and(eq(codePullLinks.tenantId, tenantId), eq(codePullLinks.issueId, issueId), eq(codePullLinks.active, true)));
+    const failing = new Map<string, string>();
+    for (const row of rows) {
+      for (const check of row.snapshot.checks) {
+        if (check.state === 'failure') failing.set(`${row.linkId}:${check.name}:${check.sha}`, `#${row.number} ${check.name}`);
+      }
+    }
+    return failing;
   }
 
   /** Submits the item for review as its assignee, only when the PR author's linked account is that assignee. */

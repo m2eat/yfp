@@ -1383,6 +1383,25 @@ export class WorkService {
     return result;
   }
 
+  /**
+   * Tells the work item's assignee that checks of its linked code started failing. Sent as `actor` (the code
+   * connection's creator), so it reaches the assignee unless they are that person.
+   */
+  async notifyCodeChecksFailed(actor: Actor, issueId: string, checks: string[]): Promise<void> {
+    await tenantTransaction(this.runtime, actor, 'work', 'work.code_checks_failed', async tx => {
+      const [issue] = await tx.select().from(issues).where(and(eq(issues.tenantId, actor.tenantId), eq(issues.id, issueId)));
+      if (!issue?.assigneeId) return;
+      await this.enqueueNotification(tx, {
+        actor,
+        source: issueNotificationSource(issue.id, issue.rowVersion),
+        eventKey: `issue:${issue.id}:checks-failed:${checks.join(',').slice(0, 200)}`,
+        kind: 'code_checks_failed',
+        message: `${issue.key} ${issue.title} 的代码检查失败：${checks.join('、')}`.slice(0, 1000),
+        personIds: [issue.assigneeId],
+      });
+    });
+  }
+
   /** Labels used in a project, most used first, for suggestions and filters. */
   async listLabels(actor: Actor, projectId: string): Promise<Array<{ label: string; count: number }>> {
     await this.requireProject(actor, projectId);

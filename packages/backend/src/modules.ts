@@ -37,6 +37,7 @@ import { createReportsAgentContribution } from './agent-reports.js';
 import { OrganizationDirectoryService } from './org-directory.js';
 import { AccessService } from './access.js';
 import { DomainEventDispatcher } from './domain-events.js';
+import { CodeWebhookService } from './code-webhooks.js';
 import { AgentPolicyService } from './agent-policy.js';
 import { ReportService } from './reports.js';
 import { createWorkAgentContribution } from './agent-work.js';
@@ -63,6 +64,7 @@ export type BackendServices = {
   access: AccessService;
   agentPolicy: AgentPolicyService;
   domainEvents: DomainEventDispatcher;
+  codeWebhooks: CodeWebhookService;
   collaboration: CollaborationService;
   directory: DirectoryService;
   integrations: IntegrationService;
@@ -270,6 +272,8 @@ export function createBackend(runtime: Runtime, options: BackendOptions = {}): B
   const agent = new AgentService(runtime, agentRegistry, modelRegistry);
   const access = new AccessService(runtime, () => reports);
   const domainEvents = new DomainEventDispatcher(runtime);
+  const codeWebhooks = new CodeWebhookService(runtime, work);
+  domainEvents.register(codeWebhooks.subscriber());
   const agentPolicy = new AgentPolicyService(runtime, access);
   agentRegistry.setToolGate(async actor => {
     const policy = await agentPolicy.effective(actor);
@@ -319,6 +323,7 @@ export function createBackend(runtime: Runtime, options: BackendOptions = {}): B
     access,
     agentPolicy,
     domainEvents,
+    codeWebhooks,
     collaboration, feishuCapabilities,
     directory: new DirectoryService(runtime, work),
     integrations,

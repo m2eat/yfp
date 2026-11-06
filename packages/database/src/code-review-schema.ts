@@ -34,6 +34,10 @@ export const codeConnections = pgTable('code_connections', {
   rowVersion: integer('row_version').notNull().default(1),
   checkedAt: timestamp('checked_at', { withTimezone: true, mode: 'string' }),
   checkError: text('check_error'),
+  /** Shared secret for incoming webhooks, encrypted like the access token; null until webhooks are set up. */
+  webhookSecretEncrypted: text('webhook_secret_encrypted'),
+  /** Move linked work items when their PR opens (author is the assignee) — off by default. */
+  autoAdvance: boolean('auto_advance').notNull().default(false),
   createdBy: uuid('created_by').notNull(),
   createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true, mode: 'string' }).notNull().defaultNow(),
@@ -137,4 +141,26 @@ export const codeReviewDecisions = pgTable('code_review_decisions', {
   check('code_review_decision_reason', sql`length(${table.reason}) between 1 and 6000`),
   check('code_review_decision_evidence', sql`jsonb_typeof(${table.evidence}) = 'array' and jsonb_array_length(${table.evidence}) between 1 and 100`),
   index('code_review_decisions_issue_sequence_idx').on(table.tenantId, table.issueId, table.sequence),
+]);
+
+/** Incoming webhook deliveries, one per provider delivery id, kept for inspection and replay. */
+export const codeWebhookDeliveries = pgTable('code_webhook_deliveries', {
+  id: uuid().defaultRandom().primaryKey(),
+  tenantId: uuid('tenant_id').notNull(),
+  connectionId: uuid('connection_id').notNull(),
+  deliveryId: text('delivery_id').notNull(),
+  event: text().notNull(),
+  action: text(),
+  pullNumber: integer('pull_number'),
+  payload: jsonb().$type<Record<string, unknown>>().notNull(),
+  status: text().$type<'received' | 'processed' | 'ignored' | 'failed'>().notNull().default('received'),
+  result: text(),
+  receivedAt: timestamp('received_at', { withTimezone: true, mode: 'string' }).notNull().defaultNow(),
+  processedAt: timestamp('processed_at', { withTimezone: true, mode: 'string' }),
+}, table => [
+  unique().on(table.tenantId, table.id),
+  unique('code_webhook_deliveries_identity').on(table.connectionId, table.deliveryId),
+  foreignKey({ columns: [table.tenantId, table.connectionId], foreignColumns: [codeConnections.tenantId, codeConnections.id], name: 'code_webhook_deliveries_connection_fk' }),
+  check('code_webhook_delivery_status', sql`${table.status} in ('received','processed','ignored','failed')`),
+  index('code_webhook_deliveries_recent_idx').on(table.tenantId, table.connectionId, table.receivedAt),
 ]);

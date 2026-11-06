@@ -47,8 +47,8 @@ app.use((req: Request, res: Response, next: NextFunction) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'no-referrer');
   void (async () => {
-    // This endpoint authenticates the raw Feishu payload in its controller, never by browser cookies.
-    if (req.method === 'POST' && req.path === '/api/v1/integrations/feishu/callback') {
+    // These endpoints authenticate the raw provider payload in their controllers, never by browser cookies.
+    if (req.method === 'POST' && (req.path === '/api/v1/integrations/feishu/callback' || /^\/api\/v1\/hooks\/code\/[^/]+$/.test(req.path))) {
       next();
       return;
     }

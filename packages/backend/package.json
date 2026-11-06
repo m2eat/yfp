@@ -72,6 +72,10 @@
       "types": "./dist/agent-policy.d.ts",
       "default": "./dist/agent-policy.js"
     },
+    "./code-webhooks": {
+      "types": "./dist/code-webhooks.d.ts",
+      "default": "./dist/code-webhooks.js"
+    },
     "./domain-events": {
       "types": "./dist/domain-events.d.ts",
       "default": "./dist/domain-events.js"

@@ -11,6 +11,7 @@ import { formatDateTime } from "@/lib/format";
 import { focusFirstInvalidField, modalBodyStyle } from "@/lib/form";
 import { type ProjectMemberDuty, workApi } from "@/lib/work-api";
 import "@/components/code-connections.css";
+import { CodeWebhookDialog } from "@/components/code-webhook-dialog";
 
 const modalWidth = "min(680px, calc(100vw - 32px))";
 const tableScroll = { x: 900, y: "var(--yfp-table-body-max-height)" };
@@ -355,7 +356,7 @@ export function CodeConnections({ canManage, projectId }: { canManage: boolean; 
       fixed: "right",
       title: "操作",
       width: 190,
-      render: (_id: string, connection) => canManage && connection.canManage ? <div className="code-connections__actions"><Button data-testid={`code-connection-check-${connection.id}`} disabled={!connection.enabled || check.isPending} icon={<IconRefresh />} loading={check.isPending && check.variables?.id === connection.id} onClick={() => checkConnection(connection)} size="small" theme="outline">测试连接</Button><ConnectionDialog canCreate={canManage} connection={connection} credentialsReady={connections.data?.credentialsReady ?? false} members={members.data ?? []} platforms={connections.data?.providers ?? []} projectId={projectId} scopeKey={scopeKey} /></div> : <span className="code-connections__muted">只读</span>,
+      render: (_id: string, connection) => canManage && connection.canManage ? <div className="code-connections__actions"><Button data-testid={`code-connection-check-${connection.id}`} disabled={!connection.enabled || check.isPending} icon={<IconRefresh />} loading={check.isPending && check.variables?.id === connection.id} onClick={() => checkConnection(connection)} size="small" theme="outline">测试连接</Button><CodeWebhookDialog connectionId={connection.id} provider={connection.provider} /><ConnectionDialog canCreate={canManage} connection={connection} credentialsReady={connections.data?.credentialsReady ?? false} members={members.data ?? []} platforms={connections.data?.providers ?? []} projectId={projectId} scopeKey={scopeKey} /></div> : <span className="code-connections__muted">只读</span>,
     },
   ], [canManage, check.isPending, check.variables, connections.data?.credentialsReady, connections.data?.providers, memberNames, members.data, projectId, scopeKey]);
 

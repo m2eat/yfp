@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHmac, randomUUID } from 'node:crypto';
 import { createServer, type Server, type ServerResponse } from 'node:http';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { and, eq } from 'drizzle-orm';
@@ -9,10 +9,15 @@ import {
   codeObservations,
   codePullLinks,
   codeReviewDecisions,
+  codeWebhookDeliveries,
   createRuntime,
+  domainEvents,
   issues,
   memberships,
+  notificationDeliveries,
+  notifications,
   people,
+  personCodeAccounts,
   projects,
   roleGrants,
   teams,
@@ -21,6 +26,9 @@ import {
 } from '@yfp/database';
 import type { Actor } from '@yfp/contracts';
 import { WorkService } from '../src/work.js';
+import { CodeWebhookService, mentionedIssueKeys, normalizeCodeEvent, verifyCodeWebhook } from '../src/code-webhooks.js';
+import { NotificationService } from '../src/notifications.js';
+import { createWorkNotificationSourceOwner } from '../src/notification-source-owners.js';
 import { clearTestModuleState } from './module-fixtures.js';
 import { projectGrant } from '../../../test/authorization-fixtures.js';
 
@@ -197,6 +205,10 @@ afterEach(async () => {
     await tx.delete(codeReviewDecisions).where(eq(codeReviewDecisions.tenantId, tenantId));
     await tx.delete(codeObservations).where(eq(codeObservations.tenantId, tenantId));
     await tx.delete(codePullLinks).where(eq(codePullLinks.tenantId, tenantId));
+    await tx.delete(codeWebhookDeliveries).where(eq(codeWebhookDeliveries.tenantId, tenantId));
+    await tx.delete(personCodeAccounts).where(eq(personCodeAccounts.tenantId, tenantId));
+    await tx.delete(notificationDeliveries).where(eq(notificationDeliveries.tenantId, tenantId));
+    await tx.delete(notifications).where(eq(notifications.tenantId, tenantId));
     await tx.delete(codeConnections).where(eq(codeConnections.tenantId, tenantId));
     await tx.delete(auditEvents).where(eq(auditEvents.tenantId, tenantId));
     await tx.delete(issues).where(eq(issues.tenantId, tenantId));
@@ -402,3 +414,69 @@ describe('Code Review Work seam through the real code-platform HTTP adapter', ()
     await expect(work.getCodeReview({ tenantId: randomUUID(), personId: f.reviewer.personId }, issue.id)).rejects.toMatchObject({ status: 404 });
   });
 });
+
+describe('code-platform webhooks', () => {
+  it('verifies each platform\'s signature and finds work-item keys in PR text', () => {
+    const body = Buffer.from('{"a":1}');
+    const digest = createHmac('sha256', 'secret').update(body).digest('hex');
+    expect(verifyCodeWebhook('github', 'secret', body, { 'x-hub-signature-256': `sha256=${digest}` })).toBe(true);
+    expect(verifyCodeWebhook('github', 'secret', body, { 'x-hub-signature-256': `sha256=${'0'.repeat(64)}` })).toBe(false);
+    expect(verifyCodeWebhook('gitea', 'secret', body, { 'x-gitea-signature': digest })).toBe(true);
+    expect(verifyCodeWebhook('gitlab', 'secret', body, { 'x-gitlab-token': 'secret' })).toBe(true);
+    expect(verifyCodeWebhook('gitlab', 'secret', body, { 'x-gitlab-token': 'wrong!' })).toBe(false);
+    expect(mentionedIssueKeys('Fix PAY-12 and old-3', 'feature/pay-12-refund')).toEqual([{ prefix: 'PAY', number: 12 }, { prefix: 'OLD', number: 3 }]);
+    expect(normalizeCodeEvent('gitlab', 'Merge Request Hook', { object_attributes: { iid: 4, action: 'merge', title: 'x', source_branch: 'b' }, user: { username: 'dev' } }))
+      .toMatchObject({ kind: 'pull_request', action: 'merged', numbers: [4], author: 'dev' });
+  });
+
+  it('links the PR named by key, ignores duplicates and, when allowed, submits the assignee\'s item for review', async () => {
+    const f = await fixture();
+    const notificationService = new NotificationService(runtime);
+    const notifyingWork = new WorkService(runtime, notificationService);
+    notificationService.registerSourceOwner(createWorkNotificationSourceOwner(notifyingWork));
+    notificationService.sealSourceOwners();
+    const webhooks = new CodeWebhookService(runtime, notifyingWork);
+    const connection = await work.createCodeConnection(f.manager, f.projectId, {
+      provider: 'github', name: 'Loopback GitHub', instanceUrl: protocol.url, repository: 'acme/repo', token: 'private-token',
+      readerIds: [f.manager.personId, f.reviewer.personId, f.acceptor.personId], targetBranch: 'main',
+      requiredChecks: [{ name: 'verify', publisher: 'app:9' }], checksExemptionReason: '', enabled: true, authorized: true,
+    });
+    const issue = await work.createIssue(f.manager, f.projectId, {
+      title: '退款', body: '', acceptance: '可退款', priority: 'normal', estimateHours: 1, targetDate: null,
+      reviewerId: f.reviewer.personId, acceptorId: f.acceptor.personId,
+    });
+    await runtime.db.update(issues).set({ status: 'active', assigneeId: f.manager.personId, assignmentStatus: 'accepted' }).where(eq(issues.id, issue.id));
+    await runtime.db.insert(personCodeAccounts).values({ tenantId: f.tenantId, personId: f.manager.personId, platform: 'github', host: new URL(protocol.url).host, username: 'octo' });
+
+    await expect(webhooks.receive(connection.id, Buffer.from('{}'), {})).rejects.toMatchObject({ code: 'WEBHOOK_NOT_CONFIGURED' });
+    const { secret } = await webhooks.rotateSecret(f.manager, connection.id);
+    await webhooks.setAutoAdvance(f.manager, connection.id, true);
+    await expect(webhooks.rotateSecret(f.reviewer, connection.id)).rejects.toMatchObject({ status: 403 });
+
+    const body = Buffer.from(JSON.stringify({
+      action: 'opened', number: 7,
+      pull_request: { number: 7, title: `实现 ${issue.key} 退款`, body: '', head: { ref: 'feature/refund' }, user: { login: 'octo' }, draft: false },
+    }));
+    const headers = (signature: string) => ({
+      'x-github-event': 'pull_request', 'x-github-delivery': 'delivery-1', 'x-hub-signature-256': signature,
+    });
+    await expect(webhooks.receive(connection.id, body, headers('sha256=bad'))).rejects.toMatchObject({ code: 'WEBHOOK_SIGNATURE_INVALID' });
+    const signature = `sha256=${createHmac('sha256', secret).update(body).digest('hex')}`;
+    expect(await webhooks.receive(connection.id, body, headers(signature))).toEqual({ accepted: true, duplicate: false });
+    expect(await webhooks.receive(connection.id, body, headers(signature))).toEqual({ accepted: true, duplicate: true });
+
+    const [delivery] = await runtime.db.select().from(codeWebhookDeliveries).where(eq(codeWebhookDeliveries.connectionId, connection.id));
+    const [event] = await runtime.db.select().from(domainEvents).where(and(eq(domainEvents.type, 'code.webhook_received'), eq(domainEvents.tenantId, f.tenantId)));
+    await webhooks.subscriber().handle(event as never);
+
+    const [link] = await runtime.db.select().from(codePullLinks).where(and(eq(codePullLinks.issueId, issue.id), eq(codePullLinks.active, true)));
+    expect(link).toMatchObject({ connectionId: connection.id, number: 7 });
+    const [processed] = await runtime.db.select().from(codeWebhookDeliveries).where(eq(codeWebhookDeliveries.id, delivery!.id));
+    expect(processed?.status).toBe('processed');
+    expect(processed?.result).toContain(`${issue.key} 已关联 #7`);
+    expect(processed?.result).toContain(`${issue.key} 已自动提交审核`);
+    const [after] = await runtime.db.select({ status: issues.status }).from(issues).where(eq(issues.id, issue.id));
+    expect(after?.status).toBe('review');
+  });
+});
+

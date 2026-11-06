@@ -173,6 +173,14 @@ function planBaselineComparisonQuery(query: PlanBaselineCompareInput): string {
   return params.toString();
 }
 
+/** Webhook settings and recent deliveries of a code connection. */
+export type CodeWebhookView = {
+  configured: boolean;
+  path: string;
+  autoAdvance: boolean;
+  deliveries: Array<{ id: string; event: string; action: string | null; pullNumber: number | null; status: string; result: string | null; receivedAt: string }>;
+};
+
 export const workApi = {
   context: () => request<WorkContextView>("/work/context"),
   personalWork: (query: Partial<PersonalWorkQuery>) => request<PersonalWorkQueryView>(`/me/work?${personalWorkQueryString(query)}`),
@@ -225,6 +233,11 @@ export const workApi = {
   rejectIntake: (intakeId: string, input: IntakeRejectInput, csrfToken: string) => request<Intake>(`/intakes/${intakeId}/reject`, { method: "POST", csrfToken, body: input }),
   projectTree: () => request<ProjectTreeNode[]>("/projects/tree"),
   projectMembers: (projectId: string) => request<ProjectMemberDuty[]>(`/projects/${projectId}/members`),
+  codeWebhook: (connectionId: string) => request<CodeWebhookView>(`/code-connections/${connectionId}/webhook`),
+  rotateCodeWebhookSecret: (connectionId: string, csrfToken: string) =>
+    request<{ secret: string; view: CodeWebhookView }>(`/code-connections/${connectionId}/webhook/secret`, { method: "POST", csrfToken }),
+  setCodeWebhookAutoAdvance: (connectionId: string, autoAdvance: boolean, csrfToken: string) =>
+    request<CodeWebhookView>(`/code-connections/${connectionId}/webhook`, { method: "PUT", csrfToken, body: { autoAdvance } }),
   candidates: (projectId: string, issueId: string, duty: "executor" | "reviewer" | "acceptor" | "backup" = "executor") =>
     request<ProjectCandidateView[]>(`/projects/${projectId}/candidates?issueId=${encodeURIComponent(issueId)}&duty=${duty}`),
   labels: (projectId: string) => request<Array<{ label: string; count: number }>>(`/projects/${projectId}/labels`),

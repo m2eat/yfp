@@ -57,6 +57,8 @@ import {
 } from '@yfp/contracts';
 import { AuthService } from '@yfp/backend/auth';
 import { WorkService } from '@yfp/backend/work';
+import { z } from 'zod';
+import { CodeWebhookService } from '@yfp/backend/code-webhooks';
 import { CommandBus } from '@yfp/backend/commands';
 import type { Request } from 'express';
 
@@ -250,6 +252,7 @@ export class WorkController {
     private readonly auth: AuthService,
     private readonly work: WorkService,
     private readonly commands: CommandBus,
+    private readonly codeWebhooks: CodeWebhookService,
   ) {}
 
   private async uiCommand<T>(request: Request, name: string, input: unknown): Promise<T> {
@@ -432,6 +435,29 @@ export class WorkController {
     return this.command(request, 'work.updateCodeConnection', actor => this.work.updateCodeConnection(
       actor, idSchema.parse(connectionId), updateCodeConnectionSchema.parse(body),
     ));
+  }
+
+  /** Public: authenticated by the platform's signature over the raw body, never by cookies. */
+  @Post('hooks/code/:connectionId')
+  @HttpCode(200)
+  receiveCodeWebhook(@Req() request: Request & { rawBody?: Buffer }, @Param('connectionId') connectionId: unknown) {
+    return this.codeWebhooks.receive(idSchema.parse(connectionId), request.rawBody, request.headers);
+  }
+
+  @Get('code-connections/:connectionId/webhook')
+  codeWebhook(@Req() request: Request, @Param('connectionId') connectionId: unknown) {
+    return this.codeWebhooks.view(this.auth.requireActor(request), idSchema.parse(connectionId));
+  }
+
+  @Post('code-connections/:connectionId/webhook/secret')
+  rotateCodeWebhookSecret(@Req() request: Request, @Param('connectionId') connectionId: unknown) {
+    return this.codeWebhooks.rotateSecret(this.auth.requireActor(request), idSchema.parse(connectionId));
+  }
+
+  @Put('code-connections/:connectionId/webhook')
+  updateCodeWebhook(@Req() request: Request, @Param('connectionId') connectionId: unknown, @Body() body: unknown) {
+    const { autoAdvance } = z.object({ autoAdvance: z.boolean() }).strict().parse(body);
+    return this.codeWebhooks.setAutoAdvance(this.auth.requireActor(request), idSchema.parse(connectionId), autoAdvance);
   }
 
   @Post('code-connections/:connectionId/check')

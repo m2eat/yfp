@@ -13,8 +13,12 @@ import {
 import {
   adminPersonCreateInputSchema,
   adminPersonUpdateInputSchema,
+  gradeInputSchema,
+  gradeUpdateInputSchema,
   idSchema,
   membershipInputSchema,
+  positionInputSchema,
+  positionUpdateInputSchema,
   profileUpdateInputSchema,
   projectCreateInputSchema,
   projectUpdateInputSchema,
@@ -108,6 +112,36 @@ export class AdministrationController {
   updateTeam(@Req() request: Request, @Param('teamId') teamId: unknown, @Body() body: unknown) {
     return this.command(request, 'work.updateTeam', actor =>
       this.administration.updateTeam(actor, idSchema.parse(teamId), teamUpdateInputSchema.parse(body)));
+  }
+
+  @Get('positions')
+  listPositions(@Req() request: Request) {
+    return this.administration.listPositions(this.auth.requireActor(request));
+  }
+
+  @Post('admin/positions')
+  createPosition(@Req() request: Request, @Body() body: unknown) {
+    return this.administration.createPosition(this.auth.requireActor(request), positionInputSchema.parse(body));
+  }
+
+  @Put('admin/positions/:positionId')
+  updatePosition(@Req() request: Request, @Param('positionId') positionId: unknown, @Body() body: unknown) {
+    return this.administration.updatePosition(this.auth.requireActor(request), idSchema.parse(positionId), positionUpdateInputSchema.parse(body));
+  }
+
+  @Get('grades')
+  listGrades(@Req() request: Request) {
+    return this.administration.listGrades(this.auth.requireActor(request));
+  }
+
+  @Post('admin/grades')
+  createGrade(@Req() request: Request, @Body() body: unknown) {
+    return this.administration.createGrade(this.auth.requireActor(request), gradeInputSchema.parse(body));
+  }
+
+  @Put('admin/grades/:gradeId')
+  updateGrade(@Req() request: Request, @Param('gradeId') gradeId: unknown, @Body() body: unknown) {
+    return this.administration.updateGrade(this.auth.requireActor(request), idSchema.parse(gradeId), gradeUpdateInputSchema.parse(body));
   }
 
   @Get('admin/departments')

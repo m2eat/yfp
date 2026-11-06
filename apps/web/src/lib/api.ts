@@ -26,6 +26,12 @@ import type {
   TeamUpdateInput,
   TeamView,
   WorkbenchView,
+  GradeInput,
+  GradeUpdateInput,
+  GradeView,
+  PositionInput,
+  PositionUpdateInput,
+  PositionView,
 } from "@yfp/contracts";
 
 const API_BASE = (import.meta.env.VITE_API_BASE ?? "/api/v1").replace(/\/$/, "");
@@ -158,6 +164,15 @@ export const api = {
     workWrite<TeamView>("POST", "/teams", csrfToken, input),
   updateTeam: (teamId: string, csrfToken: string, input: TeamUpdateInput) =>
     workWrite<TeamView>("PUT", `/teams/${teamId}`, csrfToken, input),
+
+  positions: () => request<PositionView[]>("/positions"),
+  createPosition: (csrfToken: string, input: PositionInput) => write<PositionView>("POST", "/admin/positions", csrfToken, input),
+  updatePosition: (positionId: string, csrfToken: string, input: PositionUpdateInput) =>
+    write<PositionView>("PUT", `/admin/positions/${positionId}`, csrfToken, input),
+  grades: () => request<GradeView[]>("/grades"),
+  createGrade: (csrfToken: string, input: GradeInput) => write<GradeView>("POST", "/admin/grades", csrfToken, input),
+  updateGrade: (gradeId: string, csrfToken: string, input: GradeUpdateInput) =>
+    write<GradeView>("PUT", `/admin/grades/${gradeId}`, csrfToken, input),
 
   adminPeople: (page: number, search: string) =>
     request<DirectoryPage>(`/admin/people?page=${page}&search=${encodeURIComponent(search)}`),

@@ -218,6 +218,10 @@ async function cleanupTenant(tenantId: string, personIds: string[]): Promise<voi
     where table_schema = 'public' and column_name in ('tenant_id', 'person_id')
     group by table_name
   `);
+  await runtime.pool.query(
+    'update people set position_id = null, grade_id = null, manager_id = null, department_id = null where tenant_id = $1',
+    [tenantId],
+  );
   for (const { table_name: tableName, has_tenant_id: hasTenantId, has_person_id: hasPersonId } of rows) {
     if (knownTables[tableName] || !/^[a-z_]+$/.test(tableName)) continue;
     if (hasTenantId) {
@@ -253,6 +257,43 @@ async function cleanupTenant(tenantId: string, personIds: string[]): Promise<voi
 }
 
 describe('真实隔离数据库中的管理闭环', () => {
+  it('岗位与职级由组织管理员维护，停用后不能新选但已用者保留', async () => {
+    const f = await fixture();
+    const frontend = await administration.createPosition(f.admin, {
+      name: '前端工程师', description: '负责 Web 前端', defaultDuties: ['executor'], skills: ['React'], sortOrder: 1,
+    });
+    await expect(administration.createPosition(f.admin, { name: '前端工程师', description: '', defaultDuties: [], skills: [], sortOrder: 2 }))
+      .rejects.toMatchObject({ code: 'POSITION_NAME_TAKEN' });
+    await expect(administration.createPosition(f.member, { name: '测试工程师', description: '', defaultDuties: [], skills: [], sortOrder: 2 }))
+      .rejects.toMatchObject({ code: 'ORG_ADMIN_REQUIRED' });
+    const p6 = await administration.createGrade(f.admin, { name: 'P6', rank: 6, description: '' });
+    const p7 = await administration.createGrade(f.admin, { name: 'P7', rank: 7, description: '' });
+    await expect(administration.createGrade(f.admin, { name: 'P6+', rank: 6, description: '' }))
+      .rejects.toMatchObject({ code: 'GRADE_RANK_TAKEN' });
+    expect((await administration.listGrades(f.member)).map(grade => grade.name)).toEqual(['P7', 'P6']);
+
+    const [member] = (await administration.listPeople(f.admin, 1)).items.filter(person => person.id === f.member.personId);
+    const assigned = await administration.updatePerson(f.admin, f.member.personId, {
+      ...personUpdate(member!), positionId: frontend.id, gradeId: p6.id,
+    });
+    expect(assigned).toMatchObject({ positionName: '前端工程师', gradeName: 'P6' });
+    expect((await administration.listPositions(f.member))[0]).toMatchObject({ name: '前端工程师', memberCount: 1, defaultDuties: ['executor'] });
+
+    const archived = await administration.updatePosition(f.admin, frontend.id, {
+      name: frontend.name, description: frontend.description, defaultDuties: frontend.defaultDuties,
+      skills: frontend.skills, sortOrder: frontend.sortOrder, version: frontend.rowVersion, archived: true,
+    });
+    await expect(administration.updatePosition(f.admin, frontend.id, {
+      name: '旧名称', description: '', defaultDuties: [], skills: [], sortOrder: 0, version: frontend.rowVersion, archived: false,
+    })).rejects.toMatchObject({ code: 'CATALOG_VERSION_CONFLICT' });
+    const kept = await administration.updatePerson(f.admin, f.member.personId, { ...personUpdate(assigned), gradeId: p7.id });
+    expect(kept).toMatchObject({ positionName: '前端工程师', gradeName: 'P7' });
+
+    const [other] = (await administration.listPeople(f.admin, 1)).items.filter(person => person.id === f.coManager.personId);
+    await expect(administration.updatePerson(f.admin, f.coManager.personId, { ...personUpdate(other!), positionId: archived.id }))
+      .rejects.toMatchObject({ code: 'CATALOG_ENTRY_ARCHIVED' });
+  });
+
   it('项目负责人不能委派更广的后代范围或超过自己有效期的授权', async () => {
     const f = await fixture();
     const expiry = new Date(Date.now() + 3600000).toISOString();

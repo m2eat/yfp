@@ -110,6 +110,9 @@ export const adminPersonUpdateInputSchema = z.object({
   version: z.number().int().positive(), name: text(100).min(1), jobTitle: text(100),
   skills: z.array(text(80).min(1)).max(30), responsibilities: text(2000),
   isAdmin: z.boolean(), active: z.boolean(), acknowledgeOutstanding: z.boolean(),
+  /** Omitted keeps the current value; `null` clears it. Archived entries can be kept but not newly chosen. */
+  positionId: idSchema.nullable().optional(),
+  gradeId: idSchema.nullable().optional(),
   /** Omitted keeps the current manager; `directory` follows the Feishu leader again. */
   manager: z.discriminatedUnion('mode', [
     z.object({ mode: z.literal('directory') }).strict(),
@@ -121,6 +124,15 @@ export const profileUpdateInputSchema = z.object({
   skills: z.array(text(80).min(1)).max(30), responsibilities: text(2000),
   defaultPage: z.enum(['agent', 'home', 'projects', 'tasks']),
 }).strict();
+export const positionInputSchema = z.object({
+  name: text(60).min(1), description: text(500), defaultDuties: z.array(dutySchema).max(4),
+  skills: z.array(text(80).min(1)).max(30), sortOrder: z.number().int().min(0).max(10_000),
+}).strict();
+export const positionUpdateInputSchema = positionInputSchema.extend({ version: z.number().int().positive(), archived: z.boolean() }).strict();
+export const gradeInputSchema = z.object({
+  name: text(40).min(1), rank: z.number().int().min(0).max(1000), description: text(500),
+}).strict();
+export const gradeUpdateInputSchema = gradeInputSchema.extend({ version: z.number().int().positive(), archived: z.boolean() }).strict();
 export const teamInputSchema = z.object({ name: text(200).min(1) }).strict();
 export const teamUpdateInputSchema = z.object({ version: z.number().int().positive(), name: text(200).min(1) }).strict();
 export const workbenchFocusSchema = z.enum(['all', 'pending', 'conflict', 'review', 'overdue']);
@@ -175,8 +187,20 @@ export type ProjectMemberView = PersonView & {
 export type AdminPersonView = PersonView & {
   isAdmin: boolean; rowVersion: number; openId: string | null; outstandingIssueCount: number;
   departmentId: string | null; departmentName: string | null;
+  positionId: string | null; positionName: string | null; gradeId: string | null; gradeName: string | null;
   managerId: string | null; managerName: string | null; managerSource: 'directory' | 'manual' | null;
 };
+export type PositionView = {
+  id: string; name: string; description: string; defaultDuties: Array<z.infer<typeof dutySchema>>; skills: string[];
+  sortOrder: number; archived: boolean; rowVersion: number; memberCount: number;
+};
+export type GradeView = {
+  id: string; name: string; rank: number; description: string; archived: boolean; rowVersion: number; memberCount: number;
+};
+export type PositionInput = z.input<typeof positionInputSchema>;
+export type PositionUpdateInput = z.input<typeof positionUpdateInputSchema>;
+export type GradeInput = z.input<typeof gradeInputSchema>;
+export type GradeUpdateInput = z.input<typeof gradeUpdateInputSchema>;
 export type DepartmentView = {
   id: string; name: string; parentId: string | null; leaderId: string | null; leaderName: string | null;
   memberCount: number; active: boolean;

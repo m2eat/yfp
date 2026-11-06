@@ -19,10 +19,12 @@ const directoryPageSize = 25;
 type PersonUpdateValues = {
   acknowledgeOutstanding?: "acknowledged" | "unacknowledged";
   active?: "active" | "inactive";
+  gradeId?: string;
   isAdmin?: "admin" | "member";
   jobTitle?: string;
   manager?: string;
   name?: string;
+  positionId?: string;
   responsibilities?: string;
   skills?: string;
 };
@@ -34,6 +36,12 @@ function errorMessage(error: unknown, fallback: string) {
 
 function scopeFor(tenantId: string, personId: string) {
   return [tenantId, personId] as const;
+}
+
+/** Position and grade when set, otherwise the synced job title. */
+function personRole(person: AdminPersonView) {
+  const role = [person.positionName, person.gradeName].filter(Boolean).join(" · ");
+  return role || person.jobTitle || "未设置岗位";
 }
 
 function PersonStatus({ person }: { person: AdminPersonView }) {
@@ -48,6 +56,8 @@ function PersonStatus({ person }: { person: AdminPersonView }) {
 /** Manager choices besides a specific person. */
 const FOLLOW_DIRECTORY = "__directory__";
 const NO_MANAGER = "__none__";
+/** "Not set" for position and grade. */
+const NONE = "__none__";
 
 function managerValue(person: AdminPersonView) {
   if (person.managerSource !== "manual") return FOLLOW_DIRECTORY;
@@ -105,6 +115,13 @@ function EditAdminPersonDialog({ person }: { person: AdminPersonView }) {
     onError: (error) => setFormError(errorMessage(error, "更新人员失败")),
   });
   const managerOptions = useManagerOptions(person);
+  const positionsQuery = useQuery({ queryKey: ["positions", session.tenant.id], queryFn: api.positions, enabled: open });
+  const gradesQuery = useQuery({ queryKey: ["grades", session.tenant.id], queryFn: api.grades, enabled: open });
+  const catalogOptions = (items: Array<{ id: string; name: string; archived: boolean }> | undefined, current: string | null) => [
+    { label: "未设置", value: NONE },
+    ...(items ?? []).filter((item) => !item.archived || item.id === current)
+      .map((item) => ({ label: item.archived ? `${item.name}（已停用）` : item.name, value: item.id })),
+  ];
 
   function submit(values: PersonUpdateValues) {
     const active = values.active !== "inactive";
@@ -115,7 +132,10 @@ function EditAdminPersonDialog({ person }: { person: AdminPersonView }) {
     }
     setFormError(null);
     const managerChanged = (values.manager ?? FOLLOW_DIRECTORY) !== managerValue(person);
+    const catalogValue = (value: string | undefined) => !value || value === NONE ? null : value;
     updatePerson.mutate({
+      positionId: catalogValue(values.positionId),
+      gradeId: catalogValue(values.gradeId),
       ...(managerChanged ? { manager: managerInput(values.manager) } : {}),
       acknowledgeOutstanding: acknowledged,
       active,
@@ -152,6 +172,8 @@ function EditAdminPersonDialog({ person }: { person: AdminPersonView }) {
             isAdmin: person.isAdmin ? "admin" : "member",
             jobTitle: person.jobTitle,
             manager: managerValue(person),
+            positionId: person.positionId ?? NONE,
+            gradeId: person.gradeId ?? NONE,
             name: person.name,
             responsibilities: person.responsibilities,
             skills: person.skills.join("，"),
@@ -162,7 +184,9 @@ function EditAdminPersonDialog({ person }: { person: AdminPersonView }) {
         >
           <Form.Input field="name" label="姓名" maxLength={100} rules={[{ message: "请输入姓名。", required: true }]} />
           <div className="grid gap-4 sm:grid-cols-2">
-            <Form.Input field="jobTitle" label="职位" maxLength={100} />
+            <Form.Input extraText="随飞书同步，仅作展示。" field="jobTitle" label="职位名称" maxLength={100} />
+            <Form.Select field="positionId" label="岗位" loading={positionsQuery.isPending} optionList={catalogOptions(positionsQuery.data, person.positionId)} />
+            <Form.Select field="gradeId" label="职级" loading={gradesQuery.isPending} optionList={catalogOptions(gradesQuery.data, person.gradeId)} />
             <Form.Select field="isAdmin" label="组织角色" optionList={[{ label: "普通成员", value: "member" }, { label: "组织管理员", value: "admin" }]} />
             <Form.Select field="active" label="账号状态" optionList={[{ label: "在职", value: "active" }, { label: "停用", value: "inactive" }]} />
             <Form.Select
@@ -205,7 +229,7 @@ function DirectoryPanel() {
   const columns = useMemo<ColumnProps<AdminPersonView>[]>(() => [
     {
       dataIndex: "name",
-      render: (_value: unknown, person: AdminPersonView) => <div className="flex flex-col"><span className="font-medium">{person.name}</span><span className="text-xs text-muted-foreground">{person.jobTitle || "未填写职位"}</span></div>,
+      render: (_value: unknown, person: AdminPersonView) => <div className="flex flex-col"><span className="font-medium">{person.name}</span><span className="text-xs text-muted-foreground">{personRole(person)}</span></div>,
       title: "人员",
       width: 180,
     },
@@ -275,7 +299,7 @@ function DirectoryPanel() {
       <div className="administration-directory__mobile-list grid gap-3 md:hidden">
         {items.map((person) => <article className="administration-directory__mobile-item" key={person.id}>
           <div className="administration-directory__mobile-heading">
-            <div><h3>{person.name}</h3><p>{[person.jobTitle || "未填写职位", person.departmentName, person.managerName ? `上级：${person.managerName}` : null].filter(Boolean).join(" · ")}</p></div>
+            <div><h3>{person.name}</h3><p>{[personRole(person), person.departmentName, person.managerName ? `上级：${person.managerName}` : null].filter(Boolean).join(" · ")}</p></div>
             <PersonStatus person={person} />
           </div>
           {person.skills.length > 0 ? <div className="flex flex-wrap gap-1">{person.skills.map((skill) => <Tag color="grey" key={skill} size="small" type="ghost">{skill}</Tag>)}</div> : null}

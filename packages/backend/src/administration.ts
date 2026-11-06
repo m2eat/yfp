@@ -2,7 +2,11 @@ import { randomUUID } from 'node:crypto';
 import {
   adminPersonCreateInputSchema,
   adminPersonUpdateInputSchema,
+  gradeInputSchema,
+  gradeUpdateInputSchema,
   membershipInputSchema,
+  positionInputSchema,
+  positionUpdateInputSchema,
   profileUpdateInputSchema,
   projectCreateInputSchema,
   projectUpdateInputSchema,
@@ -14,6 +18,12 @@ import {
   type AdminPersonView,
   type DepartmentView,
   type DirectoryPage,
+  type GradeInput,
+  type GradeUpdateInput,
+  type GradeView,
+  type PositionInput,
+  type PositionUpdateInput,
+  type PositionView,
   type MembershipInput,
   type PersonView,
   type ProfileSettingsView,
@@ -31,7 +41,9 @@ import {
   auditEvents,
   baselineItems,
   departments,
+  grades,
   planBaselines,
+  positions,
   externalIdentities,
   issues,
   memberships,
@@ -45,7 +57,7 @@ import {
   tenants,
   type Runtime,
 } from '@yfp/database';
-import { and, asc, eq, ilike, inArray, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, ilike, inArray, not, or, sql } from 'drizzle-orm';
 import { DomainError } from './errors.js';
 import { captureModuleInvocationSource, moduleReadDatabase, tenantTransaction } from './tenant-transaction.js';
 import {
@@ -125,7 +137,12 @@ const toMemberView = (
   };
 };
 
-type ReportingNames = { departments: Map<string, string>; people: Map<string, string> };
+type ReportingNames = {
+  departments: Map<string, string>;
+  people: Map<string, string>;
+  positions: Map<string, string>;
+  grades: Map<string, string>;
+};
 
 const toAdminPersonView = (
   person: PersonRecord,
@@ -141,9 +158,22 @@ const toAdminPersonView = (
   outstandingIssueCount,
   departmentId: person.departmentId,
   departmentName: person.departmentId ? names.departments.get(person.departmentId) ?? null : null,
+  positionId: person.positionId,
+  positionName: person.positionId ? names.positions.get(person.positionId) ?? null : null,
+  gradeId: person.gradeId,
+  gradeName: person.gradeId ? names.grades.get(person.gradeId) ?? null : null,
   managerId: person.managerId,
   managerName: person.managerId ? names.people.get(person.managerId) ?? null : null,
   managerSource: person.managerSource,
+});
+
+const toPositionView = (row: typeof positions.$inferSelect, memberCount: number): PositionView => ({
+  id: row.id, name: row.name, description: row.description, defaultDuties: row.defaultDuties, skills: row.skills,
+  sortOrder: row.sortOrder, archived: row.archived, rowVersion: row.rowVersion, memberCount,
+});
+
+const toGradeView = (row: typeof grades.$inferSelect, memberCount: number): GradeView => ({
+  id: row.id, name: row.name, rank: row.rank, description: row.description, archived: row.archived, rowVersion: row.rowVersion, memberCount,
 });
 
 /** How far a reporting chain is followed before it is treated as a cycle. */
@@ -725,7 +755,7 @@ export class AdministrationService {
         await advanceAuthorizationVersion(tx, actor.tenantId);
       }
       await this.audit(tx, actor, 'person.provisioned', personId, { isAdmin: parsed.isAdmin });
-      return toAdminPersonView(person, parsed.isAdmin, parsed.openId, 0, { departments: new Map(), people: new Map() });
+      return toAdminPersonView(person, parsed.isAdmin, parsed.openId, 0, { departments: new Map(), people: new Map(), positions: new Map(), grades: new Map() });
     }, { authorization: 'write' });
   }
 
@@ -773,8 +803,12 @@ export class AdministrationService {
         : parsed.manager.mode === 'directory'
           ? { managerId: await directoryManager(tx, actor.tenantId, personId), managerSource: 'directory' as const }
           : { managerId: await this.assertManagerChoice(tx, actor.tenantId, personId, parsed.manager.personId), managerSource: 'manual' as const };
+      if (parsed.positionId && parsed.positionId !== current.positionId) await this.assertCatalogChoice(tx, actor.tenantId, positions, parsed.positionId, '岗位');
+      if (parsed.gradeId && parsed.gradeId !== current.gradeId) await this.assertCatalogChoice(tx, actor.tenantId, grades, parsed.gradeId, '职级');
       const [updated] = await tx.update(people).set({
         ...manager,
+        ...(parsed.positionId !== undefined ? { positionId: parsed.positionId } : {}),
+        ...(parsed.gradeId !== undefined ? { gradeId: parsed.gradeId } : {}),
         name: parsed.name,
         jobTitle: parsed.jobTitle,
         skills: parsed.skills,
@@ -798,6 +832,8 @@ export class AdministrationService {
         active: parsed.active,
         isAdmin: parsed.isAdmin,
         ...(parsed.manager ? { manager: { source: manager.managerSource, personId: manager.managerId } } : {}),
+        ...(parsed.positionId !== undefined ? { positionId: parsed.positionId } : {}),
+        ...(parsed.gradeId !== undefined ? { gradeId: parsed.gradeId } : {}),
       });
       const openId = await this.openIdForPerson(tx, actor.tenantId, personId);
       const outstandingIssueCount = await this.countOutstandingIssues(tx, actor.tenantId, personId);
@@ -1103,20 +1139,141 @@ export class AdministrationService {
   private async reportingNames(
     db: Executor,
     tenantId: string,
-    rows: Array<Pick<PersonRecord, 'departmentId' | 'managerId'>>,
+    rows: Array<Pick<PersonRecord, 'departmentId' | 'managerId' | 'positionId' | 'gradeId'>>,
   ): Promise<ReportingNames> {
-    const departmentIds = [...new Set(rows.flatMap(row => row.departmentId ? [row.departmentId] : []))];
-    const managerIds = [...new Set(rows.flatMap(row => row.managerId ? [row.managerId] : []))];
-    const [departmentRows, managerRows] = await Promise.all([
+    const ids = (pick: (row: (typeof rows)[number]) => string | null) => [...new Set(rows.flatMap(row => pick(row) ?? []))];
+    const departmentIds = ids(row => row.departmentId);
+    const managerIds = ids(row => row.managerId);
+    const positionIds = ids(row => row.positionId);
+    const gradeIds = ids(row => row.gradeId);
+    const [departmentRows, managerRows, positionRows, gradeRows] = await Promise.all([
       departmentIds.length === 0 ? [] : db.select({ id: departments.id, name: departments.name }).from(departments)
         .where(and(eq(departments.tenantId, tenantId), inArray(departments.id, departmentIds))),
       managerIds.length === 0 ? [] : db.select({ id: people.id, name: people.name }).from(people)
         .where(and(eq(people.tenantId, tenantId), inArray(people.id, managerIds))),
+      positionIds.length === 0 ? [] : db.select({ id: positions.id, name: positions.name }).from(positions)
+        .where(and(eq(positions.tenantId, tenantId), inArray(positions.id, positionIds))),
+      gradeIds.length === 0 ? [] : db.select({ id: grades.id, name: grades.name }).from(grades)
+        .where(and(eq(grades.tenantId, tenantId), inArray(grades.id, gradeIds))),
     ]);
     return {
       departments: new Map(departmentRows.map(row => [row.id, row.name])),
       people: new Map(managerRows.map(row => [row.id, row.name])),
+      positions: new Map(positionRows.map(row => [row.id, row.name])),
+      grades: new Map(gradeRows.map(row => [row.id, row.name])),
     };
+  }
+
+  /** Positions the organization staffs, in display order. Every active person may read them. */
+  async listPositions(actor: Actor): Promise<PositionView[]> {
+    const db = moduleReadDatabase(this.runtime);
+    await this.activePerson(actor, db);
+    const [rows, counts] = await Promise.all([
+      db.select().from(positions).where(eq(positions.tenantId, actor.tenantId)).orderBy(asc(positions.sortOrder), asc(positions.name)),
+      this.catalogCounts(db, actor.tenantId, people.positionId),
+    ]);
+    return rows.map(row => toPositionView(row, counts.get(row.id) ?? 0));
+  }
+
+  async createPosition(actor: Actor, input: PositionInput): Promise<PositionView> {
+    const parsed = positionInputSchema.parse(input);
+    return tenantTransaction(this.runtime, actor, 'identity', 'identity.create_position', async tx => {
+      await this.requireAdmin(actor, tx);
+      const [row] = await tx.insert(positions).values({ tenantId: actor.tenantId, ...parsed })
+        .onConflictDoNothing({ target: [positions.tenantId, positions.name] }).returning();
+      if (!row) throw new DomainError(409, 'POSITION_NAME_TAKEN', `已存在名为“${parsed.name}”的岗位`);
+      await this.audit(tx, actor, 'position.created', row.id, { name: row.name });
+      return toPositionView(row, 0);
+    });
+  }
+
+  async updatePosition(actor: Actor, positionId: string, input: PositionUpdateInput): Promise<PositionView> {
+    const { version, ...parsed } = positionUpdateInputSchema.parse(input);
+    return tenantTransaction(this.runtime, actor, 'identity', 'identity.update_position', async tx => {
+      await this.requireAdmin(actor, tx);
+      const [taken] = await tx.select({ id: positions.id }).from(positions)
+        .where(and(eq(positions.tenantId, actor.tenantId), eq(positions.name, parsed.name), not(eq(positions.id, positionId))));
+      if (taken) throw new DomainError(409, 'POSITION_NAME_TAKEN', `已存在名为“${parsed.name}”的岗位`);
+      const [row] = await tx.update(positions).set({ ...parsed, rowVersion: sql`${positions.rowVersion} + 1` }).where(and(
+        eq(positions.tenantId, actor.tenantId), eq(positions.id, positionId), eq(positions.rowVersion, version),
+      )).returning();
+      if (!row) throw await this.catalogMissOrConflict(tx, actor.tenantId, positions, positionId, '岗位');
+      await this.audit(tx, actor, 'position.updated', row.id, { version, archived: row.archived });
+      return toPositionView(row, (await this.catalogCounts(tx, actor.tenantId, people.positionId)).get(row.id) ?? 0);
+    });
+  }
+
+  /** Grades from most to least senior. Every active person may read them. */
+  async listGrades(actor: Actor): Promise<GradeView[]> {
+    const db = moduleReadDatabase(this.runtime);
+    await this.activePerson(actor, db);
+    const [rows, counts] = await Promise.all([
+      db.select().from(grades).where(eq(grades.tenantId, actor.tenantId)).orderBy(desc(grades.rank)),
+      this.catalogCounts(db, actor.tenantId, people.gradeId),
+    ]);
+    return rows.map(row => toGradeView(row, counts.get(row.id) ?? 0));
+  }
+
+  async createGrade(actor: Actor, input: GradeInput): Promise<GradeView> {
+    const parsed = gradeInputSchema.parse(input);
+    return tenantTransaction(this.runtime, actor, 'identity', 'identity.create_grade', async tx => {
+      await this.requireAdmin(actor, tx);
+      await this.assertGradeUnique(tx, actor.tenantId, parsed, null);
+      const [row] = await tx.insert(grades).values({ tenantId: actor.tenantId, ...parsed }).returning();
+      await this.audit(tx, actor, 'grade.created', row!.id, { name: row!.name, rank: row!.rank });
+      return toGradeView(row!, 0);
+    });
+  }
+
+  async updateGrade(actor: Actor, gradeId: string, input: GradeUpdateInput): Promise<GradeView> {
+    const { version, ...parsed } = gradeUpdateInputSchema.parse(input);
+    return tenantTransaction(this.runtime, actor, 'identity', 'identity.update_grade', async tx => {
+      await this.requireAdmin(actor, tx);
+      await this.assertGradeUnique(tx, actor.tenantId, parsed, gradeId);
+      const [row] = await tx.update(grades).set({ ...parsed, rowVersion: sql`${grades.rowVersion} + 1` }).where(and(
+        eq(grades.tenantId, actor.tenantId), eq(grades.id, gradeId), eq(grades.rowVersion, version),
+      )).returning();
+      if (!row) throw await this.catalogMissOrConflict(tx, actor.tenantId, grades, gradeId, '职级');
+      await this.audit(tx, actor, 'grade.updated', row.id, { version, archived: row.archived });
+      return toGradeView(row, (await this.catalogCounts(tx, actor.tenantId, people.gradeId)).get(row.id) ?? 0);
+    });
+  }
+
+  private async assertGradeUnique(tx: Transaction, tenantId: string, input: { name: string; rank: number }, gradeId: string | null): Promise<void> {
+    const clashes = await tx.select({ name: grades.name, rank: grades.rank }).from(grades).where(and(
+      eq(grades.tenantId, tenantId),
+      or(eq(grades.name, input.name), eq(grades.rank, input.rank)),
+      gradeId ? not(eq(grades.id, gradeId)) : undefined,
+    ));
+    if (clashes.some(row => row.name === input.name)) throw new DomainError(409, 'GRADE_NAME_TAKEN', `已存在名为“${input.name}”的职级`);
+    if (clashes.length > 0) throw new DomainError(409, 'GRADE_RANK_TAKEN', `序位 ${input.rank} 已被职级“${clashes[0]!.name}”使用`);
+  }
+
+  private async catalogCounts(db: Executor, tenantId: string, column: typeof people.positionId | typeof people.gradeId): Promise<Map<string, number>> {
+    const rows = await db.select({ id: column, total: sql<number>`count(*)` }).from(people)
+      .where(and(eq(people.tenantId, tenantId), eq(people.active, true)))
+      .groupBy(column);
+    return new Map(rows.flatMap(row => row.id ? [[row.id, Number(row.total)] as const] : []));
+  }
+
+  private async catalogMissOrConflict(
+    tx: Transaction,
+    tenantId: string,
+    table: typeof positions | typeof grades,
+    id: string,
+    label: string,
+  ): Promise<DomainError> {
+    const [exists] = await tx.select({ id: table.id }).from(table).where(and(eq(table.tenantId, tenantId), eq(table.id, id)));
+    return exists
+      ? new DomainError(409, 'CATALOG_VERSION_CONFLICT', `${label}已被其他操作更新，请刷新后重试`)
+      : new DomainError(404, 'CATALOG_ENTRY_NOT_FOUND', `${label}不存在`);
+  }
+
+  /** A newly chosen position or grade must exist and not be archived. */
+  private async assertCatalogChoice(tx: Transaction, tenantId: string, table: typeof positions | typeof grades, id: string, label: string): Promise<void> {
+    const [row] = await tx.select({ archived: table.archived }).from(table).where(and(eq(table.tenantId, tenantId), eq(table.id, id)));
+    if (!row) throw new DomainError(400, 'CATALOG_ENTRY_NOT_FOUND', `${label}不存在`);
+    if (row.archived) throw new DomainError(400, 'CATALOG_ENTRY_ARCHIVED', `该${label}已停用，不能再选用`);
   }
 
   /** A hand-picked manager must be an active colleague who does not already report to this person. */

@@ -19,12 +19,34 @@ export const people = pgTable('people', {
   /** Direct manager; `directory` follows the Feishu leader on every sync, `manual` keeps an administrator's choice. */
   managerId: uuid('manager_id'),
   managerSource: text('manager_source').$type<'directory' | 'manual'>(),
+  positionId: uuid('position_id'), gradeId: uuid('grade_id'),
 }, (t): PgTableExtraConfigValue[] => [unique().on(t.tenantId, t.id), check('people_default_page', sql`${t.defaultPage} in ('agent', 'home', 'projects', 'tasks')`),
   foreignKey({ columns: [t.tenantId, t.managerId], foreignColumns: [t.tenantId, t.id] }),
   foreignKey({ columns: [t.tenantId, t.departmentId], foreignColumns: [departments.tenantId, departments.id] }),
+  foreignKey({ columns: [t.tenantId, t.positionId], foreignColumns: [positions.tenantId, positions.id] }),
+  foreignKey({ columns: [t.tenantId, t.gradeId], foreignColumns: [grades.tenantId, grades.id] }),
   check('people_manager_not_self', sql`${t.managerId} is null or ${t.managerId} <> ${t.id}`),
   check('people_manager_source', sql`${t.managerSource} is null or ${t.managerSource} in ('directory', 'manual')`),
   index('people_manager_idx').on(t.tenantId, t.managerId),
+]);
+/** Positions the organization staffs (frontend, QA, …); they carry default project duties and skills. */
+export const positions = pgTable('positions', {
+  id: uuid().defaultRandom().primaryKey(), tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  name: text().notNull(), description: text().notNull().default(''),
+  defaultDuties: text('default_duties').array().$type<Array<'executor' | 'reviewer' | 'acceptor' | 'backup'>>().notNull().default(sql`'{}'::text[]`),
+  skills: text().array().notNull().default(sql`'{}'::text[]`),
+  sortOrder: integer('sort_order').notNull().default(0), archived: boolean().notNull().default(false),
+  rowVersion: integer('row_version').notNull().default(1),
+}, t => [unique().on(t.tenantId, t.id), unique('positions_name_unique').on(t.tenantId, t.name),
+  check('position_default_duties', sql`${t.defaultDuties} <@ array['executor','reviewer','acceptor','backup']::text[]`),
+]);
+/** Ordered seniority levels; a higher rank is more senior. */
+export const grades = pgTable('grades', {
+  id: uuid().defaultRandom().primaryKey(), tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  name: text().notNull(), rank: integer().notNull(), description: text().notNull().default(''),
+  archived: boolean().notNull().default(false), rowVersion: integer('row_version').notNull().default(1),
+}, t => [unique().on(t.tenantId, t.id), unique('grades_name_unique').on(t.tenantId, t.name), unique('grades_rank_unique').on(t.tenantId, t.rank),
+  check('grade_rank', sql`${t.rank} between 0 and 1000`),
 ]);
 /** Feishu department tree, read-only here; a department leaves the tree as inactive rather than being deleted. */
 export const departments = pgTable('departments', {

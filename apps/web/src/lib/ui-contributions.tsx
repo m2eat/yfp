@@ -93,6 +93,7 @@ const NotificationsPage = lazy(() => import("@/pages/notifications-page").then(m
 const WorkspaceIndex = lazy(() => import("@/components/workspace").then(module => ({ default: module.WorkspaceIndex })));
 
 const OrganizationPeopleSettings = lazy(() => import("@/components/organization-settings").then(module => ({ default: module.OrganizationPeopleSettings })));
+const PositionGradeSettings = lazy(() => import("@/components/position-grade-settings").then(module => ({ default: module.PositionGradeSettings })));
 const OrganizationTeamSettings = lazy(() => import("@/components/organization-settings").then(module => ({ default: module.OrganizationTeamSettings })));
 const AuthorizationSettings = lazy(() => import("@/components/authorization-settings").then(module => ({ default: module.AuthorizationSettings })));
 const AssistantModelSettings = lazy(() => import("@/components/assistant-model-settings").then(module => ({ default: module.AssistantModelSettings })));
@@ -145,6 +146,7 @@ const navigation = [
 const adminSettings = [
   { id: "people", owner: "identity", order: 10, title: "成员", description: "同步飞书成员，维护资料与账号状态。", group: "organization", href: "/admin?tab=people", render: () => <OrganizationPeopleSettings /> },
   { id: "teams", owner: "identity", order: 20, title: "团队", description: "维护项目归属与报告使用的团队。", group: "organization", href: "/admin?tab=teams", render: () => <OrganizationTeamSettings /> },
+  { id: "positions", owner: "identity", order: 25, title: "岗位与职级", description: "维护岗位与职级目录，用于派单匹配与 Agent 推理。", group: "organization", href: "/admin?tab=positions", render: () => <PositionGradeSettings /> },
   { id: "roles", owner: "identity", order: 30, title: "访问授权", description: "查看谁能在什么范围内执行哪些操作。", group: "organization", href: "/admin?tab=roles", render: () => <AuthorizationSettings /> },
   { id: "feishu", owner: "feishu", order: 50, title: "飞书连接", description: "查看连接状态，按需配置通讯录、消息与文档权限。", group: "applications", href: "/admin?tab=feishu", render: () => <FeishuCapabilitySettings /> },
   { id: "models", owner: "models", order: 60, title: "AI 模型", description: "按供应商添加密钥，同步并选择模型，参数自动填入。", group: "applications", href: "/admin?tab=models", render: () => <AssistantModelSettings /> },

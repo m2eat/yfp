@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 export type ExternalOperationAction = 'feishu.message.create' | 'feishu.image.create' | 'feishu.file.create';
-export type ExternalOperationSourceKind = 'notification_delivery' | 'feishu_self_message' | 'feishu_bot_reply';
+export type ExternalOperationSourceKind = 'notification_delivery' | 'feishu_self_message' | 'feishu_bot_reply' | 'feishu_daily_digest';
 export type ExternalOperationStatus = 'unknown_external' | 'accepted' | 'rejected';
 export type ExternalVerificationStatus = 'verified' | 'unavailable' | 'deleted';
 

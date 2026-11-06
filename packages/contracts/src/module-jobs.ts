@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { builtinModuleCatalog } from './module-catalog.js';
 
-export type ModuleJobKey = 'agent-run' | 'agent-management' | 'notification' | 'report-submitted' | 'report-reminder' | 'directory-sync' | 'chat-sync' | 'feishu-callback' | 'feishu-bot-reply' | 'collaboration-attachment-cleanup';
+export type ModuleJobKey = 'agent-run' | 'agent-management' | 'notification' | 'report-submitted' | 'report-reminder' | 'directory-sync' | 'chat-sync' | 'feishu-callback' | 'feishu-bot-reply' | 'daily-digest' | 'collaboration-attachment-cleanup';
 export type ModuleJobPurpose = 'ordinary' | 'schedule' | 'cleanup';
 export type ModuleJobStatus = 'queued' | 'running' | 'retry_wait' | 'completed' | 'failed' | 'cancelled' | 'quarantined';
 export type ModuleJobContract = {
@@ -54,6 +54,11 @@ export const builtinModuleJobContracts: Readonly<Record<ModuleJobKey, Readonly<M
   'feishu-bot-reply': defineJob({
     key: 'feishu-bot-reply', owner: 'feishu', action: 'bot-reply', purposes: ['ordinary'],
     input: z.object({ botMessageId: z.uuid() }).strict(), localConcurrency: 2, retryLimit: 2, retryDelaySeconds: 10, expireSeconds: 60,
+  }),
+  'daily-digest': defineJob({
+    key: 'daily-digest', owner: 'feishu', action: 'daily-digest', purposes: ['schedule'],
+    input: z.object({ personId: z.uuid(), date: z.iso.date() }).strict(), localConcurrency: 2, retryLimit: 2, retryDelaySeconds: 30, expireSeconds: 120,
+    schedule: { cron: '* * * * *', tz: 'UTC' },
   }),
   'chat-sync': defineJob({
     key: 'chat-sync', owner: 'feishu', action: 'chat-sync', purposes: ['ordinary'],

@@ -27,6 +27,7 @@ import { DirectoryService } from './directory.js';
 import { DomainError } from './errors.js';
 import { FeishuCapabilityService } from './feishu-capabilities.js';
 import { FeishuBotService } from './feishu-bot.js';
+import { DailyDigestService } from './daily-digest.js';
 import { IntegrationService } from './integrations.js';
 import { ModelRegistryService } from './model-registry.js';
 import { NotificationService } from './notifications.js';
@@ -64,6 +65,7 @@ export type BackendServices = {
   management: AgentManagementService;
   commands: CommandBus;
   feishuBot: FeishuBotService;
+  dailyDigest: DailyDigestService;
 };
 export type BackendServiceKey = keyof BackendServices;
 export type BackendHttpContribution =
@@ -283,6 +285,7 @@ export function createBackend(runtime: Runtime, options: BackendOptions = {}): B
   const feishuBot = new FeishuBotService(runtime, agent, notifications);
   integrations.setBotReceiver(feishuBot);
   agent.onRunSettled(feishuBot.onRunSettled);
+  const dailyDigest = new DailyDigestService(runtime, work, commands, notifications);
   commands.register(createWorkCommands(runtime, work, collaboration));
   Object.assign(services, {
     auth: new AuthService(runtime),
@@ -293,12 +296,13 @@ export function createBackend(runtime: Runtime, options: BackendOptions = {}): B
     collaboration, feishuCapabilities,
     directory: new DirectoryService(runtime, work),
     integrations,
-    reports, reportNotifications, agent, management, commands, feishuBot,
+    reports, reportNotifications, agent, management, commands, feishuBot, dailyDigest,
   } satisfies BackendServices);
 
   externalOperations.setOutcomeProjector('notification_delivery', notifications.settleExternalOperation);
   externalOperations.setOutcomeProjector('feishu_self_message', feishuCapabilities.settleExternalOperation);
   externalOperations.setOutcomeProjector('feishu_bot_reply', feishuBot.settleExternalOperation);
+  externalOperations.setOutcomeProjector('feishu_daily_digest', dailyDigest.settleExternalOperation);
 
   resources.register(createIdentityResourceContribution(runtime));
   resources.register(createWorkResourceContribution(new WorkResourceOwnerAdapter(runtime, work, management)));
@@ -337,6 +341,9 @@ export function createBackend(runtime: Runtime, options: BackendOptions = {}): B
     }),
     jobWorker('feishu-bot-reply', async () => { await feishuBot.processReply(); }, {
       settle: (tx, job, reason) => feishuBot.settleReplyJob(tx, job, reason),
+    }),
+    jobWorker('daily-digest', async () => { await dailyDigest.processDigest(); }, {
+      enqueueScheduled: now => dailyDigest.enqueueScheduled(now),
     }),
     jobWorker('report-submitted', async () => { await reportNotifications.processSubmitted(); }),
     jobWorker('report-reminder', async () => { await reportNotifications.tickTeam(); }, {

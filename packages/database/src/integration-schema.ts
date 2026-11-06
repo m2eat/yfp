@@ -217,3 +217,23 @@ export const feishuBotMessages = pgTable('feishu_bot_messages', {
   index('feishu_bot_messages_person_idx').on(table.tenantId, table.personId, table.createdAt),
   index('feishu_bot_messages_run_idx').on(table.tenantId, table.runId),
 ]);
+
+export type FeishuDailyDigestStatus = 'sending' | 'sent' | 'failed' | 'skipped';
+/** At most one morning digest per person and local date, pushed through the Feishu bot. */
+export const feishuDailyDigests = pgTable('feishu_daily_digests', {
+  id: uuid().defaultRandom().primaryKey(),
+  tenantId: uuid('tenant_id').notNull(),
+  personId: uuid('person_id').notNull(),
+  date: text().notNull(),
+  text: text().notNull(),
+  status: text().$type<FeishuDailyDigestStatus>().notNull(),
+  operationId: uuid('operation_id'),
+  error: text(),
+  createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true, mode: 'string' }).notNull().defaultNow(),
+}, table => [
+  unique('feishu_daily_digest_person_date_unique').on(table.tenantId, table.personId, table.date),
+  foreignKey({ columns: [table.tenantId, table.personId], foreignColumns: [people.tenantId, people.id] }),
+  check('feishu_daily_digest_status', sql`${table.status} in ('sending','sent','failed','skipped')`),
+  check('feishu_daily_digest_date', sql`${table.date} ~ '^\\d{4}-\\d{2}-\\d{2}$'`),
+]);

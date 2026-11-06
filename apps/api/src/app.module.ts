@@ -18,6 +18,7 @@ import { ReportNotificationService } from '@yfp/backend/report-notifications';
 import { ReportService } from '@yfp/backend/reports';
 import { CommandBus } from '@yfp/backend/commands';
 import { FeishuBotService } from '@yfp/backend/feishu-bot';
+import { DailyDigestService } from '@yfp/backend/daily-digest';
 import {
   createBackend,
   type BackendOptions,
@@ -79,6 +80,7 @@ const serviceTokens: { [K in BackendServiceKey]: Type<BackendServices[K]> } = {
   management: AgentManagementService,
   commands: CommandBus,
   feishuBot: FeishuBotService,
+  dailyDigest: DailyDigestService,
 };
 
 @Controller()

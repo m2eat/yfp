@@ -60,6 +60,7 @@ const externalOperationSourceLabels: Record<ExternalOperationView["sourceKind"],
   notification_delivery: "通知投递",
   feishu_self_message: "飞书自测消息",
   feishu_bot_reply: "飞书机器人回复",
+  feishu_daily_digest: "晨间摘要",
 };
 
 function ids(values: readonly string[], fallback = "无") {

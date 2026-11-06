@@ -119,6 +119,10 @@
     "./feishu-bot": {
       "types": "./dist/feishu-bot.d.ts",
       "default": "./dist/feishu-bot.js"
+    },
+    "./daily-digest": {
+      "types": "./dist/daily-digest.d.ts",
+      "default": "./dist/daily-digest.js"
     }
   },
   "scripts": {

@@ -34,6 +34,8 @@ import { AdministrationService } from '../src/administration.js';
 import { AuthService } from '../src/auth.js';
 import { WorkService } from '../src/work.js';
 import { CodeAccountStore } from '../src/people-profile.js';
+import { resolveRecipients } from '../src/recipients.js';
+import { deliveryPlan, NotificationPreferenceService } from '../src/notification-preferences.js';
 import { organizationAdminGrant, projectGrant } from '../../../test/authorization-fixtures.js';
 import { createBackend } from '../src/modules.js';
 
@@ -499,6 +501,40 @@ describe('真实隔离数据库中的管理闭环', () => {
     const byModule = await work.listProjectCandidates(f.manager, f.projectId, { issueId: inModule.id });
     expect(byModule[0]?.person.id).toBe(f.roleCandidate.personId);
     expect(byModule[0]?.fit.reasons[0]).toBe('负责模块「支付」');
+  });
+
+  it('按角色解析收件人：执行人、模块负责人、项目负责人、管理员与上级', async () => {
+    const f = await fixture();
+    await runtime.db.update(people).set({ managerId: f.admin.personId }).where(eq(people.id, f.member.personId));
+    const module = await work.createModule(f.manager, f.projectId, { name: '支付', ownerId: f.roleCandidate.personId });
+    const issue = await work.createIssue(f.manager, f.projectId, { ...issueInput, moduleId: module.id });
+    await runtime.db.update(issues).set({ assigneeId: f.member.personId, assignmentStatus: 'accepted' }).where(eq(issues.id, issue.id));
+    await runtime.db.update(projects).set({ leadId: f.coManager.personId }).where(eq(projects.id, f.projectId));
+    const resolve = (roles: Parameters<typeof resolveRecipients>[2]) => resolveRecipients(runtime.db, { tenantId: f.tenantId, issueId: issue.id, actorId: f.member.personId }, roles);
+    expect(await resolve(['assignee', 'assignee_manager'])).toEqual([f.member.personId, f.admin.personId].sort());
+    expect(await resolve(['module_owner', 'project_lead'])).toEqual([f.roleCandidate.personId, f.coManager.personId].sort());
+    expect(await resolve(['project_managers'])).toEqual([f.manager.personId, f.coManager.personId].sort());
+    expect(await resolve(['reviewer'])).toEqual([]);
+    await runtime.db.update(people).set({ active: false }).where(eq(people.id, f.admin.personId));
+    expect(await resolve(['actor_manager'])).toEqual([]);
+  });
+
+  it('通知设置：关闭飞书或屏蔽类型时不发飞书，免打扰期间推迟到结束', async () => {
+    const f = await fixture();
+    const preferences = new NotificationPreferenceService(runtime);
+    expect(await deliveryPlan(runtime.db, f.tenantId, f.member.personId, 'issue_blocked')).toEqual({ send: true });
+    const saved = await preferences.update(f.member, { version: 0, feishuEnabled: true, quietHours: { start: '22:00', end: '08:00' }, mutedKinds: ['issue_blocked'] });
+    expect(saved).toMatchObject({ version: 1, timezone: 'Asia/Shanghai', quietHours: { start: '22:00', end: '08:00' } });
+    await expect(preferences.update(f.member, { version: 0, feishuEnabled: false, quietHours: null, mutedKinds: [] }))
+      .rejects.toMatchObject({ code: 'PREFERENCES_VERSION_CONFLICT' });
+    expect(await deliveryPlan(runtime.db, f.tenantId, f.member.personId, 'issue_blocked')).toEqual({ send: false });
+    // 23:30 in Shanghai is inside the window; the message waits until 08:00 local (00:00 UTC).
+    expect(await deliveryPlan(runtime.db, f.tenantId, f.member.personId, 'assignment_pending', new Date('2026-11-07T15:30:00Z')))
+      .toEqual({ send: true, notBefore: new Date('2026-11-08T00:00:00Z') });
+    expect(await deliveryPlan(runtime.db, f.tenantId, f.member.personId, 'assignment_pending', new Date('2026-11-07T03:30:00Z')))
+      .toEqual({ send: true });
+    await preferences.update(f.member, { version: 1, feishuEnabled: false, quietHours: null, mutedKinds: [] });
+    expect(await deliveryPlan(runtime.db, f.tenantId, f.member.personId, 'assignment_pending')).toEqual({ send: false });
   });
 
   it('项目负责人不能委派更广的后代范围或超过自己有效期的授权', async () => {

@@ -28,6 +28,7 @@ import {
   tenants,
 } from '@yfp/database';
 import { DomainError } from './errors.js';
+import { NotificationPreferenceService } from './notification-preferences.js';
 import {
   authorizeExternalOperation,
   dispatchExternalOperation,
@@ -99,6 +100,7 @@ function createNotificationHttpInstance(): lark.HttpInstance {
 }
 
 export class NotificationService {
+  readonly preferences: NotificationPreferenceService;
   private attachmentForwarder: AttachmentForwarder | null = null;
   private client: { appId: string; appSecret: string; instance: lark.Client } | null = null;
   private readonly httpInstance?: lark.HttpInstance;
@@ -106,6 +108,7 @@ export class NotificationService {
   private sourceOwnersSealed = false;
 
   constructor(private readonly runtime: Runtime, options: NotificationServiceOptions = {}) {
+    this.preferences = new NotificationPreferenceService(runtime);
     this.httpInstance = options.httpInstance;
   }
 

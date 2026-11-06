@@ -1,5 +1,5 @@
-import { Body, Controller, Get, HttpCode, Param, Post, Req } from '@nestjs/common';
-import { idSchema, manualNotificationPreviewInputSchema, notificationPreviewConfirmInputSchema, type Actor } from '@yfp/contracts';
+import { Body, Controller, Get, HttpCode, Param, Post, Put, Req } from '@nestjs/common';
+import { idSchema, manualNotificationPreviewInputSchema, notificationPreferencesInputSchema, notificationPreviewConfirmInputSchema, type Actor } from '@yfp/contracts';
 import { AuthService } from '@yfp/backend/auth';
 import { NotificationService } from '@yfp/backend/notifications';
 import type { Request } from 'express';
@@ -11,6 +11,16 @@ export class NotificationsController {
   private command<T>(request: Request, action: string, command: (actor: Actor) => Promise<T>): Promise<T> {
     const actor = this.auth.requireActor(request);
     return this.notifications.withCommand(actor, action, () => command(actor));
+  }
+
+  @Get('settings/notifications')
+  preferences(@Req() request: Request) {
+    return this.notifications.preferences.get(this.auth.requireActor(request));
+  }
+
+  @Put('settings/notifications')
+  updatePreferences(@Req() request: Request, @Body() body: unknown) {
+    return this.notifications.preferences.update(this.auth.requireActor(request), notificationPreferencesInputSchema.parse(body));
   }
 
   @Get('notifications')

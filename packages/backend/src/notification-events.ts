@@ -4,6 +4,7 @@ import type { Actor, NotificationAction, NotificationSource } from '@yfp/contrac
 import type { Runtime } from '@yfp/database';
 import { notificationDeliveries, notifications } from '@yfp/database';
 import { DomainError } from './errors.js';
+import { deliveryPlan } from './notification-preferences.js';
 import { assertModuleTransaction, type ModuleTransaction } from './tenant-transaction.js';
 import { enqueueModuleJob } from './module-jobs.js';
 import { notificationSourceParticipants, type NotificationSourceOwner } from './notification-source-owners.js';
@@ -54,6 +55,9 @@ export async function enqueueNotification(
     }).onConflictDoNothing().returning({ id: notifications.id });
     if (!inbox) continue;
 
+    // Personal settings decide whether the Feishu copy goes out and when; the inbox entry above always stays.
+    const plan = await deliveryPlan(tx, input.actor.tenantId, recipient.id, input.kind.trim());
+    if (!plan.send) continue;
     const [delivery] = await tx.insert(notificationDeliveries).values({
       id: randomUUID(),
       tenantId: input.actor.tenantId,
@@ -78,6 +82,7 @@ export async function enqueueNotification(
       payload: { deliveryId: delivery.id },
       dedupeKey: `notification:${delivery.id}`,
       participants: ['notifications', ...participants],
+      ...(plan.notBefore ? { notBefore: plan.notBefore } : {}),
     });
     await tx.update(notificationDeliveries).set({ jobId: job.id }).where(and(
       eq(notificationDeliveries.id, delivery.id),

@@ -238,3 +238,21 @@ export const feishuDailyDigests = pgTable('feishu_daily_digests', {
   check('feishu_daily_digest_status', sql`${table.status} in ('sending','sent','failed','skipped')`),
   check('feishu_daily_digest_date', sql`${table.date} ~ '^\\d{4}-\\d{2}-\\d{2}$'`),
 ]);
+
+/** A person's notification choices; without a row, everything is on and there are no quiet hours. */
+export const notificationPreferences = pgTable('notification_preferences', {
+  tenantId: uuid('tenant_id').notNull(),
+  personId: uuid('person_id').notNull(),
+  feishuEnabled: boolean('feishu_enabled').notNull().default(true),
+  /** Local `HH:MM` in the tenant's time zone; a window may cross midnight. */
+  quietStart: text('quiet_start'),
+  quietEnd: text('quiet_end'),
+  /** Notification kinds that skip Feishu; they still reach the in-app inbox. */
+  mutedKinds: text('muted_kinds').array().notNull().default(sql`'{}'::text[]`),
+  rowVersion: integer('row_version').notNull().default(1),
+}, table => [
+  primaryKey({ columns: [table.tenantId, table.personId] }),
+  foreignKey({ columns: [table.tenantId, table.personId], foreignColumns: [people.tenantId, people.id] }),
+  check('notification_preferences_quiet', sql`(${table.quietStart} is null) = (${table.quietEnd} is null)
+    and (${table.quietStart} is null or (${table.quietStart} ~ '^([01][0-9]|2[0-3]):[0-5][0-9]$' and ${table.quietEnd} ~ '^([01][0-9]|2[0-3]):[0-5][0-9]$'))`),
+]);

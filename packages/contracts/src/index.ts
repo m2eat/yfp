@@ -240,6 +240,22 @@ export const directoryPeopleQuerySchema = z.object({
   limit: z.number().int().min(1).max(200).optional(),
 }).strict();
 export type DirectoryPeopleQuery = z.input<typeof directoryPeopleQuerySchema>;
+/** Notification kinds a person can mute for Feishu; the in-app inbox always keeps them. */
+export const notificationKindLabels = {
+  assignment_pending: '待我确认的安排',
+  issue_review_pending: '待我审核',
+  issue_blocked: '工作项被阻塞',
+  issue_returned: '工作项被退回',
+} as const;
+const hhmm = z.string().regex(/^([01][0-9]|2[0-3]):[0-5][0-9]$/, '时间格式为 HH:MM');
+export const notificationPreferencesInputSchema = z.object({
+  version: z.number().int().nonnegative(),
+  feishuEnabled: z.boolean(),
+  quietHours: z.object({ start: hhmm, end: hhmm }).strict().refine(window => window.start !== window.end, '开始与结束时间不能相同').nullable(),
+  mutedKinds: z.array(z.string().min(1).max(100)).max(50),
+}).strict();
+export type NotificationPreferencesInput = z.input<typeof notificationPreferencesInputSchema>;
+export type NotificationPreferencesView = Omit<z.output<typeof notificationPreferencesInputSchema>, 'version'> & { version: number; timezone: string };
 export type CodePlatform = z.infer<typeof codePlatformSchema>;
 export type CodeAccountInput = z.input<typeof codeAccountInputSchema>;
 export type CodeAccountView = { id: string; platform: CodePlatform; host: string; username: string; createdAt: string };

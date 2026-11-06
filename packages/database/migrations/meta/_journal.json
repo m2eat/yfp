@@ -393,6 +393,13 @@
       "when": 1793980458432,
       "tag": "0055_m4_1_domain_events",
       "breakpoints": true
+    },
+    {
+      "idx": 56,
+      "version": "7",
+      "when": 1793981003105,
+      "tag": "0056_m4_4_notification_preferences",
+      "breakpoints": true
     }
   ]
 }

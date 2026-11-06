@@ -8,6 +8,7 @@ import { assistantApi } from "@/lib/assistant-api";
 import { useWorkspace } from "@/components/workspace";
 import { ErrorPanel, LoadingPanel, PageHeader } from "@/components/states";
 import { CodeAccountsEditor } from "@/components/people/code-accounts-editor";
+import { NotificationSettings } from "@/components/notification-settings";
 import { SkillsEditor, skillsValue, type SkillsValue } from "@/components/people/skills-editor";
 import "@/pages/settings-page.css";
 
@@ -179,6 +180,13 @@ export function SettingsPage() {
             {formError ? <Banner bordered description={formError} fullMode={false} title="无法保存个人设置" type="danger" /> : null}
             <div className="settings-page__form-actions"><Button disabled={updateProfile.isPending} htmlType="submit" loading={updateProfile.isPending} theme="solid">保存设置</Button></div>
           </Form>
+        </section>
+        <section aria-labelledby="notification-settings" className="settings-page__form-surface">
+          <div className="settings-page__form-heading">
+            <h2 id="notification-settings">通知设置</h2>
+            <p>控制飞书提醒的接收方式；站内通知中心始终保留全部通知。</p>
+          </div>
+          <NotificationSettings />
         </section>
         <section aria-labelledby="code-accounts-settings" className="settings-page__form-surface">
           <div className="settings-page__form-heading">

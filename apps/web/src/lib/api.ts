@@ -42,6 +42,8 @@ import type {
   GradeView,
   PositionInput,
   PositionUpdateInput,
+  NotificationPreferencesInput,
+  NotificationPreferencesView,
   PersonProfileView,
   PositionView,
   WorkCalendarInput,
@@ -197,6 +199,9 @@ export const api = {
     request<void>(`/admin/access/roles/${encodeURIComponent(key)}/members/${personId}`, { method: "DELETE", csrfToken }),
   departments: () => request<DepartmentView[]>("/admin/departments"),
   directoryPeople: () => request<PersonProfileView[]>("/directory/people"),
+  notificationPreferences: () => request<NotificationPreferencesView>("/settings/notifications"),
+  updateNotificationPreferences: (csrfToken: string, input: NotificationPreferencesInput) =>
+    write<NotificationPreferencesView>("PUT", "/settings/notifications", csrfToken, input),
   workCalendar: () => request<WorkCalendarView>("/work-calendar"),
   updateWorkCalendar: (csrfToken: string, input: WorkCalendarInput) => write<WorkCalendarView>("PUT", "/admin/work-calendar", csrfToken, input),
   ownCodeAccounts: () => request<CodeAccountView[]>("/settings/code-accounts"),

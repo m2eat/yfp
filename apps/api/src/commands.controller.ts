@@ -12,8 +12,9 @@ export class CommandsController {
   constructor(private readonly auth: AuthService, private readonly commands: CommandBus) {}
 
   @Get('activities')
-  list(@Req() request: Request, @Query('limit') limit: unknown) {
-    return this.commands.listActivities(this.auth.requireActor(request), { limit: limitSchema.parse(limit) });
+  list(@Req() request: Request, @Query('limit') limit: unknown, @Query('runId') runId: unknown) {
+    const run = runId === undefined ? undefined : z.uuid().parse(runId);
+    return this.commands.listActivities(this.auth.requireActor(request), { limit: limitSchema.parse(limit), ...(run ? { runId: run } : {}) });
   }
 
   @Post('activities/:activityId/confirm')

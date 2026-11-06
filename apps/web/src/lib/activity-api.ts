@@ -4,6 +4,7 @@ import { request } from "@/lib/api";
 
 export const activityApi = {
   list: (limit = 20) => request<CommandActivityView[]>(`/activities?limit=${limit}`),
+  forRun: (runId: string) => request<CommandActivityView[]>(`/activities?limit=50&runId=${encodeURIComponent(runId)}`),
   confirm: (csrfToken: string, activityId: string) =>
     request<CommandActivityView>(`/activities/${activityId}/confirm`, { csrfToken, method: "POST" }),
   reject: (csrfToken: string, activityId: string) =>

@@ -489,6 +489,8 @@ describe('Pi-backed persistent agent runtime', () => {
     expect(exposedToolNames(provider.requests[0]!)).toEqual(expect.arrayContaining(['work_create_issue', 'work_update_issue', 'work_comment_issue']));
     const [activity] = await commands.listActivities(f.manager);
     expect(activity).toMatchObject({ command: 'work.create_issue', via: 'agent', runId: submitted.run.id, undoable: true });
+    expect((await commands.listActivities(f.manager, { runId: submitted.run.id })).map(item => item.id)).toEqual([activity!.id]);
+    expect(await commands.listActivities(f.manager, { runId: randomUUID() })).toEqual([]);
     const issue = await work.getIssue(f.manager, activity!.subject.id);
     expect(issue).toMatchObject({ projectId: f.projectId, title: '整理发布检查清单', priority: 'high', status: 'backlog' });
     expect(JSON.stringify(provider.requests[1])).toContain(activity!.id);

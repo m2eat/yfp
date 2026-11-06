@@ -154,11 +154,12 @@ export class CommandBus {
     });
   }
 
-  async listActivities(actor: Actor, options: { limit?: number } = {}): Promise<CommandActivityView[]> {
+  async listActivities(actor: Actor, options: { limit?: number; runId?: string } = {}): Promise<CommandActivityView[]> {
     const limit = Math.min(Math.max(options.limit ?? 20, 1), 100);
     return this.runtime.db.transaction(async tx => {
       const rows = await tx.select().from(commandActivities).where(and(
         eq(commandActivities.tenantId, actor.tenantId), eq(commandActivities.actorId, actor.personId),
+        options.runId ? eq(commandActivities.runId, options.runId) : undefined,
       )).orderBy(desc(effectiveAt), desc(commandActivities.id)).limit(limit);
       const latest = await this.latestUndoableId(tx, actor);
       return rows.map(row => toView(row, row.id === latest));

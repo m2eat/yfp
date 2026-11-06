@@ -73,14 +73,14 @@ import { api, isApiClientError } from '@/lib/api';
 import { assistantApi } from '@/lib/assistant-api';
 import { formatDateTime, runStatusLabel } from '@/lib/format';
 import { modalBodyStyle } from '@/lib/form';
-import { AgentActivityList, LatestAgentAction } from '@/components/agent-activity';
+import { AgentActivityList, LatestAgentAction, RunResults } from '@/components/agent-activity';
 import { activityQueryKey } from '@/lib/activity-api';
 import { moduleAvailable, useWorkspace } from '@/components/workspace';
 import { usePanelDraft } from '@/components/workspace-panel';
 import { invalidateWorkData } from '@/components/work-view';
 import { AgentWorkContext } from '@/components/agent-work-context';
 import { AgentManagement } from '@/components/agent-management';
-import { ToolActivity } from '@/components/agent-chat/tool-activity';
+import { isWriteTool, ToolActivity } from '@/components/agent-chat/tool-activity';
 import { useMentionExtension, useMentionSearch } from '@/components/agent-chat/mentions';
 import {
   isPersonalScope,
@@ -139,6 +139,7 @@ const markdownRenderProps: ComponentProps<typeof AIChatDialogue>['markdownRender
 
 const contentRenderers: ComponentProps<typeof AIChatDialogue>['renderDialogueContentItem'] = {
   yfp_tools: (item: { steps: AssistantRunStepView[]; live: boolean }) => <ToolActivity live={item.live} steps={item.steps} />,
+  yfp_results: (item: { runId: string; csrfToken: string }) => <RunResults csrfToken={item.csrfToken} runId={item.runId} />,
 };
 
 /** What a running run has streamed so far: answer text and tool progress, rebuilt from its events. */
@@ -1555,15 +1556,17 @@ function userChat(message: AssistantSessionDetailView['messages'][number]): Chat
   };
 }
 
-function answerContent(steps: AssistantRunStepView[], live: boolean, text: string) {
+function answerContent(steps: AssistantRunStepView[], live: boolean, text: string, results: { runId: string; csrfToken: string } | null = null) {
   return [
     ...(steps.length > 0 ? [{ type: 'yfp_tools', steps, live }] : []),
     ...(text ? [{ type: 'message', content: [{ type: 'output_text', text }] }] : []),
+    // Result cards once the run settled, only when it used a tool that changes or prepares something.
+    ...(results && !live && steps.some(step => isWriteTool(step.toolName) && step.status === 'succeeded') ? [{ type: 'yfp_results', ...results }] : []),
   ];
 }
 
 /** Persisted messages plus, for a run without an answer yet, a live or failed answer built from the run. */
-function buildChats(detail: AssistantSessionDetailView, runStreams: Record<string, RunStream>, streamErrors: Record<string, string>): ChatMessage[] {
+function buildChats(detail: AssistantSessionDetailView, runStreams: Record<string, RunStream>, streamErrors: Record<string, string>, csrfToken: string): ChatMessage[] {
   const runById = new Map(detail.runs.map(run => [run.id, run]));
   const answered = new Set(detail.messages.filter(message => message.role === 'assistant').map(message => message.runId));
   // A run's live answer follows its last message, so instructions sent mid-run stay above it.
@@ -1580,7 +1583,7 @@ function buildChats(detail: AssistantSessionDetailView, runStreams: Record<strin
         chats.push({ id: `run-${run.id}`, role: 'assistant', status: 'in_progress', createdAt: Date.parse(run.createdAt), content: answerContent(steps, true, stream?.text ?? '') });
       } else if (run.status === 'failed' || run.status === 'cancelled') {
         const reason = streamErrors[run.id] ?? run.error ?? (run.status === 'cancelled' ? '已停止本次回答。' : '本次运行失败。');
-        chats.push({ id: `run-${run.id}`, role: 'assistant', status: 'failed', createdAt: Date.parse(run.updatedAt), content: answerContent(run.steps, false, reason) });
+        chats.push({ id: `run-${run.id}`, role: 'assistant', status: 'failed', createdAt: Date.parse(run.updatedAt), content: answerContent(run.steps, false, reason, { runId: run.id, csrfToken }) });
       }
       continue;
     }
@@ -1589,7 +1592,7 @@ function buildChats(detail: AssistantSessionDetailView, runStreams: Record<strin
       role: 'assistant',
       status: run ? dialogueStatus(run) : 'completed',
       createdAt: Date.parse(message.createdAt),
-      content: answerContent(run?.steps ?? [], false, message.content),
+      content: answerContent(run?.steps ?? [], false, message.content, run ? { runId: run.id, csrfToken } : null),
     });
   }
   return chats;
@@ -1616,7 +1619,8 @@ function Conversation({
   streamErrors: Record<string, string>;
   workspace: boolean;
 }) {
-  const chats = useMemo(() => detail ? buildChats(detail, runStreams, streamErrors) : [], [detail, runStreams, streamErrors]);
+  const { session: workspaceSession } = useWorkspace();
+  const chats = useMemo(() => detail ? buildChats(detail, runStreams, streamErrors, workspaceSession.csrfToken) : [], [detail, runStreams, streamErrors, workspaceSession.csrfToken]);
   if (detailLoading) return <p className="agent-assistant-muted">正在恢复会话…</p>;
   if (detailError) return <Banner bordered description={<div>{errorMessage(detailError, '无法读取助手会话')} <Button onClick={onRetry} size="small" theme="outline">重试</Button></div>} fullMode={false} title="会话不可用" type="danger" />;
   if (!detail || chats.length === 0) return <ConversationWelcome suggestions={emptySuggestions} onFillDraft={onFillDraft} workspace={workspace} />;

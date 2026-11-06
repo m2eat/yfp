@@ -1,3 +1,4 @@
+import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Banner, Button, Tag, Toast } from "@douyinfe/semi-ui";
 import type { CommandActivityStatus, CommandActivityView } from "@yfp/contracts";
@@ -76,6 +77,35 @@ export function LatestAgentAction({ csrfToken }: { csrfToken: string }) {
       type="info"
     /> : null}
   </div>;
+}
+
+function subjectHref(activity: CommandActivityView): string | null {
+  if (activity.subject.owner === "work" && activity.subject.type === "issue") return `/tasks/${encodeURIComponent(activity.subject.id)}`;
+  if (activity.subject.owner === "reports" && activity.subject.type === "team") return "/reports";
+  return null;
+}
+
+/** Under an answer: what the run changed or prepared, with confirm, reject or undo in place and a link to the item. */
+export function RunResults({ csrfToken, runId }: { csrfToken: string; runId: string }) {
+  const query = useQuery({ queryKey: [...activityQueryKey, "run", runId], queryFn: () => activityApi.forRun(runId) });
+  const decision = useDecision(csrfToken);
+  if (!query.data || query.data.length === 0) return null;
+  return <ul aria-label="本次操作结果" className="agent-run-results">
+    {[...query.data].reverse().map(activity => {
+      const tag = statusTags[activity.status];
+      const href = subjectHref(activity);
+      return <li className={`agent-run-results__item is-${activity.status}`} key={activity.id}>
+        <div className="agent-run-results__main">
+          <span className={activity.undoneAt ? "agent-activity-list__undone" : undefined}>{activity.summary}</span>
+          {tag ? <Tag color={tag.color} size="small">{tag.label}</Tag> : activity.undoneAt ? <Tag size="small">已撤销</Tag> : <Tag color="green" size="small">已完成</Tag>}
+        </div>
+        <div className="agent-run-results__actions">
+          {href && activity.status !== "rejected" ? <Link to={href}>查看</Link> : null}
+          <DecisionButtons activity={activity} decision={decision} />
+        </div>
+      </li>;
+    })}
+  </ul>;
 }
 
 /** Recent actions of the current user, executed manually or by the Agent on their behalf. */

@@ -55,7 +55,7 @@ export function toolLabel(name: string): string {
   return toolLabels[name] ?? name.replace(/^[a-z]+_/, '').replaceAll('_', ' ');
 }
 
-function isWriteTool(name: string): boolean {
+export function isWriteTool(name: string): boolean {
   return writeTool.test(`${name}_`);
 }
 

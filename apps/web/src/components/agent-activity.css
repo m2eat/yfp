@@ -68,3 +68,43 @@
   flex-shrink: 0;
   gap: 4px;
 }
+
+.agent-run-results {
+  display: grid;
+  gap: 6px;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.agent-run-results__item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  padding: 8px 12px;
+  border: 1px solid var(--semi-color-border);
+  border-left: 3px solid var(--semi-color-success);
+  border-radius: 8px;
+  background: var(--semi-color-bg-0);
+  font-size: 13px;
+}
+
+.agent-run-results__item.is-pending {
+  border-left-color: var(--semi-color-warning);
+}
+
+.agent-run-results__item.is-rejected,
+.agent-run-results__item.is-expired {
+  border-left-color: var(--semi-color-border);
+  color: var(--semi-color-text-2);
+}
+
+.agent-run-results__main,
+.agent-run-results__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}

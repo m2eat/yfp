@@ -505,6 +505,11 @@ function runConfig(provider: ProviderRecord, model: { modelId: string; contextWi
   };
 }
 
+/**
+ * Model endpoints may be intranet services (`http://10.x.x.x:8000/v1`), which is the default policy. Link-local
+ * addresses (cloud metadata) are always refused, loopback needs `ASSISTANT_ALLOW_LOOPBACK_MODEL_URLS=true`, and
+ * `ASSISTANT_MODEL_URL_POLICY=public-https` restricts endpoints to public HTTPS hosts.
+ */
 function normalizeBaseUrl(kind: AssistantModelProvider, value: string | null | undefined): string | null {
   if (!value) {
     if (kind === 'openai-compatible') throw new DomainError(400, 'assistant_model_base_url_required', '兼容 OpenAI 的供应商必须提供基础地址');
@@ -516,16 +521,26 @@ function normalizeBaseUrl(kind: AssistantModelProvider, value: string | null | u
   } catch {
     throw new DomainError(400, 'assistant_model_base_url_invalid', '模型基础地址无效');
   }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+    throw new DomainError(400, 'assistant_model_base_url_invalid', '模型基础地址必须以 http:// 或 https:// 开头');
+  }
   if (url.username || url.password || url.search || url.hash) {
     throw new DomainError(400, 'assistant_model_base_url_invalid', '模型基础地址不能包含凭据、查询参数或片段');
   }
   const host = url.hostname.replace(/^\[|\]$/g, '').toLowerCase();
-  const loopback = host === 'localhost' || host === '::1' || /^127(?:\.\d{1,3}){3}$/.test(host);
-  if (url.protocol === 'http:' && loopback && (process.env.ASSISTANT_ALLOW_LOOPBACK_MODEL_URLS === 'true' || process.env.NODE_ENV === 'test')) {
-    return url.toString().replace(/\/$/, '');
+  const ipv4 = /^\d{1,3}(?:\.\d{1,3}){3}$/.test(host) ? host.split('.').map(Number) : null;
+  const loopback = host === 'localhost' || host.endsWith('.localhost') || host === '::1' || ipv4?.[0] === 127;
+  const linkLocal = (ipv4?.[0] === 169 && ipv4[1] === 254) || /^fe[89ab][0-9a-f]:/.test(host) || host === '0.0.0.0' || host === '::';
+  if (linkLocal) throw new DomainError(400, 'assistant_model_base_url_unsafe', '模型基础地址不能使用链路本地或未指定地址');
+  if (loopback) {
+    if (process.env.ASSISTANT_ALLOW_LOOPBACK_MODEL_URLS === 'true' || process.env.NODE_ENV === 'test') return url.toString().replace(/\/$/, '');
+    throw new DomainError(400, 'assistant_model_base_url_unsafe', '本机地址需由系统管理员开启 ASSISTANT_ALLOW_LOOPBACK_MODEL_URLS 后才能使用');
   }
-  if (url.protocol !== 'https:' || loopback || /^\d{1,3}(?:\.\d{1,3}){3}$/.test(host) || host.includes(':') || url.port && url.port !== '443') {
-    throw new DomainError(400, 'assistant_model_base_url_unsafe', '模型基础地址必须使用公开 HTTPS 地址');
+  if (process.env.ASSISTANT_MODEL_URL_POLICY === 'public-https') {
+    const privateHost = Boolean(ipv4) || host.includes(':') || !host.includes('.');
+    if (url.protocol !== 'https:' || privateHost || (url.port && url.port !== '443')) {
+      throw new DomainError(400, 'assistant_model_base_url_unsafe', '当前部署只允许公开 HTTPS 模型地址');
+    }
   }
   return url.toString().replace(/\/$/, '');
 }

@@ -239,6 +239,27 @@ describe('tenant assistant model registry', () => {
     await expect(models.resolveEnabledModel(actors.admin.tenantId)).rejects.toMatchObject({ code: 'model_not_configured' });
   });
 
+  it('accepts intranet http endpoints, refuses link-local ones, and honours the public-https policy', async () => {
+    const actors = await fixture();
+    const models = registry();
+    const create = (name: string, baseUrl: string) => models.createProvider(actors.admin, {
+      name, kind: 'openai-compatible', catalogId: null, baseUrl, apiKey: 'k',
+    });
+    await expect(create('ICBC 内网', 'http://10.20.30.40:8000/v1')).resolves.toMatchObject({ baseUrl: 'http://10.20.30.40:8000/v1' });
+    await expect(create('内网域名', 'http://llm.intra:8080/v1/')).resolves.toMatchObject({ baseUrl: 'http://llm.intra:8080/v1' });
+    await expect(create('元数据', 'http://169.254.169.254/latest')).rejects.toMatchObject({ code: 'assistant_model_base_url_unsafe' });
+    await expect(create('非法协议', 'ftp://10.0.0.1/v1')).rejects.toMatchObject({ code: 'assistant_model_base_url_invalid' });
+    const original = process.env.ASSISTANT_MODEL_URL_POLICY;
+    process.env.ASSISTANT_MODEL_URL_POLICY = 'public-https';
+    try {
+      await expect(create('严格模式', 'http://10.20.30.41:8000/v1')).rejects.toMatchObject({ code: 'assistant_model_base_url_unsafe' });
+      await expect(create('公开 HTTPS', 'https://api.example.com/v1')).resolves.toMatchObject({ baseUrl: 'https://api.example.com/v1' });
+    } finally {
+      if (original === undefined) delete process.env.ASSISTANT_MODEL_URL_POLICY;
+      else process.env.ASSISTANT_MODEL_URL_POLICY = original;
+    }
+  });
+
   it('allows native compaction only for protocols that support it', async () => {
     const actors = await fixture();
     const models = registry();

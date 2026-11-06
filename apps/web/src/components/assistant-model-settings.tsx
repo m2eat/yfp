@@ -388,7 +388,7 @@ function ProviderForm({ catalog, error, initialValues, kindLocked, keyRequired, 
       <Form.Input disabled={pending} field="name" label="供应商名称" maxLength={80} rules={[{ message: '请输入供应商名称。', required: true }]} />
       <Form.Select disabled={pending || kindLocked} extraText={kindLocked ? '已有模型，不能更改协议。' : undefined} field="kind" label="接口协议" optionList={providerOptions} rules={[{ message: '请选择接口协议。', required: true }]} style={{ width: '100%' }} />
     </div>
-    <Form.Input disabled={pending} extraText="OpenAI 兼容接口必须填写；官方 OpenAI、Anthropic、Google 可留空使用默认端点。" field="baseUrl" label="基础地址" maxLength={500} placeholder="https://api.example.com/v1" />
+    <Form.Input disabled={pending} extraText="OpenAI 兼容接口必须填写，内网服务可用 http 与端口；官方 OpenAI、Anthropic、Google 可留空使用默认端点。" field="baseUrl" label="基础地址" maxLength={500} placeholder="https://api.example.com/v1 或 http://10.0.0.8:8000/v1" />
     <Form.Input disabled={pending} extraText={keyRequired ? '密钥只保存在服务端，保存后不再显示。' : '留空保留已保存的密钥。'} field="apiKey" label={keyRequired ? 'API 密钥' : '轮换 API 密钥（可选）'} maxLength={4000} mode="password" rules={keyRequired ? [{ message: '请输入 API 密钥。', required: true }] : undefined} />
     {error ? <Banner bordered description={error} fullMode={false} title="无法保存供应商" type="danger" /> : null}
     <div className="administration-dialog__actions">

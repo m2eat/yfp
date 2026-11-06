@@ -72,6 +72,14 @@
       "types": "./dist/agent-policy.d.ts",
       "default": "./dist/agent-policy.js"
     },
+    "./audit-search": {
+      "types": "./dist/audit-search.d.ts",
+      "default": "./dist/audit-search.js"
+    },
+    "./data-export": {
+      "types": "./dist/data-export.d.ts",
+      "default": "./dist/data-export.js"
+    },
     "./automations": {
       "types": "./dist/automations.d.ts",
       "default": "./dist/automations.js"

@@ -41,6 +41,7 @@ import { CodeWebhookService } from './code-webhooks.js';
 import { createReportCommands } from './report-commands.js';
 import { OutboundWebhookService } from './outbound-webhooks.js';
 import { AutomationService } from './automations.js';
+import { AuditSearchService } from './audit-search.js';
 import { AgentPolicyService } from './agent-policy.js';
 import { ReportService } from './reports.js';
 import { createWorkAgentContribution } from './agent-work.js';
@@ -70,6 +71,7 @@ export type BackendServices = {
   codeWebhooks: CodeWebhookService;
   outboundWebhooks: OutboundWebhookService;
   automations: AutomationService;
+  auditSearch: AuditSearchService;
   collaboration: CollaborationService;
   directory: DirectoryService;
   integrations: IntegrationService;
@@ -336,6 +338,7 @@ export function createBackend(runtime: Runtime, options: BackendOptions = {}): B
     codeWebhooks,
     outboundWebhooks,
     automations,
+    auditSearch: new AuditSearchService(runtime, access),
     collaboration, feishuCapabilities,
     directory: new DirectoryService(runtime, work),
     integrations,

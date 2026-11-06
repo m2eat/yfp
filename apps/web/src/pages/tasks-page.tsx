@@ -42,6 +42,7 @@ import {
   workApi,
 } from "@/lib/work-api";
 import "./tasks-page.css";
+import { endpoint } from "@/lib/api";
 
 type TransitionStatus = "active" | "review" | "done" | "cancelled";
 const statusTransitions: Record<WorkStatus, TransitionStatus[]> = {
@@ -851,7 +852,7 @@ function IntakeDecision({ intake, scenario, pending, error, onAccept, onReject, 
 }
 
 export function TasksPage() {
-  const { project, projectId, workAvailable } = useWorkspace();
+  const { project, projectId, session, workAvailable } = useWorkspace();
   const panel = useWorkspacePanel();
   const [params, setParams] = useSearchParams();
   const [correctionNotice, setCorrectionNotice] = useState<string | null>(null);
@@ -883,6 +884,7 @@ export function TasksPage() {
     <PageHeader
       actions={<>
         {canAnalyze ? <Button aria-pressed={analysisOpen} onClick={toggleAnalysis} theme={analysisOpen ? "solid" : "outline"}>管理分析</Button> : null}
+        {session.capabilities.includes("data.export") ? <a className="semi-button semi-button-tertiary semi-button-outline" download href={endpoint(`/projects/${encodeURIComponent(projectId)}/export/issues.csv`)}>导出 CSV</a> : null}
         {!analysisOpen && canWrite ? <IntakeTriage onOpenDetail={id => openDetail(id)} onReview={() => change({ ...parsed.state, page: 1, statuses: ["review"] })} projectId={projectId} scenario={project.scenario} /> : null}
         {!analysisOpen ? manager ? <Dropdown clickToHide position="bottomRight" trigger="click" render={<Dropdown.Menu><Dropdown.Item disabled={archived} onClick={() => panel.openCreate("issue")}>新建需求</Dropdown.Item><Dropdown.Item disabled={archived} onClick={() => panel.openCreate("intake")}>提交需求请求</Dropdown.Item></Dropdown.Menu>}><Button theme="solid" disabled={archived} icon={<IconPlus />}>新建需求</Button></Dropdown> : <Button theme="solid" disabled={archived} icon={<IconPlus />} onClick={() => panel.openCreate("intake")}>提交需求</Button> : null}
       </>}

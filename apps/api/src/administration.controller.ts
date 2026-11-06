@@ -9,6 +9,7 @@ import {
   Put,
   Query,
   Req,
+  Res,
 } from '@nestjs/common';
 import {
   adminPersonCreateInputSchema,
@@ -40,8 +41,10 @@ import { AccessService } from '@yfp/backend/access';
 import { AgentPolicyService } from '@yfp/backend/agent-policy';
 import { OutboundWebhookService, outboundWebhookInputSchema } from '@yfp/backend/outbound-webhooks';
 import { AutomationService } from '@yfp/backend/automations';
+import { DataExportService } from '@yfp/backend/data-export';
+import { AuditSearchService, auditQuerySchema } from '@yfp/backend/audit-search';
 import { AuthService } from '@yfp/backend/auth';
-import type { Request } from 'express';
+import type { Request, Response } from 'express';
 import { z } from 'zod';
 
 const pageSchema = z.coerce.number().int().positive();
@@ -61,6 +64,7 @@ export class AdministrationController {
     private readonly agentPolicy: AgentPolicyService,
     private readonly outboundWebhooks: OutboundWebhookService,
     private readonly automations: AutomationService,
+    private readonly auditSearch: AuditSearchService,
   ) {}
 
   private command<T>(request: Request, action: string, command: (actor: Actor) => Promise<T>): Promise<T> {
@@ -160,6 +164,19 @@ export class AdministrationController {
   @Get('agent/policy')
   myAgentPolicy(@Req() request: Request) {
     return this.agentPolicy.effective(this.auth.requireActor(request));
+  }
+
+  @Get('admin/audit')
+  searchAudit(@Req() request: Request, @Query() query: Record<string, unknown>) {
+    return this.auditSearch.search(this.auth.requireActor(request), auditQuerySchema.parse(query));
+  }
+
+  @Get('projects/:projectId/export/issues.csv')
+  async exportProjectIssues(@Req() request: Request, @Res() response: Response, @Param('projectId') projectId: unknown) {
+    const { filename, csv } = await new DataExportService(this.work, this.access).projectIssuesCsv(this.auth.requireActor(request), idSchema.parse(projectId));
+    response.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    response.setHeader('Content-Disposition', `attachment; filename="issues.csv"; filename*=UTF-8''${encodeURIComponent(filename)}`);
+    response.send(csv);
   }
 
   @Get('automations')

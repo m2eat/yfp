@@ -35,6 +35,7 @@ import { AuthService } from '../src/auth.js';
 import { WorkService } from '../src/work.js';
 import { CodeAccountStore } from '../src/people-profile.js';
 import { resolveRecipients } from '../src/recipients.js';
+import { csvCell, DataExportService } from '../src/data-export.js';
 import { deliveryPlan, NotificationPreferenceService } from '../src/notification-preferences.js';
 import { organizationAdminGrant, projectGrant } from '../../../test/authorization-fixtures.js';
 import { createBackend } from '../src/modules.js';
@@ -535,6 +536,32 @@ describe('真实隔离数据库中的管理闭环', () => {
       .toEqual({ send: true });
     await preferences.update(f.member, { version: 1, feishuEnabled: false, quietHours: null, mutedKinds: [] });
     expect(await deliveryPlan(runtime.db, f.tenantId, f.member.personId, 'assignment_pending')).toEqual({ send: false });
+  });
+
+  it('导出工作项 CSV 需要导出能力，并防止表格公式注入', async () => {
+    const f = await fixture();
+    const exporter = new DataExportService(work, createBackend(runtime).get('access'));
+    await work.createIssue(f.manager, f.projectId, { ...issueInput, title: '=HYPERLINK("x")', labels: ['支付'] });
+    await expect(exporter.projectIssuesCsv(f.member, f.projectId)).rejects.toMatchObject({ code: 'CAPABILITY_REQUIRED' });
+    const { csv, filename } = await exporter.projectIssuesCsv(f.manager, f.projectId);
+    expect(filename).toContain('受限项目-工作项-');
+    const lines = csv.replace('\uFEFF', '').trim().split('\r\n');
+    expect(lines[0]).toBe('编号,标题,类型,状态,优先级,执行人,模块,里程碑,标签,估算工时,目标日期,承诺完成,创建时间,完成时间');
+    expect(lines[1]).toMatch(/^P\d+-1,"'=HYPERLINK\(""x""\)",需求,待办,中,,,,支付,8,/);
+    expect(csvCell('a,b')).toBe('"a,b"');
+  });
+
+  it('审计检索需要查看审计能力，按人员和关键字筛选', async () => {
+    const f = await fixture();
+    const audit = createBackend(runtime).get('auditSearch');
+    await work.createModule(f.manager, f.projectId, { name: '支付' });
+    await administration.createPosition(f.admin, { name: '测试工程师', description: '', defaultDuties: [], skills: [], sortOrder: 0 });
+    await expect(audit.search(f.manager, {})).rejects.toMatchObject({ code: 'CAPABILITY_REQUIRED' });
+    const byManager = await audit.search(f.admin, { personId: f.manager.personId });
+    expect(byManager.map(entry => entry.action)).toContain('module.created');
+    expect(byManager.every(entry => entry.actorName === '项目经理')).toBe(true);
+    const positions = await audit.search(f.admin, { keyword: 'position' });
+    expect(positions.map(entry => entry.action)).toEqual(['position.created']);
   });
 
   it('项目负责人不能委派更广的后代范围或超过自己有效期的授权', async () => {

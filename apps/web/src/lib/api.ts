@@ -149,6 +149,11 @@ export type OutboundWebhookView = {
 };
 type OutboundWebhookInput = { name: string; url: string; eventTypes: string[]; enabled: boolean };
 
+export type AuditEntryView = {
+  id: string; at: string; actorId: string; actorName: string; source: "audit" | "command"; action: string; summary: string;
+  via: "ui" | "agent" | null; runId: string | null; entityId: string | null; details: Record<string, unknown>;
+};
+
 export const api = {
   session: () => request<SessionView>("/session"),
 
@@ -189,6 +194,8 @@ export const api = {
   updateTeam: (teamId: string, csrfToken: string, input: TeamUpdateInput) =>
     workWrite<TeamView>("PUT", `/teams/${teamId}`, csrfToken, input),
 
+  audit: (query: Record<string, string | number>) =>
+    request<AuditEntryView[]>(`/admin/audit?${new URLSearchParams(Object.entries(query).map(([key, value]) => [key, String(value)])).toString()}`),
   automations: () => request<AutomationView[]>("/automations"),
   createAutomation: (csrfToken: string, input: AutomationInput) => write<AutomationView>("POST", "/automations", csrfToken, input),
   updateAutomation: (id: string, csrfToken: string, input: { version: number; automation: AutomationInput }) =>

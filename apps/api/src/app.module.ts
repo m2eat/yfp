@@ -15,6 +15,7 @@ import { DomainEventDispatcher } from '@yfp/backend/domain-events';
 import { CodeWebhookService } from '@yfp/backend/code-webhooks';
 import { OutboundWebhookService } from '@yfp/backend/outbound-webhooks';
 import { AutomationService } from '@yfp/backend/automations';
+import { AuditSearchService } from '@yfp/backend/audit-search';
 import { CollaborationService } from '@yfp/backend/collaboration';
 import { DirectoryService } from '@yfp/backend/directory';
 import { IntegrationService } from '@yfp/backend/integrations';
@@ -82,6 +83,7 @@ const serviceTokens: { [K in BackendServiceKey]: Type<BackendServices[K]> } = {
   codeWebhooks: CodeWebhookService,
   outboundWebhooks: OutboundWebhookService,
   automations: AutomationService,
+  auditSearch: AuditSearchService,
   collaboration: CollaborationService,
   directory: DirectoryService,
   integrations: IntegrationService,

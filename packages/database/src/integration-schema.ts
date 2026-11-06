@@ -190,3 +190,30 @@ export const feishuCallbackEvents = pgTable('feishu_callback_events', {
   check('feishu_callback_event_status', sql`${table.status} in ('queued','processing','accepted','rejected')`),
   index('feishu_callback_events_pending_idx').on(table.status, table.createdAt),
 ]);
+
+export type FeishuBotMessageStatus = 'received' | 'running' | 'replying' | 'replied' | 'failed';
+/** One direct message to the bot; Feishu redelivers events, so the provider message id is unique. */
+export const feishuBotMessages = pgTable('feishu_bot_messages', {
+  id: uuid().defaultRandom().primaryKey(),
+  tenantId: uuid('tenant_id').notNull(),
+  personId: uuid('person_id').notNull(),
+  appId: text('app_id').notNull(),
+  messageId: text('message_id').notNull(),
+  senderOpenId: text('sender_open_id').notNull(),
+  text: text().notNull(),
+  status: text().$type<FeishuBotMessageStatus>().notNull().default('received'),
+  sessionId: uuid('session_id'),
+  runId: uuid('run_id'),
+  replyText: text('reply_text'),
+  replyJobId: uuid('reply_job_id'),
+  replyOperationId: uuid('reply_operation_id'),
+  error: text(),
+  createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true, mode: 'string' }).notNull().defaultNow(),
+}, table => [
+  unique('feishu_bot_message_provider_unique').on(table.appId, table.messageId),
+  foreignKey({ columns: [table.tenantId, table.personId], foreignColumns: [people.tenantId, people.id] }),
+  check('feishu_bot_message_status', sql`${table.status} in ('received','running','replying','replied','failed')`),
+  index('feishu_bot_messages_person_idx').on(table.tenantId, table.personId, table.createdAt),
+  index('feishu_bot_messages_run_idx').on(table.tenantId, table.runId),
+]);

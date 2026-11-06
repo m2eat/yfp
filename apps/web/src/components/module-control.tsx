@@ -59,6 +59,7 @@ const externalOperationActionLabels: Record<ExternalOperationView["action"], str
 const externalOperationSourceLabels: Record<ExternalOperationView["sourceKind"], string> = {
   notification_delivery: "通知投递",
   feishu_self_message: "飞书自测消息",
+  feishu_bot_reply: "飞书机器人回复",
 };
 
 function ids(values: readonly string[], fallback = "无") {

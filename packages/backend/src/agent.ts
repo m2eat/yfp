@@ -105,7 +105,13 @@ type RunContext = {
   history: HistoryAuthorization[];
 };
 
+export type SettledRun = {
+  id: string; tenantId: string; actorId: string; status: 'succeeded' | 'failed' | 'cancelled'; resultText: string | null; error: string | null;
+};
+export type RunSettledListener = (run: SettledRun) => Promise<void>;
+
 export class AgentService {
+  private readonly runSettledListeners: RunSettledListener[] = [];
   private readonly abortControllers = new Map<string, AbortController>();
   private readonly settings: AssistantSettingsService;
 
@@ -536,7 +542,23 @@ export class AgentService {
       .limit(100);
   }
 
+  /** Called once a run reaches a terminal state; listeners must be idempotent because a retried job notifies again. */
+  onRunSettled(listener: RunSettledListener): void {
+    this.runSettledListeners.push(listener);
+  }
+
   async processRun(runId: string, workerSignal?: AbortSignal): Promise<void> {
+    await this.executeRun(runId, workerSignal);
+    if (this.runSettledListeners.length === 0) return;
+    const tenantId = requireModuleJob(this.runtime, 'agent-run').tenantId;
+    const [run] = await this.runtime.db.select({
+      id: runs.id, tenantId: runs.tenantId, actorId: runs.actorId, status: runs.status, resultText: runs.resultText, error: runs.error,
+    }).from(runs).where(and(eq(runs.tenantId, tenantId), eq(runs.id, runId)));
+    if (!run || (run.status !== 'succeeded' && run.status !== 'failed' && run.status !== 'cancelled')) return;
+    for (const listener of this.runSettledListeners) await listener({ ...run, status: run.status });
+  }
+
+  private async executeRun(runId: string, workerSignal?: AbortSignal): Promise<void> {
     const execution = requireModuleJob(this.runtime, 'agent-run');
     const payloadRunId = idSchema.safeParse(execution.payload.runId);
     if (!payloadRunId.success || !idSchema.safeParse(runId).success || payloadRunId.data !== runId) {

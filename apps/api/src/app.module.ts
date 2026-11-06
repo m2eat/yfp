@@ -17,6 +17,7 @@ import { FeishuCapabilityService } from '@yfp/backend/feishu-capabilities';
 import { ReportNotificationService } from '@yfp/backend/report-notifications';
 import { ReportService } from '@yfp/backend/reports';
 import { CommandBus } from '@yfp/backend/commands';
+import { FeishuBotService } from '@yfp/backend/feishu-bot';
 import {
   createBackend,
   type BackendOptions,
@@ -77,6 +78,7 @@ const serviceTokens: { [K in BackendServiceKey]: Type<BackendServices[K]> } = {
   agent: AgentService,
   management: AgentManagementService,
   commands: CommandBus,
+  feishuBot: FeishuBotService,
 };
 
 @Controller()

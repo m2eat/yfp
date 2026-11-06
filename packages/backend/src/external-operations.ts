@@ -29,10 +29,10 @@ type AuthorizationState = {
   execution?: Promise<ExternalOperationRecord>;
 };
 const authorizations = new WeakMap<ExternalAuthorization, AuthorizationState>();
-const owners = { notification_delivery: 'notifications', feishu_self_message: 'feishu' } as const;
+const owners = { notification_delivery: 'notifications', feishu_self_message: 'feishu', feishu_bot_reply: 'feishu' } as const;
 const descriptors = new Map<string, { owner: string; contractVersion: number; contractHash: string; moduleVersion: string }>();
 const identitySchema = z.object({
-  source: z.object({ kind: z.enum(['notification_delivery', 'feishu_self_message']), id: z.uuid() }).strict(),
+  source: z.object({ kind: z.enum(['notification_delivery', 'feishu_self_message', 'feishu_bot_reply']), id: z.uuid() }).strict(),
   provider: z.object({ appId: z.string().min(1).max(200), tenantKey: z.string().min(1).max(200) }).strict(),
   idempotencyKey: z.string().min(1).max(500), parentOperationId: z.uuid().optional(),
 });
@@ -82,8 +82,9 @@ export async function authorizeExternalOperation(runtime: Runtime, tx: ModuleTra
       throw new DomainError(409, 'EXTERNAL_DEPLOYMENT_UNSUPPORTED', '当前制品不能为原模块合同取得外部发送授权');
     }
   }
-  if (input.source.kind === 'feishu_self_message' && (input.action !== 'feishu.message.create' || !('msgType' in request) || request.msgType !== 'text')) {
-    throw new DomainError(400, 'EXTERNAL_SOURCE_ACTION_INVALID', '本人测试消息不能授权其他外部动作');
+  if ((input.source.kind === 'feishu_self_message' || input.source.kind === 'feishu_bot_reply')
+    && (input.action !== 'feishu.message.create' || !('msgType' in request) || request.msgType !== 'text')) {
+    throw new DomainError(400, 'EXTERNAL_SOURCE_ACTION_INVALID', '本人测试消息与机器人回复只能授权文本消息');
   }
   if (input.action === 'feishu.message.create' && (!('uuid' in request) || request.uuid !== input.idempotencyKey)) {
     throw new DomainError(409, 'EXTERNAL_REQUEST_KEY_MISMATCH', '消息参数必须保留同一个外部请求键');

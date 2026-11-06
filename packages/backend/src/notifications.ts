@@ -31,6 +31,7 @@ import { DomainError } from './errors.js';
 import {
   authorizeExternalOperation,
   dispatchExternalOperation,
+  type AuthorizedExternalOperation,
   type ExternalAuthorization,
   type ExternalOperationProjection,
   type ExternalOutcome,
@@ -493,6 +494,13 @@ export class NotificationService {
       if (response.code === 0 && typeof externalId === 'string' && externalId) return { status: 'accepted', externalId, code: response.code };
       return this.providerOutcome(response, image ? '图片上传' : '文件上传');
     } catch (error) { return this.providerFailure(error, image ? '图片上传' : '文件上传'); } finally { attachment.body.destroy(); }
+  }
+
+  /** Sends an already-authorized text message with the app identity; no request is made without credentials. */
+  async sendAppMessage(operation: AuthorizedExternalOperation): Promise<ExternalOutcome> {
+    const config = notificationConfig();
+    if (!config) return { status: 'rejected', reason: '飞书应用凭据未配置，未发送消息。' };
+    return this.sendAuthorizedMessage(operation.request, config);
   }
 
   private async sendAuthorizedMessage(request: Record<string, unknown>, config: NotificationConfig): Promise<ExternalOutcome> {

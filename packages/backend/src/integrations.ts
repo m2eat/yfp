@@ -24,6 +24,7 @@ import {
   type FeishuCallbackHeaderValue,
 } from './feishu-callback-auth.js';
 import { parseFeishuReadReceiptEvent, recordFeishuReadReceipts } from './feishu-external-evidence.js';
+import type { FeishuBotService } from './feishu-bot.js';
 
 type CallbackConfig = FeishuCallbackConfig;
 type HeaderValue = FeishuCallbackHeaderValue;
@@ -32,10 +33,16 @@ type CallbackEvent = typeof feishuCallbackEvents.$inferSelect;
 type JobRecord = { id: string; tenantId: string; payload: Record<string, unknown> };
 
 export class IntegrationService {
+  private bot?: FeishuBotService;
+
   constructor(
     private readonly runtime: Runtime,
     private readonly work: WorkService | undefined,
   ) {}
+
+  setBotReceiver(bot: FeishuBotService): void {
+    this.bot = bot;
+  }
 
   async handleFeishuCallback(rawBody: Buffer | undefined, headers: Record<string, HeaderValue>): Promise<CallbackResult> {
     const config = callbackConfig();
@@ -59,6 +66,11 @@ export class IntegrationService {
     verifyCallbackEventHeader(header, config);
     if (header.event_type === 'im.message.message_read_v1') {
       await recordFeishuReadReceipts(this.runtime, config, parseFeishuReadReceiptEvent(header, event, config));
+      return {};
+    }
+    if (header.event_type === 'im.message.receive_v1') {
+      if (!this.bot) throw new DomainError(503, 'FEISHU_BOT_NOT_AVAILABLE', '当前部署未启用飞书机器人对话。');
+      await this.bot.receive(event, config);
       return {};
     }
     if (header.event_type !== 'card.action.trigger') {

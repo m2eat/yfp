@@ -115,6 +115,10 @@
     "./commands": {
       "types": "./dist/commands.d.ts",
       "default": "./dist/commands.js"
+    },
+    "./feishu-bot": {
+      "types": "./dist/feishu-bot.d.ts",
+      "default": "./dist/feishu-bot.js"
     }
   },
   "scripts": {

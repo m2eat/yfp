@@ -470,6 +470,20 @@ describe('真实隔离数据库中的管理闭环', () => {
       .rejects.toMatchObject({ code: 'MILESTONE_UNAVAILABLE' });
   });
 
+  it('工作项标签去重保存，可按标签筛选并汇总项目标签', async () => {
+    const f = await fixture();
+    const first = await work.createIssue(f.manager, f.projectId, { ...issueInput, labels: ['后端', '后端', ' 支付 '] });
+    expect(first.labels).toEqual(['后端', '支付']);
+    await work.createIssue(f.manager, f.projectId, { ...issueInput, title: '前端页面', labels: ['前端', '支付'] });
+    const backend = await work.queryIssues(f.manager, f.projectId, { label: '后端' });
+    expect(backend.items.map(issue => issue.id)).toEqual([first.id]);
+    expect(await work.listLabels(f.member, f.projectId)).toEqual([
+      { label: '支付', count: 2 }, { label: '前端', count: 1 }, { label: '后端', count: 1 },
+    ]);
+    const relabeled = await work.updateIssue(f.manager, first.id, { version: first.rowVersion, labels: [] });
+    expect(relabeled.labels).toEqual([]);
+  });
+
   it('项目负责人不能委派更广的后代范围或超过自己有效期的授权', async () => {
     const f = await fixture();
     const expiry = new Date(Date.now() + 3600000).toISOString();

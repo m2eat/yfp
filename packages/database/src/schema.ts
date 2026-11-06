@@ -193,7 +193,11 @@ export const issues = pgTable('issues', {
   /** Number within the project and the display key (`PAY-12`); both are set by the insert trigger. */
   number: integer().notNull().default(0), key: text().notNull().default(''),
   moduleId: uuid('module_id'), milestoneId: uuid('milestone_id'),
+  /** Free-form labels; suggestions come from labels already used in the project. */
+  labels: text().array().notNull().default(sql`'{}'::text[]`),
 }, t => [unique().on(t.tenantId, t.id),
+  check('issue_labels', sql`cardinality(${t.labels}) <= 10`),
+  index('issues_labels_idx').using('gin', t.labels),
   foreignKey({ columns: [t.tenantId, t.milestoneId], foreignColumns: [milestones.tenantId, milestones.id] }),
   foreignKey({ columns: [t.tenantId, t.moduleId], foreignColumns: [projectModules.tenantId, projectModules.id] }),
   unique('issues_project_number_unique').on(t.tenantId, t.projectId, t.number),

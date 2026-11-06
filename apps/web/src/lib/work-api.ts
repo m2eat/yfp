@@ -225,6 +225,7 @@ export const workApi = {
   rejectIntake: (intakeId: string, input: IntakeRejectInput, csrfToken: string) => request<Intake>(`/intakes/${intakeId}/reject`, { method: "POST", csrfToken, body: input }),
   projectTree: () => request<ProjectTreeNode[]>("/projects/tree"),
   projectMembers: (projectId: string) => request<ProjectMemberDuty[]>(`/projects/${projectId}/members`),
+  labels: (projectId: string) => request<Array<{ label: string; count: number }>>(`/projects/${projectId}/labels`),
   milestones: (projectId: string) => request<MilestoneView[]>(`/projects/${projectId}/milestones`),
   createMilestone: (projectId: string, input: MilestoneInput, csrfToken: string) =>
     request<MilestoneView>(`/projects/${projectId}/milestones`, { method: "POST", csrfToken, body: input }),

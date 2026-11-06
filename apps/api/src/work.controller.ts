@@ -301,6 +301,11 @@ export class WorkController {
     return this.command(request, 'work.updateScenario', actor => this.work.updateScenario(actor, idSchema.parse(projectId), workScenarioUpdateInputSchema.parse(body)));
   }
 
+  @Get('projects/:projectId/labels')
+  listLabels(@Req() request: Request, @Param('projectId') projectId: unknown) {
+    return this.work.listLabels(this.auth.requireActor(request), idSchema.parse(projectId));
+  }
+
   @Get('projects/:projectId/milestones')
   listMilestones(@Req() request: Request, @Param('projectId') projectId: unknown) {
     return this.work.listMilestones(this.auth.requireActor(request), idSchema.parse(projectId));

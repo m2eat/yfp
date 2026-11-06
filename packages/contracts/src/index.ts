@@ -25,6 +25,9 @@ export const codeAccountInputSchema = z.object({
 }).strict();
 export const workCalendarInputSchema = z.object({ defaultWeeklyHours: weeklyHoursSchema }).strict();
 
+/** Up to 10 distinct labels of up to 30 characters, trimmed. */
+export const issueLabelsSchema = z.array(z.string().trim().min(1).max(30)).max(10)
+  .transform(labels => [...new Set(labels)]);
 export const issueInputSchema = z.object({
   title: text(200).min(1), body: text(12_000).default(''), acceptance: text(6_000).default(''),
   priority: z.enum(['low', 'normal', 'high']).default('normal'), kind: issueKindSchema.default('feature'),
@@ -33,6 +36,7 @@ export const issueInputSchema = z.object({
   /** With a module and no reviewer, the module's default reviewer is used. */
   moduleId: idSchema.nullable().default(null),
   milestoneId: idSchema.nullable().default(null),
+  labels: issueLabelsSchema.default([]),
   scenarioVersion: z.number().int().positive().default(1),
 }).strict();
 export const issueUpdateInputSchema = z.object({
@@ -41,6 +45,7 @@ export const issueUpdateInputSchema = z.object({
   kind: issueKindSchema.optional(), estimateHours: hours.positive().nullable().optional(),
   targetDate: dateSchema.nullable().optional(), reviewerId: idSchema.nullable().optional(),
   acceptorId: idSchema.nullable().optional(), moduleId: idSchema.nullable().optional(), milestoneId: idSchema.nullable().optional(),
+  labels: issueLabelsSchema.optional(),
 }).strict().refine(input => Object.keys(input).length > 1, '请至少修改一个工作项字段');
 const issueBaseQuerySchema = z.object({
   mode: z.enum(['project', 'personal']).default('project'),
@@ -48,6 +53,7 @@ const issueBaseQuerySchema = z.object({
   status: z.array(issueStatusSchema).max(7).default([]), assigneeId: idSchema.optional(),
   assignmentStatus: z.enum(['pending_ack', 'accepted', 'conflict']).optional(), overdue: z.boolean().optional(),
   kind: issueKindSchema.optional(), priority: z.enum(['low', 'normal', 'high']).optional(), search: text(200).optional(),
+  label: text(30).min(1).optional(),
 }).strict();
 export const issueQuerySchema = issueBaseQuerySchema.extend({
   schedule: z.enum(['all', 'scheduled', 'unscheduled']).default('all'),
@@ -371,7 +377,7 @@ export type WorkItemVersionView = {
 export type DependencySummary = { id: string; title: string; status: IssueStatus; kind: 'blocks' | 'relates' };
 export type IssueView = {
   /** `number` is per project; `key` is the display key such as `PAY-12`. */
-  number: number; key: string; moduleId: string | null; milestoneId: string | null;
+  number: number; key: string; moduleId: string | null; milestoneId: string | null; labels: string[];
   id: string; projectId: string; teamId: string; title: string; body: string; acceptance: string;
   ownerId: string | null; priority: 'low' | 'normal' | 'high'; kind: IssueKind; estimateHours: number | null; targetDate: string | null;
   reviewerId: string | null; acceptorId: string | null; status: IssueStatus; assigneeId: string | null; assignee: PersonView | null;

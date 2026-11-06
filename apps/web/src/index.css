@@ -97,3 +97,8 @@
   font-size: 0.85em;
   font-weight: 500;
 }
+
+.work-label.semi-tag {
+  margin-left: 6px;
+  vertical-align: middle;
+}

@@ -192,7 +192,7 @@ function WorkTable({ items, includeDescendants, canSchedule, visibleFields, onOp
       dataIndex: "title",
       title: "标题",
       width: 280,
-      render: (_value: unknown, item: WorkItem) => <Button className="work-title-button" onClick={() => onOpenDetail(item.id)} type="tertiary" theme="borderless"><IssueKey value={item.key} />{item.title}</Button>,
+      render: (_value: unknown, item: WorkItem) => <Button className="work-title-button" onClick={() => onOpenDetail(item.id)} type="tertiary" theme="borderless"><IssueKey value={item.key} />{item.title}{item.labels.map(label => <Tag className="work-label" color="grey" key={label} size="small" type="ghost">{label}</Tag>)}</Button>,
     },
     { dataIndex: "kind", title: "类型", width: 100, render: (kind: WorkKind) => <Tag color="grey" size="small" type="ghost">{workKindMeta[kind]}</Tag> },
     { dataIndex: "status", title: "状态", width: 110, render: (status: WorkStatus) => <WorkStatusTag status={status} /> },

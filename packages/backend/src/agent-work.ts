@@ -55,6 +55,7 @@ const agentIssueFieldsSchema = z.object({
   targetDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
   moduleId: idSchema.nullable().optional().describe('所属模块（来自 work_list_modules）；创建时未指定评审人则使用模块默认评审人'),
   milestoneId: idSchema.nullable().optional().describe('所属里程碑（来自 work_list_milestones，须未关闭）'),
+  labels: z.array(z.string().trim().min(1).max(30)).max(10).optional().describe('标签，最多 10 个；修改时整体替换'),
 }).strict();
 const createIssueToolInputSchema = agentIssueFieldsSchema;
 const updateIssueToolInputSchema = agentIssueFieldsSchema.partial().extend({
@@ -78,6 +79,7 @@ const scopedIssueQueryInputSchema = z.object({
   page: z.number().int().positive().default(1),
   status: z.array(z.enum(['triage', 'backlog', 'planned', 'active', 'review', 'done', 'cancelled'])).max(7).default([]),
   includeDescendants: z.boolean().default(false),
+  label: z.string().trim().min(1).max(30).optional().describe('只看带此标签的工作项'),
 }).strict();
 const assignmentContextInputSchema = z.object({ projectId: idSchema, weekStart: z.iso.date() }).strict();
 const assignmentProposalInputSchema = proposalInputSchema.extend({ projectId: idSchema }).strict();
@@ -477,6 +479,7 @@ export function createWorkAgentContribution(runtime: Runtime, work: WorkService,
               mode: manager ? 'project' : 'personal',
               includeDescendants: parsed.includeDescendants,
               status: parsed.status,
+              ...(parsed.label ? { label: parsed.label } : {}),
               page: parsed.page,
               pageSize: 100,
             }),

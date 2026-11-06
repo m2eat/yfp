@@ -258,7 +258,7 @@ const toIntakeView = (intake: typeof workIntakes.$inferSelect): IntakeView => ({
 });
 
 type IssueScopeInput = Pick<IssueQuery,
-  'mode' | 'includeDescendants' | 'status' | 'assigneeId' | 'assignmentStatus' | 'overdue' | 'kind' | 'priority' | 'search'
+  'mode' | 'includeDescendants' | 'status' | 'assigneeId' | 'assignmentStatus' | 'overdue' | 'kind' | 'priority' | 'search' | 'label'
 > & Partial<Pick<IssueQuery, 'schedule' | 'windowStart' | 'windowEnd'>>;
 
 type PersonalWorkScopeInput = Pick<PersonalWorkSummaryQuery, 'projectId' | 'relation' | 'focus' | 'search'> & {
@@ -1158,6 +1158,7 @@ export class WorkService {
       ) : undefined,
       input.kind ? eq(issues.kind, input.kind) : undefined,
       input.priority ? eq(issues.priority, input.priority) : undefined,
+      input.label ? sql`${input.label} = any(${issues.labels})` : undefined,
       input.search ? this.issueSearch(input.search) : undefined,
       schedulePredicate,
     );
@@ -1292,6 +1293,17 @@ export class WorkService {
     });
     await this.requestManagementScan(actor, result.projectId, `assignment:${result.id}:${result.rowVersion}`);
     return result;
+  }
+
+  /** Labels used in a project, most used first, for suggestions and filters. */
+  async listLabels(actor: Actor, projectId: string): Promise<Array<{ label: string; count: number }>> {
+    await this.requireProject(actor, projectId);
+    const rows = await moduleReadDatabase(this.runtime).execute<{ label: string; count: string }>(sql`
+      select label, count(*)::text as count from issues, unnest(issues.labels) as label
+      where issues.tenant_id = ${actor.tenantId} and issues.project_id = ${projectId}
+      group by label order by count(*) desc, label limit 100
+    `);
+    return rows.rows.map(row => ({ label: row.label, count: Number(row.count) }));
   }
 
   /** Milestones of a project by due date, with progress and risk; any project member may read them. */
@@ -1451,6 +1463,7 @@ export class WorkService {
       const [issue] = await tx.insert(issues).values({
         moduleId: module?.id ?? null,
         milestoneId: parsed.milestoneId,
+        labels: parsed.labels,
         id: randomUUID(), tenantId: actor.tenantId, projectId: authorization.project.id, teamId: authorization.project.teamId,
         title: parsed.title, body: parsed.body, acceptance: parsed.acceptance, ownerId: actor.personId, priority: parsed.priority, kind: parsed.kind,
         estimateHours: parsed.estimateHours, targetDate: parsed.targetDate, reviewerId, acceptorId: parsed.acceptorId,
@@ -1480,6 +1493,7 @@ export class WorkService {
       const [updated] = await tx.update(issues).set({
         moduleId: parsed.moduleId === undefined ? issue.moduleId : parsed.moduleId,
         milestoneId: parsed.milestoneId === undefined ? issue.milestoneId : parsed.milestoneId,
+        labels: parsed.labels ?? issue.labels,
         title: parsed.title ?? issue.title, body: parsed.body ?? issue.body, acceptance: parsed.acceptance ?? issue.acceptance,
         priority: parsed.priority ?? issue.priority, kind: parsed.kind ?? issue.kind, estimateHours: parsed.estimateHours === undefined ? issue.estimateHours : parsed.estimateHours,
         targetDate: parsed.targetDate === undefined ? issue.targetDate : parsed.targetDate,
@@ -2217,7 +2231,7 @@ export class WorkService {
       const dependencySummaries = dependenciesByIssue.get(issue.id) ?? [];
       const assignee = issue.assigneeId ? assigneeMap.get(issue.assigneeId) ?? null : null;
       return {
-        number: issue.number, key: issue.key, moduleId: issue.moduleId, milestoneId: issue.milestoneId,
+        number: issue.number, key: issue.key, moduleId: issue.moduleId, milestoneId: issue.milestoneId, labels: issue.labels,
         id: issue.id, projectId: issue.projectId, teamId: issue.teamId, title: issue.title, body: issue.body, acceptance: issue.acceptance,
         ownerId: issue.ownerId, priority: issue.priority, kind: issue.kind, estimateHours: issue.estimateHours, targetDate: issue.targetDate,
         reviewerId: issue.reviewerId, acceptorId: issue.acceptorId, status: issue.status, assigneeId: issue.assigneeId,

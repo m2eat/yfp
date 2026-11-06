@@ -273,6 +273,8 @@ export type SessionView = {
   person: PersonView; tenant: { id: string; name: string; timezone: string };
   isAdmin: boolean; preferences: { defaultPage: 'agent' | 'home' | 'projects' | 'tasks' };
   csrfToken: string; integrations: { feishu: boolean; model: boolean };
+  /** Cross-cutting capabilities from the person's roles; business data access is checked per resource. */
+  capabilities: import('./access.js').AccessCapability[];
   modules: TenantModuleAvailabilityView;
 };
 export type CapacityView = {
@@ -401,3 +403,4 @@ export * from './plan-baseline.js';
 export * from './code-review.js';
 export * from './deployment.js';
 export * from './commands.js';
+export * from './access.js';

@@ -6,6 +6,7 @@ import type { ColumnProps } from "@douyinfe/semi-ui/lib/es/table/interface";
 import type { AuthorizationCommand, AuthorizationGrantView, AuthorizationOverview } from "@yfp/contracts";
 
 import { useWorkspace } from "@/components/workspace";
+import { AccessRolesSettings } from "@/components/access-roles-settings";
 import { ErrorPanel, LoadingPanel } from "@/components/states";
 import { ApiClientError, api } from "@/lib/api";
 import { focusFirstInvalidField, modalBodyStyle } from "@/lib/form";
@@ -216,6 +217,7 @@ export function AuthorizationSettings() {
       </div>
       <div className="administration-surface__header-actions"><Tag color="blue" type="light">授权版本 {overview.authorizationVersion}</Tag><OrganizationRoleDialog onAuthorizationChanged={authorizationChanged} overview={overview} /></div>
     </header>
+    <AccessRolesSettings />
     <GrantList overview={overview} />
     <Banner bordered closeIcon={null} description="组织管理员只在本页授予或撤销。项目成员资格、后代项目范围和有效期请到对应项目的成员/职责页维护；报告管理员请从报告设置保存新策略版本。历史报告策略授权不会在此直接删除。" fullMode={false} title="授权按资源范围生效" type="info" />
     <RoleCatalog overview={overview} />

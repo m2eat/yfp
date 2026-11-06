@@ -337,6 +337,13 @@
       "when": 1793973855736,
       "tag": "0047_m1_4_team_leaders",
       "breakpoints": true
+    },
+    {
+      "idx": 48,
+      "version": "7",
+      "when": 1793975907751,
+      "tag": "0048_m2_1_access_roles",
+      "breakpoints": true
     }
   ]
 }

@@ -68,6 +68,10 @@
       "types": "./dist/notifications.d.ts",
       "default": "./dist/notifications.js"
     },
+    "./access": {
+      "types": "./dist/access.d.ts",
+      "default": "./dist/access.js"
+    },
     "./administration": {
       "types": "./dist/administration.d.ts",
       "default": "./dist/administration.js"

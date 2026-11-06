@@ -35,6 +35,7 @@ import { NotificationService } from './notifications.js';
 import { ReportNotificationService } from './report-notifications.js';
 import { createReportsAgentContribution } from './agent-reports.js';
 import { OrganizationDirectoryService } from './org-directory.js';
+import { AccessService } from './access.js';
 import { ReportService } from './reports.js';
 import { createWorkAgentContribution } from './agent-work.js';
 import { WorkService } from './work.js';
@@ -57,6 +58,7 @@ export type BackendServices = {
   notifications: NotificationService;
   work: WorkService;
   administration: AdministrationService;
+  access: AccessService;
   collaboration: CollaborationService;
   directory: DirectoryService;
   integrations: IntegrationService;
@@ -262,7 +264,8 @@ export function createBackend(runtime: Runtime, options: BackendOptions = {}): B
   const reports = new ReportService(runtime, work);
   const reportNotifications = new ReportNotificationService(runtime, reports, feishuCapabilities);
   const agent = new AgentService(runtime, agentRegistry, modelRegistry);
-  const organizationDirectory = new OrganizationDirectoryService(runtime, work);
+  const access = new AccessService(runtime, () => reports);
+  const organizationDirectory = new OrganizationDirectoryService(runtime, work, access);
   agent.setMentionSearch(new MentionSearchService(work, organizationDirectory));
   const management = new AgentManagementService(runtime);
   management.setWorkCheckingContribution(createWorkManagementCheckingContribution(runtime, work, { reports, collaboration }));
@@ -291,12 +294,15 @@ export function createBackend(runtime: Runtime, options: BackendOptions = {}): B
   agent.onRunSettled(feishuBot.onRunSettled);
   const dailyDigest = new DailyDigestService(runtime, work, commands, notifications);
   commands.register(createWorkCommands(runtime, work, collaboration));
+  const auth = new AuthService(runtime);
+  auth.setAccess(access);
   Object.assign(services, {
-    auth: new AuthService(runtime),
+    auth,
     authorization: new AuthorizationService(runtime, createAuthorizationRegistry(get), get),
     tenantModules: new TenantModuleService(runtime, runtime.moduleManifest, externalOperations),
     externalOperations, modelRegistry, notifications, work,
-    administration: new AdministrationService(runtime, work),
+    administration: new AdministrationService(runtime, work, organizationDirectory),
+    access,
     collaboration, feishuCapabilities,
     directory: new DirectoryService(runtime, work),
     integrations,

@@ -13,6 +13,7 @@ import { DomainError } from './errors.js';
 import { hasOrganizationAdmin } from './grants.js';
 import { moduleReadDatabase } from './tenant-transaction.js';
 import type { WorkService } from './work.js';
+import type { AccessService } from './access.js';
 
 /** Unlisted skill levels count as proficient. */
 const DEFAULT_SKILL_LEVEL: SkillLevel = 2;
@@ -23,11 +24,12 @@ const manager = alias(people, 'manager');
 
 /**
  * Organization profiles (department, position, grade, manager, skills) of the colleagues a person may see:
- * themselves, their whole reporting line up and down, and members of projects they can see. Organization admins
- * see everyone. Nothing here widens access to project content.
+ * themselves, their whole reporting line up and down, members of projects they can see and, for department heads,
+ * their departments. Organization admins and holders of `directory.read_all` see everyone. Nothing here widens
+ * access to project content.
  */
 export class OrganizationDirectoryService {
-  constructor(private readonly runtime: Runtime, private readonly work: WorkService) {}
+  constructor(private readonly runtime: Runtime, private readonly work: WorkService, private readonly access: AccessService | null = null) {}
 
   async listPeople(actor: Actor, input: DirectoryPeopleQuery = {}): Promise<PersonProfileView[]> {
     const parsed = directoryPeopleQuerySchema.parse(input);
@@ -86,6 +88,7 @@ export class OrganizationDirectoryService {
       .where(and(eq(people.tenantId, actor.tenantId), eq(people.id, actor.personId)));
     if (!self?.active) throw new DomainError(403, 'ACTOR_INACTIVE', '当前身份无效或已停用');
     if (await hasOrganizationAdmin(db, actor)) return 'all';
+    if (await this.access?.hasCapability(actor, 'directory.read_all', db)) return 'all';
     const line = await db.execute<{ id: string }>(sql`
       with recursive up(id, depth) as (
         select manager_id, 1 from people where tenant_id = ${actor.tenantId} and id = ${actor.personId} and manager_id is not null
@@ -101,6 +104,12 @@ export class OrganizationDirectoryService {
       select id from up union select id from down
     `);
     const ids = new Set<string>([actor.personId, ...line.rows.map(row => row.id)]);
+    const ledDepartments = this.access ? await this.access.ledDepartmentIds(actor.tenantId, actor.personId, db) : [];
+    if (ledDepartments.length > 0) {
+      const members = await db.select({ id: people.id }).from(people)
+        .where(and(eq(people.tenantId, actor.tenantId), inArray(people.departmentId, ledDepartments)));
+      for (const member of members) ids.add(member.id);
+    }
     const projectIds = (await this.work.listProjects(actor)).map(project => project.id);
     if (projectIds.length > 0) {
       const members = await db.select({ personId: memberships.personId }).from(memberships)

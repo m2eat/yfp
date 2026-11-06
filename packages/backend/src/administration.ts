@@ -203,9 +203,10 @@ export class AdministrationService {
   constructor(
     private readonly runtime: Runtime,
     private readonly work: WorkService,
+    directory?: OrganizationDirectoryService,
   ) {
     this.codeAccounts = new CodeAccountStore(runtime);
-    this.directory = new OrganizationDirectoryService(runtime, work);
+    this.directory = directory ?? new OrganizationDirectoryService(runtime, work);
   }
 
   /** Organization profiles of the colleagues the person may see. */

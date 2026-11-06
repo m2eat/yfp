@@ -26,6 +26,10 @@ import type {
   TeamUpdateInput,
   TeamView,
   WorkbenchView,
+  AccessRoleCreateInput,
+  AccessRoleHolderView,
+  AccessRoleUpdateInput,
+  AccessRoleView,
   CodeAccountInput,
   CodeAccountView,
   DepartmentView,
@@ -171,6 +175,15 @@ export const api = {
   updateTeam: (teamId: string, csrfToken: string, input: TeamUpdateInput) =>
     workWrite<TeamView>("PUT", `/teams/${teamId}`, csrfToken, input),
 
+  accessRoles: () => request<AccessRoleView[]>("/admin/access/roles"),
+  createAccessRole: (csrfToken: string, input: AccessRoleCreateInput) => write<AccessRoleView>("POST", "/admin/access/roles", csrfToken, input),
+  updateAccessRole: (key: string, csrfToken: string, input: AccessRoleUpdateInput) =>
+    write<AccessRoleView>("PUT", `/admin/access/roles/${encodeURIComponent(key)}`, csrfToken, input),
+  accessRoleHolders: (key: string) => request<AccessRoleHolderView[]>(`/admin/access/roles/${encodeURIComponent(key)}/holders`),
+  addAccessRoleMember: (key: string, csrfToken: string, personId: string) =>
+    write<void>("POST", `/admin/access/roles/${encodeURIComponent(key)}/members`, csrfToken, { personId }),
+  removeAccessRoleMember: (key: string, personId: string, csrfToken: string) =>
+    request<void>(`/admin/access/roles/${encodeURIComponent(key)}/members/${personId}`, { method: "DELETE", csrfToken }),
   departments: () => request<DepartmentView[]>("/admin/departments"),
   directoryPeople: () => request<PersonProfileView[]>("/directory/people"),
   workCalendar: () => request<WorkCalendarView>("/work-calendar"),

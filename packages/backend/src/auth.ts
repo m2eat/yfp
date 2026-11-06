@@ -16,6 +16,7 @@ import {
   tenants,
 } from '@yfp/database';
 import { DomainError } from './errors.js';
+import type { AccessService } from './access.js';
 import { organizationAdminPredicate } from './grants.js';
 import { tenantTransaction, readModuleAvailability } from './tenant-transaction.js';
 
@@ -45,6 +46,12 @@ export type AuthServiceOptions = { fetcher?: typeof fetch };
 
 export class AuthService {
   private readonly fetcher: typeof fetch;
+  private access: AccessService | null = null;
+
+  /** Session views list the person's capabilities once role governance is wired. */
+  setAccess(access: AccessService): void {
+    this.access = access;
+  }
 
   constructor(
     private readonly runtime: Runtime,
@@ -119,6 +126,7 @@ export class AuthService {
       preferences: { defaultPage: identity.defaultPage },
       csrfToken,
       integrations: { feishu: this.hasFeishuConfiguration(), model: modelConfigured },
+      capabilities: this.access ? (await this.access.effective(actor)).capabilities : [],
       modules,
     };
   }

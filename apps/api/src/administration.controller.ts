@@ -12,6 +12,9 @@ import {
 } from '@nestjs/common';
 import {
   adminPersonCreateInputSchema,
+  accessRoleCreateInputSchema,
+  accessRoleMemberInputSchema,
+  accessRoleUpdateInputSchema,
   adminPersonUpdateInputSchema,
   codeAccountInputSchema,
   directoryPeopleQuerySchema,
@@ -31,12 +34,14 @@ import {
 import type { Actor } from '@yfp/contracts';
 import { WorkService } from '@yfp/backend/work';
 import { AdministrationService } from '@yfp/backend/administration';
+import { AccessService } from '@yfp/backend/access';
 import { AuthService } from '@yfp/backend/auth';
 import type { Request } from 'express';
 import { z } from 'zod';
 
 const pageSchema = z.coerce.number().int().positive();
 const searchSchema = z.string().trim().max(100).optional();
+const roleKeySchema = z.string().trim().min(1).max(80).regex(/^[a-z][a-z0-9.-]*$/);
 const membershipDeleteSchema = z.object({ version: z.number().int().positive() }).strict();
 
 @Controller()
@@ -45,6 +50,7 @@ export class AdministrationController {
     private readonly auth: AuthService,
     private readonly administration: AdministrationService,
     private readonly work: WorkService,
+    private readonly access: AccessService,
   ) {}
 
   private command<T>(request: Request, action: string, command: (actor: Actor) => Promise<T>): Promise<T> {
@@ -134,6 +140,43 @@ export class AdministrationController {
   @Get('directory/people/:personId/reporting-chain')
   reportingChain(@Req() request: Request, @Param('personId') personId: unknown) {
     return this.administration.reportingChain(this.auth.requireActor(request), idSchema.parse(personId));
+  }
+
+  @Get('access/me')
+  myAccess(@Req() request: Request) {
+    return this.access.effective(this.auth.requireActor(request));
+  }
+
+  @Get('admin/access/roles')
+  listAccessRoles(@Req() request: Request) {
+    return this.access.listRoles(this.auth.requireActor(request));
+  }
+
+  @Post('admin/access/roles')
+  createAccessRole(@Req() request: Request, @Body() body: unknown) {
+    return this.access.createRole(this.auth.requireActor(request), accessRoleCreateInputSchema.parse(body));
+  }
+
+  @Put('admin/access/roles/:key')
+  updateAccessRole(@Req() request: Request, @Param('key') key: string, @Body() body: unknown) {
+    return this.access.updateRole(this.auth.requireActor(request), roleKeySchema.parse(key), accessRoleUpdateInputSchema.parse(body));
+  }
+
+  @Get('admin/access/roles/:key/holders')
+  accessRoleHolders(@Req() request: Request, @Param('key') key: string) {
+    return this.access.roleHolders(this.auth.requireActor(request), roleKeySchema.parse(key));
+  }
+
+  @Post('admin/access/roles/:key/members')
+  @HttpCode(204)
+  async addAccessRoleMember(@Req() request: Request, @Param('key') key: string, @Body() body: unknown): Promise<void> {
+    await this.access.addMember(this.auth.requireActor(request), roleKeySchema.parse(key), accessRoleMemberInputSchema.parse(body));
+  }
+
+  @Delete('admin/access/roles/:key/members/:personId')
+  @HttpCode(204)
+  async removeAccessRoleMember(@Req() request: Request, @Param('key') key: string, @Param('personId') personId: unknown): Promise<void> {
+    await this.access.removeMember(this.auth.requireActor(request), roleKeySchema.parse(key), idSchema.parse(personId));
   }
 
   @Get('work-calendar')

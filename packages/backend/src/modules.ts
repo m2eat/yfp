@@ -42,6 +42,7 @@ import { createReportCommands } from './report-commands.js';
 import { OutboundWebhookService } from './outbound-webhooks.js';
 import { AutomationService } from './automations.js';
 import { AuditSearchService } from './audit-search.js';
+import { RetentionService } from './retention.js';
 import { AgentCustomCommandService } from './agent-custom-commands.js';
 import { AgentPolicyService } from './agent-policy.js';
 import { ReportService } from './reports.js';
@@ -383,6 +384,9 @@ export function createBackend(runtime: Runtime, options: BackendOptions = {}): B
     }),
     jobWorker('code-poll', async () => {}, {
       enqueueScheduled: async () => { await codeWebhooks.poll(); },
+    }),
+    jobWorker('retention', async () => {}, {
+      enqueueScheduled: async () => { await new RetentionService(runtime, domainEvents).purge(); },
     }),
     jobWorker('domain-events', async () => {}, {
       enqueueScheduled: async () => { await domainEvents.dispatch(); },

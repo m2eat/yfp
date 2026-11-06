@@ -60,6 +60,10 @@ export class DomainEventDispatcher {
   }
 
   /** Delivers what is ready to every subscriber; returns how many deliveries were made. */
+  subscriberNames(): string[] {
+    return [...this.subscribers.keys()];
+  }
+
   async dispatch(): Promise<number> {
     let delivered = 0;
     for (const subscriber of this.subscribers.values()) delivered += await this.dispatchTo(subscriber);

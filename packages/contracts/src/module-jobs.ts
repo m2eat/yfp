@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { builtinModuleCatalog } from './module-catalog.js';
 
-export type ModuleJobKey = 'agent-run' | 'agent-management' | 'notification' | 'report-submitted' | 'report-reminder' | 'directory-sync' | 'chat-sync' | 'feishu-callback' | 'feishu-bot-reply' | 'daily-digest' | 'collaboration-attachment-cleanup' | 'domain-events' | 'code-poll' | 'automations';
+export type ModuleJobKey = 'agent-run' | 'agent-management' | 'notification' | 'report-submitted' | 'report-reminder' | 'directory-sync' | 'chat-sync' | 'feishu-callback' | 'feishu-bot-reply' | 'daily-digest' | 'collaboration-attachment-cleanup' | 'domain-events' | 'code-poll' | 'automations' | 'retention';
 export type ModuleJobPurpose = 'ordinary' | 'schedule' | 'cleanup';
 export type ModuleJobStatus = 'queued' | 'running' | 'retry_wait' | 'completed' | 'failed' | 'cancelled' | 'quarantined';
 export type ModuleJobContract = {
@@ -79,6 +79,12 @@ export const builtinModuleJobContracts: Readonly<Record<ModuleJobKey, Readonly<M
     key: 'automations', owner: 'agent', action: 'run-due', purposes: ['schedule'],
     input: z.object({}).strict(), localConcurrency: 1, retryLimit: 0, retryDelaySeconds: 0, expireSeconds: 300,
     schedule: { cron: '* * * * *', tz: 'UTC' },
+  }),
+  // Purges old operational records (event outbox, webhook and automation logs) once a day.
+  retention: defineJob({
+    key: 'retention', owner: 'notifications', action: 'purge', purposes: ['schedule'],
+    input: z.object({}).strict(), localConcurrency: 1, retryLimit: 0, retryDelaySeconds: 0, expireSeconds: 1800,
+    schedule: { cron: '30 19 * * *', tz: 'UTC' },
   }),
   // Refreshes linked pull requests on a schedule, for platforms that cannot reach the deployment with webhooks.
   'code-poll': defineJob({

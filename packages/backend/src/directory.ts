@@ -26,7 +26,7 @@ import {
 import { DomainError } from './errors.js';
 import { advanceAuthorizationVersion, organizationAdminPredicate } from './grants.js';
 import type { WorkService } from './work.js';
-import { assertAuthorizationWriteTransaction, assertModuleTransaction, moduleTransaction, type ModuleTransaction } from './module-admission.js';
+import { assertAuthorizationWriteTransaction, assertModuleTransaction, tenantTransaction, type ModuleTransaction } from './tenant-transaction.js';
 import { enqueueModuleJob, moduleJobOutcomeTransaction, quarantineModuleJob, requireModuleJob, type ModuleJobExecution } from './module-jobs.js';
 
 type DirectoryConfig = { appId: string; appSecret: string; tenantKey: string };
@@ -69,7 +69,7 @@ export class DirectoryService {
 
   async requestSync(actor: Actor): Promise<DirectorySyncView> {
     const config = directoryConfig();
-    await moduleTransaction(this.runtime, actor, 'feishu', 'directory.request-sync', async tx => {
+    await tenantTransaction(this.runtime, actor, 'feishu', 'directory.request-sync', async tx => {
       await this.requireAdmin(actor, tx);
       if (!config) {
         await this.updateDirectoryState(actor.tenantId, {
@@ -121,7 +121,7 @@ export class DirectoryService {
     }
     const actor = this.requestActor(execution);
     const config = directoryConfig();
-    const runnable = await moduleTransaction(
+    const runnable = await tenantTransaction(
       this.runtime,
       actor,
       'feishu',
@@ -275,7 +275,7 @@ export class DirectoryService {
   async requestChatSync(actor: Actor, projectId: string): Promise<ProjectIntegrationView> {
     const work = this.workService();
     const config = directoryConfig();
-    await moduleTransaction(this.runtime, actor, 'work', 'work.directory.request-chat-sync', async tx => {
+    await tenantTransaction(this.runtime, actor, 'work', 'work.directory.request-chat-sync', async tx => {
       await work.requireProject(actor, projectId, true, tx);
       if (!config) {
         await this.updateChatSyncState(actor.tenantId, {
@@ -308,7 +308,7 @@ export class DirectoryService {
         lastAttemptAt: new Date().toISOString(),
         status: 'queued',
       }, tx);
-    }, { participants: ['feishu'] });
+    });
     return this.getProjectIntegration(actor, projectId);
   }
 
@@ -326,7 +326,7 @@ export class DirectoryService {
 
     const actor = this.requestActor(execution);
     const config = directoryConfig();
-    const runnable = await moduleTransaction(
+    const runnable = await tenantTransaction(
       this.runtime,
       actor,
       'work',
@@ -356,7 +356,6 @@ export class DirectoryService {
           status: 'running',
         }, ['queued', 'running'], tx);
       },
-      { participants: ['feishu'] },
     );
     if (!runnable || !config) return;
 
@@ -403,7 +402,7 @@ export class DirectoryService {
     const work = this.workService();
     const config = directoryConfig();
     if (!config) throw new DomainError(503, 'FEISHU_NOT_CONFIGURED', '飞书机器人尚未配置，不能绑定项目群');
-    return moduleTransaction(this.runtime, actor, 'work', 'work.directory.bind-project-chat', async tx => {
+    return tenantTransaction(this.runtime, actor, 'work', 'work.directory.bind-project-chat', async tx => {
       await work.requireWritableProject(actor, projectId, true, tx);
       if (!await this.matchesConfiguredTenant(actor.tenantId, config, tx)) {
         throw new DomainError(503, 'FEISHU_NOT_CONFIGURED', '当前租户未配置同一飞书应用，不能绑定项目群。');
@@ -440,12 +439,12 @@ export class DirectoryService {
         createdAt: binding.createdAt,
         chat: { chatId: chat.chatId, lastVerifiedAt: chat.lastVerifiedAt, name: chat.name },
       };
-    }, { participants: ['feishu'] });
+    });
   }
 
   async unbindProjectChat(actor: Actor, projectId: string, bindingId: string): Promise<void> {
     const work = this.workService();
-    await moduleTransaction(this.runtime, actor, 'work', 'work.directory.unbind-project-chat', async tx => {
+    await tenantTransaction(this.runtime, actor, 'work', 'work.directory.unbind-project-chat', async tx => {
       await work.requireWritableProject(actor, projectId, true, tx);
       const [binding] = await tx.select({ id: projectChatBindings.id }).from(projectChatBindings).where(and(
         eq(projectChatBindings.id, bindingId),
@@ -455,7 +454,7 @@ export class DirectoryService {
       )).for('update');
       if (!binding) throw new DomainError(404, 'CHAT_BINDING_NOT_FOUND', '项目群绑定不存在或已解除');
       await tx.update(projectChatBindings).set({ enabled: false }).where(eq(projectChatBindings.id, binding.id));
-    }, { participants: ['feishu'] });
+    });
   }
 
   private async loadAuthorizedScope(client: DirectorySdk): Promise<{ departmentIds: string[]; userIds: string[] }> {
@@ -547,7 +546,7 @@ export class DirectoryService {
     directoryUsers: DirectoryUser[],
   ): Promise<void> {
     const tenantId = execution.tenantId;
-    await moduleTransaction(
+    await tenantTransaction(
       this.runtime,
       actor,
       'feishu',
@@ -691,7 +690,7 @@ export class DirectoryService {
     config: DirectoryConfig,
     visibleChats: Array<{ chatId: string; name: string }>,
   ): Promise<void> {
-    await moduleTransaction(
+    await tenantTransaction(
       this.runtime,
       actor,
       'work',
@@ -739,7 +738,6 @@ export class DirectoryService {
           status: 'succeeded',
         }, ['running'], tx);
       },
-      { participants: ['feishu'] },
     );
   }
 

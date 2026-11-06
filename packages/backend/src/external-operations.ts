@@ -6,7 +6,7 @@ import { DomainError } from './errors.js';
 import {
   assertExternalDispatchOutsideTransaction, assertModuleTransaction, captureModuleInvocationSource,
   withResultSettlementDatabase, type ModuleTransaction,
-} from './module-admission.js';
+} from './tenant-transaction.js';
 
 export type ExternalOperationInput = {
   action: ExternalOperationAction;

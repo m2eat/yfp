@@ -43,7 +43,7 @@ import {
 import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { DomainError } from './errors.js';
-import { currentModuleJob, moduleTransaction, withModuleInvocation } from './module-admission.js';
+import { currentModuleJob, tenantTransaction, withTenantInvocation } from './tenant-transaction.js';
 import { enqueueModuleJob, moduleJobOutcomeTransaction, requireModuleJob } from './module-jobs.js';
 export type ManagementTransaction = Parameters<Parameters<Runtime['db']['transaction']>[0]>[0];
 type PolicyRecord = typeof agentManagementPolicies.$inferSelect;
@@ -229,7 +229,7 @@ export class AgentManagementService implements ManagementAnalysisSink, Managemen
     const parsed = decisionCreateInputSchema.parse(input);
     projectId = idSchema.parse(projectId);
     const checking = this.requireWorkChecking();
-    return moduleTransaction(this.runtime, actor, 'management', 'create_action', async tx => {
+    return tenantTransaction(this.runtime, actor, 'management', 'create_action', async tx => {
       await checking.requireProject(actor, projectId, true, tx);
       if (!await checking.validateActionOwner(actor, projectId, parsed.ownerId, tx)) {
         throw new DomainError(409, 'DECISION_OWNER_UNAVAILABLE', '负责人已停用或不再具有当前项目管理资格');
@@ -292,14 +292,14 @@ export class AgentManagementService implements ManagementAnalysisSink, Managemen
         details: { projectId, kind: created.kind, source: created.source },
       });
       return this.actionView(created);
-    }, { participants: ['work'] });
+    });
   }
 
   async disposeAction(actor: Actor, id: string, input: unknown): Promise<DecisionItemView> {
     const parsed = decisionDispositionInputSchema.parse(input);
     const checking = this.requireWorkChecking();
     id = idSchema.parse(id);
-    return moduleTransaction(this.runtime, actor, 'management', 'dispose_action', async tx => {
+    return tenantTransaction(this.runtime, actor, 'management', 'dispose_action', async tx => {
       const [action] = await tx.select().from(decisionItems).where(and(
         eq(decisionItems.tenantId, actor.tenantId),
         eq(decisionItems.id, id),
@@ -482,7 +482,7 @@ export class AgentManagementService implements ManagementAnalysisSink, Managemen
         details: { operation: parsed.operation, fromStatus: action.status, toStatus: updated.status, ...details },
       });
       return this.actionView(updated);
-    }, { participants: ['work'] });
+    });
   }
   async getPolicy(actor: Actor, projectId: string): Promise<ManagementPolicyView> {
     await this.requireWorkChecking().requireProject(actor, projectId, false);
@@ -492,7 +492,7 @@ export class AgentManagementService implements ManagementAnalysisSink, Managemen
   async updatePolicy(actor: Actor, projectId: string, input: unknown): Promise<ManagementPolicyView> {
     const parsed = managementPolicyUpdateInputSchema.parse(input);
     const checking = this.requireWorkChecking();
-    return moduleTransaction(this.runtime, actor, 'management', 'update_policy', async tx => {
+    return tenantTransaction(this.runtime, actor, 'management', 'update_policy', async tx => {
       await checking.requireProject(actor, projectId, true, tx);
       const current = await this.policyForActor(actor, projectId, true, tx);
       if (current.version !== parsed.version) {
@@ -534,7 +534,7 @@ export class AgentManagementService implements ManagementAnalysisSink, Managemen
         },
       });
       return this.policyView(updated);
-    }, { participants: ['work'] });
+    });
   }
 
   async enqueueScheduled(now = new Date()): Promise<void> {
@@ -591,7 +591,7 @@ export class AgentManagementService implements ManagementAnalysisSink, Managemen
     if (execution.sourceActorId !== actor.personId) {
       throw new DomainError(409, 'management_scan_actor_mismatch', '扫描的原始执行者不匹配');
     }
-    await moduleTransaction(this.runtime, actor, 'management', 'process_scan', async tx => {
+    await tenantTransaction(this.runtime, actor, 'management', 'process_scan', async tx => {
       const [policy] = await tx.select().from(agentManagementPolicies).where(and(
         eq(agentManagementPolicies.tenantId, execution.tenantId),
         eq(agentManagementPolicies.id, payload.policyId),
@@ -605,7 +605,7 @@ export class AgentManagementService implements ManagementAnalysisSink, Managemen
       const facts = await checking.gatherFacts(actor, policy.projectId);
       const refreshed = await this.persistScan(actor, policy, facts, payload.eventKey);
       await this.requestAnalysis(actor, refreshed, facts);
-    }, { participants: ['work'] });
+    });
   }
 
   async settleScanJob(tx: ManagementTransaction, job: typeof moduleJobs.$inferSelect, reason: string): Promise<void> {
@@ -624,7 +624,7 @@ export class AgentManagementService implements ManagementAnalysisSink, Managemen
 
   async applyManagementAnalysis(request: ManagementAnalysisRequest, findings: ManagementModelFinding[]): Promise<void> {
     const checking = this.requireWorkChecking();
-    const policy = await moduleTransaction(this.runtime, request.actor, 'management', 'validate_analysis', async tx => {
+    const policy = await tenantTransaction(this.runtime, request.actor, 'management', 'validate_analysis', async tx => {
       await checking.requireProject(request.actor, request.projectId, true, tx);
       const [current] = await tx.select().from(agentManagementPolicies).where(and(
         eq(agentManagementPolicies.tenantId, request.actor.tenantId),
@@ -635,10 +635,10 @@ export class AgentManagementService implements ManagementAnalysisSink, Managemen
       if (!current || !current.enabled || !current.analysisGranted || current.lastAnalysisFingerprint !== request.factsFingerprint) return null;
       if (!await checking.isFactsConfigurationCurrent(request.actor, request.facts, tx)) return null;
       return current;
-    }, { participants: ['work'] });
+    });
     if (!policy) return;
 
-    await moduleTransaction(this.runtime, request.actor, 'management', 'apply_analysis', async tx => {
+    await tenantTransaction(this.runtime, request.actor, 'management', 'apply_analysis', async tx => {
       await checking.requireProject(request.actor, request.projectId, true, tx);
       const [current] = await tx.select().from(agentManagementPolicies).where(and(
         eq(agentManagementPolicies.tenantId, request.actor.tenantId),
@@ -659,7 +659,7 @@ export class AgentManagementService implements ManagementAnalysisSink, Managemen
         lastAnalysisStatus: 'completed',
         updatedAt: new Date().toISOString(),
       }).where(and(eq(agentManagementPolicies.tenantId, current.tenantId), eq(agentManagementPolicies.id, current.id)));
-    }, { participants: ['work'] });
+    });
   }
 
   async failManagementAnalysis(request: ManagementAnalysisRequest, tx?: ManagementTransaction): Promise<void> {
@@ -743,7 +743,7 @@ export class AgentManagementService implements ManagementAnalysisSink, Managemen
     if (!checking) return;
     const actor = { tenantId: policy.tenantId, personId: policy.actorId };
     try {
-      await moduleTransaction(this.runtime, actor, 'management', 'enqueue_scan', async tx => {
+      await tenantTransaction(this.runtime, actor, 'management', 'enqueue_scan', async tx => {
         const [current] = await tx.select().from(agentManagementPolicies).where(and(
           eq(agentManagementPolicies.tenantId, actor.tenantId),
           eq(agentManagementPolicies.id, policy.id),
@@ -804,7 +804,7 @@ export class AgentManagementService implements ManagementAnalysisSink, Managemen
           participants: ['work'],
           purpose: eventKey === null ? 'schedule' : 'ordinary',
         });
-      }, { participants: ['work'] });
+      });
     } catch (error) {
       if (error instanceof DomainError && error.code.startsWith('JOB_')) throw error;
       if (error instanceof DomainError && error.code.startsWith('MODULE_')) return;
@@ -838,10 +838,10 @@ export class AgentManagementService implements ManagementAnalysisSink, Managemen
       return current;
     }
     if (!tx) {
-      return moduleTransaction(this.runtime, actor, 'management', 'create_policy', async policyTx => {
+      return tenantTransaction(this.runtime, actor, 'management', 'create_policy', async policyTx => {
         await this.requireWorkChecking().requireProject(actor, projectId, true, policyTx);
         return this.policyForActor(actor, projectId, true, policyTx);
-      }, { participants: ['work'] });
+      });
     }
     const [created] = await tx.insert(agentManagementPolicies).values({
       tenantId: actor.tenantId,
@@ -869,7 +869,7 @@ export class AgentManagementService implements ManagementAnalysisSink, Managemen
   private async persistScan(actor: Actor, policy: PolicyRecord, facts: ManagementProjectFacts, eventKey: string | null): Promise<PolicyRecord> {
     const checking = this.requireWorkChecking();
     const candidates = checking.ruleCandidates(actor, facts);
-    return moduleTransaction(this.runtime, actor, 'management', 'persist_scan', async tx => {
+    return tenantTransaction(this.runtime, actor, 'management', 'persist_scan', async tx => {
       await checking.requireProject(actor, policy.projectId, true, tx);
       const [current] = await tx.select().from(agentManagementPolicies).where(and(
         eq(agentManagementPolicies.tenantId, actor.tenantId),
@@ -898,7 +898,7 @@ export class AgentManagementService implements ManagementAnalysisSink, Managemen
       )).returning();
       if (!updated) throw new DomainError(409, 'MANAGEMENT_POLICY_UPDATE_CONFLICT', '项目管理策略已变更，请重试扫描');
       return updated;
-    }, { participants: ['work'] });
+    });
   }
 
   private async requestAnalysis(actor: Actor, policy: PolicyRecord, facts: ManagementProjectFacts): Promise<PolicyRecord> {
@@ -913,7 +913,7 @@ export class AgentManagementService implements ManagementAnalysisSink, Managemen
     const now = Date.now();
     if (policy.lastAnalysisAt && now - Date.parse(policy.lastAnalysisAt) < policy.cooldownMinutes * 60_000) return policy;
     const fingerprint = createHash('sha256').update(JSON.stringify(facts)).digest('hex');
-    const claimed = await moduleTransaction(this.runtime, actor, 'management', 'request_analysis', async tx => {
+    const claimed = await tenantTransaction(this.runtime, actor, 'management', 'request_analysis', async tx => {
       await checking.requireProject(actor, policy.projectId, true, tx);
       const [current] = await tx.select().from(agentManagementPolicies).where(and(
         eq(agentManagementPolicies.tenantId, actor.tenantId),
@@ -932,7 +932,7 @@ export class AgentManagementService implements ManagementAnalysisSink, Managemen
         updatedAt: new Date(now).toISOString(),
       }).where(and(eq(agentManagementPolicies.tenantId, current.tenantId), eq(agentManagementPolicies.id, current.id))).returning();
       return updated ?? null;
-    }, { participants: ['work'] });
+    });
     if (!claimed) return policy;
     const request: ManagementAnalysisRequest = {
       actor,
@@ -944,7 +944,7 @@ export class AgentManagementService implements ManagementAnalysisSink, Managemen
     };
     try {
       const result = await this.analysisDispatcher.enqueueManagementAnalysis(request);
-      return moduleTransaction(this.runtime, actor, 'management', 'record_analysis_request', async tx => {
+      return tenantTransaction(this.runtime, actor, 'management', 'record_analysis_request', async tx => {
         await checking.requireProject(actor, claimed.projectId, true, tx);
         const [current] = await tx.select().from(agentManagementPolicies).where(and(
           eq(agentManagementPolicies.tenantId, actor.tenantId),
@@ -960,7 +960,7 @@ export class AgentManagementService implements ManagementAnalysisSink, Managemen
           updatedAt: new Date().toISOString(),
         }).where(and(eq(agentManagementPolicies.tenantId, current.tenantId), eq(agentManagementPolicies.id, current.id))).returning();
         return updated ?? current;
-      }, { participants: ['work'] });
+      });
     } catch (error) {
       if (error instanceof DomainError && error.code.startsWith('JOB_')) throw error;
       return this.setAnalysisState(claimed, 'failed', fingerprint);
@@ -970,7 +970,7 @@ export class AgentManagementService implements ManagementAnalysisSink, Managemen
   private async setAnalysisState(policy: PolicyRecord, status: PolicyRecord['lastAnalysisStatus'], fingerprint: string | null): Promise<PolicyRecord> {
     const checking = this.requireWorkChecking();
     const actor = { tenantId: policy.tenantId, personId: policy.actorId };
-    return moduleTransaction(this.runtime, actor, 'management', 'set_analysis_state', async tx => {
+    return tenantTransaction(this.runtime, actor, 'management', 'set_analysis_state', async tx => {
       await checking.requireProject(actor, policy.projectId, true, tx);
       const [current] = await tx.select().from(agentManagementPolicies).where(and(
         eq(agentManagementPolicies.tenantId, policy.tenantId),
@@ -991,7 +991,7 @@ export class AgentManagementService implements ManagementAnalysisSink, Managemen
         eq(agentManagementPolicies.id, policy.id),
       )).returning();
       return updated ?? current;
-    }, { participants: ['work'] });
+    });
   }
 
   private async upsertActions(
@@ -1204,7 +1204,7 @@ export class AgentManagementService implements ManagementAnalysisSink, Managemen
 
 
   private async disableRevokedPolicy(policy: PolicyRecord): Promise<void> {
-    await moduleTransaction(
+    await tenantTransaction(
       this.runtime,
       { tenantId: policy.tenantId, system: 'management-policy-revocation' },
       'management',

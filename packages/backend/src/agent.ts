@@ -60,7 +60,7 @@ import { createPiRuntime, hasKnownPiCost } from './agent-context.js';
 import { AssistantSettingsService } from './assistant-settings.js';
 import { DomainError } from './errors.js';
 import { ModelRegistryService } from './model-registry.js';
-import { moduleReadDatabase, moduleTransaction, withModuleInvocation, type ModuleTransaction } from './module-admission.js';
+import { moduleReadDatabase, tenantTransaction, withTenantInvocation, type ModuleTransaction } from './tenant-transaction.js';
 import {
   cancelOwnedModuleJob,
   enqueueModuleJob,
@@ -131,7 +131,7 @@ export class AgentService {
 
   async createSession(actor: Actor, input: AssistantSessionInput): Promise<AssistantSessionView> {
     const resolution = await this.registry.resolveScope(actor, input.scope);
-    const session = await moduleTransaction(this.runtime, actor, 'agent', 'create_session', async tx => {
+    const session = await tenantTransaction(this.runtime, actor, 'agent', 'create_session', async tx => {
       const currentResolution = await this.registry.resolveScope(actor, input.scope);
       const [created] = await tx.insert(agentSessions).values({
         tenantId: actor.tenantId,
@@ -142,7 +142,7 @@ export class AgentService {
       }).returning();
       if (!created) throw new DomainError(500, 'assistant_session_create_failed', '无法创建助手会话');
       return created;
-    }, { participants: [resolution.scope.owner] });
+    });
     return toSessionView(session);
   }
 
@@ -186,7 +186,7 @@ export class AgentService {
       ...await this.registry.toolOwners(actor, resolution.scope),
     ])];
 
-    const created = await moduleTransaction(this.runtime, actor, 'agent', 'send_message', async tx => {
+    const created = await tenantTransaction(this.runtime, actor, 'agent', 'send_message', async tx => {
       const [current] = await tx.select().from(agentSessions).where(and(
         eq(agentSessions.tenantId, actor.tenantId),
         eq(agentSessions.id, session.id),
@@ -294,7 +294,7 @@ export class AgentService {
         { tenantId: actor.tenantId, runId: run.id, type: 'sources', payload: { sources: currentResolution.sources } },
       ]);
       return { message, run, session: updatedSession };
-    }, { participants, expectedModuleEpochs: parsed.expectedModuleEpochs });
+    });
 
     await this.authorizeRun(actor, created.run);
     return {
@@ -312,7 +312,7 @@ export class AgentService {
     try {
       const taskInput = assistantTaskInputSchema.parse(input);
       const task = this.registry.task(taskInput);
-      const result = await moduleTransaction(this.runtime, actor, 'agent', 'enqueue_task', async tx => {
+      const result = await tenantTransaction(this.runtime, actor, 'agent', 'enqueue_task', async tx => {
         const prepared = await task.prepare(actor, taskInput.data);
         await this.registry.authorizeScope(actor, prepared.scope, 'execute');
         const resolution = await this.registry.snapshotScope(actor, prepared.scope);
@@ -380,7 +380,7 @@ export class AgentService {
           { tenantId: actor.tenantId, runId: run.id, type: 'sources', payload: { sources: resolution.sources } },
         ]);
         return run.id;
-      }, { participants: [taskInput.owner] });
+      });
       return { status: 'queued', runId: result, reason: null };
     } catch (error) {
       if (error instanceof DomainError && error.code.startsWith('JOB_')) throw error;
@@ -467,7 +467,7 @@ export class AgentService {
   async queueRunInput(actor: Actor, runId: string, input: AssistantRunInput): Promise<AssistantRunInputView> {
     const parsed = assistantRunInputSchema.parse(input);
     const run = await this.authorizedRun(actor, runId);
-    return moduleTransaction(this.runtime, actor, 'agent', 'queue_run_input', async tx => {
+    return tenantTransaction(this.runtime, actor, 'agent', 'queue_run_input', async tx => {
       if (!run.jobId) {
         throw new DomainError(409, 'assistant_run_job_missing', '运行缺少可验证的原始任务');
       }
@@ -512,7 +512,7 @@ export class AgentService {
         payload: { kind: created.kind, inputId: created.id },
       });
       return toRunInputView(created);
-    }, { participants: this.runParticipants(run) });
+    });
   }
 
   async events(actor: Actor, id: string, afterId: number): Promise<RunEventView[]> {
@@ -878,14 +878,14 @@ export class AgentService {
       ...await this.registry.toolOwners(actor, session.scope),
       ...initialData.messages.flatMap(message => message.sourceRefs.map(ref => ref.owner)),
     ])];
-    return withModuleInvocation(this.runtime, actor, 'agent', 'compact_session', async () => {
+    return withTenantInvocation(this.runtime, actor, 'agent', 'compact_session', async () => {
       const config = await this.modelRegistry.resolveEnabledModel(actor.tenantId, session.modelId ?? undefined);
       const data = await this.visibleSessionData(actor, session.id, true);
       if (data.messages.length < 2) {
         throw new DomainError(409, 'assistant_compaction_not_needed', '历史消息不足，无法安全压缩');
       }
       return this.createSummaryCompaction(actor, session, data.messages, config);
-    }, { participants });
+    });
   }
 
   private createPromptSnapshot(
@@ -1128,7 +1128,7 @@ export class AgentService {
   private async claimRun(execution: ModuleJobExecution, runId: string): Promise<RunRecord | null> {
     if (!('personId' in execution.authority)) return null;
     const actor = execution.authority;
-    return moduleTransaction(this.runtime, actor, 'agent', 'claim_run', async tx => {
+    return tenantTransaction(this.runtime, actor, 'agent', 'claim_run', async tx => {
       const [run] = await tx.update(runs)
         .set({
           status: 'running',
@@ -1251,7 +1251,7 @@ export class AgentService {
     const parsed = parseResourceRef(reference);
     await this.assertLive(run, token, signal, scope);
     const actor = { tenantId: run.tenantId, personId: run.actorId };
-    await moduleTransaction(this.runtime, actor, 'agent', 'record_artifact', async tx => {
+    await tenantTransaction(this.runtime, actor, 'agent', 'record_artifact', async tx => {
       await this.registry.artifact(actor, parsed);
       const [current] = await tx.select({ artifacts: runs.artifacts }).from(runs).where(and(
         eq(runs.id, run.id),
@@ -1273,7 +1273,7 @@ export class AgentService {
           eq(runs.status, 'running'),
         ));
       }
-    }, { participants: this.runParticipants(run) });
+    });
   }
 
   private async bindTarget(
@@ -1288,7 +1288,7 @@ export class AgentService {
     const parsed = parseResourceRef(reference);
     await this.assertLive(run, token, signal, scope);
     const actor = { tenantId: run.tenantId, personId: run.actorId };
-    await moduleTransaction(this.runtime, actor, 'agent', 'bind_target', async tx => {
+    await tenantTransaction(this.runtime, actor, 'agent', 'bind_target', async tx => {
       await this.registry.authorizeTarget(actor, scope, parsed);
       const [current] = await tx.select({ target: runs.target, artifacts: runs.artifacts }).from(runs).where(and(
         eq(runs.id, run.id),
@@ -1309,7 +1309,7 @@ export class AgentService {
         eq(runs.executionToken, token),
         eq(runs.status, 'running'),
       ));
-    }, { participants: this.runParticipants(run) });
+    });
   }
 
   private async appendRunEvent(run: RunExecution, token: string, type: string, payload: Record<string, unknown>): Promise<void> {
@@ -1338,7 +1338,7 @@ export class AgentService {
     const actor = { tenantId: run.tenantId, personId: run.actorId };
     const jobId = run.jobId;
     if (!jobId) throw new RunStoppedError();
-    await moduleTransaction(this.runtime, actor, 'agent', 'complete_run', async tx => {
+    await tenantTransaction(this.runtime, actor, 'agent', 'complete_run', async tx => {
       const sources = await this.observedSources(run);
       const [completed] = await tx.update(runs)
         .set({ status: 'succeeded', resultText, error: null, updatedAt: new Date().toISOString() })
@@ -1373,7 +1373,7 @@ export class AgentService {
         type: 'completed',
         payload: { status: 'succeeded', endReason, usage },
       });
-    }, { participants: this.runParticipants(run) });
+    });
   }
 
   private async failRun(
@@ -1450,7 +1450,7 @@ export class AgentService {
     if (!jobId) throw new RunStoppedError();
     await this.assertLive(run, token, signal, context.scope);
     const actor = { tenantId: run.tenantId, personId: run.actorId };
-    return moduleTransaction(this.runtime, actor, 'agent', 'consume_run_inputs', async tx => {
+    return tenantTransaction(this.runtime, actor, 'agent', 'consume_run_inputs', async tx => {
       const sourceRefs = await this.observedSources(run);
       const [current] = await tx.select({ id: runs.id }).from(runs).where(and(
         eq(runs.id, run.id),
@@ -1498,7 +1498,7 @@ export class AgentService {
         messages.push({ role: 'user', content: consumed.content, timestamp: Date.parse(consumed.createdAt) });
       }
       return messages;
-    }, { participants: this.runParticipants(run) });
+    });
   }
 
   private async fitContextBudget(
@@ -1612,7 +1612,7 @@ export class AgentService {
     }
     const through = messages.at(-1);
     if (!through) throw new DomainError(409, 'assistant_compaction_not_needed', '没有可压缩的历史消息');
-    return moduleTransaction(this.runtime, actor, 'agent', 'save_compaction', async tx => {
+    return tenantTransaction(this.runtime, actor, 'agent', 'save_compaction', async tx => {
       if (!await this.compactionIsValid(actor, session.scope, sourceRefs)) {
         throw new DomainError(403, 'assistant_compaction_source_invalid', '历史来源或访问权限已失效');
       }
@@ -1648,7 +1648,7 @@ export class AgentService {
         tokenCount: created.tokenCount,
       });
       return toCompactionView(created);
-    }, { participants: [...new Set([session.scope.owner, ...sourceRefs.map(ref => ref.owner)])] });
+    });
   }
 
   private async compactionIsValid(

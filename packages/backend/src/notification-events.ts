@@ -4,7 +4,7 @@ import type { Actor, NotificationAction, NotificationSource } from '@yfp/contrac
 import type { Runtime } from '@yfp/database';
 import { notificationDeliveries, notifications } from '@yfp/database';
 import { DomainError } from './errors.js';
-import { assertModuleTransaction, type ModuleTransaction } from './module-admission.js';
+import { assertModuleTransaction, type ModuleTransaction } from './tenant-transaction.js';
 import { enqueueModuleJob } from './module-jobs.js';
 import { notificationSourceParticipants, type NotificationSourceOwner } from './notification-source-owners.js';
 

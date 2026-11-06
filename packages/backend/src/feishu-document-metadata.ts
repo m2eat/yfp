@@ -9,7 +9,7 @@ import {
   type Runtime,
 } from '@yfp/database';
 import { DomainError } from './errors.js';
-import { moduleTransaction, withModuleInvocation } from './module-admission.js';
+import { tenantTransaction, withTenantInvocation } from './tenant-transaction.js';
 
 const feishuTokenEndpoint = 'https://accounts.feishu.cn/oauth/v3/token';
 const metadataResponseSchema = z.object({
@@ -68,7 +68,7 @@ export class FeishuDocumentMetadataResolver implements FeishuDocumentReferenceRe
 
   async resolveFeishuDocumentReference(actor: Actor, url: string): Promise<FeishuDocumentReferenceResolution> {
     const document = parseFeishuDocumentUrl(url);
-    return withModuleInvocation(this.runtime, actor, 'feishu', 'feishu.document-metadata.resolve', async () => {
+    return withTenantInvocation(this.runtime, actor, 'feishu', 'feishu.document-metadata.resolve', async () => {
       const credential = await this.accessToken(actor);
       if (credential.accessToken === null) {
         return { kind: document.kind, url: document.canonicalUrl, title: null, sourceAuthorized: false, status: credential.status };
@@ -79,7 +79,7 @@ export class FeishuDocumentMetadataResolver implements FeishuDocumentReferenceRe
 
   private async accessToken(actor: Actor): Promise<AccessTokenResult> {
     if (!feishuTokenEncryptionAvailable()) return { accessToken: null, status: 'unavailable' };
-    const prepared = await moduleTransaction(
+    const prepared = await tenantTransaction(
       this.runtime,
       actor,
       'feishu',
@@ -121,7 +121,7 @@ export class FeishuDocumentMetadataResolver implements FeishuDocumentReferenceRe
 
     const refreshed = await this.refreshAccessToken(prepared.refreshToken);
     if (refreshed.accessToken === null) return { accessToken: null, status: refreshed.status };
-    return moduleTransaction<AccessTokenResult>(this.runtime, actor, 'feishu', 'feishu.document-metadata.refresh', async tx => {
+    return tenantTransaction<AccessTokenResult>(this.runtime, actor, 'feishu', 'feishu.document-metadata.refresh', async tx => {
       const [credential] = await tx.select().from(feishuUserCredentials).where(and(
         eq(feishuUserCredentials.tenantId, actor.tenantId),
         eq(feishuUserCredentials.personId, actor.personId),

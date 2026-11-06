@@ -14,7 +14,7 @@ import { auditEvents, people, roleGrants, tenants, type Runtime } from '@yfp/dat
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { DomainError } from './errors.js';
 import { advanceAuthorizationVersion, hasOrganizationAdmin, setOrganizationAdminGrant } from './grants.js';
-import { moduleTransaction } from './module-admission.js';
+import { tenantTransaction } from './tenant-transaction.js';
 import type { BackendServiceKey, BackendServiceResolver, BackendServices } from './modules.js';
 
 
@@ -99,7 +99,7 @@ export class AuthorizationService {
   async command(actor: Actor, parsed: AuthorizationCommandRequest): Promise<AuthorizationCommandResult> {
     switch (parsed.kind) {
       case 'organization':
-        return moduleTransaction(this.runtime, actor, 'identity', 'identity.organization_role', async tx => {
+        return tenantTransaction(this.runtime, actor, 'identity', 'identity.organization_role', async tx => {
           if (!await hasOrganizationAdmin(tx, actor)) {
             throw new DomainError(403, 'ORG_ADMIN_REQUIRED', '该操作需要组织管理员权限');
           }

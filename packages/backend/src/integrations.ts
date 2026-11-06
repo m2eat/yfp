@@ -3,7 +3,7 @@ import { cardActionInputSchema, notificationSourceSchema, type Actor } from '@yf
 import type { Runtime } from '@yfp/database';
 import { externalIdentities, feishuCallbackEvents, moduleJobs, notificationDeliveries, people, tenants } from '@yfp/database';
 import { DomainError } from './errors.js';
-import { moduleTransaction, type ModuleTransaction } from './module-admission.js';
+import { tenantTransaction, type ModuleTransaction } from './tenant-transaction.js';
 import {
   enqueueModuleJob,
   moduleJobOutcomeTransaction,
@@ -98,7 +98,7 @@ export class IntegrationService {
 
     const command = parsedAction.data;
     const frozenWorkEpoch = await this.deliveryWorkEpoch(identity.tenantId, command.idempotencyKey);
-    const inserted = await moduleTransaction(
+    const inserted = await tenantTransaction(
       this.runtime,
       { tenantId: identity.tenantId, personId: identity.personId },
       'work',
@@ -179,7 +179,6 @@ export class IntegrationService {
         }
         return Boolean(recorded);
       },
-      { participants: ['feishu'], expectedModuleEpochs: { work: frozenWorkEpoch } },
     );
     return inserted
       ? { toast: { type: 'success', content: '已收到确认请求，正在处理。' } }
@@ -224,7 +223,7 @@ export class IntegrationService {
 
     try {
       const frozenWorkEpoch = await this.deliveryWorkEpoch(event.tenantId, event.deliveryId);
-      await moduleTransaction(
+      await tenantTransaction(
         this.runtime,
         actorAuthority,
         'work',
@@ -257,7 +256,6 @@ export class IntegrationService {
             eq(feishuCallbackEvents.status, 'queued'),
           ));
         },
-        { participants: ['feishu'], expectedModuleEpochs: { work: frozenWorkEpoch } },
       );
     } catch (error) {
       if (error instanceof DomainError) {

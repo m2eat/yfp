@@ -24,7 +24,7 @@ import {
 } from './external-operations.js';
 import { organizationAdminPredicate } from './grants.js';
 import { FeishuDocumentMetadataResolver, parseFeishuDocumentUrl } from './feishu-document-metadata.js';
-import { moduleTransaction, type ModuleTransaction, withModuleInvocation } from './module-admission.js';
+import { tenantTransaction, type ModuleTransaction, withTenantInvocation } from './tenant-transaction.js';
 
 const selfMessageText = 'YFP 飞书接入测试：这是一条由你在管理页主动确认发送的测试消息，无需回复。';
 const selfMessageAction = 'feishu.capability.self_message';
@@ -104,8 +104,8 @@ export class FeishuCapabilityService {
     const parsed = feishuCapabilityCheckInputSchema.parse(input);
     // Validate untrusted links before token refresh or any network request.
     if (parsed.documentUrl) parseFeishuDocumentUrl(parsed.documentUrl);
-    return withModuleInvocation(this.runtime, actor, 'feishu', 'feishu.capability.check', async () => {
-      const tenantKey = await moduleTransaction(
+    return withTenantInvocation(this.runtime, actor, 'feishu', 'feishu.capability.check', async () => {
+      const tenantKey = await tenantTransaction(
         this.runtime,
         actor,
         'feishu',
@@ -173,9 +173,8 @@ export class FeishuCapabilityService {
 
   async sendSelfMessage(actor: Actor, input: FeishuSelfMessageInput, source?: { owner: string; qualify: (tx: ModuleTransaction) => Promise<void> }): Promise<FeishuSelfMessageResult> {
     const parsed = feishuSelfMessageInputSchema.parse(input);
-    const admission = source ? { participants: [source.owner] } : undefined;
-    return withModuleInvocation(this.runtime, actor, 'feishu', 'feishu.capability.self-message', async () => {
-      const prepared = await moduleTransaction<SelfMessagePreparation>(
+    return withTenantInvocation(this.runtime, actor, 'feishu', 'feishu.capability.self-message', async () => {
+      const prepared = await tenantTransaction<SelfMessagePreparation>(
         this.runtime,
         actor,
         'feishu',
@@ -188,7 +187,6 @@ export class FeishuCapabilityService {
           const existing = await this.priorMessage(actor, parsed.requestId, config, tx);
           return existing ? { existing } : { config };
         },
-        admission,
       );
       if ('existing' in prepared) return prepared.existing;
 
@@ -202,7 +200,7 @@ export class FeishuCapabilityService {
         status: 'unknown', checkedAt: new Date().toISOString(), code: null, messageId: null,
         message: '发送处理中或外部结果未知。请先在飞书核对，不要以新请求重复发送。',
       };
-      const claimed = await moduleTransaction<SelfMessageClaim>(
+      const claimed = await tenantTransaction<SelfMessageClaim>(
         this.runtime,
         actor,
         'feishu',
@@ -268,7 +266,6 @@ export class FeishuCapabilityService {
           if (!bound) throw new DomainError(409, 'SELF_MESSAGE_AUDIT_MISSING', '原测试消息审计请求不可用');
           return { authorized };
         },
-        admission,
       );
       if ('existing' in claimed) return claimed.existing;
 
@@ -279,7 +276,7 @@ export class FeishuCapabilityService {
         this.settleExternalOperation,
       );
       return this.selfMessageResult(operation);
-    }, admission);
+    });
   }
 
   private async dispatchSelfMessage(token: string, operation: ExternalOperationRecord): Promise<ExternalOutcome> {

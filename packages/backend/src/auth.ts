@@ -16,7 +16,7 @@ import {
 } from '@yfp/database';
 import { DomainError } from './errors.js';
 import { organizationAdminPredicate } from './grants.js';
-import { moduleTransaction, readModuleAvailability } from './module-admission.js';
+import { tenantTransaction, readModuleAvailability } from './tenant-transaction.js';
 
 const SESSION_COOKIE = 'yfp_session';
 const OAUTH_STATE_COOKIE = 'yfp_oauth_state';
@@ -193,7 +193,7 @@ export class AuthService {
     const rawSessionToken = randomToken(32);
     const csrfToken = randomToken(24);
     const userCredential = oauthStateRequestsDocuments(state) ? this.encryptedUserCredential(token) : null;
-    await moduleTransaction(this.runtime, provisioned, 'identity', 'identity.create_session', async tx => {
+    await tenantTransaction(this.runtime, provisioned, 'identity', 'identity.create_session', async tx => {
       if (priorSession) await tx.delete(sessions).where(eq(sessions.tokenHash, hash(priorSession)));
       await tx.insert(sessions).values({
         tokenHash: hash(rawSessionToken),

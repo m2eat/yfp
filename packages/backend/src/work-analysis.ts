@@ -12,7 +12,7 @@ import {
 import { people, projects, teams, tenants, type Runtime } from '@yfp/database';
 import { and, asc, eq, inArray, sql, type SQL } from 'drizzle-orm';
 import { DomainError } from './errors.js';
-import { moduleReadDatabase, readModuleAvailability, withResultSettlementDatabase, type ModuleTransaction } from './module-admission.js';
+import { moduleReadDatabase, readModuleAvailability, withResultSettlementDatabase, type ModuleTransaction } from './tenant-transaction.js';
 import type { WorkService } from './work.js';
 
 type AnalysisDatabase = Runtime['db'] | ModuleTransaction;

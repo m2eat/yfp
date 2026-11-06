@@ -1,7 +1,4 @@
-import { z } from 'zod';
-
 export type TenantModuleState = 'not_provisioned' | 'disabled' | 'enabling' | 'enabled' | 'draining' | 'maintenance';
-export const moduleEpochHeaderSchema = z.string().regex(/^[1-9]\d{0,9}$/).transform(Number).pipe(z.number().int().max(2147483647));
 // Column type of the frozen tenant_module_operations table (ADR 0001).
 export type ModuleOperationKind = 'provision' | 'enable' | 'disable' | 'retire' | 'close_admission';
 export type ModuleInvocationStamp = {

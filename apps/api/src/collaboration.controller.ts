@@ -31,14 +31,9 @@ export class CollaborationController {
     private readonly collaboration: CollaborationService,
   ) {}
 
-  private command<T>(
-    request: Request,
-    target: Parameters<CollaborationService['withCommandEpoch']>[1],
-    action: string,
-    command: (actor: Actor) => Promise<T>,
-  ): Promise<T> {
+  private command<T>(request: Request, action: string, command: (actor: Actor) => Promise<T>): Promise<T> {
     const actor = this.auth.requireActor(request);
-    return this.collaboration.withCommandEpoch(actor, target, request.headers['x-yfp-work-epoch'], action, () => command(actor));
+    return this.collaboration.withCommand(actor, action, () => command(actor));
   }
 
   @Get('collaboration/attachment-policy')
@@ -88,18 +83,18 @@ export class CollaborationController {
 
   @Post('collaboration/resources/:owner/:type/:contractVersion/:id/comments')
   publishComment(@Req() request: Request, @Param() params: Record<string, unknown>, @Body() body: unknown) {
-    return this.command(request, resourceFromParams(params), 'collaboration.publishComment', actor => this.collaboration.publishComment(actor, resourceFromParams(params), body));
+    return this.command(request, 'collaboration.publishComment', actor => this.collaboration.publishComment(actor, resourceFromParams(params), body));
   }
 
   @Put('comments/:commentId')
   updateComment(@Req() request: Request, @Param('commentId') commentId: unknown, @Body() body: unknown) {
-    return this.command(request, { commentId: idSchema.parse(commentId) }, 'collaboration.updateComment', actor => this.collaboration.updateComment(actor, idSchema.parse(commentId), body));
+    return this.command(request, 'collaboration.updateComment', actor => this.collaboration.updateComment(actor, idSchema.parse(commentId), body));
   }
 
   @Delete('comments/:commentId')
   @HttpCode(204)
   deleteComment(@Req() request: Request, @Param('commentId') commentId: unknown, @Body() body: unknown) {
-    return this.command(request, { commentId: idSchema.parse(commentId) }, 'collaboration.deleteComment', actor => this.collaboration.deleteComment(actor, idSchema.parse(commentId), body));
+    return this.command(request, 'collaboration.deleteComment', actor => this.collaboration.deleteComment(actor, idSchema.parse(commentId), body));
   }
 
   @Get('comments/:commentId/revisions')
@@ -109,7 +104,7 @@ export class CollaborationController {
 
   @Put('collaboration/resources/:owner/:type/:contractVersion/:id/subscription')
   setSubscription(@Req() request: Request, @Param() params: Record<string, unknown>, @Body() body: unknown) {
-    return this.command(request, resourceFromParams(params), 'collaboration.setSubscription', actor => this.collaboration.setSubscription(actor, resourceFromParams(params), body));
+    return this.command(request, 'collaboration.setSubscription', actor => this.collaboration.setSubscription(actor, resourceFromParams(params), body));
   }
 
   @Get('collaboration/resources/:owner/:type/:contractVersion/:id/forwardable-attachments')
@@ -119,19 +114,19 @@ export class CollaborationController {
 
   @Post('collaboration/resources/:owner/:type/:contractVersion/:id/attachments')
   startAttachment(@Req() request: Request, @Param() params: Record<string, unknown>, @Body() body: unknown) {
-    return this.command(request, resourceFromParams(params), 'collaboration.startAttachment', actor => this.collaboration.startAttachment(actor, resourceFromParams(params), body));
+    return this.command(request, 'collaboration.startAttachment', actor => this.collaboration.startAttachment(actor, resourceFromParams(params), body));
   }
 
   @Put('attachments/:attachmentId/content')
   uploadAttachment(@Req() request: Request, @Param('attachmentId') attachmentId: unknown) {
-    return this.command(request, { attachmentId: idSchema.parse(attachmentId) }, 'collaboration.uploadAttachment',
+    return this.command(request, 'collaboration.uploadAttachment',
       actor => this.collaboration.uploadAttachment(actor, idSchema.parse(attachmentId), request as unknown as AsyncIterable<Buffer>));
   }
 
   @Delete('attachments/:attachmentId')
   @HttpCode(204)
   discardAttachment(@Req() request: Request, @Param('attachmentId') attachmentId: unknown) {
-    return this.command(request, { attachmentId: idSchema.parse(attachmentId) }, 'collaboration.discardAttachment',
+    return this.command(request, 'collaboration.discardAttachment',
       actor => this.collaboration.discardAttachment(actor, idSchema.parse(attachmentId)));
   }
 
@@ -170,7 +165,7 @@ export class CollaborationController {
 
   @Post('collaboration/resources/:owner/:type/:contractVersion/:id/documents')
   createDocumentReference(@Req() request: Request, @Param() params: Record<string, unknown>, @Body() body: unknown) {
-    return this.command(request, resourceFromParams(params), 'collaboration.createDocumentReference', actor => this.collaboration.createDocumentReference(actor, resourceFromParams(params), body));
+    return this.command(request, 'collaboration.createDocumentReference', actor => this.collaboration.createDocumentReference(actor, resourceFromParams(params), body));
   }
 
 }

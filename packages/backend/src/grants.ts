@@ -2,7 +2,7 @@ import type { Actor } from '@yfp/contracts';
 import { invalidateModuleJobs, moduleInvocations, people, roleGrants, tenants, type Runtime, type TenantModuleTransaction } from '@yfp/database';
 import { and, eq, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import { DomainError } from './errors.js';
-import { assertAuthorizationWriteTransaction, type ModuleTransaction } from './module-admission.js';
+import { assertAuthorizationWriteTransaction, type ModuleTransaction } from './tenant-transaction.js';
 
 export type GrantExecutor = Runtime['db'] | Parameters<Parameters<Runtime['db']['transaction']>[0]>[0];
 

@@ -46,7 +46,7 @@ import type {
 } from './agent-management.js';
 import type { CollaborationService } from './collaboration.js';
 import { DomainError } from './errors.js';
-import { moduleReadDatabase, readModuleAvailability } from './module-admission.js';
+import { moduleReadDatabase, readModuleAvailability } from './tenant-transaction.js';
 import type { ReportService } from './reports.js';
 import { workProjectGrantPredicate, workProjectManagerRoleKey } from './work-memberships.js';
 import { workIssueResource } from './work-resources.js';

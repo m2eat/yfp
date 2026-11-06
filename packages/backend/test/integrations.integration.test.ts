@@ -33,7 +33,7 @@ import type { Actor } from '@yfp/contracts';
 import { ExternalOperationControlService } from '../src/external-operation-control.js';
 import { authorizeExternalOperation, dispatchExternalOperation } from '../src/external-operations.js';
 import { IntegrationService } from '../src/integrations.js';
-import { moduleTransaction } from '../src/module-admission.js';
+import { tenantTransaction } from '../src/tenant-transaction.js';
 import { NotificationService } from '../src/notifications.js';
 import { WorkService } from '../src/work.js';
 import { createWorkNotificationSourceOwner } from '../src/notification-source-owners.js';
@@ -355,7 +355,7 @@ async function authorizeExternalMessage(
   input: { appId?: string; openId?: string },
 ) {
   const idempotencyKey = randomUUID();
-  return moduleTransaction(
+  return tenantTransaction(
     runtime,
     f.manager,
     'notifications',
@@ -746,7 +746,7 @@ describe('受控飞书提醒和卡片回调边界', () => {
     const attachmentId = randomUUID();
     const mediaKey = `img_${randomUUID().replaceAll('-', '')}`;
     const mediaIdempotencyKey = randomUUID();
-    const mediaAuthorization = await moduleTransaction(
+    const mediaAuthorization = await tenantTransaction(
       runtime,
       f.manager,
       'notifications',
@@ -772,7 +772,7 @@ describe('受控飞书提醒和卡片回调边界', () => {
       async () => ({ status: 'accepted', externalId: mediaKey }),
     );
     const messageIdempotencyKey = randomUUID();
-    const messageAuthorization = await moduleTransaction(
+    const messageAuthorization = await tenantTransaction(
       runtime,
       f.manager,
       'notifications',

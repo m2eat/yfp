@@ -11,8 +11,7 @@ import { DomainError } from './errors.js';
 export type ModuleTransaction = Parameters<Parameters<Runtime['db']['transaction']>[0]>[0];
 export type ModuleAuthority = Actor | { tenantId: string; system: string };
 export type ModuleTransactionOptions = {
-  authorization?: 'read' | 'write'; participants?: readonly string[];
-  expectedModuleEpochs?: Readonly<Record<string, number>>;
+  authorization?: 'read' | 'write';
 };
 export type ModuleJobExecution = Readonly<{
   id: string; tenantId: string; key: ModuleJobKey; authority: ModuleAuthority;
@@ -97,7 +96,7 @@ export async function assertDeploymentExecution(
 }
 
 /** The callback owns business qualification and facts; this Module owns their lock/epoch lifetime. */
-export async function moduleTransaction<T>(
+export async function tenantTransaction<T>(
   runtime: Runtime,
   authority: ModuleAuthority,
   owner: string,
@@ -109,20 +108,15 @@ export async function moduleTransaction<T>(
   const ambient = invocations.getStore();
   if (ambient) requireSameAuthority(ambient, runtime, authority);
   if (ambient?.transaction && !ambient.admission) throw new DomainError(409, 'JOB_SETTLEMENT_SCOPE', '作业结算不能发起普通业务写入');
-  const roots = ['identity', owner, ...options.participants ?? [], ...Object.keys(options.expectedModuleEpochs ?? {})];
   if (ambient?.transaction && ambient.admission) {
     if (options.authorization === 'write' && ambient.admission.authorization !== 'write') {
       throw new DomainError(409, 'AUTHORIZATION_LOCK_UPGRADE', '授权变更必须在事务开始时取得排他锁');
     }
-    for (const id of dependencyClosure(roots, ambient.admission.bindings)) {
-      assertModuleTransaction(ambient.transaction, authority.tenantId, id);
-    }
-    assertExpectedEpochs(ambient.admission, options.expectedModuleEpochs);
+    assertModuleTransaction(ambient.transaction, authority.tenantId, owner);
     return callback(ambient.transaction);
   }
   return runtime.db.transaction(async tx => {
-    const admission = await lockAdmission(tx, runtime, authority, roots, options.authorization ?? 'read', ambient);
-    assertExpectedEpochs(admission, options.expectedModuleEpochs);
+    const admission = await lockAdmission(tx, runtime, authority, options.authorization ?? 'read', ambient);
     if (ambient?.job) await lockModuleJobLease(tx, runtime, ambient.job, ambient.invocation.id);
     const invocation = ambient
       ? await lockInvocation(tx, ambient, admission.usedModuleIds)
@@ -155,26 +149,23 @@ export async function moduleTransaction<T>(
 }
 
 /** Capture once before long work; every later SQL transaction reuses, rather than refreshes, these epochs. */
-export async function withModuleInvocation<T>(
+export async function withTenantInvocation<T>(
   runtime: Runtime,
   authority: ModuleAuthority,
   owner: string,
   action: string,
   callback: () => Promise<T>,
-  options: Pick<ModuleTransactionOptions, 'participants' | 'expectedModuleEpochs'> = {},
 ): Promise<T> {
   if (sameRuntime(settlementDatabases.getStore()?.runtime, runtime)) throw new DomainError(409, 'JOB_SETTLEMENT_SCOPE', '作业结算不能创建业务执行');
   const ambient = invocations.getStore();
   if (ambient) {
     requireSameAuthority(ambient, runtime, authority);
     if (ambient.transaction) throw new DomainError(409, 'INVOCATION_INSIDE_TRANSACTION', '异步业务执行不能持有数据库事务');
-    await moduleTransaction(runtime, authority, owner, action, async () => {}, options);
+    await tenantTransaction(runtime, authority, owner, action, async () => {});
     return callback();
   }
   const invocation = await runtime.db.transaction(async tx => {
-    const admission = await lockAdmission(tx, runtime, authority,
-      ['identity', owner, ...options.participants ?? [], ...Object.keys(options.expectedModuleEpochs ?? {})], 'read', undefined, true);
-    assertExpectedEpochs(admission, options.expectedModuleEpochs);
+    const admission = await lockAdmission(tx, runtime, authority, 'read');
     return insertInvocation(tx, authority, owner, action, admission);
   });
   const context: Context = { runtime, invocation, authorizationVersion: invocation.authorizationVersion, expected: stampsById(invocation.epochs) };
@@ -195,8 +186,6 @@ export async function withModuleInvocation<T>(
   }
 }
 
-/** Module epochs are constant now; callers may still pass them until P1.5 removes the option. */
-function assertExpectedEpochs(_admission: Admission, _expected: Readonly<Record<string, number>> | undefined): void {}
 
 export function assertModuleTransaction(tx: ModuleTransaction, tenantId: string, owner: string): void {
   if (settlementDatabases.getStore()?.tx === tx) throw new DomainError(409, 'JOB_SETTLEMENT_SCOPE', '作业结果结算不能提交新的业务意图');
@@ -281,7 +270,7 @@ export async function claimModuleJobInvocation(
   const authority = authorityFor(candidate);
   const expected = { authorizationVersion: candidate.authorizationVersion, expected: stampsById(candidate.epochs) };
   return runtime.db.transaction(async tx => {
-    const admission = await lockAdmission(tx, runtime, authority, ['identity', ...candidate.requiredModuleIds], 'read', expected);
+    const admission = await lockAdmission(tx, runtime, authority, 'read', expected);
     const [proof] = await tx.select({ actorId: moduleInvocations.actorId, jobId: moduleInvocations.jobId }).from(moduleInvocations).where(and(
       eq(moduleInvocations.id, candidate.sourceInvocationId), eq(moduleInvocations.tenantId, candidate.tenantId),
       eq(moduleInvocations.authorizationVersion, candidate.authorizationVersion), eq(moduleInvocations.epochs, candidate.epochs),
@@ -389,10 +378,8 @@ async function lockAdmission(
   tx: ModuleTransaction,
   runtime: Runtime,
   authority: ModuleAuthority,
-  roots: string[],
   authorization: 'read' | 'write',
   context?: { authorizationVersion: number; expected: ReadonlyMap<string, ModuleInvocationStamp> },
-  snapshotAll = false,
 ): Promise<Admission> {
   await assertDeploymentExecution(runtime, tx);
   const [tenant] = await tx.select({ authorizationVersion: tenants.authorizationVersion }).from(tenants)
@@ -409,7 +396,7 @@ async function lockAdmission(
     throw new DomainError(403, 'SYSTEM_SOURCE_REQUIRED', '后台执行必须有明确的来源');
   }
   const bindings = deployedBindings(runtime, authority.tenantId);
-  const usedModuleIds = dependencyClosure(roots, bindings);
+  const usedModuleIds = [...bindings.keys()].sort();
   const snapshot = [...bindings.values()].map(binding => ({
     moduleId: binding.moduleId, epoch: binding.epoch, configurationVersion: binding.configurationVersion, dependencies: [...binding.dependencies],
   }));
@@ -461,21 +448,6 @@ function sameRuntime(left: Runtime | undefined, right: Runtime): boolean {
     && left.moduleManifest && left.moduleManifest.hash === right.moduleManifest.hash);
 }
 
-function dependencyClosure(roots: readonly string[], bindings: Map<string, Binding>): string[] {
-  const done = new Set<string>(), visiting = new Set<string>();
-  const visit = (id: string): void => {
-    if (done.has(id)) return;
-    if (visiting.has(id)) throw new DomainError(409, 'MODULE_DEPENDENCY_CYCLE', '持久模块依赖包含循环');
-    const binding = bindings.get(id);
-    if (!binding) throw new DomainError(409, 'MODULE_NOT_PROVISIONED', `模块 ${id} 或其依赖尚未登记`);
-    visiting.add(id);
-    for (const dependency of binding.dependencies) visit(dependency);
-    visiting.delete(id);
-    done.add(id);
-  };
-  for (const root of roots) visit(root);
-  return [...done].sort();
-}
 
 function stampsById(stamps: ModuleInvocationStamp[]): Map<string, ModuleInvocationStamp> {
   return new Map(stamps.map(stamp => [stamp.moduleId, stamp]));

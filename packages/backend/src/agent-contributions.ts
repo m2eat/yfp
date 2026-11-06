@@ -23,7 +23,7 @@ import { and, eq } from 'drizzle-orm';
 import { z } from 'zod';
 import { zodPiTool } from './agent-context.js';
 import { DomainError } from './errors.js';
-import { isModuleEnabled, moduleReadDatabase, readModuleAvailability, type ModuleTransaction } from './module-admission.js';
+import { isModuleEnabled, moduleReadDatabase, readModuleAvailability, type ModuleTransaction } from './tenant-transaction.js';
 
 const contributionKeyPattern = /^[a-z][a-z0-9-]*$/;
 const toolNamePattern = /^[a-z][a-z0-9_]*$/;

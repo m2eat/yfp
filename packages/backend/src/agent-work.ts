@@ -16,7 +16,7 @@ import { proposals, workIntakes, type Runtime } from '@yfp/database';
 import { and, eq } from 'drizzle-orm';
 import type { AgentContribution, AgentToolContext } from './agent-contributions.js';
 import { DomainError } from './errors.js';
-import { moduleReadDatabase } from './module-admission.js';
+import { moduleReadDatabase } from './tenant-transaction.js';
 import type { WorkService } from './work.js';
 
 const CONTRACT_VERSION = 1;

@@ -35,7 +35,7 @@ import {
   projectExternalOperation,
   type ExternalAuthorization,
 } from '../src/external-operations.js';
-import { moduleTransaction, withModuleInvocation } from '../src/module-admission.js';
+import { tenantTransaction, withTenantInvocation } from '../src/tenant-transaction.js';
 import { CollaborationService } from '../src/collaboration.js';
 import { NotificationService } from '../src/notifications.js';
 import { WorkService } from '../src/work.js';
@@ -433,13 +433,13 @@ describe('NotificationService external operation dispatch', () => {
     const requestId = randomUUID();
     const sourceId = randomUUID();
     let authorization: ExternalAuthorization | undefined;
-    await expect(withModuleInvocation(
+    await expect(withTenantInvocation(
       runtime,
       f.manager,
       'notifications',
       'notification.test-rollback-permit',
       async () => {
-        await moduleTransaction(
+        await tenantTransaction(
           runtime,
           f.manager,
           'notifications',
@@ -488,13 +488,13 @@ describe('NotificationService external operation dispatch', () => {
     }))).rejects.toMatchObject({ code: 'EXTERNAL_AUTHORIZATION_REQUIRED' });
     expect(performed).toBe(false);
 
-    await withModuleInvocation(
+    await withTenantInvocation(
       runtime,
       f.manager,
       'notifications',
       'notification.test-nested-dispatch',
       async () => {
-        await moduleTransaction(
+        await tenantTransaction(
           runtime,
           f.manager,
           'notifications',

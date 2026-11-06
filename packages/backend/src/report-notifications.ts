@@ -22,7 +22,7 @@ import {
 } from '@yfp/database';
 import { DomainError } from './errors.js';
 import { FeishuCapabilityService } from './feishu-capabilities.js';
-import { isModuleEnabled, moduleTransaction, withModuleInvocation, type ModuleAuthority, type ModuleTransaction } from './module-admission.js';
+import { isModuleEnabled, tenantTransaction, withTenantInvocation, type ModuleAuthority, type ModuleTransaction } from './tenant-transaction.js';
 import { enqueueModuleJob, quarantineModuleJob, requireModuleJob } from './module-jobs.js';
 import type { NotificationDispatchAccess, NotificationSourceOwner } from './notification-source-owners.js';
 import { ReportService, type ReportTeamPeriodState } from './reports.js';
@@ -152,7 +152,7 @@ export class ReportNotificationService {
       quarantineModuleJob('报告提交通知任务不保留可解释的来源协议。');
     }
 
-    await moduleTransaction(
+    await tenantTransaction(
       this.runtime,
       execution.authority,
       'reports',
@@ -207,7 +207,6 @@ export class ReportNotificationService {
           }, tx);
         }
       },
-      { participants: ['notifications'] },
     );
   }
 
@@ -287,7 +286,7 @@ export class ReportNotificationService {
   async testFeishu(actor: Actor, teamId: string, confirmed: boolean): Promise<FeishuSelfMessageResult> {
     if (confirmed !== true) throw new DomainError(400, 'REPORT_FEISHU_CONFIRMATION_REQUIRED', '请明确确认后再发送飞书测试消息。');
     const feishuSelfTester = this.requireFeishuSelfTester();
-    return withModuleInvocation(
+    return withTenantInvocation(
       this.runtime,
       actor,
       'reports',
@@ -300,7 +299,6 @@ export class ReportNotificationService {
         if (result.status === 'accepted') await this.reportsService.recordFeishuTest(actor, teamId);
         return result;
       },
-      { participants: ['feishu'] },
     );
   }
 
@@ -380,7 +378,7 @@ export class ReportNotificationService {
     action: string,
     callback: (tx: ModuleTransaction, feishuAvailable: boolean) => Promise<T>,
   ): Promise<T> {
-    const run = (feishuAvailable: boolean, onCallbackStarted?: () => void) => moduleTransaction(
+    const run = (feishuAvailable: boolean, onCallbackStarted?: () => void) => tenantTransaction(
       this.runtime,
       authority,
       'reports',
@@ -389,7 +387,6 @@ export class ReportNotificationService {
         onCallbackStarted?.();
         return callback(tx, feishuAvailable);
       },
-      { participants: ['notifications', ...(feishuAvailable ? ['feishu'] : [])] },
     );
     if (!await isModuleEnabled(this.runtime, authority.tenantId, 'feishu')) return run(false);
     let callbackStarted = false;

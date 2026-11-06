@@ -53,7 +53,7 @@ export class ReportsController {
 
   private command<T>(request: Request, action: string, command: (actor: Actor) => Promise<T>): Promise<T> {
     const actor = this.auth.requireActor(request);
-    return this.reports.withCommandEpoch(actor, request.headers['x-yfp-reports-epoch'], action, () => command(actor));
+    return this.reports.withCommand(actor, action, () => command(actor));
   }
 
   @Get('reports/context')

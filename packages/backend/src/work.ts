@@ -12,7 +12,6 @@ import {
   personInputSchema,
   issueInputSchema,
   issueQuerySchema,
-  moduleEpochHeaderSchema,
   issueUpdateInputSchema,
   personalWorkQuerySchema,
   personalWorkSummaryQuerySchema,
@@ -124,10 +123,10 @@ import {
   assertModuleTransaction,
   captureModuleInvocationSource,
   moduleReadDatabase,
-  moduleTransaction,
+  tenantTransaction,
   readModuleAvailability,
-  withModuleInvocation,
-} from './module-admission.js';
+  withTenantInvocation,
+} from './tenant-transaction.js';
 import type { NotificationEventInput } from './notification-events.js';
 import { requireModuleJob } from './module-jobs.js';
 import {
@@ -264,11 +263,8 @@ export class WorkService {
     this.managementScanScheduler = scheduler;
   }
 
-  withCommandEpoch<T>(actor: Actor, rawEpoch: unknown, action: string, command: () => Promise<T>): Promise<T> {
-    const epoch = moduleEpochHeaderSchema.parse(rawEpoch);
-    return withModuleInvocation(this.runtime, actor, 'work', action, command, {
-      expectedModuleEpochs: { work: epoch },
-    });
+  withCommand<T>(actor: Actor, action: string, command: () => Promise<T>): Promise<T> {
+    return withTenantInvocation(this.runtime, actor, 'work', action, command);
   }
 
   queryAnalysis(actor: Actor, input: WorkAnalysisInput): Promise<WorkAnalysisView> {
@@ -666,7 +662,7 @@ export class WorkService {
 
   async addPerson(actor: Actor, projectId: string, input: PersonInput): Promise<PersonView> {
     const parsed = personInputSchema.parse(input);
-    return moduleTransaction(this.runtime, actor, 'work', 'work.add_person', async tx => {
+    return tenantTransaction(this.runtime, actor, 'work', 'work.add_person', async tx => {
       const authorization = await this.requireWritableProject(actor, projectId, true, tx);
       const appId = process.env.FEISHU_APP_ID;
       if (!appId) throw new DomainError(503, 'FEISHU_NOT_CONFIGURED', '飞书应用尚未配置，无法预置身份');
@@ -802,7 +798,7 @@ export class WorkService {
 
   async setCapacity(actor: Actor, projectId: string, input: CapacityInput): Promise<CapacityView> {
     const parsed = capacityInputSchema.parse(input);
-    await moduleTransaction(this.runtime, actor, 'work', 'work.set_capacity', async tx => {
+    await tenantTransaction(this.runtime, actor, 'work', 'work.set_capacity', async tx => {
       await this.requireWritableProject(actor, projectId, actor.personId !== parsed.personId, tx);
       const [member] = await tx.select({ person: people }).from(people)
         .innerJoin(memberships, and(eq(memberships.tenantId, people.tenantId), eq(memberships.personId, people.id)))
@@ -1186,7 +1182,7 @@ export class WorkService {
 
   async updateScenario(actor: Actor, projectId: string, input: WorkScenarioUpdateInput): Promise<WorkScenarioView> {
     const parsed = workScenarioUpdateInputSchema.parse(input);
-    const result = await moduleTransaction(this.runtime, actor, 'work', 'work.update_scenario', async tx => {
+    const result = await tenantTransaction(this.runtime, actor, 'work', 'work.update_scenario', async tx => {
       const { project } = await this.requireWritableProject(actor, projectId, true, tx);
       if (project.scenario.version !== parsed.expectedVersion) {
         throw new DomainError(409, 'WORK_SCENARIO_CHANGED', '项目场景配置已变更，请重新核对当前版本');
@@ -1205,7 +1201,7 @@ export class WorkService {
 
   async migrateIssueWorkflow(actor: Actor, issueId: string, input: IssueWorkflowMigrationInput): Promise<IssueView> {
     const parsed = issueWorkflowMigrationInputSchema.parse(input);
-    const result = await moduleTransaction(this.runtime, actor, 'work', 'work.migrate_issue_workflow', async tx => {
+    const result = await tenantTransaction(this.runtime, actor, 'work', 'work.migrate_issue_workflow', async tx => {
       const issue = await this.lockIssue(tx, actor.tenantId, issueId);
       const { project } = await this.requireWritableProject(actor, issue.projectId, true, tx);
       if (issue.rowVersion !== parsed.version) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '工作项已变更，请刷新后重试');
@@ -1231,7 +1227,7 @@ export class WorkService {
 
   async assignSimpleIssue(actor: Actor, issueId: string, input: SimpleIssueAssignmentInput): Promise<IssueView> {
     const parsed = simpleIssueAssignmentInputSchema.parse(input);
-    const result = await moduleTransaction(this.runtime, actor, 'work', 'work.assign_simple_issue', async tx => {
+    const result = await tenantTransaction(this.runtime, actor, 'work', 'work.assign_simple_issue', async tx => {
       const issue = await this.lockIssue(tx, actor.tenantId, issueId);
       await this.requireWritableProject(actor, issue.projectId, true, tx);
       if (issue.rowVersion !== parsed.version) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '工作项已变更，请刷新后重试');
@@ -1252,14 +1248,14 @@ export class WorkService {
         message: `您有一项待确认协作事项：${issue.title}`, personIds: [parsed.personId],
       });
       return (await this.toIssueViews(actor, [updated], await this.authorizedProjectIds(actor), tx))[0]!;
-    }, { participants: ['notifications'] });
+    });
     await this.requestManagementScan(actor, result.projectId, `assignment:${result.id}:${result.rowVersion}`);
     return result;
   }
 
   async createIssue(actor: Actor, projectId: string, input: IssueInput): Promise<IssueView> {
     const parsed = issueInputSchema.parse(input);
-    const created = await moduleTransaction(this.runtime, actor, 'work', 'work.create_issue', async tx => {
+    const created = await tenantTransaction(this.runtime, actor, 'work', 'work.create_issue', async tx => {
       const authorization = await this.requireWritableProject(actor, projectId, true, tx);
       const workflow = this.captureIssueWorkflow(authorization.project, parsed.scenarioVersion);
       await this.assertIssueRoleEligibility(tx, actor.tenantId, projectId, parsed.reviewerId, 'reviewer');
@@ -1280,7 +1276,7 @@ export class WorkService {
 
   async updateIssue(actor: Actor, issueId: string, input: IssueUpdateInput): Promise<IssueView> {
     const parsed = issueUpdateInputSchema.parse(input);
-    const updatedIssue = await moduleTransaction(this.runtime, actor, 'work', 'work.update_issue', async tx => {
+    const updatedIssue = await tenantTransaction(this.runtime, actor, 'work', 'work.update_issue', async tx => {
       const [issue] = await tx.select().from(issues).where(and(
         eq(issues.tenantId, actor.tenantId), eq(issues.id, issueId),
       )).for('update');
@@ -1307,7 +1303,7 @@ export class WorkService {
 
   async transitionIssue(actor: Actor, issueId: string, input: TransitionInput, run?: { id: string; token: string }): Promise<IssueView> {
     const parsed = transitionInputSchema.parse(input);
-    const transition = () => moduleTransaction(this.runtime, actor, 'work', 'work.transition_issue', async tx => {
+    const transition = () => tenantTransaction(this.runtime, actor, 'work', 'work.transition_issue', async tx => {
       const issue = await this.lockIssue(tx, actor.tenantId, issueId);
       if (run) await this.assertWritableRun(tx, actor, issue.projectId, run);
       const authorization = await this.requireWritableProject(actor, issue.projectId, false, tx);
@@ -1377,9 +1373,9 @@ export class WorkService {
         });
       }
       return (await this.toIssueViews(actor, [updated], await this.authorizedProjectIds(actor), tx))[0]!;
-    }, { participants: ['notifications'] });
+    });
     const transitioned = parsed.status === 'done'
-      ? await withModuleInvocation(this.runtime, actor, 'work', 'work.transition_issue.code_refresh', async () => {
+      ? await withTenantInvocation(this.runtime, actor, 'work', 'work.transition_issue.code_refresh', async () => {
         await refreshCodeReviewForCompletion(this.runtime, this, actor, issueId, parsed.version);
         return transition();
       })
@@ -1390,7 +1386,7 @@ export class WorkService {
 
   async blockIssue(actor: Actor, issueId: string, input: BlockInput): Promise<IssueView> {
     const parsed = blockInputSchema.parse(input);
-    const blocked = await moduleTransaction(this.runtime, actor, 'work', 'work.block_issue', async tx => {
+    const blocked = await tenantTransaction(this.runtime, actor, 'work', 'work.block_issue', async tx => {
       const issue = await this.lockIssue(tx, actor.tenantId, issueId);
       const authorization = await this.requireWritableProject(actor, issue.projectId, false, tx);
       if (issue.rowVersion !== parsed.version) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
@@ -1414,14 +1410,14 @@ export class WorkService {
         });
       }
       return (await this.toIssueViews(actor, [updated], await this.authorizedProjectIds(actor), tx))[0]!;
-    }, { participants: ['notifications'] });
+    });
     await this.requestManagementScan(actor, blocked.projectId, `issue:${blocked.id}:block:${blocked.rowVersion}`);
     return blocked;
   }
 
   async returnIssue(actor: Actor, issueId: string, input: ReturnInput): Promise<IssueView> {
     const parsed = returnInputSchema.parse(input);
-    const returned = await moduleTransaction(this.runtime, actor, 'work', 'work.return_issue', async tx => {
+    const returned = await tenantTransaction(this.runtime, actor, 'work', 'work.return_issue', async tx => {
       const issue = await this.lockIssue(tx, actor.tenantId, issueId);
       const authorization = await this.requireWritableProject(actor, issue.projectId, false, tx);
       if (issue.status !== 'review') throw new DomainError(409, 'INVALID_ISSUE_TRANSITION', '仅审核中的任务可以退回');
@@ -1445,14 +1441,14 @@ export class WorkService {
         });
       }
       return (await this.toIssueViews(actor, [updated], await this.authorizedProjectIds(actor), tx))[0]!;
-    }, { participants: ['notifications'] });
+    });
     await this.requestManagementScan(actor, returned.projectId, `issue:${returned.id}:returned:${returned.rowVersion}`);
     return returned;
   }
 
   async reopenIssue(actor: Actor, issueId: string, input: ReopenInput): Promise<IssueView> {
     const parsed = reopenInputSchema.parse(input);
-    const reopened = await moduleTransaction(this.runtime, actor, 'work', 'work.reopen_issue', async tx => {
+    const reopened = await tenantTransaction(this.runtime, actor, 'work', 'work.reopen_issue', async tx => {
       const issue = await this.lockIssue(tx, actor.tenantId, issueId);
       await this.requireWritableProject(actor, issue.projectId, true, tx);
       if (issue.rowVersion !== parsed.version) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
@@ -1487,7 +1483,7 @@ export class WorkService {
 
   async setDependencies(actor: Actor, issueId: string, input: DependencySetInput): Promise<IssueView> {
     const parsed = dependencySetInputSchema.parse(input);
-    const dependencyUpdated = await moduleTransaction(this.runtime, actor, 'work', 'work.set_dependencies', async tx => {
+    const dependencyUpdated = await tenantTransaction(this.runtime, actor, 'work', 'work.set_dependencies', async tx => {
       await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${actor.tenantId}))`);
       const issue = await this.lockIssue(tx, actor.tenantId, issueId);
       await this.requireWritableProject(actor, issue.projectId, true, tx);
@@ -1522,7 +1518,7 @@ export class WorkService {
 
   async createProposal(actor: Actor, projectId: string, input: ProposalInput, run?: { id: string; token: string }): Promise<ProposalView> {
     const parsed = proposalInputSchema.parse(input);
-    return moduleTransaction(this.runtime, actor, 'work', 'work.create_proposal', async tx => {
+    return tenantTransaction(this.runtime, actor, 'work', 'work.create_proposal', async tx => {
       await this.requireWritableProject(actor, projectId, true, tx);
       const workEpoch = this.currentWorkEpoch(tx);
       const writableRun = run ? await this.assertWritableRun(tx, actor, projectId, run) : null;
@@ -1616,7 +1612,7 @@ export class WorkService {
       }
       await this.audit(tx, actor, 'proposal.created', proposal.id, { contentHash, issueId: issue.id, action: content.action });
       return toProposalView(proposal);
-    }, { participants: run ? ['agent'] : [] });
+    });
   }
 
   async listProposals(actor: Actor, projectId: string): Promise<ProposalView[]> {
@@ -1629,7 +1625,7 @@ export class WorkService {
 
   async approveProposal(actor: Actor, proposalId: string, input: ApproveInput): Promise<ProposalView> {
     const parsed = approveInputSchema.parse(input);
-    const approved = await moduleTransaction(this.runtime, actor, 'work', 'work.approve_proposal', async tx => {
+    const approved = await tenantTransaction(this.runtime, actor, 'work', 'work.approve_proposal', async tx => {
       const [proposal] = await tx.select().from(proposals).where(and(
         eq(proposals.tenantId, actor.tenantId), eq(proposals.id, proposalId),
       )).for('update');
@@ -1692,14 +1688,14 @@ export class WorkService {
         kind: 'assignment_pending', message: `您有一项待确认任务：${issue.title}`, personIds: [proposal.content.personId],
       });
       return toProposalView(updatedProposal);
-    }, { participants: ['notifications'] });
+    });
     await this.requestManagementScan(actor, approved.projectId, `proposal:${approved.id}:approved`);
     return approved;
   }
 
   async rejectProposal(actor: Actor, proposalId: string, input: ApproveInput): Promise<ProposalView> {
     const parsed = approveInputSchema.parse(input);
-    return moduleTransaction(this.runtime, actor, 'work', 'work.reject_proposal', async tx => {
+    return tenantTransaction(this.runtime, actor, 'work', 'work.reject_proposal', async tx => {
       const [proposal] = await tx.select().from(proposals).where(and(
         eq(proposals.tenantId, actor.tenantId), eq(proposals.id, proposalId),
       )).for('update');
@@ -1724,7 +1720,7 @@ export class WorkService {
 
   async respondToIssue(actor: Actor, issueId: string, input: ResponseInput): Promise<IssueView> {
     const parsed = responseInputSchema.parse(input);
-    const response = await moduleTransaction(this.runtime, actor, 'work', 'work.respond_to_issue', async tx => {
+    const response = await tenantTransaction(this.runtime, actor, 'work', 'work.respond_to_issue', async tx => {
       const issue = await this.lockIssue(tx, actor.tenantId, issueId);
       await this.requireWritableProject(actor, issue.projectId, false, tx);
       if (issue.assigneeId !== actor.personId) {
@@ -1769,7 +1765,7 @@ export class WorkService {
       });
       await this.audit(tx, actor, 'assignment.responded', issue.id, { response: parsed.response, note: parsed.note, commitmentId, workflow: issue.workflow });
       return (await this.toIssueViews(actor, [updated], await this.authorizedProjectIds(actor), tx))[0]!;
-    }, { participants: ['notifications'] });
+    });
     await this.requestManagementScan(actor, response.projectId, `issue:${response.id}:assignment:${response.rowVersion}`);
     return response;
   }
@@ -1825,7 +1821,7 @@ export class WorkService {
 
   async createIntake(actor: Actor, projectId: string, input: IntakeInput): Promise<IntakeView> {
     const parsed = intakeInputSchema.parse(input);
-    const intake = await moduleTransaction(this.runtime, actor, 'work', 'work.create_intake', async tx => {
+    const intake = await tenantTransaction(this.runtime, actor, 'work', 'work.create_intake', async tx => {
       await this.requireWritableProject(actor, projectId, false, tx);
       const [intake] = await tx.insert(workIntakes).values({
         id: randomUUID(), tenantId: actor.tenantId, projectId, title: parsed.title, body: parsed.body,
@@ -1852,7 +1848,7 @@ export class WorkService {
       throw new DomainError(400, 'AGENT_INTAKE_DRAFT_KEY_INVALID', 'Agent 分诊草稿键无效');
     }
     const intakeId = agentIntakeId(run.id, draftKey);
-    const result = await moduleTransaction(this.runtime, actor, 'work', 'work.create_agent_intake', async tx => {
+    const result = await tenantTransaction(this.runtime, actor, 'work', 'work.create_agent_intake', async tx => {
       await this.requireWritableProject(actor, projectId, true, tx);
       await this.assertWritableRun(tx, actor, projectId, run);
       const [existing] = await tx.select().from(workIntakes).where(and(
@@ -1887,7 +1883,7 @@ export class WorkService {
         draftKeyHash: createHash('sha256').update(draftKey).digest('hex'),
       });
       return { intake: toIntakeView(created), created: true };
-    }, { participants: ['agent'] });
+    });
     if (result.created) {
       await this.requestManagementScan(actor, projectId, `intake:${result.intake.id}:agent-draft-created`);
     }
@@ -1897,7 +1893,7 @@ export class WorkService {
 
   async acceptIntake(actor: Actor, intakeId: string, input: IntakeAcceptInput): Promise<IssueView> {
     const parsed = intakeAcceptInputSchema.parse(input);
-    const accepted = await moduleTransaction(this.runtime, actor, 'work', 'work.accept_intake', async tx => {
+    const accepted = await tenantTransaction(this.runtime, actor, 'work', 'work.accept_intake', async tx => {
       const [intake] = await tx.select().from(workIntakes).where(and(
         eq(workIntakes.tenantId, actor.tenantId), eq(workIntakes.id, intakeId),
       )).for('update');
@@ -1926,7 +1922,7 @@ export class WorkService {
 
   async rejectIntake(actor: Actor, intakeId: string, input: IntakeRejectInput): Promise<IntakeView> {
     const parsed = intakeRejectInputSchema.parse(input);
-    const rejected = await moduleTransaction(this.runtime, actor, 'work', 'work.reject_intake', async tx => {
+    const rejected = await tenantTransaction(this.runtime, actor, 'work', 'work.reject_intake', async tx => {
       const [intake] = await tx.select().from(workIntakes).where(and(
         eq(workIntakes.tenantId, actor.tenantId), eq(workIntakes.id, intakeId),
       )).for('update');

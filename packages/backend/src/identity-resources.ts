@@ -2,7 +2,7 @@ import { idSchema, type Actor } from '@yfp/contracts';
 import { people, type Runtime } from '@yfp/database';
 import { and, eq } from 'drizzle-orm';
 import { DomainError } from './errors.js';
-import { moduleReadDatabase } from './module-admission.js';
+import { moduleReadDatabase } from './tenant-transaction.js';
 import type { ResourceContribution } from './resource-owners.js';
 
 export function createIdentityResourceContribution(runtime: Runtime): ResourceContribution {

@@ -8,14 +8,9 @@ import type { Request } from 'express';
 export class NotificationsController {
   constructor(private readonly auth: AuthService, private readonly notifications: NotificationService) {}
 
-  private command<T>(
-    request: Request,
-    target: Parameters<NotificationService['withCommandEpochs']>[1],
-    action: string,
-    command: (actor: Actor) => Promise<T>,
-  ): Promise<T> {
+  private command<T>(request: Request, action: string, command: (actor: Actor) => Promise<T>): Promise<T> {
     const actor = this.auth.requireActor(request);
-    return this.notifications.withCommandEpochs(actor, target, { work: request.headers['x-yfp-work-epoch'] }, action, () => command(actor));
+    return this.notifications.withCommand(actor, action, () => command(actor));
   }
 
   @Get('notifications')
@@ -27,19 +22,19 @@ export class NotificationsController {
   @HttpCode(204)
   async markRead(@Req() request: Request, @Param('notificationId') notificationId: unknown): Promise<void> {
     const id = idSchema.parse(notificationId);
-    await this.command(request, { notificationId: id }, 'notification.mark-read', actor => this.notifications.markRead(actor, id));
+    await this.command(request, 'notification.mark-read', actor => this.notifications.markRead(actor, id));
   }
 
   @Post('notifications/previews')
   createPreview(@Req() request: Request, @Body() body: unknown) {
     const input = manualNotificationPreviewInputSchema.parse(body);
-    return this.command(request, { resource: input.resource }, 'notification.create-preview', actor => this.notifications.createPreview(actor, input));
+    return this.command(request, 'notification.create-preview', actor => this.notifications.createPreview(actor, input));
   }
 
   @Post('notification-previews/:previewId/confirm')
   confirmPreview(@Req() request: Request, @Param('previewId') previewId: unknown, @Body() body: unknown) {
     const input = notificationPreviewConfirmInputSchema.parse(body);
     const id = idSchema.parse(previewId);
-    return this.command(request, { previewId: id }, 'notification.confirm-preview', actor => this.notifications.confirmPreview(actor, id, input.confirmationHash));
+    return this.command(request, 'notification.confirm-preview', actor => this.notifications.confirmPreview(actor, id, input.confirmationHash));
   }
 }

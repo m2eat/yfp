@@ -45,7 +45,7 @@ import {
 } from '@yfp/database';
 import { and, asc, eq, ilike, inArray, or, sql } from 'drizzle-orm';
 import { DomainError } from './errors.js';
-import { captureModuleInvocationSource, moduleReadDatabase, moduleTransaction } from './module-admission.js';
+import { captureModuleInvocationSource, moduleReadDatabase, tenantTransaction } from './tenant-transaction.js';
 import {
   advanceAuthorizationVersion,
   hasOrganizationAdmin,
@@ -220,7 +220,7 @@ export class AdministrationService {
 
   async createProject(actor: Actor, input: ProjectCreateInput): Promise<ProjectRecordView> {
     const parsed = projectCreateInputSchema.parse(input);
-    return moduleTransaction(this.runtime, actor, 'work', 'work.create_project', async tx => {
+    return tenantTransaction(this.runtime, actor, 'work', 'work.create_project', async tx => {
       await this.activePerson(actor, tx);
       const isAdmin = await hasOrganizationAdmin(tx, actor);
       let delegatedValidUntil: string | null = null;
@@ -305,7 +305,7 @@ export class AdministrationService {
 
   async updateProject(actor: Actor, projectId: string, input: ProjectUpdateInput): Promise<ProjectRecordView> {
     const parsed = projectUpdateInputSchema.parse(input);
-    return moduleTransaction(this.runtime, actor, 'work', 'work.update_project', async tx => {
+    return tenantTransaction(this.runtime, actor, 'work', 'work.update_project', async tx => {
       const project = await this.lockProject(tx, actor.tenantId, projectId);
       const access = await this.requireProjectManagerOrAdmin(actor, projectId, tx);
       if (project.rowVersion !== parsed.version) {
@@ -378,7 +378,7 @@ export class AdministrationService {
 
   async setMember(actor: Actor, projectId: string, input: MembershipInput): Promise<ProjectMemberView> {
     const parsed = membershipInputSchema.parse(input);
-    return moduleTransaction(this.runtime, actor, 'work', 'work.set_member', async tx => {
+    return tenantTransaction(this.runtime, actor, 'work', 'work.set_member', async tx => {
       const project = await this.lockProject(tx, actor.tenantId, projectId);
       this.requireWritableProject(project);
       const access = await this.requireProjectManagerOrAdmin(actor, projectId, tx);
@@ -489,7 +489,7 @@ export class AdministrationService {
     if (!Number.isInteger(version) || version <= 0) {
       throw new DomainError(400, 'INVALID_INPUT', 'version 必须是正整数');
     }
-    await moduleTransaction(this.runtime, actor, 'work', 'work.remove_member', async tx => {
+    await tenantTransaction(this.runtime, actor, 'work', 'work.remove_member', async tx => {
       const project = await this.lockProject(tx, actor.tenantId, projectId);
       this.requireWritableProject(project);
       const access = await this.requireProjectManagerOrAdmin(actor, projectId, tx);
@@ -569,7 +569,7 @@ export class AdministrationService {
 
   async createTeam(actor: Actor, input: TeamInput): Promise<TeamView> {
     const parsed = teamInputSchema.parse(input);
-    return moduleTransaction(this.runtime, actor, 'work', 'work.create_team', async tx => {
+    return tenantTransaction(this.runtime, actor, 'work', 'work.create_team', async tx => {
       await this.requireAdmin(actor, tx);
       const [team] = await tx.insert(teams).values({
         tenantId: actor.tenantId,
@@ -582,7 +582,7 @@ export class AdministrationService {
 
   async updateTeam(actor: Actor, teamId: string, input: TeamUpdateInput): Promise<TeamView> {
     const parsed = teamUpdateInputSchema.parse(input);
-    return moduleTransaction(this.runtime, actor, 'work', 'work.update_team', async tx => {
+    return tenantTransaction(this.runtime, actor, 'work', 'work.update_team', async tx => {
       await this.requireAdmin(actor, tx);
       const [current] = await tx.select().from(teams).where(and(
         eq(teams.tenantId, actor.tenantId),
@@ -669,7 +669,7 @@ export class AdministrationService {
 
   async createPerson(actor: Actor, input: AdminPersonCreateInput): Promise<AdminPersonView> {
     const parsed = adminPersonCreateInputSchema.parse(input);
-    return moduleTransaction(this.runtime, actor, 'identity', 'identity.create_person', async tx => {
+    return tenantTransaction(this.runtime, actor, 'identity', 'identity.create_person', async tx => {
       await this.requireAdmin(actor, tx);
       const appId = process.env.FEISHU_APP_ID;
       if (!appId) {
@@ -715,7 +715,7 @@ export class AdministrationService {
 
   async updatePerson(actor: Actor, personId: string, input: AdminPersonUpdateInput): Promise<AdminPersonView> {
     const parsed = adminPersonUpdateInputSchema.parse(input);
-    return moduleTransaction(this.runtime, actor, 'identity', 'identity.update_person', async tx => {
+    return tenantTransaction(this.runtime, actor, 'identity', 'identity.update_person', async tx => {
       await this.requireAdmin(actor, tx);
       const [current] = await tx.select().from(people).where(and(
         eq(people.tenantId, actor.tenantId),
@@ -793,7 +793,7 @@ export class AdministrationService {
 
   async updateProfile(actor: Actor, input: ProfileUpdateInput): Promise<ProfileSettingsView> {
     const parsed = profileUpdateInputSchema.parse(input);
-    return moduleTransaction(this.runtime, actor, 'identity', 'identity.update_profile', async tx => {
+    return tenantTransaction(this.runtime, actor, 'identity', 'identity.update_profile', async tx => {
       const [current] = await tx.select().from(people).where(and(
         eq(people.tenantId, actor.tenantId),
         eq(people.id, actor.personId),

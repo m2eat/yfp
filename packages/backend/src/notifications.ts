@@ -5,7 +5,6 @@ import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import {
   externalOperationRequests,
   manualNotificationPreviewInputSchema,
-  moduleEpochHeaderSchema,
   notificationPreviewConfirmInputSchema,
   notificationSourceSchema,
   resourceRefSchema,
@@ -37,7 +36,7 @@ import {
   type ExternalOutcome,
 } from './external-operations.js';
 import { enqueueNotification, type NotificationEventInput } from './notification-events.js';
-import { captureModuleInvocationSource, moduleTransaction, type ModuleTransaction, withModuleInvocation } from './module-admission.js';
+import { captureModuleInvocationSource, tenantTransaction, type ModuleTransaction, withTenantInvocation } from './tenant-transaction.js';
 import {
   deferModuleJob,
   enqueueModuleJob,
@@ -122,35 +121,8 @@ export class NotificationService {
     await enqueueNotification(this.runtime, tx, input, this.sourceOwner(input.source));
   }
 
-  async withCommandEpochs<T>(
-    actor: Actor,
-    target: { resource: NotificationSource['resource'] } | { notificationId: string } | { previewId: string },
-    rawEpochs: Readonly<Record<string, unknown>>,
-    action: string,
-    command: () => Promise<T>,
-  ): Promise<T> {
-    let resource: NotificationSource['resource'];
-    if ('resource' in target) {
-      resource = resourceRefSchema.parse(target.resource);
-    } else if ('notificationId' in target) {
-      const [row] = await this.runtime.db.select({ source: notifications.source }).from(notifications).where(and(
-        eq(notifications.id, target.notificationId), eq(notifications.tenantId, actor.tenantId), eq(notifications.personId, actor.personId),
-      ));
-      if (!row) throw notificationNotFound();
-      resource = this.parseSource(row.source).resource;
-    } else {
-      const [row] = await this.runtime.db.select({ source: notificationPreviews.source }).from(notificationPreviews).where(and(
-        eq(notificationPreviews.id, target.previewId), eq(notificationPreviews.tenantId, actor.tenantId), eq(notificationPreviews.createdBy, actor.personId),
-      ));
-      if (!row) throw new DomainError(404, 'NOTIFICATION_PREVIEW_NOT_FOUND', '通知预览不存在或不属于当前操作者。');
-      resource = this.parseSource(row.source).resource;
-    }
-    const participants = await notificationSourceParticipants(this.sourceOwnerForResource(resource), actor.tenantId, resource);
-    const expectedModuleEpochs: Record<string, number> = {};
-    for (const [owner, rawEpoch] of Object.entries(rawEpochs)) {
-      if (participants.includes(owner)) expectedModuleEpochs[owner] = moduleEpochHeaderSchema.parse(rawEpoch);
-    }
-    return withModuleInvocation(this.runtime, actor, 'notifications', action, command, { participants, expectedModuleEpochs });
+  withCommand<T>(actor: Actor, action: string, command: () => Promise<T>): Promise<T> {
+    return withTenantInvocation(this.runtime, actor, 'notifications', action, command);
   }
 
   async listNotifications(actor: Actor): Promise<NotificationView[]> {
@@ -203,7 +175,7 @@ export class NotificationService {
     const source = this.parseSource(hint.source);
     const owner = this.sourceOwner(source);
     const participants = await notificationSourceParticipants(owner, actor.tenantId, source.resource);
-    await moduleTransaction(this.runtime, actor, 'notifications', 'notification.mark-read', async tx => {
+    await tenantTransaction(this.runtime, actor, 'notifications', 'notification.mark-read', async tx => {
       await this.requireActivePerson(actor, tx);
       const [notification] = await tx.select().from(notifications).where(and(
         eq(notifications.id, notificationId), eq(notifications.tenantId, actor.tenantId), eq(notifications.personId, actor.personId),
@@ -214,7 +186,7 @@ export class NotificationService {
       await tx.update(notifications).set({ readAt: sql`coalesce(${notifications.readAt}, now())` }).where(and(
         eq(notifications.id, notificationId), eq(notifications.tenantId, actor.tenantId), eq(notifications.personId, actor.personId),
       ));
-    }, { participants });
+    });
   }
 
   async createPreview(actor: Actor, input: ManualNotificationPreviewInput): Promise<NotificationPreviewView> {
@@ -226,15 +198,15 @@ export class NotificationService {
     if (parsed.attachmentIds.length > 0 && parsed.bindingIds.length > 0) {
       throw new DomainError(409, 'ATTACHMENT_GROUP_FORWARDING_FORBIDDEN', '显式附件只能发送给选定的私聊人员。');
     }
-    return withModuleInvocation(this.runtime, actor, 'feishu', 'notification.create-preview', async () => {
-      const prepared = await moduleTransaction(this.runtime, actor, 'feishu', 'notification.create-preview.prepare', tx => owner.qualifyPreview!(actor, parsed.resource, {
+    return withTenantInvocation(this.runtime, actor, 'feishu', 'notification.create-preview', async () => {
+      const prepared = await tenantTransaction(this.runtime, actor, 'feishu', 'notification.create-preview.prepare', tx => owner.qualifyPreview!(actor, parsed.resource, {
         action: parsed.action,
         bindingIds: [...new Set(parsed.bindingIds)],
         personIds: [...new Set(parsed.personIds)],
         providerAppId: config.appId,
-      }, tx), { participants });
+      }, tx));
       const attachments = await this.resolveForwardableAttachments(actor, prepared.source.resource, parsed.attachmentIds);
-      return moduleTransaction(this.runtime, actor, 'feishu', 'notification.create-preview', async tx => {
+      return tenantTransaction(this.runtime, actor, 'feishu', 'notification.create-preview', async tx => {
         await this.assertConfiguredTenant(actor.tenantId, config, tx);
         const current = await owner.qualifyPreview!(actor, parsed.resource, {
           action: parsed.action, bindingIds: [...new Set(parsed.bindingIds)], personIds: [...new Set(parsed.personIds)], providerAppId: config.appId,
@@ -253,8 +225,8 @@ export class NotificationService {
         }).returning();
         if (!preview) throw new DomainError(500, 'NOTIFICATION_PREVIEW_WRITE_FAILED', '通知预览未能保存。');
         return this.previewView(preview, current, config.appOrigin);
-      }, { participants });
-    }, { participants });
+      });
+    });
   }
 
   async confirmPreview(actor: Actor, previewId: string, confirmationHash: string): Promise<NotificationPreviewView> {
@@ -269,18 +241,18 @@ export class NotificationService {
     if (!owner.qualifyPreview) throw new DomainError(403, 'NOTIFICATION_SOURCE_FORBIDDEN', '当前资源不支持手动通知预览。');
     const participants = await notificationSourceParticipants(owner, actor.tenantId, source.resource);
     if (hint.moduleEpochs === null) throw previewStale();
-    return withModuleInvocation(this.runtime, actor, 'feishu', 'notification.confirm-preview', async () => {
-      const prepared = await moduleTransaction(this.runtime, actor, 'feishu', 'notification.confirm-preview.prepare', async tx => {
+    return withTenantInvocation(this.runtime, actor, 'feishu', 'notification.confirm-preview', async () => {
+      const prepared = await tenantTransaction(this.runtime, actor, 'feishu', 'notification.confirm-preview.prepare', async tx => {
         const [preview] = await tx.select().from(notificationPreviews).where(and(eq(notificationPreviews.id, previewId), eq(notificationPreviews.tenantId, actor.tenantId))).for('share');
         if (!preview || preview.createdBy !== actor.personId) throw new DomainError(404, 'NOTIFICATION_PREVIEW_NOT_FOUND', '通知预览不存在或不属于当前操作者。');
         const current = await owner.qualifyPreview!(actor, this.parseSource(preview.source).resource, {
           action: preview.action, bindingIds: preview.bindingIds, personIds: preview.personIds, providerAppId: config.appId,
         }, tx);
         return { preview, current };
-      }, { participants });
+      });
       const attachments = prepared.preview.status === 'ready' && sameSource(this.parseSource(prepared.preview.source), prepared.current.source)
         ? await this.resolveForwardableAttachments(actor, prepared.current.source.resource, prepared.preview.attachmentIds) : [];
-      const outcome = await moduleTransaction<NotificationPreviewView | DomainError>(this.runtime, actor, 'feishu', 'notification.confirm-preview', async tx => {
+      const outcome = await tenantTransaction<NotificationPreviewView | DomainError>(this.runtime, actor, 'feishu', 'notification.confirm-preview', async tx => {
         await this.assertConfiguredTenant(actor.tenantId, config, tx);
         const [preview] = await tx.select().from(notificationPreviews).where(and(eq(notificationPreviews.id, previewId), eq(notificationPreviews.tenantId, actor.tenantId))).for('update');
         if (!preview || preview.createdBy !== actor.personId) throw new DomainError(404, 'NOTIFICATION_PREVIEW_NOT_FOUND', '通知预览不存在或不属于当前操作者。');
@@ -342,10 +314,10 @@ export class NotificationService {
         }
         await tx.update(notificationPreviews).set({ confirmedAt: new Date().toISOString(), status: 'confirmed' }).where(and(eq(notificationPreviews.id, preview.id), eq(notificationPreviews.status, 'ready')));
         return this.previewView(preview, current, config.appOrigin);
-      }, { participants });
+      });
       if (outcome instanceof DomainError) throw outcome;
       return outcome;
-    }, { participants, expectedModuleEpochs: hint.moduleEpochs });
+    });
   }
 
   async processNotification(): Promise<void> {
@@ -412,7 +384,7 @@ export class NotificationService {
 
   private async authorizeDeliveryDispatch(execution: ModuleJobExecution, record: DeliveryRecord, source: NotificationSource, owner: NotificationSourceOwner, config: NotificationConfig, dispatch: DispatchRequest): Promise<DispatchGate> {
     const participants = await notificationSourceParticipants(owner, execution.tenantId, source.resource);
-    return moduleTransaction(this.runtime, execution.authority, 'notifications', `notification.dispatch.authorize-${dispatch.kind}`, async tx => {
+    return tenantTransaction(this.runtime, execution.authority, 'notifications', `notification.dispatch.authorize-${dispatch.kind}`, async tx => {
       const [locked] = await tx.select().from(notificationDeliveries).where(and(eq(notificationDeliveries.id, record.id), eq(notificationDeliveries.tenantId, execution.tenantId), eq(notificationDeliveries.jobId, execution.id), eq(notificationDeliveries.status, 'queued'))).for('update');
       if (!locked) return { access: null, attachment: null, authorization: null, delayedUntil: null };
       const [tenant] = await tx.select({ tenantKey: tenants.feishuTenantKey }).from(tenants).where(eq(tenants.id, locked.tenantId)).for('share');
@@ -459,7 +431,7 @@ export class NotificationService {
       const authorization = await authorizeExternalOperation(this.runtime, tx, { action, source: { kind: 'notification_delivery', id: locked.id }, provider: { appId: config.appId, tenantKey: config.tenantKey }, request, idempotencyKey: locked.sendUuid, ...(dispatch.kind === 'message' && dispatch.media ? { parentOperationId: dispatch.media.parentOperationId } : {}) });
       if (dispatch.kind === 'message' && authorization.kind === 'dispatch') await tx.update(notificationDeliveries).set({ attemptCount: sql`${notificationDeliveries.attemptCount} + 1`, attemptedAt: now.toISOString(), error: '飞书投递已发起，正在等待平台确认。', nextAttemptAt: null, status: 'unknown_external', updatedAt: now.toISOString() }).where(and(eq(notificationDeliveries.id, locked.id), eq(notificationDeliveries.tenantId, locked.tenantId), eq(notificationDeliveries.jobId, execution.id), eq(notificationDeliveries.status, 'queued')));
       return { access, attachment, authorization, delayedUntil: null };
-    }, { participants: ['feishu', ...participants, ...(record.sourceAttachmentId ? ['collaboration'] : [])] });
+    });
   }
 
   private async currentTarget(record: DeliveryRecord, access: NotificationDispatchAccess, config: NotificationConfig, tx: Transaction): Promise<string | null> {

@@ -2,7 +2,7 @@ import { builtinModuleJobContracts, type ModuleJobKey } from '@yfp/contracts';
 import { moduleJobs, MODULE_JOB_BROKER_HEARTBEAT_SECONDS, type ModuleJobRecord, type Runtime } from '@yfp/database';
 import { and, eq, sql } from 'drizzle-orm';
 import type { JobWithMetadata } from 'pg-boss';
-import { moduleTransaction, type ModuleAuthority } from '../src/module-admission.js';
+import { tenantTransaction, type ModuleAuthority } from '../src/tenant-transaction.js';
 import { executeModuleJob, finalizeModuleJob, type ModuleJobWorkerDefinition } from '../src/module-job-worker.js';
 import { enqueueModuleJob, isPendingModuleJob, publishModuleJobTransport, type EnqueueModuleJobInput } from '../src/module-jobs.js';
 import { createBackend, type BackendAssembly } from '../src/modules.js';
@@ -81,7 +81,7 @@ export async function enqueueJobForTest(
   input: EnqueueModuleJobInput,
 ): Promise<ModuleJobRecord> {
   const contract = builtinModuleJobContracts[input.key];
-  return moduleTransaction(
+  return tenantTransaction(
     runtime,
     sourceAuthority,
     input.source.owner,

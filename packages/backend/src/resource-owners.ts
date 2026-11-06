@@ -1,5 +1,5 @@
 import { resourceRefSchema, sameResource, type Actor, type ResourceRef } from '@yfp/contracts';
-import type { ModuleTransaction } from './module-admission.js';
+import type { ModuleTransaction } from './tenant-transaction.js';
 import { DomainError } from './errors.js';
 
 export type ResourceView = { resource: ResourceRef; version: number; label: string; href: string | null };

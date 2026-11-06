@@ -40,11 +40,11 @@ import {
   assertModuleTransaction,
   captureModuleInvocationSource,
   moduleReadDatabase,
-  moduleTransaction,
+  tenantTransaction,
   readModuleAvailability,
   withResultSettlementDatabase,
   type ModuleTransaction,
-} from './module-admission.js';
+} from './tenant-transaction.js';
 import type { WorkService } from './work.js';
 
 type BaselineDatabase = Runtime['db'] | ModuleTransaction;
@@ -155,7 +155,7 @@ export async function approvePlanBaseline(
   input: PlanBaselineApproveInput,
 ): Promise<PlanBaselineSummary> {
   const parsed = planBaselineApproveInputSchema.parse(input);
-  return moduleTransaction(runtime, actor, 'work', 'work.plan_baseline.approve', async tx => {
+  return tenantTransaction(runtime, actor, 'work', 'work.plan_baseline.approve', async tx => {
     const capturedInitial = await currentScopeProjects(work, actor, parsed.scope, tx);
     const projectsAfterLock = await lockScopeProjects(work, actor, capturedInitial.projects, tx);
 

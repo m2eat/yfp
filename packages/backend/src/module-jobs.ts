@@ -14,7 +14,7 @@ import { hasOrganizationAdmin } from './grants.js';
 import {
   captureModuleInvocationSource, currentModuleJob, deployedBindings, moduleJobOutcomeTransaction,
   withResultSettlementDatabase, type ModuleAuthority, type ModuleJobExecution, type ModuleTransaction,
-} from './module-admission.js';
+} from './tenant-transaction.js';
 
 export { moduleJobOutcomeTransaction };
 export type { ModuleJobExecution };

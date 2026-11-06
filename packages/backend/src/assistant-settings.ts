@@ -7,7 +7,7 @@ import {
 } from '@yfp/contracts';
 import { assistantSettings, type Runtime } from '@yfp/database';
 import { DomainError } from './errors.js';
-import { moduleReadDatabase, moduleTransaction } from './module-admission.js';
+import { moduleReadDatabase, tenantTransaction } from './tenant-transaction.js';
 
 export class AssistantSettingsService {
   constructor(private readonly runtime: Runtime) {}
@@ -25,7 +25,7 @@ export class AssistantSettingsService {
 
   async update(actor: Actor, input: AssistantSettingsInput): Promise<AssistantSettingsView> {
     const parsed = assistantSettingsInputSchema.parse(input);
-    return moduleTransaction(this.runtime, actor, 'agent', 'update_settings', async tx => {
+    return tenantTransaction(this.runtime, actor, 'agent', 'update_settings', async tx => {
       const [current] = await tx.select().from(assistantSettings).where(and(
         eq(assistantSettings.tenantId, actor.tenantId),
         eq(assistantSettings.personId, actor.personId),

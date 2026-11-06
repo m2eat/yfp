@@ -12,7 +12,7 @@ import { DomainError } from './errors.js';
 import {
   claimModuleJobInvocation, moduleJobOutcomeTransaction, runClaimedModuleJob, withResultSettlementDatabase,
   type ModuleJobExecution, type ModuleTransaction,
-} from './module-admission.js';
+} from './tenant-transaction.js';
 import {
   isPendingModuleJob, ModuleJobDisposition, moduleJobPayloadFingerprint, publishModuleJobTransport,
   readyModuleJobQueues, recordModuleJobQuarantine, terminalizeModuleJob, type ModuleJobFinalizer,

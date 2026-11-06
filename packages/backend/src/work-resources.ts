@@ -2,7 +2,7 @@ import type { Actor, ManagementEventScanScheduler, ResourceRef } from '@yfp/cont
 import { issues, memberships, people, roleGrants, type Runtime } from '@yfp/database';
 import { and, eq, inArray } from 'drizzle-orm';
 import { DomainError } from './errors.js';
-import type { ModuleTransaction } from './module-admission.js';
+import type { ModuleTransaction } from './tenant-transaction.js';
 import type { ResourceContribution, ResourceView, ThreadResourceAccess } from './resource-owners.js';
 import { workProjectGrantPredicate } from './work-memberships.js';
 import type { WorkService } from './work.js';

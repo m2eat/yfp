@@ -4,7 +4,6 @@ import {
   amendReportSchema,
   confirmReportSchema,
   idSchema,
-  moduleEpochHeaderSchema,
   prepareReportSchema,
   reportCalendarQuerySchema,
   reportListQuerySchema,
@@ -56,7 +55,7 @@ import {
 } from '@yfp/database';
 import { advanceAuthorizationVersion, hasOrganizationAdmin } from './grants.js';
 import { DomainError } from './errors.js';
-import { moduleReadDatabase, moduleTransaction, readModuleAvailability, withModuleInvocation, type ModuleTransaction } from './module-admission.js';
+import { moduleReadDatabase, tenantTransaction, readModuleAvailability, withTenantInvocation, type ModuleTransaction } from './tenant-transaction.js';
 import { enqueueModuleJob } from './module-jobs.js';
 import { WorkService } from './work.js';
 
@@ -244,11 +243,8 @@ export class ReportService {
     this.managementScanScheduler = scheduler;
   }
 
-  withCommandEpoch<T>(actor: Actor, rawEpoch: unknown, action: string, command: () => Promise<T>): Promise<T> {
-    const epoch = moduleEpochHeaderSchema.parse(rawEpoch);
-    return withModuleInvocation(this.runtime, actor, 'reports', action, command, {
-      expectedModuleEpochs: { reports: epoch },
-    });
+  withCommand<T>(actor: Actor, action: string, command: () => Promise<T>): Promise<T> {
+    return withTenantInvocation(this.runtime, actor, 'reports', action, command);
   }
 
   async context(actor: Actor): Promise<ReportContextView> {
@@ -331,7 +327,7 @@ export class ReportService {
 
   async prepareDraft(actor: Actor, input: PrepareReportInput): Promise<ReportDetailView> {
     const parsed = prepareReportSchema.parse(input);
-    return moduleTransaction(this.runtime, actor, 'reports', 'reports.prepare-draft', async tx => {
+    return tenantTransaction(this.runtime, actor, 'reports', 'reports.prepare-draft', async tx => {
       await this.activePerson(actor, tx);
       const timezone = await this.tenantTimezone(actor.tenantId, tx);
       const period = periodFor(parsed.kind, parsed.date, timezone);
@@ -373,7 +369,7 @@ export class ReportService {
       || parsed.projectIds.length > 0
       || parsed.references.some(reference => reference.kind === 'task');
     if (needsWork) this.requireWorkService();
-    return moduleTransaction(this.runtime, actor, 'reports', 'reports.update-draft', async tx => {
+    return tenantTransaction(this.runtime, actor, 'reports', 'reports.update-draft', async tx => {
       await this.activePerson(actor, tx);
       const report = await this.lockReport(actor.tenantId, id, tx);
       this.requireNewFormatOwner(actor, report);
@@ -388,7 +384,7 @@ export class ReportService {
         version: parsed.version, projectCount: draft.projectIds.length, referenceCount: draft.references.length,
       });
       return this.detailForActor(actor, updated, tx);
-    }, { participants: needsWork ? ['work'] : [] });
+    });
   }
 
   async refreshEvidence(actor: Actor, id: string, input: { version: number }): Promise<ReportDetailView> {
@@ -398,7 +394,7 @@ export class ReportService {
     this.requireNewFormatOwner(actor, initial);
     const needsWork = this.contentUsesWorkSources(initial.draft);
     if (needsWork) this.requireWorkService();
-    return moduleTransaction(this.runtime, actor, 'reports', 'reports.refresh-evidence', async tx => {
+    return tenantTransaction(this.runtime, actor, 'reports', 'reports.refresh-evidence', async tx => {
       await this.activePerson(actor, tx);
       const report = await this.lockReport(actor.tenantId, id, tx);
       this.requireNewFormatOwner(actor, report);
@@ -411,7 +407,7 @@ export class ReportService {
       const updated = await this.updateDraftLocked(report, { ...refreshed, asOf: new Date().toISOString() }, tx);
       await this.audit(tx, actor, 'report.references_refreshed', report.id, { version: parsed.version, referenceCount: refreshed.references.length });
       return this.detailForActor(actor, updated, tx);
-    }, { participants: needsWork ? ['work'] : [] });
+    });
   }
 
   async confirmRevision(actor: Actor, id: string, input: ConfirmReportInput): Promise<ReportDetailView> {
@@ -421,7 +417,7 @@ export class ReportService {
     this.requireNewFormatOwner(actor, initial);
     const needsWork = this.contentUsesWorkSources(initial.draft);
     if (needsWork) this.requireWorkService();
-    const confirmed = await moduleTransaction(this.runtime, actor, 'reports', 'reports.confirm-revision', async tx => {
+    const confirmed = await tenantTransaction(this.runtime, actor, 'reports', 'reports.confirm-revision', async tx => {
       await this.activePerson(actor, tx);
       const report = await this.lockReport(actor.tenantId, id, tx);
       this.requireNewFormatOwner(actor, report);
@@ -455,7 +451,7 @@ export class ReportService {
         participants: ['notifications'],
       });
       return { detail: await this.detailForActor(actor, updated, tx), projectIds: content.projectIds, revision };
-    }, { participants: ['notifications', ...(needsWork ? ['work'] : [])] });
+    });
     await this.requestManagementScan(actor, confirmed.projectIds, `report:${id}:revision:${confirmed.revision}`);
     return confirmed.detail;
   }
@@ -468,7 +464,7 @@ export class ReportService {
     const initialContent = await this.currentContent(initial, moduleReadDatabase(this.runtime));
     const needsWork = this.contentUsesWorkSources(initialContent.content);
     if (needsWork) this.requireWorkService();
-    return moduleTransaction(this.runtime, actor, 'reports', 'reports.start-amendment', async tx => {
+    return tenantTransaction(this.runtime, actor, 'reports', 'reports.start-amendment', async tx => {
       await this.activePerson(actor, tx);
       const report = await this.lockReport(actor.tenantId, id, tx);
       this.requireNewFormatOwner(actor, report);
@@ -488,13 +484,13 @@ export class ReportService {
       if (!updated) throw new DomainError(409, 'REPORT_VERSION_CONFLICT', '报告已被其他操作修改，请刷新后重试');
       await this.audit(tx, actor, 'report.amendment_started', report.id, { version: parsed.version, fromRevision: report.currentRevision });
       return this.detailForActor(actor, updated, tx);
-    }, { participants: needsWork ? ['work'] : [] });
+    });
   }
 
   async discardDraft(actor: Actor, id: string, input: { version: number }): Promise<{ deleted: boolean }> {
     const parsed = reportVersionSchema.parse(input);
     id = idSchema.parse(id);
-    return moduleTransaction(this.runtime, actor, 'reports', 'reports.discard-draft', async tx => {
+    return tenantTransaction(this.runtime, actor, 'reports', 'reports.discard-draft', async tx => {
       await this.activePerson(actor, tx);
       const report = await this.lockReport(actor.tenantId, id, tx);
       this.requireNewFormatOwner(actor, report);
@@ -516,7 +512,7 @@ export class ReportService {
   async withdraw(actor: Actor, id: string, input: AmendReportInput): Promise<ReportDetailView> {
     const parsed = amendReportSchema.parse(input);
     id = idSchema.parse(id);
-    return moduleTransaction(this.runtime, actor, 'reports', 'reports.withdraw', async tx => {
+    return tenantTransaction(this.runtime, actor, 'reports', 'reports.withdraw', async tx => {
       await this.activePerson(actor, tx);
       const report = await this.lockReport(actor.tenantId, id, tx);
       if (report.authorId !== actor.personId) throw new DomainError(403, 'REPORT_OWNER_REQUIRED', '只有报告作者可以撤回报告');
@@ -658,7 +654,7 @@ export class ReportService {
   async saveSettings(actor: Actor, teamId: string, input: ReportSettingsInput): Promise<ReportSettingsView> {
     teamId = idSchema.parse(teamId);
     const parsed = reportSettingsInputSchema.parse(input);
-    return moduleTransaction(this.runtime, actor, 'reports', 'reports.save-settings', async tx => {
+    return tenantTransaction(this.runtime, actor, 'reports', 'reports.save-settings', async tx => {
       const [timezone, admin, team] = await Promise.all([
         this.tenantTimezone(actor.tenantId, tx), this.activeAdmin(actor, tx), this.lockTeam(actor.tenantId, teamId, tx),
       ]);
@@ -853,7 +849,7 @@ export class ReportService {
 
   async recordFeishuTest(actor: Actor, teamId: string): Promise<void> {
     teamId = idSchema.parse(teamId);
-    await moduleTransaction(this.runtime, actor, 'reports', 'reports.record-feishu-test', async tx => {
+    await tenantTransaction(this.runtime, actor, 'reports', 'reports.record-feishu-test', async tx => {
       await this.requireFeishuTestAdministrator(actor, teamId, tx);
       await tx.insert(reportFeishuChecks).values({ tenantId: actor.tenantId, teamId, testedBy: actor.personId })
         .onConflictDoUpdate({ target: [reportFeishuChecks.tenantId, reportFeishuChecks.teamId], set: { testedBy: actor.personId, testedAt: new Date().toISOString() } });

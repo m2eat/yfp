@@ -7,7 +7,6 @@ import {
   documentReferenceCreateInputSchema,
   markdownResourceLink,
   markdownResources,
-  moduleEpochHeaderSchema,
   paginationInputSchema,
   replyPaginationInputSchema,
   resourceRefSchema,
@@ -64,7 +63,7 @@ import {
   FeishuDocumentMetadataResolver,
   type FeishuDocumentReferenceResolver,
 } from './feishu-document-metadata.js';
-import { moduleTransaction, withModuleInvocation, type ModuleTransaction } from './module-admission.js';
+import { tenantTransaction, withTenantInvocation, type ModuleTransaction } from './tenant-transaction.js';
 import { enqueueModuleJob, requireModuleJob } from './module-jobs.js';
 
 type Transaction = ModuleTransaction;
@@ -141,22 +140,8 @@ export class CollaborationService {
     this.notificationEventWriter = writer;
   }
 
-  async withCommandEpoch<T>(
-    actor: Actor,
-    target: ResourceRef | { commentId: string } | { attachmentId: string },
-    rawEpoch: unknown,
-    action: string,
-    command: () => Promise<T>,
-  ): Promise<T> {
-    const resource = 'commentId' in target
-      ? await this.threadResourceForComment(actor, target.commentId)
-      : 'attachmentId' in target
-        ? await this.threadResourceForAttachment(actor, target.attachmentId)
-        : resourceRefSchema.parse(target);
-    const epoch = moduleEpochHeaderSchema.parse(rawEpoch);
-    return withModuleInvocation(this.runtime, actor, 'collaboration', action, command, {
-      expectedModuleEpochs: { [resource.owner]: epoch },
-    });
+  withCommand<T>(actor: Actor, action: string, command: () => Promise<T>): Promise<T> {
+    return withTenantInvocation(this.runtime, actor, 'collaboration', action, command);
   }
 
   async attachmentConfiguration(actor: Actor): Promise<AttachmentConfigurationView> {
@@ -175,7 +160,7 @@ export class CollaborationService {
   ): Promise<ThreadTimelineView> {
     const pagination = paginationInputSchema.parse(rawPagination);
     await this.resourceOwners.thread(actor, resource, false);
-    const thread = await this.existingThread(actor, resource) ?? await moduleTransaction(
+    const thread = await this.existingThread(actor, resource) ?? await tenantTransaction(
       this.runtime,
       actor,
       'collaboration',
@@ -184,7 +169,6 @@ export class CollaborationService {
         await this.resourceOwners.thread(actor, resource, false, tx);
         return this.ensureThread(tx, actor, resource);
       },
-      { participants: [resource.owner] },
     );
     const subscribed = await this.isSubscribed(actor, thread.id);
     const { comments, nextCursor } = await this.timeline(actor, thread, pagination);
@@ -237,7 +221,7 @@ export class CollaborationService {
     rawInput: unknown,
   ): Promise<ThreadCommentView> {
     const input = createThreadCommentInputSchema.parse(rawInput);
-    const published = await moduleTransaction(this.runtime, actor, 'collaboration', 'thread.comment.publish', async tx => {
+    const published = await tenantTransaction(this.runtime, actor, 'collaboration', 'thread.comment.publish', async tx => {
       await this.resourceOwners.thread(actor, resource, true, tx);
       const thread = await this.ensureThread(tx, actor, resource);
       const existing = await this.commentByPublicationKey(tx, actor, input.idempotencyKey);
@@ -301,7 +285,7 @@ export class CollaborationService {
         });
       }
       return this.commentView({ comment, author });
-    }, { participants: [resource.owner, 'notifications'] });
+    });
     await this.resourceOwners.changed(actor, resource, `thread-comment:${published.id}:${published.revision}`);
     return published;
   }
@@ -309,7 +293,7 @@ export class CollaborationService {
   async updateComment(actor: Actor, commentId: string, rawInput: unknown): Promise<ThreadCommentView> {
     const input = updateThreadCommentInputSchema.parse(rawInput);
     const resource = await this.threadResourceForComment(actor, commentId);
-    const updated = await moduleTransaction(this.runtime, actor, 'collaboration', 'thread.comment.update', async tx => {
+    const updated = await tenantTransaction(this.runtime, actor, 'collaboration', 'thread.comment.update', async tx => {
       const writableThread = await this.requireWritableThread(actor, tx, await this.commentThreadId(tx, actor, commentId));
       const thread = writableThread.thread;
       const current = await this.lockComment(tx, actor, commentId);
@@ -343,7 +327,7 @@ export class CollaborationService {
       }
       await this.audit(tx, actor, thread.id, 'thread.comment.revised', 'thread_comment', comment.id, { fromRevision: previousRevision, toRevision: comment.rowVersion });
       return { comment: this.commentView({ comment, author: current.author }), resource: thread.resource };
-    }, { participants: [resource.owner] });
+    });
     await this.resourceOwners.changed(actor, updated.resource, `thread-comment:${updated.comment.id}:${updated.comment.revision}`);
     return updated.comment;
   }
@@ -351,7 +335,7 @@ export class CollaborationService {
   async deleteComment(actor: Actor, commentId: string, rawInput: unknown): Promise<void> {
     const input = deleteThreadCommentInputSchema.parse(rawInput);
     const resource = await this.threadResourceForComment(actor, commentId);
-    const deletedComment = await moduleTransaction(this.runtime, actor, 'collaboration', 'thread.comment.delete', async tx => {
+    const deletedComment = await tenantTransaction(this.runtime, actor, 'collaboration', 'thread.comment.delete', async tx => {
       const writableThread = await this.requireWritableThread(actor, tx, await this.commentThreadId(tx, actor, commentId));
       const thread = writableThread.thread;
       const current = await this.lockComment(tx, actor, commentId);
@@ -370,7 +354,7 @@ export class CollaborationService {
       if (!deleted) throw new DomainError(409, 'COMMENT_VERSION_CONFLICT', '评论已被他人修改，请刷新后再试');
       await this.audit(tx, actor, deleted.threadId, 'thread.comment.deleted', 'thread_comment', deleted.id, { revision: deleted.rowVersion });
       return { id: deleted.id, resource: thread.resource, revision: deleted.rowVersion };
-    }, { participants: [resource.owner] });
+    });
     await this.resourceOwners.changed(actor, deletedComment.resource, `thread-comment:${deletedComment.id}:${deletedComment.revision}:deleted`);
   }
 
@@ -396,7 +380,7 @@ export class CollaborationService {
 
   async setSubscription(actor: Actor, resource: ResourceRef, rawInput: unknown): Promise<ThreadView> {
     const input = threadSubscriptionInputSchema.parse(rawInput);
-    return moduleTransaction(this.runtime, actor, 'collaboration', 'thread.subscription.set', async tx => {
+    return tenantTransaction(this.runtime, actor, 'collaboration', 'thread.subscription.set', async tx => {
       await this.resourceOwners.thread(actor, resource, true, tx);
       const thread = await this.ensureThread(tx, actor, resource);
       if (input.subscribed) {
@@ -410,7 +394,7 @@ export class CollaborationService {
       }
       await this.audit(tx, actor, thread.id, input.subscribed ? 'thread.subscription.created' : 'thread.subscription.removed', 'thread_subscription', thread.id, {});
       return this.threadView(thread, input.subscribed);
-    }, { participants: [resource.owner] });
+    });
   }
 
   async startAttachment(
@@ -422,7 +406,7 @@ export class CollaborationService {
     const policy = attachmentPolicy();
     const name = requireAllowedAttachmentName(input.name);
     if (input.size > policy.maxAttachmentBytes) throw new DomainError(400, 'ATTACHMENT_TOO_LARGE', `单个附件不能超过 ${policy.maxAttachmentBytes} 字节`);
-    return moduleTransaction(this.runtime, actor, 'collaboration', 'thread.attachment.create', async tx => {
+    return tenantTransaction(this.runtime, actor, 'collaboration', 'thread.attachment.create', async tx => {
       await this.resourceOwners.thread(actor, resource, true, tx);
       const thread = await this.ensureThread(tx, actor, resource);
       const unsubmitted = await tx.select({ id: threadAttachments.id }).from(threadAttachments).where(and(
@@ -452,13 +436,13 @@ export class CollaborationService {
         uploadPath: `/attachments/${attachment.id}/content`,
         attachmentPolicy: policy,
       };
-    }, { participants: [resource.owner] });
+    });
   }
 
   async uploadAttachment(actor: Actor, attachmentId: string, source: AsyncIterable<Buffer | Uint8Array>): Promise<AttachmentUploadView> {
     const resource = await this.threadResourceForAttachment(actor, attachmentId);
-    return withModuleInvocation(this.runtime, actor, 'collaboration', 'thread.attachment.upload', async () => {
-      const initial = await moduleTransaction(this.runtime, actor, 'collaboration', 'thread.attachment.upload.begin', async tx => {
+    return withTenantInvocation(this.runtime, actor, 'collaboration', 'thread.attachment.upload', async () => {
+      const initial = await tenantTransaction(this.runtime, actor, 'collaboration', 'thread.attachment.upload.begin', async tx => {
         const { attachment, thread } = await this.authorizedAttachment(actor, tx, attachmentId);
         this.requireThreadResource(thread, resource);
         if (attachment.uploadedBy !== actor.personId) throw new DomainError(403, 'ATTACHMENT_UPLOAD_DENIED', '只能上传自己创建的附件');
@@ -469,7 +453,7 @@ export class CollaborationService {
           eq(threadAttachments.state, attachment.state),
         ));
         return { attachment };
-      }, { participants: [resource.owner] });
+      });
 
       let storage: PrivateAttachmentStorage | undefined;
       let result: UploadedAttachment;
@@ -492,7 +476,7 @@ export class CollaborationService {
 
       let uploaded: AttachmentUploadView & { resource: ResourceRef };
       try {
-        uploaded = await moduleTransaction(this.runtime, actor, 'collaboration', 'thread.attachment.upload.finalize', async tx => {
+        uploaded = await tenantTransaction(this.runtime, actor, 'collaboration', 'thread.attachment.upload.finalize', async tx => {
           const { attachment, thread } = await this.authorizedAttachment(actor, tx, attachmentId);
           this.requireThreadResource(thread, resource);
           if (attachment.uploadedBy !== actor.personId || attachment.state !== 'scanning') {
@@ -521,7 +505,7 @@ export class CollaborationService {
             attachmentPolicy: attachmentPolicy(),
             resource: thread.resource,
           };
-        }, { participants: [resource.owner] });
+        });
       } catch (error) {
         if (storage) await storage.remove(initial.attachment.objectKey).catch(() => undefined);
         throw error;
@@ -532,12 +516,12 @@ export class CollaborationService {
         uploadPath: uploaded.uploadPath,
         attachmentPolicy: uploaded.attachmentPolicy,
       };
-    }, { participants: [resource.owner] });
+    });
   }
 
   async discardAttachment(actor: Actor, attachmentId: string): Promise<void> {
     const resource = await this.threadResourceForAttachment(actor, attachmentId);
-    const objectKey = await moduleTransaction(this.runtime, actor, 'collaboration', 'thread.attachment.discard', async tx => {
+    const objectKey = await tenantTransaction(this.runtime, actor, 'collaboration', 'thread.attachment.discard', async tx => {
       const { attachment, thread } = await this.authorizedAttachment(actor, tx, attachmentId);
       this.requireThreadResource(thread, resource);
       if (attachment.uploadedBy !== actor.personId) throw new DomainError(403, 'ATTACHMENT_DELETE_DENIED', '只能移除自己未发布的附件');
@@ -549,7 +533,7 @@ export class CollaborationService {
       ));
       await this.audit(tx, actor, thread.id, 'thread.attachment.discarded', 'thread_attachment', attachment.id, { state: attachment.state });
       return attachment.objectKey;
-    }, { participants: [resource.owner] });
+    });
     try {
       await (this.storage ?? defaultAttachmentStorage()).remove(objectKey);
     } catch {
@@ -696,17 +680,17 @@ export class CollaborationService {
     rawInput: unknown,
   ): Promise<DocumentReferenceView> {
     const input = documentReferenceCreateInputSchema.parse(rawInput);
-    const reference = await withModuleInvocation(
+    const reference = await withTenantInvocation(
       this.runtime,
       actor,
       'collaboration',
       'thread.document_reference.create',
       async () => {
-        await moduleTransaction(this.runtime, actor, 'collaboration', 'thread.document_reference.create', async tx => {
+        await tenantTransaction(this.runtime, actor, 'collaboration', 'thread.document_reference.create', async tx => {
           await this.resourceOwners.thread(actor, resource, true, tx);
-        }, { participants: [resource.owner, 'feishu'] });
+        });
         const resolved = await this.documentResolver.resolveFeishuDocumentReference(actor, input.url);
-        return moduleTransaction(this.runtime, actor, 'collaboration', 'thread.document_reference.create', async tx => {
+        return tenantTransaction(this.runtime, actor, 'collaboration', 'thread.document_reference.create', async tx => {
           await this.resourceOwners.thread(actor, resource, true, tx);
           const thread = await this.ensureThread(tx, actor, resource);
           const resourceId = documentResourceId(resolved.url);
@@ -741,9 +725,8 @@ export class CollaborationService {
             },
             resource: thread.resource,
           };
-        }, { participants: [resource.owner, 'feishu'] });
+        });
       },
-      { participants: [resource.owner, 'feishu'] },
     );
     await this.resourceOwners.changed(actor, reference.resource, `thread-document:${reference.reference.id}`);
     return reference.reference;
@@ -756,7 +739,7 @@ export class CollaborationService {
     const tenantRows = await this.runtime.db.select({ tenantId: tenants.id }).from(tenants);
     for (const tenant of tenantRows) {
       try {
-        await moduleTransaction(
+        await tenantTransaction(
           this.runtime,
           { tenantId: tenant.tenantId, system: 'collaboration-attachment-expiry' },
           'collaboration',
@@ -791,7 +774,7 @@ export class CollaborationService {
     } catch {
       return 0;
     }
-    const stale = await moduleTransaction(
+    const stale = await tenantTransaction(
       this.runtime,
       execution.authority,
       'collaboration',
@@ -806,7 +789,7 @@ export class CollaborationService {
     );
     let expired = 0;
     for (const candidate of stale) {
-      const attachment = await moduleTransaction(
+      const attachment = await tenantTransaction(
         this.runtime,
         execution.authority,
         'collaboration',
@@ -1269,7 +1252,7 @@ export class CollaborationService {
     const rejected = error instanceof DomainError && ['ATTACHMENT_REJECTED', 'ATTACHMENT_TYPE_REJECTED'].includes(error.code);
     const state = rejected ? 'rejected' : 'failed';
     const reason = error instanceof DomainError ? error.message : '上传或安全检查失败，请重试';
-    return moduleTransaction(this.runtime, actor, 'collaboration', 'thread.attachment.upload.finalize', async tx => {
+    return tenantTransaction(this.runtime, actor, 'collaboration', 'thread.attachment.upload.finalize', async tx => {
       const { attachment, thread } = await this.authorizedAttachment(actor, tx, attachmentId);
       this.requireThreadResource(thread, resource);
       if (attachment.uploadedBy !== actor.personId || attachment.state !== 'scanning') return null;
@@ -1283,7 +1266,7 @@ export class CollaborationService {
         eq(threadAttachments.state, 'scanning'),
       )).returning();
       return updated ? { resource: thread.resource, state } : null;
-    }, { participants: [resource.owner] });
+    });
   }
 
   private async attachmentForActor(actor: Actor, attachmentId: string): Promise<{ attachment: AttachmentRow; thread: ThreadRow; comment: CommentRow | null }> {

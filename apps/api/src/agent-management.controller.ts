@@ -2,7 +2,6 @@ import { BadRequestException, Body, Controller, Get, Inject, Param, Patch, Post,
 import {
   decisionCreateInputSchema,
   decisionDispositionInputSchema,
-  moduleEpochHeaderSchema,
   type Actor,
   idSchema,
   managementArrangementCompareInputSchema,
@@ -14,7 +13,7 @@ import { AgentManagementService } from '@yfp/backend/agent-management';
 import { AuthService } from '@yfp/backend/auth';
 import type { Request } from 'express';
 import { RuntimeToken, type Runtime } from '@yfp/database';
-import { withModuleInvocation } from '@yfp/backend/module-admission';
+import { withTenantInvocation } from '@yfp/backend/tenant-transaction';
 
 function projectIdFromQuery(query: Record<string, unknown>): string {
   const keys = Object.keys(query);
@@ -34,10 +33,7 @@ export class AgentManagementController {
 
   private command<T>(request: Request, action: string, command: (actor: Actor) => Promise<T>): Promise<T> {
     const actor = this.auth.requireActor(request);
-    const epoch = moduleEpochHeaderSchema.parse(request.headers['x-yfp-work-epoch']);
-    return withModuleInvocation(this.runtime, actor, 'management', action, () => command(actor), {
-      expectedModuleEpochs: { work: epoch },
-    });
+    return withTenantInvocation(this.runtime, actor, 'management', action, () => command(actor));
   }
 
   @Get('assistant/management')

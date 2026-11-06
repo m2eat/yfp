@@ -28,7 +28,7 @@ export class IntegrationsController {
 
   private workCommand<T>(request: Request, action: string, command: (actor: Actor) => Promise<T>): Promise<T> {
     const actor = this.auth.requireActor(request);
-    return this.workService().withCommandEpoch(actor, request.headers['x-yfp-work-epoch'], action, () => command(actor));
+    return this.workService().withCommand(actor, action, () => command(actor));
   }
 
   private workService(): WorkService {

@@ -7,7 +7,7 @@ import type {
 } from '@yfp/contracts';
 import { DomainError } from './errors.js';
 
-import type { ModuleTransaction } from './module-admission.js';
+import type { ModuleTransaction } from './tenant-transaction.js';
 import type { CollaborationService } from './collaboration.js';
 import type { WorkService } from './work.js';
 

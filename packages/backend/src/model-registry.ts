@@ -18,7 +18,7 @@ import {
 } from '@yfp/database';
 import { DomainError } from './errors.js';
 import { createPiRuntime, effectiveModelApi, validatePiModelCapabilities } from './agent-context.js';
-import { moduleReadDatabase, moduleTransaction, withModuleInvocation } from './module-admission.js';
+import { moduleReadDatabase, tenantTransaction, withTenantInvocation } from './tenant-transaction.js';
 import { organizationAdminPredicate } from './grants.js';
 
 type ModelRecord = typeof assistantModels.$inferSelect;
@@ -53,7 +53,7 @@ export class ModelRegistryService {
     const effective = effectiveModelSettings(parsed);
     this.assertDefaultEnabled(parsed.enabled, parsed.isDefault);
 
-    return moduleTransaction(this.runtime, actor, 'models', 'create', async tx => {
+    return tenantTransaction(this.runtime, actor, 'models', 'create', async tx => {
       await this.requireAdmin(actor, tx);
       const [nameConflict] = await tx.select({ id: assistantModels.id }).from(assistantModels).where(and(
         eq(assistantModels.tenantId, actor.tenantId),
@@ -100,7 +100,7 @@ export class ModelRegistryService {
     const effective = effectiveModelSettings(parsed);
     this.assertDefaultEnabled(parsed.enabled, parsed.isDefault);
 
-    return moduleTransaction(this.runtime, actor, 'models', 'update', async tx => {
+    return tenantTransaction(this.runtime, actor, 'models', 'update', async tx => {
       await this.requireAdmin(actor, tx);
       const [current] = await tx.select().from(assistantModels).where(and(
         eq(assistantModels.tenantId, actor.tenantId),
@@ -156,7 +156,7 @@ export class ModelRegistryService {
   }
 
   async check(actor: Actor, id: string): Promise<AssistantModelCheckView> {
-    return withModuleInvocation(this.runtime, actor, 'models', 'check', async () => {
+    return withTenantInvocation(this.runtime, actor, 'models', 'check', async () => {
       await this.requireAdmin(actor);
       const [model] = await moduleReadDatabase(this.runtime).select().from(assistantModels).where(and(
         eq(assistantModels.tenantId, actor.tenantId),

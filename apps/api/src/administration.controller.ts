@@ -42,7 +42,7 @@ export class AdministrationController {
 
   private command<T>(request: Request, action: string, command: (actor: Actor) => Promise<T>): Promise<T> {
     const actor = this.auth.requireActor(request);
-    return this.work.withCommandEpoch(actor, request.headers['x-yfp-work-epoch'], action, () => command(actor));
+    return this.work.withCommand(actor, action, () => command(actor));
   }
 
   @Get('projects/tree')

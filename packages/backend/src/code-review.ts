@@ -42,7 +42,7 @@ import {
 } from '@yfp/database';
 import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
 import { DomainError } from './errors.js';
-import { moduleReadDatabase, moduleTransaction, withModuleInvocation, type ModuleTransaction } from './module-admission.js';
+import { moduleReadDatabase, tenantTransaction, withTenantInvocation, type ModuleTransaction } from './tenant-transaction.js';
 import { recordPlanChange } from './plan-baseline.js';
 import { getCodePlatform, listCodePlatforms } from './code-platform.js';
 import { normalizeCodeInstanceUrl } from './code-platform-http.js';
@@ -504,7 +504,7 @@ async function prepareRefresh(
   issueId: string,
   version: number,
 ): Promise<{ issue: Issue; prepared: PreparedRefresh[] }> {
-  return moduleTransaction(runtime, actor, 'work', 'work.code_review.refresh.prepare', async tx => {
+  return tenantTransaction(runtime, actor, 'work', 'work.code_review.refresh.prepare', async tx => {
     const issue = await lockIssue(tx, actor.tenantId, issueId);
     await work.requireWritableProject(actor, issue.projectId, false, tx);
     if (issue.rowVersion !== version) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
@@ -549,7 +549,7 @@ async function applyRefresh(
   prepared: readonly PreparedRefresh[],
   results: readonly PromiseSettledResult<CodeEvidenceSnapshot>[],
 ): Promise<void> {
-  const outcome = await moduleTransaction(runtime, actor, 'work', 'work.code_review.refresh.record', async tx => {
+  const outcome = await tenantTransaction(runtime, actor, 'work', 'work.code_review.refresh.record', async tx => {
     const issue = await lockIssue(tx, actor.tenantId, issueId);
     await work.requireWritableProject(actor, issue.projectId, false, tx);
     if (issue.rowVersion !== version) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
@@ -675,7 +675,7 @@ export async function createCodeConnection(
   if (!codePlatformEncryptionAvailable()) {
     throw new DomainError(503, 'CODE_PLATFORM_CREDENTIALS_UNAVAILABLE', '代码平台凭据加密密钥尚未配置');
   }
-  return moduleTransaction(runtime, actor, 'work', 'work.code_connection.create', async tx => {
+  return tenantTransaction(runtime, actor, 'work', 'work.code_connection.create', async tx => {
     await work.requireWritableProject(actor, projectId, true, tx);
     const readerIds = await validateReaderIds(tx, actor, projectId, parsed.readerIds, true);
     getCodePlatform(parsed.provider);
@@ -717,7 +717,7 @@ export async function updateCodeConnection(
     throw new DomainError(503, 'CODE_PLATFORM_CREDENTIALS_UNAVAILABLE', '代码平台凭据加密密钥尚未配置');
   }
   const projectId = await connectionProjectId(moduleReadDatabase(runtime), actor.tenantId, connectionId);
-  return moduleTransaction(runtime, actor, 'work', 'work.code_connection.update', async tx => {
+  return tenantTransaction(runtime, actor, 'work', 'work.code_connection.update', async tx => {
     await work.requireWritableProject(actor, projectId, true, tx);
     const connection = await lockConnection(tx, actor.tenantId, connectionId);
     if (connection.projectId !== projectId) throw new DomainError(409, 'CODE_CONNECTION_CHANGED', '代码连接所属项目已变化，请刷新后重试');
@@ -759,9 +759,9 @@ export async function updateCodeConnection(
 
 export async function checkCodeConnection(runtime: Runtime, work: WorkService, actor: Actor, connectionId: string, raw: unknown): Promise<CodeConnectionView> {
   const { version } = codeVersionSchema.parse(raw);
-  return withModuleInvocation(runtime, actor, 'work', 'work.code_connection.check', async () => {
+  return withTenantInvocation(runtime, actor, 'work', 'work.code_connection.check', async () => {
     const projectId = await connectionProjectId(moduleReadDatabase(runtime), actor.tenantId, connectionId);
-    const prepared = await moduleTransaction(runtime, actor, 'work', 'work.code_connection.check.prepare', async tx => {
+    const prepared = await tenantTransaction(runtime, actor, 'work', 'work.code_connection.check.prepare', async tx => {
       await work.requireWritableProject(actor, projectId, true, tx);
       const connection = await lockConnection(tx, actor.tenantId, connectionId);
       if (connection.projectId !== projectId) throw new DomainError(409, 'CODE_CONNECTION_CHANGED', '代码连接所属项目已变化，请刷新后重试');
@@ -777,7 +777,7 @@ export async function checkCodeConnection(runtime: Runtime, work: WorkService, a
     try {
       repositoryInfo = await getCodePlatform(prepared.provider).inspectRepository(prepared.access);
     } catch {
-      const failed = await moduleTransaction(runtime, actor, 'work', 'work.code_connection.check.failed', async tx => {
+      const failed = await tenantTransaction(runtime, actor, 'work', 'work.code_connection.check.failed', async tx => {
         await work.requireWritableProject(actor, projectId, true, tx);
         const connection = await lockConnection(tx, actor.tenantId, connectionId);
         if (connection.projectId !== projectId) return false;
@@ -791,7 +791,7 @@ export async function checkCodeConnection(runtime: Runtime, work: WorkService, a
       if (!failed) throw new DomainError(409, 'CODE_CONNECTION_CHANGED', '代码连接已变化，不能保存旧配置的检查结果');
       throw externalFailure();
     }
-    return moduleTransaction(runtime, actor, 'work', 'work.code_connection.check.record', async tx => {
+    return tenantTransaction(runtime, actor, 'work', 'work.code_connection.check.record', async tx => {
       await work.requireWritableProject(actor, projectId, true, tx);
       const connection = await lockConnection(tx, actor.tenantId, connectionId);
       if (connection.projectId !== projectId) throw new DomainError(409, 'CODE_CONNECTION_CHANGED', '代码连接所属项目已变化，请刷新后重试');
@@ -912,7 +912,7 @@ export async function linkCodePull(
   input: LinkCodePullInput,
 ): Promise<IssueCodeReviewView> {
   const parsed = linkCodePullSchema.parse(input);
-  const result = await moduleTransaction(runtime, actor, 'work', 'work.code_review.link', async tx => {
+  const result = await tenantTransaction(runtime, actor, 'work', 'work.code_review.link', async tx => {
     const issue = await lockIssue(tx, actor.tenantId, issueId);
     await work.requireWritableProject(actor, issue.projectId, true, tx);
     if (issue.rowVersion !== parsed.version) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
@@ -963,7 +963,7 @@ export async function unlinkCodePull(
   input: UnlinkCodePullInput,
 ): Promise<IssueCodeReviewView> {
   const parsed = unlinkCodePullSchema.parse(input);
-  const result = await moduleTransaction(runtime, actor, 'work', 'work.code_review.unlink', async tx => {
+  const result = await tenantTransaction(runtime, actor, 'work', 'work.code_review.unlink', async tx => {
     const issue = await lockIssue(tx, actor.tenantId, issueId);
     await work.requireWritableProject(actor, issue.projectId, true, tx);
     if (issue.rowVersion !== parsed.version) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
@@ -993,7 +993,7 @@ export async function unlinkCodePull(
 
 export async function refreshCodeReview(runtime: Runtime, work: WorkService, actor: Actor, issueId: string, raw: unknown): Promise<IssueCodeReviewView> {
   const { version } = codeVersionSchema.parse(raw);
-  return withModuleInvocation(runtime, actor, 'work', 'work.code_review.refresh', async () => {
+  return withTenantInvocation(runtime, actor, 'work', 'work.code_review.refresh', async () => {
     const { issue, prepared } = await prepareRefresh(runtime, work, actor, issueId, version);
     const results = await readPreparedPulls(prepared);
     await applyRefresh(runtime, work, actor, issueId, version, prepared, results);
@@ -1009,9 +1009,9 @@ export async function decideCodeReview(
   input: DecideCodeReviewInput,
 ): Promise<IssueCodeReviewView> {
   const parsed = decideCodeReviewSchema.parse(input);
-  return withModuleInvocation(runtime, actor, 'work', 'work.code_review.decide', async () => {
+  return withTenantInvocation(runtime, actor, 'work', 'work.code_review.decide', async () => {
     await refreshCodeReview(runtime, work, actor, issueId, { version: parsed.version });
-    const issue = await moduleTransaction(runtime, actor, 'work', 'work.code_review.decision.record', async tx => {
+    const issue = await tenantTransaction(runtime, actor, 'work', 'work.code_review.decision.record', async tx => {
       const locked = await lockIssue(tx, actor.tenantId, issueId);
       await work.requireWritableProject(actor, locked.projectId, false, tx);
       if (locked.rowVersion !== parsed.version) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');

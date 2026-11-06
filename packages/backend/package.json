@@ -20,9 +20,9 @@
       "types": "./dist/tenant-modules.d.ts",
       "default": "./dist/tenant-modules.js"
     },
-    "./module-admission": {
-      "types": "./dist/module-admission.d.ts",
-      "default": "./dist/module-admission.js"
+    "./tenant-transaction": {
+      "types": "./dist/tenant-transaction.d.ts",
+      "default": "./dist/tenant-transaction.js"
     },
     "./module-jobs": {
       "types": "./dist/module-jobs.d.ts",

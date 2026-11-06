@@ -1,6 +1,6 @@
 import { builtinModuleJobContracts, type ModuleDeploymentManifest, type ModuleJobContract, type ModuleJobKey } from '@yfp/contracts';
 import { describeModuleJobContract, type ModuleJobRecord, type Runtime } from '@yfp/database';
-import type { ModuleTransaction } from './module-admission.js';
+import type { ModuleTransaction } from './tenant-transaction.js';
 import type { ModuleJobWorkerDefinition } from './module-job-worker.js';
 import { AdministrationService } from './administration.js';
 import {

@@ -5,7 +5,7 @@ import { auditEvents, capacityWindows, closeRuntime, createModuleManifest, creat
 import { builtinModuleCatalog, type Actor } from '@yfp/contracts';
 import { WorkService } from '../src/work.js';
 import { AdministrationService } from '../src/administration.js';
-import { moduleTransaction, withModuleInvocation, type ModuleTransaction } from '../src/module-admission.js';
+import { tenantTransaction, withTenantInvocation, type ModuleTransaction } from '../src/tenant-transaction.js';
 import { createBackend } from '../src/modules.js';
 import { organizationAdminGrant, projectGrant } from '../../../test/authorization-fixtures.js';
 import { clearTestModuleState, provisionTestModules } from './module-fixtures.js';
@@ -85,7 +85,7 @@ describe('Module admission at the business transaction seam', () => {
   it('serializes role revocation behind a writer and denies all later writes from that former manager', async () => {
     const f = await fixture(), held = barrier<number>(), release = barrier();
     const administration = new AdministrationService(runtime);
-    const writing = moduleTransaction(runtime, f.actor, 'work', 'work.authority_barrier', async tx => {
+    const writing = tenantTransaction(runtime, f.actor, 'work', 'work.authority_barrier', async tx => {
       held.resolve(await connectionId(tx));
       await release.promise;
       return work.createIssue(f.actor, f.projectId, issueInput);
@@ -103,7 +103,7 @@ describe('Module admission at the business transaction seam', () => {
   it('rechecks the owner role after waiting for an already-running revocation transaction', async () => {
     const f = await fixture(), held = barrier<number>(), release = barrier();
     const administration = new AdministrationService(runtime);
-    const revoking = moduleTransaction(runtime, f.administrator, 'work', 'work.revoke_barrier', async tx => {
+    const revoking = tenantTransaction(runtime, f.administrator, 'work', 'work.revoke_barrier', async tx => {
       await administration.removeMember(f.administrator, f.projectId, f.actor.personId, 1);
       held.resolve(await connectionId(tx));
       await release.promise;
@@ -121,7 +121,7 @@ describe('Module admission at the business transaction seam', () => {
 
   it('invalidates a paused invocation on current-role revocation, even though its actor remains active', async () => {
     const f = await fixture(), started = barrier(), resume = barrier();
-    const execution = withModuleInvocation(runtime, f.actor, 'work', 'work.paused_authority', async () => {
+    const execution = withTenantInvocation(runtime, f.actor, 'work', 'work.paused_authority', async () => {
       started.resolve();
       await resume.promise;
       return work.createIssue(f.actor, f.projectId, issueInput);
@@ -139,7 +139,7 @@ describe('Module admission at the business transaction seam', () => {
   it('rolls back business facts, their audit, invocation and nested management outbox together', async () => {
     const f = await fixture();
     const composedWork = createBackend(runtime).get('work');
-    await expect(moduleTransaction(runtime, f.actor, 'work', 'work.rollback', async () => {
+    await expect(tenantTransaction(runtime, f.actor, 'work', 'work.rollback', async () => {
       await composedWork.createIssue(f.actor, f.projectId, issueInput);
       throw new Error('Deliberate business rollback');
     })).rejects.toThrow('Deliberate business rollback');

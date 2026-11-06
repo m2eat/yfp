@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Banner, Button, Tag, Toast } from "@douyinfe/semi-ui";
-import type { CommandActivityView } from "@yfp/contracts";
+import type { CommandActivityStatus, CommandActivityView } from "@yfp/contracts";
 
 import { ErrorPanel, LoadingPanel } from "@/components/states";
 import { activityApi, activityQueryKey } from "@/lib/activity-api";
@@ -8,55 +8,100 @@ import { isApiClientError } from "@/lib/api";
 import { formatDateTime } from "@/lib/format";
 import "@/components/agent-activity.css";
 
-function useUndo(csrfToken: string) {
+type Decision = "confirm" | "reject" | "undo";
+
+const statusTags: Partial<Record<CommandActivityStatus, { label: string; color: "orange" | "grey" | "blue" }>> = {
+  pending: { label: "待确认", color: "orange" },
+  confirming: { label: "执行中", color: "blue" },
+  rejected: { label: "已拒绝", color: "grey" },
+  expired: { label: "已过期", color: "grey" },
+};
+
+function failure(error: unknown, fallback: string): string {
+  return isApiClientError(error) || error instanceof Error ? error.message : fallback;
+}
+
+function useActivities() {
+  return useQuery({ queryKey: activityQueryKey, queryFn: () => activityApi.list(20) });
+}
+
+/** Confirm, reject or undo; each changes (or settles) business facts, so every work view reloads afterwards. */
+function useDecision(csrfToken: string) {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (activity: CommandActivityView) => activityApi.undo(csrfToken, activity.id),
-    onSuccess: activity => Toast.success(`已撤销：${activity.summary}`),
-    onError: error => Toast.error(isApiClientError(error) || error instanceof Error ? error.message : "撤销未完成，请稍后重试。"),
-    // Undo changes business facts, so every work view must reload.
+    mutationFn: ({ activity, decision }: { activity: CommandActivityView; decision: Decision }) => activityApi[decision](csrfToken, activity.id),
+    onSuccess: (activity, { decision }) => {
+      if (decision === "confirm") Toast.success(`已执行：${activity.summary}`);
+      else if (decision === "reject") Toast.info(`已拒绝：${activity.summary}`);
+      else Toast.success(`已撤销：${activity.summary}`);
+    },
+    onError: error => Toast.error(failure(error, "操作未完成，请稍后重试。")),
     onSettled: () => queryClient.invalidateQueries({ predicate: query => ["assistant", "work", "work-context"].includes(String(query.queryKey[0])) }),
   });
 }
 
-/** The Agent's latest action, shown above the composer while it can still be undone. */
-export function LatestAgentAction({ csrfToken }: { csrfToken: string }) {
-  const query = useQuery({ queryKey: activityQueryKey, queryFn: () => activityApi.list(20) });
-  const undo = useUndo(csrfToken);
-  const latest = query.data?.find(activity => activity.undoable);
-  if (!latest) return null;
-  return <Banner
-    className="agent-activity-latest"
-    closeIcon={null}
-    description={<span className="agent-activity-latest__body">
-      <span>Agent 刚刚{latest.summary}</span>
-      <Button loading={undo.isPending} onClick={() => undo.mutate(latest)} size="small" theme="borderless">撤销</Button>
-    </span>}
-    fullMode={false}
-    type="info"
-  />;
+function DecisionButtons({ activity, decision }: { activity: CommandActivityView; decision: ReturnType<typeof useDecision> }) {
+  const busy = (kind: Decision) => decision.isPending && decision.variables?.activity.id === activity.id && decision.variables.decision === kind;
+  if (activity.status === "pending") {
+    return <span className="agent-activity__actions">
+      <Button disabled={decision.isPending} loading={busy("confirm")} onClick={() => decision.mutate({ activity, decision: "confirm" })} size="small" theme="solid">确认执行</Button>
+      <Button disabled={decision.isPending} loading={busy("reject")} onClick={() => decision.mutate({ activity, decision: "reject" })} size="small" theme="borderless">拒绝</Button>
+    </span>;
+  }
+  if (activity.undoable) {
+    return <Button disabled={decision.isPending} loading={busy("undo")} onClick={() => decision.mutate({ activity, decision: "undo" })} size="small" theme="borderless">撤销</Button>;
+  }
+  return null;
 }
 
-/** Recent actions executed by the current user, through the UI or by the Agent on their behalf. */
+/** Above the composer: what the Agent is waiting on the user for, and its latest undoable action. */
+export function LatestAgentAction({ csrfToken }: { csrfToken: string }) {
+  const query = useActivities();
+  const decision = useDecision(csrfToken);
+  const pending = query.data?.filter(activity => activity.status === "pending") ?? [];
+  const latest = query.data?.find(activity => activity.undoable);
+  if (pending.length === 0 && !latest) return null;
+  return <div className="agent-activity-latest">
+    {pending.map(activity => <Banner
+      closeIcon={null}
+      description={<span className="agent-activity-latest__body"><span>Agent 准备：{activity.summary}</span><DecisionButtons activity={activity} decision={decision} /></span>}
+      fullMode={false}
+      key={activity.id}
+      type="warning"
+    />)}
+    {latest ? <Banner
+      closeIcon={null}
+      description={<span className="agent-activity-latest__body"><span>Agent 刚刚{latest.summary}</span><DecisionButtons activity={latest} decision={decision} /></span>}
+      fullMode={false}
+      type="info"
+    /> : null}
+  </div>;
+}
+
+/** Recent actions of the current user, executed manually or by the Agent on their behalf. */
 export function AgentActivityList({ csrfToken }: { csrfToken: string }) {
-  const query = useQuery({ queryKey: activityQueryKey, queryFn: () => activityApi.list(20) });
-  const undo = useUndo(csrfToken);
+  const query = useActivities();
+  const decision = useDecision(csrfToken);
   if (query.isPending) return <LoadingPanel rows={3} />;
   if (query.isError) return <ErrorPanel error={query.error} onRetry={() => { void query.refetch(); }} title="无法加载最近操作" />;
   return <section aria-labelledby="agent-activity-title" className="agent-activity-list">
     <h3 id="agent-activity-title">最近操作</h3>
     {query.data.length === 0 ? <p className="agent-activity-list__empty">还没有操作记录。</p> : <ul>
-      {query.data.map(activity => <li key={activity.id}>
-        <div className="agent-activity-list__main">
-          <Tag color={activity.via === "agent" ? "violet" : "grey"} size="small">{activity.via === "agent" ? "Agent" : "手动"}</Tag>
-          <span className={activity.undoneAt ? "agent-activity-list__undone" : undefined}>{activity.summary}</span>
-          {activity.undoneAt ? <Tag size="small">已撤销</Tag> : null}
-        </div>
-        <div className="agent-activity-list__meta">
-          <time dateTime={activity.createdAt}>{formatDateTime(activity.createdAt)}</time>
-          {activity.undoable ? <Button loading={undo.isPending && undo.variables?.id === activity.id} onClick={() => undo.mutate(activity)} size="small" theme="borderless">撤销</Button> : null}
-        </div>
-      </li>)}
+      {query.data.map(activity => {
+        const tag = statusTags[activity.status];
+        return <li key={activity.id}>
+          <div className="agent-activity-list__main">
+            <Tag color={activity.via === "agent" ? "violet" : "grey"} size="small">{activity.via === "agent" ? "Agent" : "手动"}</Tag>
+            <span className={activity.undoneAt ? "agent-activity-list__undone" : undefined}>{activity.summary}</span>
+            {tag ? <Tag color={tag.color} size="small">{tag.label}</Tag> : null}
+            {activity.undoneAt ? <Tag size="small">已撤销</Tag> : null}
+          </div>
+          <div className="agent-activity-list__meta">
+            <time dateTime={activity.createdAt}>{formatDateTime(activity.decidedAt ?? activity.createdAt)}</time>
+            <DecisionButtons activity={activity} decision={decision} />
+          </div>
+        </li>;
+      })}
     </ul>}
   </section>;
 }

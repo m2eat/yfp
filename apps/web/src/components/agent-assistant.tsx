@@ -387,7 +387,7 @@ export function AgentAssistant({ open, suggestedScope, presentation = 'panel', i
         if (!runEvent) return;
         setRunEvents(previous => ({ ...previous, [runId]: runEvent }));
         if (isTerminalEvent(runEvent)) source.close();
-        if (runEvent.type === 'command' || isTerminalEvent(runEvent)) void queryClient.invalidateQueries({ queryKey: activityQueryKey });
+        if (runEvent.type === 'command' || runEvent.type === 'command_pending' || isTerminalEvent(runEvent)) void queryClient.invalidateQueries({ queryKey: activityQueryKey });
         void queryClient.invalidateQueries({ queryKey: ['assistant', 'session', selectedSessionId] });
         void queryClient.invalidateQueries({ queryKey: ['assistant', 'runs'] });
       });
@@ -1703,6 +1703,7 @@ function runEventLabel(event: RunEventView): string {
     case 'read_project_candidates': return '正在读取候选人的职责、技能和容量依据。';
     case 'proposal_saved': return '已创建待确认提案。';
     case 'command': return typeof event.payload.summary === 'string' ? `已执行：${event.payload.summary}。` : '已执行操作。';
+    case 'command_pending': return typeof event.payload.summary === 'string' ? `待你确认：${event.payload.summary}。` : '有一项操作待你确认。';
     default: return '正在执行已授权操作。';
   }
 }

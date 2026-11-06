@@ -1,6 +1,6 @@
 import type { Actor, CommandActivityView, ResourceRef } from '@yfp/contracts';
 import { commandActivities, type Runtime } from '@yfp/database';
-import { and, desc, eq } from 'drizzle-orm';
+import { and, desc, eq, sql } from 'drizzle-orm';
 import type { z } from 'zod';
 import { DomainError } from './errors.js';
 import { tenantTransaction, withTenantInvocation, type ModuleTransaction } from './tenant-transaction.js';
@@ -15,17 +15,32 @@ export type CommandOutcome<O> = {
   undo?: Record<string, unknown>;
 };
 
-/** One named business operation shared by the UI and Agent tools (ADR 0001). */
-export type CommandDefinition<I = any, O = any> = {
+type CommandBase<I> = {
   name: string;
   owner: string;
-  risk: 'direct';
   input: z.ZodType<I>;
-  execute(actor: Actor, input: I, via: CommandVia): Promise<CommandOutcome<O>>;
-  undo?(actor: Actor, data: Record<string, unknown>): Promise<void>;
 };
 
+/** One named business operation shared by the UI and Agent tools (ADR 0001). */
+export type CommandDefinition<I = any, O = any> = CommandBase<I> & (
+  | {
+    risk: 'direct';
+    execute(actor: Actor, input: I, via: CommandVia): Promise<CommandOutcome<O>>;
+    undo?(actor: Actor, data: Record<string, unknown>): Promise<void>;
+  }
+  | {
+    /** Agent-prepared; changes nothing until the actor confirms, then runs with their current qualifications. */
+    risk: 'confirm';
+    preview(actor: Actor, input: I): Promise<{ subject: ResourceRef; summary: string }>;
+    execute(actor: Actor, input: I, via: CommandVia): Promise<CommandOutcome<O>>;
+  }
+);
+
 type ActivityRow = typeof commandActivities.$inferSelect;
+
+const CONFIRMATION_TTL_MS = 24 * 60 * 60 * 1000;
+// Activities are ordered by when they took effect: a confirmation executes at decision time.
+const effectiveAt = sql`coalesce(${commandActivities.decidedAt}, ${commandActivities.createdAt})`;
 
 export class CommandBus {
   private readonly definitions = new Map<string, CommandDefinition>();
@@ -39,24 +54,83 @@ export class CommandBus {
     }
   }
 
+  risk(name: string): CommandDefinition['risk'] {
+    return this.definition(name).risk;
+  }
+
   /**
-   * Runs the command, then records its activity right after the business write commits. Commands may perform
+   * Runs a direct command, then records its activity right after the business write commits. Commands may perform
    * work that must stay outside SQL transactions (e.g. code-platform refresh), so the bus does not hold one.
    */
   async execute<O = unknown>(actor: Actor, name: string, rawInput: unknown, via: CommandVia): Promise<{ result: O; activity: CommandActivityView }> {
     const definition = this.definition(name);
+    if (definition.risk !== 'direct' && via.kind === 'agent') {
+      throw new DomainError(409, 'COMMAND_CONFIRMATION_REQUIRED', '该操作需要用户确认后才能执行');
+    }
     const input = definition.input.parse(rawInput);
     return withTenantInvocation(this.runtime, actor, definition.owner, `command.${name}`, async () => {
       const outcome = await definition.execute(actor, input, via) as CommandOutcome<O>;
+      const undo = definition.risk === 'direct' && definition.undo && via.kind === 'agent' ? outcome.undo ?? null : null;
       return tenantTransaction(this.runtime, actor, definition.owner, `command.${name}.record`, async tx => {
         const [row] = await tx.insert(commandActivities).values({
           tenantId: actor.tenantId, actorId: actor.personId, command: name,
           via: via.kind, runId: via.kind === 'agent' ? via.run.id : null,
-          subject: outcome.subject, summary: outcome.summary,
-          undo: via.kind === 'agent' && definition.undo && outcome.undo ? outcome.undo : null,
+          subject: outcome.subject, summary: outcome.summary, undo,
         }).returning();
         return { result: outcome.result, activity: await this.view(tx, actor, row!) };
       });
+    });
+  }
+
+  /** Records an agent-prepared confirmation without changing business facts. */
+  async prepare(actor: Actor, name: string, rawInput: unknown, via: Extract<CommandVia, { kind: 'agent' }>): Promise<CommandActivityView> {
+    const definition = this.definition(name);
+    if (definition.risk !== 'confirm') throw new DomainError(409, 'COMMAND_NOT_CONFIRMABLE', '该操作无需确认，应直接执行');
+    const input = definition.input.parse(rawInput) as Record<string, unknown>;
+    const preview = await definition.preview(actor, input);
+    return tenantTransaction(this.runtime, actor, definition.owner, `command.${name}.prepare`, async tx => {
+      const [row] = await tx.insert(commandActivities).values({
+        tenantId: actor.tenantId, actorId: actor.personId, command: name, via: 'agent', runId: via.run.id,
+        status: 'pending', subject: preview.subject, summary: preview.summary, input,
+        expiresAt: new Date(Date.now() + CONFIRMATION_TTL_MS).toISOString(),
+      }).returning();
+      return this.view(tx, actor, row!);
+    });
+  }
+
+  /** Executes a pending confirmation once; a failed execution returns it to pending for retry or rejection. */
+  async confirm<O = unknown>(actor: Actor, activityId: string): Promise<{ result: O; activity: CommandActivityView }> {
+    const claimed = await tenantTransaction(this.runtime, actor, 'identity', 'command.confirm.claim', async tx => {
+      const row = await this.lockPending(tx, actor, activityId);
+      const [updated] = await tx.update(commandActivities).set({ status: 'confirming' }).where(eq(commandActivities.id, row.id)).returning();
+      return updated!;
+    });
+    const definition = this.definition(claimed.command);
+    if (definition.risk !== 'confirm') throw new DomainError(409, 'COMMAND_NOT_CONFIRMABLE', '该操作无需确认');
+    let outcome: CommandOutcome<O>;
+    try {
+      outcome = await withTenantInvocation(this.runtime, actor, definition.owner, `command.${claimed.command}.confirm`,
+        () => definition.execute(actor, definition.input.parse(claimed.input), { kind: 'ui' }) as Promise<CommandOutcome<O>>);
+    } catch (error) {
+      await this.runtime.db.update(commandActivities).set({ status: 'pending' })
+        .where(and(eq(commandActivities.id, claimed.id), eq(commandActivities.status, 'confirming')));
+      throw error;
+    }
+    return tenantTransaction(this.runtime, actor, definition.owner, `command.${claimed.command}.record`, async tx => {
+      const [row] = await tx.update(commandActivities).set({
+        status: 'executed', subject: outcome.subject, summary: outcome.summary, input: null, decidedAt: new Date().toISOString(),
+      }).where(eq(commandActivities.id, claimed.id)).returning();
+      return { result: outcome.result, activity: await this.view(tx, actor, row!) };
+    });
+  }
+
+  async reject(actor: Actor, activityId: string): Promise<CommandActivityView> {
+    return tenantTransaction(this.runtime, actor, 'identity', 'command.reject', async tx => {
+      const row = await this.lockPending(tx, actor, activityId);
+      const [rejected] = await tx.update(commandActivities).set({
+        status: 'rejected', input: null, decidedAt: new Date().toISOString(),
+      }).where(eq(commandActivities.id, row.id)).returning();
+      return this.view(tx, actor, rejected!);
     });
   }
 
@@ -65,7 +139,7 @@ export class CommandBus {
     return this.runtime.db.transaction(async tx => {
       const rows = await tx.select().from(commandActivities).where(and(
         eq(commandActivities.tenantId, actor.tenantId), eq(commandActivities.actorId, actor.personId),
-      )).orderBy(desc(commandActivities.createdAt), desc(commandActivities.id)).limit(limit);
+      )).orderBy(desc(effectiveAt), desc(commandActivities.id)).limit(limit);
       const latest = await this.latestUndoableId(tx, actor);
       return rows.map(row => toView(row, row.id === latest));
     });
@@ -84,12 +158,22 @@ export class CommandBus {
         throw new DomainError(409, 'COMMAND_UNDO_NOT_LATEST', '只能撤销最近一次由 Agent 执行的操作');
       }
       const definition = this.definition(row.command);
-      if (!definition.undo) throw new DomainError(409, 'COMMAND_NOT_UNDOABLE', '该操作不支持撤销');
+      if (definition.risk !== 'direct' || !definition.undo) throw new DomainError(409, 'COMMAND_NOT_UNDOABLE', '该操作不支持撤销');
       await definition.undo(actor, row.undo);
       const [undone] = await tx.update(commandActivities).set({ undoneAt: new Date().toISOString() })
         .where(eq(commandActivities.id, row.id)).returning();
       return toView(undone!, false);
     });
+  }
+
+  private async lockPending(tx: ModuleTransaction, actor: Actor, activityId: string): Promise<ActivityRow> {
+    const [row] = await tx.select().from(commandActivities).where(and(
+      eq(commandActivities.tenantId, actor.tenantId), eq(commandActivities.id, activityId),
+    )).for('update');
+    if (!row || row.actorId !== actor.personId) throw new DomainError(404, 'COMMAND_ACTIVITY_NOT_FOUND', '操作记录不存在');
+    if (row.status !== 'pending') throw new DomainError(409, 'COMMAND_NOT_PENDING', '该操作已处理或正在执行');
+    if (isExpired(row)) throw new DomainError(409, 'COMMAND_CONFIRMATION_EXPIRED', '该确认已过期，请让 Agent 重新准备');
+    return row;
   }
 
   private definition(name: string): CommandDefinition {
@@ -103,19 +187,25 @@ export class CommandBus {
   }
 
   private async latestUndoableId(tx: ModuleTransaction | Runtime['db'], actor: Actor): Promise<string | null> {
-    // Single-step undo: only the most recent agent activity of any kind can qualify.
+    // Single-step undo: only the most recent executed agent activity of any kind can qualify.
     const [latest] = await tx.select({ id: commandActivities.id, undo: commandActivities.undo, undoneAt: commandActivities.undoneAt })
       .from(commandActivities).where(and(
         eq(commandActivities.tenantId, actor.tenantId), eq(commandActivities.actorId, actor.personId),
-        eq(commandActivities.via, 'agent'),
-      )).orderBy(desc(commandActivities.createdAt), desc(commandActivities.id)).limit(1);
+        eq(commandActivities.via, 'agent'), eq(commandActivities.status, 'executed'),
+      )).orderBy(desc(effectiveAt), desc(commandActivities.id)).limit(1);
     return latest && latest.undo && !latest.undoneAt ? latest.id : null;
   }
 }
 
+function isExpired(row: ActivityRow): boolean {
+  return row.expiresAt !== null && Date.parse(row.expiresAt) <= Date.now();
+}
+
 function toView(row: ActivityRow, undoable: boolean): CommandActivityView {
   return {
-    id: row.id, command: row.command, via: row.via, runId: row.runId, subject: row.subject, summary: row.summary,
-    undoable, undoneAt: row.undoneAt, createdAt: row.createdAt,
+    id: row.id, command: row.command, via: row.via,
+    status: row.status === 'pending' && isExpired(row) ? 'expired' : row.status,
+    runId: row.runId, subject: row.subject, summary: row.summary,
+    undoable, undoneAt: row.undoneAt, expiresAt: row.expiresAt, decidedAt: row.decidedAt, createdAt: row.createdAt,
   };
 }

@@ -59,6 +59,15 @@ const updateIssueToolInputSchema = agentIssueFieldsSchema.partial().extend({
   issueId: idSchema,
   version: z.number().int().positive(),
 }).strict();
+const assignSimpleIssueToolInputSchema = z.object({
+  issueId: idSchema,
+  version: z.number().int().positive(),
+  personId: idSchema,
+  reason: z.string().trim().min(1).max(2_000),
+}).strict();
+const batchUpdateIssuesToolInputSchema = z.object({
+  items: z.array(updateIssueToolInputSchema).min(1).max(20),
+}).strict();
 const commentIssueToolInputSchema = z.object({
   issueId: idSchema,
   markdown: z.string().trim().min(1).max(20_000),
@@ -264,6 +273,17 @@ async function runAgentCommand<T>(commands: CommandBus, context: AgentToolContex
   const { result, activity } = await commands.execute<T>(context.actor, name, input, { kind: 'agent', run: context.run });
   await context.emit('command', { activityId: activity.id, command: activity.command, summary: activity.summary, undoable: activity.undoable });
   return { result, activity: { id: activity.id, summary: activity.summary, undoable: activity.undoable } };
+}
+
+/** Prepares a confirmation the user must approve; nothing changes until then. */
+async function prepareAgentCommand(commands: CommandBus, context: AgentToolContext, name: string, input: unknown) {
+  await context.checkpoint();
+  const activity = await commands.prepare(context.actor, name, input, { kind: 'agent', run: context.run });
+  await context.emit('command_pending', { activityId: activity.id, command: activity.command, summary: activity.summary });
+  return {
+    status: 'awaiting_confirmation', activityId: activity.id, summary: activity.summary, expiresAt: activity.expiresAt,
+    note: '尚未执行；需用户在界面确认后才会生效。请告知用户去确认，不要声称已经完成。',
+  };
 }
 
 async function requireScopedIssue(work: WorkService, context: AgentToolContext, projectId: string, issueId: string) {
@@ -506,6 +526,40 @@ export function createWorkAgentContribution(runtime: Runtime, work: WorkService,
           });
           await recordIssueResults(context, work, [issue], { manager: true });
           return { ...issue, activity };
+        },
+      },
+      {
+        name: 'work_assign_simple_issue',
+        contractVersion: CONTRACT_VERSION,
+        action: 'assign_simple_issue',
+        scopes: [PROJECT_SCOPE],
+        description: '为简洁协作的工作项准备“分派给某位成员”的待确认操作（仅项目负责人）；不会立即生效，需用户确认。严格安排的工作项请改用提案。personId 必须来自候选人工具。',
+        inputSchema: assignSimpleIssueToolInputSchema,
+        available: (actor, scope) => projectAvailable(work, actor, scope, true),
+        execute: async (context, input) => {
+          const { data } = await requireToolProject(work, context, true);
+          const { issueId, ...assignment } = input as z.infer<typeof assignSimpleIssueToolInputSchema>;
+          await requireScopedIssue(work, context, data.projectId, issueId);
+          await context.bindTarget(workResourceRef('project', data.projectId));
+          return prepareAgentCommand(commands, context, 'work.assign_simple_issue', { issueId, assignment });
+        },
+      },
+      {
+        name: 'work_batch_update_issues',
+        contractVersion: CONTRACT_VERSION,
+        action: 'batch_update_issues',
+        scopes: [PROJECT_SCOPE],
+        description: '为当前项目中多个工作项（最多 20 个）准备批量字段修改的待确认操作（仅项目负责人）；确认后要么全部生效、要么全部不生效。每项必须提供最近读取到的 version。',
+        inputSchema: batchUpdateIssuesToolInputSchema,
+        available: (actor, scope) => projectAvailable(work, actor, scope, true),
+        execute: async (context, input) => {
+          const { data } = await requireToolProject(work, context, true);
+          const { items } = input as z.infer<typeof batchUpdateIssuesToolInputSchema>;
+          for (const item of items) await requireScopedIssue(work, context, data.projectId, item.issueId);
+          await context.bindTarget(workResourceRef('project', data.projectId));
+          return prepareAgentCommand(commands, context, 'work.batch_update_issues', {
+            items: items.map(({ issueId, version, ...changes }) => ({ issueId, changes: { version, ...changes } })),
+          });
         },
       },
       {

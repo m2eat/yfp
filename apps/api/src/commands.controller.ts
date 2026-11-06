@@ -16,6 +16,18 @@ export class CommandsController {
     return this.commands.listActivities(this.auth.requireActor(request), { limit: limitSchema.parse(limit) });
   }
 
+  @Post('activities/:activityId/confirm')
+  @HttpCode(200)
+  async confirm(@Req() request: Request, @Param('activityId') activityId: unknown) {
+    return (await this.commands.confirm(this.auth.requireActor(request), idSchema.parse(activityId))).activity;
+  }
+
+  @Post('activities/:activityId/reject')
+  @HttpCode(200)
+  reject(@Req() request: Request, @Param('activityId') activityId: unknown) {
+    return this.commands.reject(this.auth.requireActor(request), idSchema.parse(activityId));
+  }
+
   @Post('activities/:activityId/undo')
   @HttpCode(200)
   undo(@Req() request: Request, @Param('activityId') activityId: unknown) {

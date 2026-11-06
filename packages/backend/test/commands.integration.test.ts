@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { closeRuntime, createRuntime, memberships, people, projects, roleGrants, teams, tenants, type Runtime } from '@yfp/database';
-import type { Actor, IssueView, ThreadCommentView } from '@yfp/contracts';
+import { workScenarioDefaults, type Actor, type IssueView, type ThreadCommentView } from '@yfp/contracts';
 import { createBackend, type BackendAssembly } from '../src/modules.js';
 import { projectGrant } from '../../../test/authorization-fixtures.js';
 import { clearTestModuleState } from './module-fixtures.js';
@@ -40,6 +40,22 @@ async function fixture(): Promise<{ projectId: string; manager: Actor }> {
   await runtime.db.insert(memberships).values({ tenantId, projectId, personId: manager.personId, duties: ['executor', 'reviewer', 'acceptor'] });
   await runtime.db.insert(roleGrants).values(projectGrant(tenantId, manager.personId, projectId, 'manager'));
   return { projectId, manager };
+}
+
+/** A simple-workflow project with an eligible member, as used by direct assignment. */
+async function simpleFixture() {
+  const base = await fixture();
+  const member = { tenantId: base.manager.tenantId, personId: randomUUID() };
+  await runtime.db.insert(people).values({ id: member.personId, tenantId: member.tenantId, name: '执行成员' });
+  await runtime.db.insert(memberships).values({ tenantId: member.tenantId, projectId: base.projectId, personId: member.personId, duties: ['executor'] });
+  await runtime.db.insert(roleGrants).values(projectGrant(member.tenantId, member.personId, base.projectId, 'member'));
+  const scenario = await work().updateScenario(base.manager, base.projectId, {
+    expectedVersion: 1, settings: workScenarioDefaults('simple'), reason: '日常协作不需要工时安排',
+  });
+  const create = async (title: string) => (await commands().execute<IssueView>(base.manager, 'work.create_issue', {
+    projectId: base.projectId, issue: { title, scenarioVersion: scenario.version },
+  }, { kind: 'ui' })).result;
+  return { ...base, member, create };
 }
 
 const agent = () => ({ kind: 'agent' as const, run: { id: randomUUID(), token: randomUUID() } });
@@ -122,3 +138,82 @@ describe('command bus', () => {
     await expect(commands().undo(stranger, activity.id)).rejects.toMatchObject({ code: 'COMMAND_ACTIVITY_NOT_FOUND' });
   });
 });
+
+describe('confirmation commands', () => {
+  it('changes nothing when prepared and assigns only once after the actor confirms', async () => {
+    const f = await simpleFixture();
+    const issue = await f.create('会场联络');
+    const pending = await commands().prepare(f.manager, 'work.assign_simple_issue', {
+      issueId: issue.id, assignment: { version: issue.rowVersion, personId: f.member.personId, reason: '熟悉场地' },
+    }, agent());
+    expect(pending).toMatchObject({ status: 'pending', via: 'agent', undoable: false, summary: '将「会场联络」分派给执行成员', expiresAt: expect.any(String) });
+    expect(await work().getIssue(f.manager, issue.id)).toMatchObject({ assigneeId: null, rowVersion: issue.rowVersion });
+
+    const { activity } = await commands().confirm(f.manager, pending.id);
+    expect(activity).toMatchObject({ id: pending.id, status: 'executed', undoable: false, decidedAt: expect.any(String) });
+    expect(await work().getIssue(f.manager, issue.id)).toMatchObject({ assigneeId: f.member.personId, assignmentStatus: 'pending_ack' });
+    await expect(commands().confirm(f.manager, pending.id)).rejects.toMatchObject({ code: 'COMMAND_NOT_PENDING' });
+  });
+
+  it('rejects, expires and refuses agent-side execution without touching the issue', async () => {
+    const f = await simpleFixture();
+    const issue = await f.create('不应被分派');
+    const input = { issueId: issue.id, assignment: { version: issue.rowVersion, personId: f.member.personId, reason: '试探' } };
+    await expect(commands().execute(f.manager, 'work.assign_simple_issue', input, agent())).rejects.toMatchObject({ code: 'COMMAND_CONFIRMATION_REQUIRED' });
+
+    const rejected = await commands().reject(f.manager, (await commands().prepare(f.manager, 'work.assign_simple_issue', input, agent())).id);
+    expect(rejected).toMatchObject({ status: 'rejected' });
+    await expect(commands().confirm(f.manager, rejected.id)).rejects.toMatchObject({ code: 'COMMAND_NOT_PENDING' });
+
+    const stale = await commands().prepare(f.manager, 'work.assign_simple_issue', input, agent());
+    await runtime.pool.query("update command_activities set expires_at = now() - interval '1 minute' where id=$1", [stale.id]);
+    expect((await commands().listActivities(f.manager)).find(item => item.id === stale.id)).toMatchObject({ status: 'expired' });
+    await expect(commands().confirm(f.manager, stale.id)).rejects.toMatchObject({ code: 'COMMAND_CONFIRMATION_EXPIRED' });
+    expect(await work().getIssue(f.manager, issue.id)).toMatchObject({ assigneeId: null });
+
+    const stranger = { tenantId: f.manager.tenantId, personId: f.member.personId };
+    const another = await commands().prepare(f.manager, 'work.assign_simple_issue', input, agent());
+    await expect(commands().confirm(stranger, another.id)).rejects.toMatchObject({ code: 'COMMAND_ACTIVITY_NOT_FOUND' });
+  });
+
+  it('applies a batch atomically and returns a failed confirmation to pending', async () => {
+    const f = await simpleFixture();
+    const first = await f.create('甲'), second = await f.create('乙');
+    const pending = await commands().prepare(f.manager, 'work.batch_update_issues', { items: [
+      { issueId: first.id, changes: { version: first.rowVersion, priority: 'high' } },
+      { issueId: second.id, changes: { version: second.rowVersion, priority: 'high' } },
+    ] }, agent());
+    expect(pending.summary).toBe('批量修改 2 个工作项：「甲」、「乙」');
+
+    await work().updateIssue(f.manager, second.id, { version: second.rowVersion, title: '乙（人工改过）' });
+    await expect(commands().confirm(f.manager, pending.id)).rejects.toMatchObject({ code: 'ISSUE_VERSION_CONFLICT' });
+    expect(await work().getIssue(f.manager, first.id)).toMatchObject({ priority: 'normal', rowVersion: first.rowVersion });
+    expect((await commands().listActivities(f.manager)).find(item => item.id === pending.id)).toMatchObject({ status: 'pending' });
+    await commands().reject(f.manager, pending.id);
+
+    const current = await work().getIssue(f.manager, second.id);
+    const retry = await commands().prepare(f.manager, 'work.batch_update_issues', { items: [
+      { issueId: first.id, changes: { version: first.rowVersion, priority: 'high' } },
+      { issueId: second.id, changes: { version: current.rowVersion, priority: 'high' } },
+    ] }, agent());
+    const { result } = await commands().confirm<IssueView[]>(f.manager, retry.id);
+    expect(result.map(issue => issue.priority)).toEqual(['high', 'high']);
+  });
+
+  it('keeps an earlier direct action undoable while a confirmation is pending, but not after it executes', async () => {
+    const f = await simpleFixture();
+    const issue = await f.create('待分派');
+    const { activity: created } = await commands().execute<IssueView>(f.manager, 'work.create_issue', {
+      projectId: f.projectId, issue: { title: 'Agent 直接创建', scenarioVersion: issue.workflow.scenarioVersion },
+    }, agent());
+    const pending = await commands().prepare(f.manager, 'work.assign_simple_issue', {
+      issueId: issue.id, assignment: { version: issue.rowVersion, personId: f.member.personId, reason: '安排' },
+    }, agent());
+    expect((await commands().listActivities(f.manager)).find(item => item.id === created.id)).toMatchObject({ undoable: true });
+
+    await commands().confirm(f.manager, pending.id);
+    expect((await commands().listActivities(f.manager)).find(item => item.id === created.id)).toMatchObject({ undoable: false });
+    await expect(commands().undo(f.manager, created.id)).rejects.toMatchObject({ code: 'COMMAND_UNDO_NOT_LATEST' });
+  });
+});
+

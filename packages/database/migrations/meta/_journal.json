@@ -253,6 +253,13 @@
       "when": 1793945811801,
       "tag": "0035_p2_command_activities",
       "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "7",
+      "when": 1793946837979,
+      "tag": "0036_p2_3_command_confirmations",
+      "breakpoints": true
     }
   ]
 }

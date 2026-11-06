@@ -5,15 +5,18 @@ import {
   issueUpdateInputSchema,
   markdownContentSchema,
   resourceRefSchema,
+  simpleIssueAssignmentInputSchema,
   transitionInputSchema,
   type IssueView,
   type ResourceRef,
   type ThreadCommentView,
 } from '@yfp/contracts';
+import type { Runtime } from '@yfp/database';
 import { z } from 'zod';
 import type { CollaborationService } from './collaboration.js';
 import type { CommandDefinition } from './commands.js';
 import { DomainError } from './errors.js';
+import { tenantTransaction } from './tenant-transaction.js';
 import type { WorkService } from './work.js';
 
 const id = z.uuid();
@@ -24,6 +27,11 @@ const editableIssueFields = [
 export const createIssueCommandInput = z.object({ projectId: id, issue: issueInputSchema }).strict();
 export const updateIssueCommandInput = z.object({ issueId: id, changes: issueUpdateInputSchema }).strict();
 export const transitionIssueCommandInput = z.object({ issueId: id, transition: transitionInputSchema }).strict();
+export const assignSimpleIssueCommandInput = z.object({ issueId: id, assignment: simpleIssueAssignmentInputSchema }).strict();
+export const batchUpdateIssuesCommandInput = z.object({
+  items: z.array(z.object({ issueId: id, changes: issueUpdateInputSchema }).strict()).min(1).max(20)
+    .refine(items => new Set(items.map(item => item.issueId)).size === items.length, '同一工作项不能重复出现'),
+}).strict();
 export const publishCommentCommandInput = z.object({
   resource: resourceRefSchema,
   content: markdownContentSchema,
@@ -35,6 +43,10 @@ function issueRef(issueId: string): ResourceRef {
   return { owner: 'work', type: 'issue', id: issueId, contractVersion: 1 };
 }
 
+function projectRef(projectId: string): ResourceRef {
+  return { owner: 'work', type: 'project', id: projectId, contractVersion: 1 };
+}
+
 function staleUndo(error: unknown): never {
   if (error instanceof DomainError && error.code === 'ISSUE_VERSION_CONFLICT') {
     throw new DomainError(409, 'COMMAND_UNDO_STALE', '该工作项在 Agent 操作之后已被修改，不能撤销');
@@ -42,7 +54,7 @@ function staleUndo(error: unknown): never {
   throw error;
 }
 
-export function createWorkCommands(work: WorkService, collaboration: CollaborationService): CommandDefinition[] {
+export function createWorkCommands(runtime: Runtime, work: WorkService, collaboration: CollaborationService): CommandDefinition[] {
   const createIssue: CommandDefinition<z.output<typeof createIssueCommandInput>, IssueView> = {
     name: 'work.create_issue',
     owner: 'work',
@@ -122,5 +134,56 @@ export function createWorkCommands(work: WorkService, collaboration: Collaborati
     },
   };
 
-  return [createIssue, updateIssue, transitionIssue, publishComment];
+  const assignSimpleIssue: CommandDefinition<z.output<typeof assignSimpleIssueCommandInput>, IssueView> = {
+    name: 'work.assign_simple_issue',
+    owner: 'work',
+    risk: 'confirm',
+    input: assignSimpleIssueCommandInput,
+    async preview(actor, input) {
+      const issue = await work.getIssue(actor, input.issueId);
+      if (issue.workflow.preset !== 'simple') throw new DomainError(409, 'STRICT_ASSIGNMENT_REQUIRED', '严格安排必须通过容量提案及批准，不能直接分派');
+      if (issue.rowVersion !== input.assignment.version) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '工作项已变更，请刷新后重试');
+      const person = (await work.listPeople(actor, issue.projectId)).find(candidate => candidate.id === input.assignment.personId);
+      if (!person) throw new DomainError(409, 'ASSIGNEE_NOT_MEMBER', '被分派人不是该项目成员');
+      return { subject: issueRef(issue.id), summary: `将「${issue.title}」分派给${person.name}` };
+    },
+    async execute(actor, input) {
+      const issue = await work.assignSimpleIssue(actor, input.issueId, input.assignment);
+      return { result: issue, subject: issueRef(issue.id), summary: `将「${issue.title}」分派给${issue.assignee?.name ?? '成员'}` };
+    },
+  };
+
+  const batchUpdateIssues: CommandDefinition<z.output<typeof batchUpdateIssuesCommandInput>, IssueView[]> = {
+    name: 'work.batch_update_issues',
+    owner: 'work',
+    risk: 'confirm',
+    input: batchUpdateIssuesCommandInput,
+    async preview(actor, input) {
+      const issues = await Promise.all(input.items.map(item => work.getIssue(actor, item.issueId)));
+      const projectIds = new Set(issues.map(issue => issue.projectId));
+      if (projectIds.size !== 1) throw new DomainError(409, 'BATCH_SCOPE_MIXED', '批量修改只能针对同一项目的工作项');
+      const stale = issues.find((issue, index) => issue.rowVersion !== input.items[index]!.changes.version);
+      if (stale) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', `工作项「${stale.title}」已变更，请刷新后重试`);
+      return { subject: projectRef(issues[0]!.projectId), summary: batchSummary(issues) };
+    },
+    async execute(actor, input) {
+      // All or nothing: nested service transactions reuse this one.
+      const updated = await tenantTransaction(runtime, actor, 'work', 'work.batch_update_issues', async () => {
+        const results: IssueView[] = [];
+        for (const item of input.items) results.push(await work.updateIssue(actor, item.issueId, item.changes));
+        if (new Set(results.map(issue => issue.projectId)).size !== 1) {
+          throw new DomainError(409, 'BATCH_SCOPE_MIXED', '批量修改只能针对同一项目的工作项');
+        }
+        return results;
+      });
+      return { result: updated, subject: projectRef(updated[0]!.projectId), summary: batchSummary(updated) };
+    },
+  };
+
+  return [createIssue, updateIssue, transitionIssue, publishComment, assignSimpleIssue, batchUpdateIssues];
+}
+
+function batchSummary(issues: readonly IssueView[]): string {
+  const titles = issues.slice(0, 3).map(issue => `「${issue.title}」`).join('、');
+  return `批量修改 ${issues.length} 个工作项：${titles}${issues.length > 3 ? ' 等' : ''}`;
 }

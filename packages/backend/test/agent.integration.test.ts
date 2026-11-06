@@ -479,6 +479,36 @@ describe('Pi-backed persistent agent runtime', () => {
     expect(await work.getIssue(f.manager, issue.id)).toMatchObject({ status: 'cancelled' });
   });
 
+  it('prepares an assignment for confirmation without changing the issue until the user confirms', async () => {
+    const f = await fixture();
+    const backend = createBackend(runtime);
+    const agent = backend.get('agent');
+    const work = backend.get('work');
+    const commands = backend.get('commands');
+    const scenario = await work.updateScenario(f.manager, f.projectId, {
+      expectedVersion: 1, settings: workScenarioDefaults('simple'), reason: '协调事项不需要工时安排',
+    });
+    const issue = await work.createIssue(f.manager, f.projectId, { title: '联系供应商', scenarioVersion: scenario.version });
+    provider.queueToolCall('work_assign_simple_issue', {
+      issueId: issue.id, version: issue.rowVersion, personId: f.employee.personId, reason: '负责对外联络',
+    });
+    provider.queueText('已准备分派，请在界面确认。');
+
+    const session = await agent.createSession(f.manager, { scope: workScope(f.projectId), title: '准备分派' });
+    const submitted = await agent.sendMessage(f.manager, session.id, {
+      content: '把联系供应商分给员工。', clientMessageId: randomUUID(), expectedScopeVersion: session.scopeVersion,
+    });
+    await runAgentJob(agent, submitted.run.id);
+
+    expect(latestToolResult(provider.requests[1]!)).toMatchObject({ status: 'awaiting_confirmation' });
+    expect(await work.getIssue(f.manager, issue.id)).toMatchObject({ assigneeId: null, rowVersion: issue.rowVersion });
+    const [pending] = await commands.listActivities(f.manager);
+    expect(pending).toMatchObject({ command: 'work.assign_simple_issue', status: 'pending', runId: submitted.run.id });
+
+    await commands.confirm(f.manager, pending!.id);
+    expect(await work.getIssue(f.manager, issue.id)).toMatchObject({ assigneeId: f.employee.personId, assignmentStatus: 'pending_ack' });
+  });
+
   it('does not offer manager-only command tools to a project member', async () => {
     const f = await fixture();
     const agent = createBackend(runtime).get('agent');
@@ -492,6 +522,8 @@ describe('Pi-backed persistent agent runtime', () => {
     expect(tools).toContain('work_comment_issue');
     expect(tools).not.toContain('work_create_issue');
     expect(tools).not.toContain('work_update_issue');
+    expect(tools).not.toContain('work_assign_simple_issue');
+    expect(tools).not.toContain('work_batch_update_issues');
   });
 
   it('exposes the current scenario and lets an Agent finish only a pinned simple item', async () => {

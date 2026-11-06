@@ -277,7 +277,7 @@ export function createBackend(runtime: Runtime, options: BackendOptions = {}): B
   reports.setManagementScanScheduler(management);
   management.setNotificationPreviewer(notifications);
   const commands = new CommandBus(runtime);
-  commands.register(createWorkCommands(work, collaboration));
+  commands.register(createWorkCommands(runtime, work, collaboration));
   Object.assign(services, {
     auth: new AuthService(runtime),
     authorization: new AuthorizationService(runtime, createAuthorizationRegistry(get), get),

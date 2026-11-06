@@ -3,6 +3,24 @@ import { commandActivities, type Runtime } from '@yfp/database';
 import { and, desc, eq, sql } from 'drizzle-orm';
 import type { z } from 'zod';
 import { DomainError } from './errors.js';
+import { recordDomainEvent } from './domain-events.js';
+
+/** Every executed command is a domain event named after the command (e.g. `work.create_issue`). */
+async function recordCommandEvent(
+  tx: ModuleTransaction,
+  actor: Actor,
+  command: string,
+  via: 'ui' | 'agent',
+  outcome: { subject: ResourceRef; summary: string },
+  activityId: string,
+  extra: Record<string, unknown> = {},
+): Promise<void> {
+  await recordDomainEvent(tx, {
+    tenantId: actor.tenantId, type: command, actorId: actor.personId, via,
+    subject: { owner: outcome.subject.owner, type: outcome.subject.type, id: outcome.subject.id },
+    payload: { summary: outcome.summary, activityId, ...extra },
+  });
+}
 import { tenantTransaction, withTenantInvocation, type ModuleTransaction } from './tenant-transaction.js';
 
 export type CommandVia = { kind: 'ui' } | { kind: 'agent'; run: { id: string; token: string } };
@@ -77,6 +95,7 @@ export class CommandBus {
           via: via.kind, runId: via.kind === 'agent' ? via.run.id : null,
           subject: outcome.subject, summary: outcome.summary, undo,
         }).returning();
+        await recordCommandEvent(tx, actor, name, via.kind, outcome, row!.id);
         return { result: outcome.result, activity: await this.view(tx, actor, row!) };
       });
     });
@@ -120,6 +139,7 @@ export class CommandBus {
       const [row] = await tx.update(commandActivities).set({
         status: 'executed', subject: outcome.subject, summary: outcome.summary, input: null, decidedAt: new Date().toISOString(),
       }).where(eq(commandActivities.id, claimed.id)).returning();
+      await recordCommandEvent(tx, actor, claimed.command, 'ui', outcome, row!.id, { confirmedAgentAction: true });
       return { result: outcome.result, activity: await this.view(tx, actor, row!) };
     });
   }

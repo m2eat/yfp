@@ -72,6 +72,10 @@
       "types": "./dist/agent-policy.d.ts",
       "default": "./dist/agent-policy.js"
     },
+    "./domain-events": {
+      "types": "./dist/domain-events.d.ts",
+      "default": "./dist/domain-events.js"
+    },
     "./access": {
       "types": "./dist/access.d.ts",
       "default": "./dist/access.js"

@@ -55,6 +55,7 @@ import {
 } from '@yfp/database';
 import { advanceAuthorizationVersion, hasOrganizationAdmin } from './grants.js';
 import { DomainError } from './errors.js';
+import { recordDomainEvent } from './domain-events.js';
 import { moduleReadDatabase, tenantTransaction, readModuleAvailability, withTenantInvocation, type ModuleTransaction } from './tenant-transaction.js';
 import { enqueueModuleJob } from './module-jobs.js';
 import { WorkService } from './work.js';
@@ -442,6 +443,11 @@ export class ReportService {
       }).where(and(eq(reports.tenantId, actor.tenantId), eq(reports.id, report.id), eq(reports.rowVersion, report.rowVersion))).returning();
       if (!updated) throw new DomainError(409, 'REPORT_VERSION_CONFLICT', '报告已被其他操作修改，请刷新后重试');
       await this.audit(tx, actor, 'report.revision_confirmed', report.id, { revision, contentHash: parsed.contentHash, late });
+      await recordDomainEvent(tx, {
+        tenantId: actor.tenantId, type: 'reports.submitted', actorId: actor.personId, via: 'ui',
+        subject: { owner: 'reports', type: 'report', id: report.id },
+        payload: { revision, late, kind: report.kind, period: report.periodStart ?? null, projectIds: content.projectIds },
+      });
       await enqueueModuleJob(this.runtime, tx, {
         key: 'report-submitted',
         authority: { tenantId: actor.tenantId, system: 'report-submitted' },

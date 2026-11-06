@@ -36,6 +36,7 @@ import { ReportNotificationService } from './report-notifications.js';
 import { createReportsAgentContribution } from './agent-reports.js';
 import { OrganizationDirectoryService } from './org-directory.js';
 import { AccessService } from './access.js';
+import { DomainEventDispatcher } from './domain-events.js';
 import { AgentPolicyService } from './agent-policy.js';
 import { ReportService } from './reports.js';
 import { createWorkAgentContribution } from './agent-work.js';
@@ -61,6 +62,7 @@ export type BackendServices = {
   administration: AdministrationService;
   access: AccessService;
   agentPolicy: AgentPolicyService;
+  domainEvents: DomainEventDispatcher;
   collaboration: CollaborationService;
   directory: DirectoryService;
   integrations: IntegrationService;
@@ -267,6 +269,7 @@ export function createBackend(runtime: Runtime, options: BackendOptions = {}): B
   const reportNotifications = new ReportNotificationService(runtime, reports, feishuCapabilities);
   const agent = new AgentService(runtime, agentRegistry, modelRegistry);
   const access = new AccessService(runtime, () => reports);
+  const domainEvents = new DomainEventDispatcher(runtime);
   const agentPolicy = new AgentPolicyService(runtime, access);
   agentRegistry.setToolGate(async actor => {
     const policy = await agentPolicy.effective(actor);
@@ -315,6 +318,7 @@ export function createBackend(runtime: Runtime, options: BackendOptions = {}): B
     administration: new AdministrationService(runtime, work, organizationDirectory),
     access,
     agentPolicy,
+    domainEvents,
     collaboration, feishuCapabilities,
     directory: new DirectoryService(runtime, work),
     integrations,
@@ -348,6 +352,9 @@ export function createBackend(runtime: Runtime, options: BackendOptions = {}): B
   const workers = [
     jobWorker('notification', async () => { await notifications.processNotification(); }, {
       settle: (tx, job, reason) => notifications.settleJob(tx, job, reason),
+    }),
+    jobWorker('domain-events', async () => {}, {
+      enqueueScheduled: async () => { await domainEvents.dispatch(); },
     }),
     jobWorker('collaboration-attachment-cleanup', async () => { await collaboration.expireUnpublishedAttachments(); }, {
       enqueueScheduled: now => collaboration.enqueueAttachmentCleanupScheduled(now),

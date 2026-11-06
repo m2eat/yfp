@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
-import { closeRuntime, createRuntime, memberships, people, projects, roleGrants, teams, tenants, type Runtime } from '@yfp/database';
+import { closeRuntime, createRuntime, domainEvents, memberships, people, projects, roleGrants, teams, tenants, type Runtime } from '@yfp/database';
+import { and, eq, sql } from 'drizzle-orm';
 import { workScenarioDefaults, type Actor, type IssueView, type ThreadCommentView } from '@yfp/contracts';
 import { createBackend, type BackendAssembly } from '../src/modules.js';
 import { projectGrant } from '../../../test/authorization-fixtures.js';
@@ -72,6 +73,8 @@ describe('command bus', () => {
     const { result: issue, activity } = await createIssue(manager, projectId, 'Agent 创建的任务');
     expect(activity).toMatchObject({ command: 'work.create_issue', via: 'agent', undoable: true, summary: '创建工作项「Agent 创建的任务」' });
     expect(activity.subject).toMatchObject({ owner: 'work', type: 'issue', id: issue.id });
+    const [event] = await runtime.db.select().from(domainEvents).where(and(eq(domainEvents.type, 'work.create_issue'), sql`${domainEvents.subject}->>'id' = ${issue.id}`));
+    expect(event).toMatchObject({ via: 'agent', actorId: manager.personId, payload: { activityId: activity.id } });
 
     const undone = await commands().undo(manager, activity.id);
     expect(undone).toMatchObject({ id: activity.id, undoable: false, undoneAt: expect.any(String) });

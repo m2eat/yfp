@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { builtinModuleCatalog } from './module-catalog.js';
 
-export type ModuleJobKey = 'agent-run' | 'agent-management' | 'notification' | 'report-submitted' | 'report-reminder' | 'directory-sync' | 'chat-sync' | 'feishu-callback' | 'feishu-bot-reply' | 'daily-digest' | 'collaboration-attachment-cleanup';
+export type ModuleJobKey = 'agent-run' | 'agent-management' | 'notification' | 'report-submitted' | 'report-reminder' | 'directory-sync' | 'chat-sync' | 'feishu-callback' | 'feishu-bot-reply' | 'daily-digest' | 'collaboration-attachment-cleanup' | 'domain-events';
 export type ModuleJobPurpose = 'ordinary' | 'schedule' | 'cleanup';
 export type ModuleJobStatus = 'queued' | 'running' | 'retry_wait' | 'completed' | 'failed' | 'cancelled' | 'quarantined';
 export type ModuleJobContract = {
@@ -67,6 +67,12 @@ export const builtinModuleJobContracts: Readonly<Record<ModuleJobKey, Readonly<M
   'feishu-callback': defineJob({
     key: 'feishu-callback', owner: 'feishu', action: 'callback', purposes: ['ordinary'],
     input: z.object({ eventId: z.string().min(1).max(200) }).strict(), localConcurrency: 2, retryLimit: 2, retryDelaySeconds: 5, expireSeconds: 60,
+  }),
+  // Delivers domain events to subscribers from its schedule; it never runs as a queued job.
+  'domain-events': defineJob({
+    key: 'domain-events', owner: 'notifications', action: 'dispatch', purposes: ['schedule'],
+    input: z.object({}).strict(), localConcurrency: 1, retryLimit: 0, retryDelaySeconds: 0, expireSeconds: 120,
+    schedule: { cron: '* * * * *', tz: 'UTC' },
   }),
   'collaboration-attachment-cleanup': defineJob({
     key: 'collaboration-attachment-cleanup', owner: 'collaboration', action: 'attachment-cleanup', purposes: ['cleanup'],

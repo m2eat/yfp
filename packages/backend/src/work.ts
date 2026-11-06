@@ -133,6 +133,7 @@ import {
 } from '@yfp/database';
 import { and, asc, desc, eq, ilike, inArray, or, sql } from 'drizzle-orm';
 import { DomainError } from './errors.js';
+import { recordDomainEvent } from './domain-events.js';
 import { advanceAuthorizationVersion } from './grants.js';
 import {
   assertModuleTransaction,
@@ -2453,6 +2454,12 @@ export class WorkService {
       throw new DomainError(503, 'NOTIFICATION_SERVICE_UNAVAILABLE', '工作模块尚未连接通知投递服务。');
     }
     await this.notifications.enqueueEvent(tx, input);
+    // The same moment as a domain event (`work.assignment_pending`, `work.issue_blocked`, …) for other subscribers.
+    await recordDomainEvent(tx, {
+      tenantId: input.actor.tenantId, type: `work.${input.kind}`, actorId: input.actor.personId, via: 'system',
+      subject: { owner: input.source.resource.owner, type: input.source.resource.type, id: input.source.resource.id },
+      payload: { personIds: [...input.personIds], message: input.message, eventKey: input.eventKey, ...input.source.data },
+    });
   }
 
   private async notificationIssue(

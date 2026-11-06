@@ -527,6 +527,8 @@ class WorkManagementCheckingContribution implements ManagementWorkCheckingContri
       status: issue.status,
       priority: issue.priority,
       assigneeId: issue.assigneeId,
+      number: issue.number,
+      key: issue.key,
       reviewerId: issue.reviewerId,
       workflow: issue.workflow,
       acceptorId: issue.acceptorId,

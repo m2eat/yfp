@@ -21,7 +21,7 @@ import {
 } from "@/components/work-view";
 import { projectHref, useWorkContext, useWorkspace } from "@/components/workspace";
 import { type DetailIntent, usePanelDraft, useWorkspacePanel } from "@/components/workspace-panel";
-import { EmptyPanel, ErrorPanel, LoadingPanel, PageHeader } from "@/components/states";
+import { EmptyPanel, ErrorPanel, IssueKey, LoadingPanel, PageHeader } from "@/components/states";
 import { formatDate, formatDateTime, formatHours } from "@/lib/format";
 import { focusFirstInvalidField, modalBodyStyle } from "@/lib/form";
 import { getTaskDetailSlots, isTaskDetailSlotKey } from "@/lib/ui-contributions";
@@ -612,7 +612,7 @@ export function TaskDetailSurface({ taskId, initialIntent, embedded = false }: {
     || Boolean(collectionState.priority && collectionState.priority !== item.priority)
     || Boolean(collectionState.kind && collectionState.kind !== item.kind)
     || Boolean(collectionState.overdue && !committedOverdue)
-    || Boolean(searchText && !`${item.title}\n${item.body}`.toLocaleLowerCase().includes(searchText))
+    || Boolean(searchText && !`${item.key}\n${item.title}\n${item.body}`.toLocaleLowerCase().includes(searchText))
   ));
   const projectLabel = actualPathParts.length ? actualPathParts.join(" / ") : detailProject?.name ?? item.projectId;
   const saved = (updated: WorkItem) => {
@@ -631,7 +631,7 @@ export function TaskDetailSurface({ taskId, initialIntent, embedded = false }: {
           {item.assignmentStatus === "pending_ack" ? <Tag color="orange" size="small">待确认安排</Tag> : null}
           {item.blockedReason ? <Tag color="red" size="small">已阻塞</Tag> : null}
         </div>
-        <h1>{item.title}</h1>
+        <h1><IssueKey value={item.key} />{item.title}</h1>
       </div>
     </header>
     {intent && ["schedule", "report-conflict", "submit-review"].includes(intent) ? <Banner bordered closeIcon={null} description={expectedVersion > 0 && expectedVersion !== item.rowVersion ? "链接中的动作版本已过期。请核对当前事实后重新选择操作；打开链接不会自动执行。" : intent === "report-conflict" ? "请核对当前安排，再填写冲突原因。" : intent === "submit-review" ? "请核对交付内容，再选择提交审核。" : simpleWorkflow ? "此需求固定为简洁协作，不使用容量安排。由项目管理者直接分派，实际负责人确认后开始和完成。" : "请核对需求及容量，再生成安排提案。"} fullMode={false} title={expectedVersion > 0 && expectedVersion !== item.rowVersion ? "动作提示已过期" : "待处理动作"} type={expectedVersion > 0 && expectedVersion !== item.rowVersion ? "warning" : "info"} /> : null}

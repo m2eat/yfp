@@ -224,6 +224,7 @@ async function cleanupTenant(tenantId: string, personIds: string[]): Promise<voi
     [tenantId],
   );
   await runtime.pool.query('update projects set lead_id = null where tenant_id = $1', [tenantId]);
+  await runtime.pool.query('delete from project_key_aliases where tenant_id = $1', [tenantId]);
   await runtime.pool.query('update teams set leader_id = null, department_id = null where tenant_id = $1', [tenantId]);
   for (const { table_name: tableName, has_tenant_id: hasTenantId, has_person_id: hasPersonId } of rows) {
     if (knownTables[tableName] || !/^[a-z_]+$/.test(tableName)) continue;
@@ -392,6 +393,34 @@ describe('真实隔离数据库中的管理闭环', () => {
       version: renamed.rowVersion, name: '支付二期', description: '', archived: false, leadId: f.coManager.personId,
     })).rejects.toMatchObject({ code: 'INVALID_PROJECT_LEAD' });
     expect((await work.listProjects(f.manager)).find(project => project.id === f.projectId)).toMatchObject({ status: 'paused', leadName: '项目经理' });
+  });
+
+  it('工作项按项目自动编号，改前缀后旧编号仍可检索', async () => {
+    const f = await fixture();
+    const project = await administration.getProject(f.manager, f.projectId);
+    expect(project.key).toMatch(/^P\d+$/);
+    await runtime.db.insert(issues).values([
+      { tenantId: f.tenantId, projectId: f.projectId, teamId: f.teamId, title: '第一项' },
+      { tenantId: f.tenantId, projectId: f.projectId, teamId: f.teamId, title: '第二项' },
+    ]);
+    const before = await work.listIssues(f.manager, f.projectId);
+    expect(before.map(issue => issue.key).sort()).toEqual([`${project.key}-1`, `${project.key}-2`]);
+
+    const rekeyed = await administration.updateProject(f.manager, f.projectId, {
+      version: project.rowVersion, name: project.name, description: project.description, archived: false, key: 'pay',
+    });
+    expect(rekeyed.key).toBe('PAY');
+    const second = (await work.listIssues(f.manager, f.projectId)).find(issue => issue.title === '第二项')!;
+    expect(second).toMatchObject({ number: 2, key: 'PAY-2' });
+    const byNew = await work.queryIssues(f.manager, f.projectId, { search: 'PAY-2' });
+    const byOld = await work.queryIssues(f.manager, f.projectId, { search: `${project.key}-2` });
+    expect(byNew.items.map(issue => issue.id)).toEqual([second.id]);
+    expect(byOld.items.map(issue => issue.id)).toEqual([second.id]);
+
+    await runtime.db.insert(issues).values({ tenantId: f.tenantId, projectId: f.projectId, teamId: f.teamId, title: '第三项' });
+    expect((await work.listIssues(f.manager, f.projectId)).find(issue => issue.title === '第三项')?.key).toBe('PAY-3');
+    await expect(administration.createProject(f.admin, { teamId: f.teamId, parentId: null, name: '另一个', description: '', key: project.key }))
+      .rejects.toMatchObject({ code: 'PROJECT_KEY_TAKEN' });
   });
 
   it('项目负责人不能委派更广的后代范围或超过自己有效期的授权', async () => {

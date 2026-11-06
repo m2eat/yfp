@@ -50,6 +50,7 @@ import {
   baselineItems,
   departments,
   grades,
+  projectKeyAliases,
   planBaselines,
   positions,
   externalIdentities,
@@ -267,7 +268,7 @@ export class AdministrationService {
       archived: project.archived,
       rowVersion: project.rowVersion,
       scenario: project.scenario,
-      status: project.status, leadId: project.leadId, leadName: project.leadName,
+      key: project.key, status: project.status, leadId: project.leadId, leadName: project.leadName,
       startDate: project.startDate, endDate: project.endDate, goal: project.goal,
       role: project.role,
       membershipVersion: project.membershipVersion,
@@ -278,6 +279,16 @@ export class AdministrationService {
       return project ? [toProjectRecordView(project, null)] : [];
     });
     return (await withProjectLeadNames(moduleReadDatabase(this.runtime), actor.tenantId, [...visibleViews, ...ancestorViews])).sort((left, right) => left.name.localeCompare(right.name) || left.id.localeCompare(right.id));
+  }
+
+  /** A prefix is free unless another project uses it now or used it before. */
+  private async assertProjectKeyFree(tx: Transaction, tenantId: string, key: string, projectId: string | null): Promise<void> {
+    const [current] = await tx.select({ id: projects.id }).from(projects).where(and(eq(projects.tenantId, tenantId), eq(projects.key, key)));
+    const [alias] = await tx.select({ projectId: projectKeyAliases.projectId }).from(projectKeyAliases)
+      .where(and(eq(projectKeyAliases.tenantId, tenantId), eq(projectKeyAliases.key, key)));
+    if ((current && current.id !== projectId) || (alias && alias.projectId !== projectId)) {
+      throw new DomainError(409, 'PROJECT_KEY_TAKEN', `编号前缀 ${key} 已被其他项目使用`);
+    }
   }
 
   private async assertProjectLead(tx: Transaction, tenantId: string, leadId: string): Promise<void> {
@@ -328,7 +339,9 @@ export class AdministrationService {
       ));
       if (!team) throw new DomainError(404, 'TEAM_NOT_FOUND', '团队不存在或已不可用');
       if (parsed.leadId) await this.assertProjectLead(tx, actor.tenantId, parsed.leadId);
+      if (parsed.key) await this.assertProjectKeyFree(tx, actor.tenantId, parsed.key, null);
       const [project] = await tx.insert(projects).values({
+        ...(parsed.key ? { key: parsed.key } : {}),
         tenantId: actor.tenantId,
         teamId: parsed.teamId,
         parentId: parsed.parentId,
@@ -410,6 +423,8 @@ export class AdministrationService {
       }
       if (!project.archived && parsed.archived) await this.assertProjectCanArchive(tx, actor.tenantId, projectId);
       if (parsed.leadId && parsed.leadId !== project.leadId) await this.assertProjectLead(tx, actor.tenantId, parsed.leadId);
+      const rekeyed = parsed.key !== undefined && parsed.key !== project.key;
+      if (rekeyed) await this.assertProjectKeyFree(tx, actor.tenantId, parsed.key!, project.id);
       const startDate = parsed.startDate === undefined ? project.startDate : parsed.startDate;
       const endDate = parsed.endDate === undefined ? project.endDate : parsed.endDate;
       if (startDate && endDate && startDate > endDate) throw new DomainError(400, 'INVALID_PROJECT_DATES', '结束日期不能早于开始日期');
@@ -427,6 +442,7 @@ export class AdministrationService {
         description: parsed.description,
         archived: parsed.archived,
         parentId,
+        ...(rekeyed ? { key: parsed.key } : {}),
         ...(parsed.status !== undefined ? { status: parsed.status } : {}),
         ...(parsed.leadId !== undefined ? { leadId: parsed.leadId } : {}),
         ...(parsed.goal !== undefined ? { goal: parsed.goal } : {}),
@@ -439,12 +455,20 @@ export class AdministrationService {
         eq(projects.rowVersion, parsed.version),
       )).returning();
       if (!updated) throw new DomainError(409, 'PROJECT_VERSION_CONFLICT', '项目已被其他操作更新，请刷新后重试');
+      if (rekeyed) {
+        // The old prefix keeps resolving (`OLD-12`), and every work item shows the new one.
+        await tx.delete(projectKeyAliases).where(and(eq(projectKeyAliases.tenantId, actor.tenantId), eq(projectKeyAliases.key, parsed.key!)));
+        await tx.insert(projectKeyAliases).values({ tenantId: actor.tenantId, key: project.key, projectId: project.id }).onConflictDoNothing();
+        await tx.update(issues).set({ key: sql`${parsed.key!} || '-' || ${issues.number}` })
+          .where(and(eq(issues.tenantId, actor.tenantId), eq(issues.projectId, project.id)));
+      }
       if (parentId !== project.parentId) await advanceAuthorizationVersion(tx, actor.tenantId);
       await this.audit(tx, actor, parsed.archived ? 'project.archived' : 'project.updated', projectId, {
         version: parsed.version,
         archived: parsed.archived,
         parentId,
         previousParentId: project.parentId,
+        ...(rekeyed ? { key: parsed.key, previousKey: project.key } : {}),
         ...(parsed.status !== undefined && parsed.status !== project.status ? { status: parsed.status } : {}),
         ...(parsed.leadId !== undefined && parsed.leadId !== project.leadId ? { leadId: parsed.leadId } : {}),
       });

@@ -61,7 +61,7 @@ export class MentionSearchService {
       : (await this.work.queryPersonalWork(actor, { search: query || undefined, pageSize: PER_GROUP })).items;
     return items.map(item => ({
       id: item.id, type: 'work.issue', label: item.title,
-      detail: projectId ? item.assignee?.name ?? null : projectName.get(item.projectId) ?? null, group: 'issues',
+      detail: [item.key, projectId ? item.assignee?.name : projectName.get(item.projectId)].filter(Boolean).join(' · ') || null, group: 'issues',
     }));
   };
 

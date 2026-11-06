@@ -4,7 +4,7 @@ import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-quer
 import { Banner, Button, Input, Select, Tag } from "@douyinfe/semi-ui";
 import { IconCalendarClock, IconRefresh, IconSearch } from "@douyinfe/semi-icons";
 import type { IssueStatus, PersonalWorkFocus, PersonalWorkItemView, PersonalWorkQuery, PersonalWorkRelation } from "@yfp/contracts";
-import { EmptyPanel } from "@/components/states";
+import { EmptyPanel, IssueKey } from "@/components/states";
 import { useWorkContext, useWorkspace } from "@/components/workspace";
 import { useWorkspacePanel } from "@/components/workspace-panel";
 import { WorkCard, WorkStatusTag } from "@/components/work-view";
@@ -58,7 +58,7 @@ function ArrangementCard({ item, projectName, onOpen }: { item: PersonalWorkItem
     <div className="personal-arrangement__marker"><IconCalendarClock size="large" /></div>
     <div className="personal-arrangement__content">
       <span className="personal-arrangement__project">{projectName}</span>
-      <Button className="personal-arrangement__title" theme="borderless" type="tertiary" onClick={() => onOpen(item.id)}>{item.title}</Button>
+      <Button className="personal-arrangement__title" theme="borderless" type="tertiary" onClick={() => onOpen(item.id)}><IssueKey value={item.key} />{item.title}</Button>
       <div className="personal-arrangement__state"><WorkStatusTag status={item.status} />{item.assignmentStatus === "pending_ack" ? <Tag color="orange" size="small">待我确认{simple ? "分派" : "安排"}</Tag> : item.assignmentStatus === "conflict" ? <Tag color="red" size="small">已反馈冲突</Tag> : item.assignmentStatus === "accepted" ? <Tag color="green" size="small">已确认{simple ? "分派" : "安排"}</Tag> : null}</div>
       <dl className="personal-arrangement__dates">
         <div><dt>计划区间</dt><dd>{item.plannedStart || item.plannedEnd ? `${item.plannedStart ? formatDate(item.plannedStart) : "开始待定"} — ${item.plannedEnd ? formatDate(item.plannedEnd) : "结束待定"}` : simple ? "按负责人确认后推进" : "尚未排定"}</dd></div>

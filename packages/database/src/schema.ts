@@ -48,6 +48,13 @@ export const personCodeAccounts = pgTable('person_code_accounts', {
   check('person_code_account_platform', sql`${t.platform} in ('github','gitlab','gitea')`),
   index('person_code_accounts_person_idx').on(t.tenantId, t.personId),
 ]);
+/** Earlier project keys, so `OLD-12` still finds the work item after a project is re-keyed. */
+export const projectKeyAliases = pgTable('project_key_aliases', {
+  tenantId: uuid('tenant_id').notNull(), key: text().notNull(), projectId: uuid('project_id').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' }).notNull().defaultNow(),
+}, t => [primaryKey({ columns: [t.tenantId, t.key] }),
+  foreignKey({ columns: [t.tenantId, t.projectId], foreignColumns: [projects.tenantId, projects.id] }),
+]);
 /** Positions the organization staffs (frontend, QA, …); they carry default project duties and skills. */
 export const positions = pgTable('positions', {
   id: uuid().defaultRandom().primaryKey(), tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
@@ -102,12 +109,18 @@ export const projects = pgTable('projects', {
   /** Lifecycle while not archived; an archived project is closed (已结项) and read-only. */
   status: text().$type<'planning' | 'active' | 'paused'>().notNull().default('active'),
   leadId: uuid('lead_id'), startDate: date('start_date'), endDate: date('end_date'), goal: text().notNull().default(''),
+  /** Work-item prefix such as `PAY`; a trigger assigns `P<n>` when inserted empty. */
+  key: text().notNull().default(''),
+  /** Next work-item number, advanced by the issue insert trigger. */
+  nextIssueNumber: integer('next_issue_number').notNull().default(1),
   scenario: jsonb().$type<WorkScenario>().notNull().default(sql`'{"version":1,"preset":"strict","defaultView":"table","visibleFields":["priority","targetDate","acceptance"],"enabledChecks":["overdue","blocked","unassigned","intake","review","capacity","dependency","report"]}'::jsonb`),
 }, (t): PgTableExtraConfigValue[] => [unique().on(t.tenantId, t.id), unique().on(t.tenantId, t.id, t.teamId),
   foreignKey({ columns: [t.tenantId, t.teamId], foreignColumns: [teams.tenantId, teams.id] }),
   foreignKey({ columns: [t.tenantId, t.parentId], foreignColumns: [projects.tenantId, projects.id] }),
   foreignKey({ columns: [t.tenantId, t.leadId], foreignColumns: [people.tenantId, people.id] }),
   check('project_status', sql`${t.status} in ('planning','active','paused')`),
+  unique('projects_key_unique').on(t.tenantId, t.key),
+  check('project_key', sql`${t.key} ~ '^[A-Z][A-Z0-9]{1,9}$'`),
   check('project_dates', sql`${t.startDate} is null or ${t.endDate} is null or ${t.startDate} <= ${t.endDate}`),
   check('project_parent_not_self', sql`${t.parentId} is null or ${t.parentId} <> ${t.id}`),
   check('project_scenario', sql`jsonb_typeof(${t.scenario}) = 'object'
@@ -152,7 +165,11 @@ export const issues = pgTable('issues', {
   rowVersion: integer('row_version').notNull().default(1), createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true, mode: 'string' }).notNull().defaultNow(),
   workflow: jsonb().$type<IssueWorkflow>().notNull().default(sql`'{"preset":"strict","contractVersion":1,"scenarioVersion":1}'::jsonb`),
+  /** Number within the project and the display key (`PAY-12`); both are set by the insert trigger. */
+  number: integer().notNull().default(0), key: text().notNull().default(''),
 }, t => [unique().on(t.tenantId, t.id),
+  unique('issues_project_number_unique').on(t.tenantId, t.projectId, t.number),
+  index('issues_key_idx').on(t.tenantId, t.key),
   foreignKey({ columns: [t.tenantId, t.projectId, t.teamId], foreignColumns: [projects.tenantId, projects.id, projects.teamId] }),
   foreignKey({ columns: [t.tenantId, t.ownerId], foreignColumns: [people.tenantId, people.id] }),
   foreignKey({ columns: [t.tenantId, t.assigneeId], foreignColumns: [people.tenantId, people.id] }),

@@ -25,6 +25,7 @@ type ProjectFormValues = {
   archived?: ProjectStatus | "archived";
   description?: string;
   goal?: string;
+  key?: string;
   leadId?: string;
   dates?: [Date | string, Date | string] | null;
   name?: string;
@@ -236,6 +237,7 @@ function ProjectEditDialog({ project, triggerLabel = "编辑项目" }: { project
       ...(requestedArchived || values.archived === undefined ? {} : { status: values.archived as ProjectStatus }),
       ...(requestedArchived ? {} : {
         goal: String(values.goal ?? "").trim(),
+        key: String(values.key ?? project.key).trim().toUpperCase(),
         leadId: values.leadId && values.leadId !== "__none__" ? values.leadId : null,
         startDate: isoDate(start),
         endDate: isoDate(end),
@@ -270,13 +272,17 @@ function ProjectEditDialog({ project, triggerLabel = "编辑项目" }: { project
             archived: project.archived ? "archived" : project.status,
             description: project.description,
             goal: project.goal,
+            key: project.key,
             leadId: project.leadId ?? "__none__",
             dates: project.startDate && project.endDate ? [project.startDate, project.endDate] : null,
             name: project.name,
           }}
           key={`${project.rowVersion}:${open ? "open" : "closed"}`}
           onSubmit={values => submit(values)}><Form.Input field="name" label="项目名称" maxLength={200} rules={[{ message: "请输入项目名称。", required: true }]} />
-          <Form.Input extraText="一句话说明这个项目要达成什么，Agent 汇总与风险判断会参考。" field="goal" label="项目目标" maxLength={500} />
+          <div className="grid gap-4 sm:grid-cols-[160px_1fr]">
+            <Form.Input extraText={`工作项编号如 ${project.key}-12；修改后旧编号仍可检索。`} field="key" label="编号前缀" maxLength={10} rules={[{ pattern: /^[A-Za-z][A-Za-z0-9]{1,9}$/, message: "2–10 位字母或数字，以字母开头。" }]} />
+            <Form.Input extraText="一句话说明这个项目要达成什么，Agent 汇总与风险判断会参考。" field="goal" label="项目目标" maxLength={500} />
+          </div>
           <Form.TextArea field="description" label="项目说明" maxLength={4000} rows={4} />
           <div className="grid gap-4 sm:grid-cols-2">
             <Form.Select

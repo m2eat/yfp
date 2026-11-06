@@ -107,7 +107,9 @@ export const personInputSchema = z.object({
   responsibilities: text(2000), openId: z.string().trim().min(1).max(200).regex(/^ou_[A-Za-z0-9_-]+$/, '请输入飞书应用范围内的 open_id'),
 }).strict();
 export const projectStatusSchema = z.enum(['planning', 'active', 'paused']);
+export const projectKeySchema = z.string().trim().toUpperCase().regex(/^[A-Z][A-Z0-9]{1,9}$/, '项目编号前缀须为 2–10 位大写字母或数字，并以字母开头');
 const projectProfileFields = {
+  key: projectKeySchema.optional(),
   status: projectStatusSchema.optional(),
   leadId: idSchema.nullable().optional(),
   startDate: z.iso.date().nullable().optional(),
@@ -235,6 +237,8 @@ export type WorkCalendarInput = z.input<typeof workCalendarInputSchema>;
 export type ProjectStatus = z.infer<typeof projectStatusSchema>;
 /** Lifecycle and ownership; `archived` (已结项) overrides `status`. */
 export type ProjectProfileView = {
+  /** Work-item prefix, e.g. `PAY` for `PAY-12`. */
+  key: string;
   status: ProjectStatus; leadId: string | null; leadName: string | null; startDate: string | null; endDate: string | null; goal: string;
 };
 export type ProjectView = ProjectProfileView & {
@@ -334,6 +338,8 @@ export type WorkItemVersionView = {
 };
 export type DependencySummary = { id: string; title: string; status: IssueStatus; kind: 'blocks' | 'relates' };
 export type IssueView = {
+  /** `number` is per project; `key` is the display key such as `PAY-12`. */
+  number: number; key: string;
   id: string; projectId: string; teamId: string; title: string; body: string; acceptance: string;
   ownerId: string | null; priority: 'low' | 'normal' | 'high'; kind: IssueKind; estimateHours: number | null; targetDate: string | null;
   reviewerId: string | null; acceptorId: string | null; status: IssueStatus; assigneeId: string | null; assignee: PersonView | null;

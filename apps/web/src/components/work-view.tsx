@@ -8,7 +8,7 @@ import type { WorkScenarioField } from "@yfp/contracts";
 import { IconCalendarClock, IconRefresh } from "@douyinfe/semi-icons";
 
 import { GanttView } from "@/components/gantt-view";
-import { ErrorPanel, LoadingPanel } from "@/components/states";
+import { ErrorPanel, IssueKey, LoadingPanel } from "@/components/states";
 import { formatDate, formatDateTime, formatHours, mondayFor, toShanghaiIso } from "@/lib/format";
 import { openWorkStatuses, workFiltersKey, workStatuses, type WorkUrlState } from "@/lib/work-query";
 import {
@@ -192,7 +192,7 @@ function WorkTable({ items, includeDescendants, canSchedule, visibleFields, onOp
       dataIndex: "title",
       title: "标题",
       width: 280,
-      render: (_value: unknown, item: WorkItem) => <Button className="work-title-button" onClick={() => onOpenDetail(item.id)} type="tertiary" theme="borderless">{item.title}</Button>,
+      render: (_value: unknown, item: WorkItem) => <Button className="work-title-button" onClick={() => onOpenDetail(item.id)} type="tertiary" theme="borderless"><IssueKey value={item.key} />{item.title}</Button>,
     },
     { dataIndex: "kind", title: "类型", width: 100, render: (kind: WorkKind) => <Tag color="grey" size="small" type="ghost">{workKindMeta[kind]}</Tag> },
     { dataIndex: "status", title: "状态", width: 110, render: (status: WorkStatus) => <WorkStatusTag status={status} /> },
@@ -230,7 +230,7 @@ export function WorkCard({ item, canSchedule = false, onOpenDetail, onSchedule, 
   const overdue = item.status !== "done" && item.status !== "cancelled" && Boolean(item.committedDueAt && new Date(item.committedDueAt).getTime() < Date.now());
   const canScheduleItem = canSchedule && item.workflow.preset === "strict";
   return <article className="work-item-card">
-    <Button className="work-item-card__title" title={item.title} onClick={() => onOpenDetail(item.id)} type="tertiary" theme="borderless">{item.title}</Button>
+    <Button className="work-item-card__title" title={`${item.key} ${item.title}`} onClick={() => onOpenDetail(item.id)} type="tertiary" theme="borderless"><IssueKey value={item.key} />{item.title}</Button>
     {context}
     <div className="work-item-card__tags">
       <Tag color={item.kind === "feature" ? "blue" : "purple"} size="small" type="light">{workKindMeta[item.kind]}</Tag>

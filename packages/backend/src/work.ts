@@ -256,7 +256,7 @@ type PersonalWorkScopeInput = Pick<PersonalWorkSummaryQuery, 'projectId' | 'rela
 /** Project lifecycle fields; lead names are filled in by {@link withProjectLeadNames}. */
 export function projectProfile(project: typeof projects.$inferSelect): ProjectProfileView {
   return {
-    status: project.status, leadId: project.leadId, leadName: null,
+    key: project.key, status: project.status, leadId: project.leadId, leadName: null,
     startDate: project.startDate, endDate: project.endDate, goal: project.goal,
   };
 }
@@ -1117,10 +1117,7 @@ export class WorkService {
       inArray(issues.projectId, projectIds),
       relation,
       input.status && input.status.length > 0 ? inArray(issues.status, input.status) : undefined,
-      input.search ? or(
-        ilike(issues.title, `%${this.escapeLike(input.search)}%`),
-        ilike(issues.body, `%${this.escapeLike(input.search)}%`),
-      ) : undefined,
+      input.search ? this.issueSearch(input.search) : undefined,
       focus,
     );
   }
@@ -1149,8 +1146,20 @@ export class WorkService {
       ) : undefined,
       input.kind ? eq(issues.kind, input.kind) : undefined,
       input.priority ? eq(issues.priority, input.priority) : undefined,
-      input.search ? or(ilike(issues.title, `%${this.escapeLike(input.search)}%`), ilike(issues.body, `%${this.escapeLike(input.search)}%`)) : undefined,
+      input.search ? this.issueSearch(input.search) : undefined,
       schedulePredicate,
+    );
+  }
+
+  /** Title, body or key (`PAY-12`, also under earlier project prefixes). */
+  private issueSearch(search: string) {
+    const pattern = `%${this.escapeLike(search)}%`;
+    return or(
+      ilike(issues.title, pattern),
+      ilike(issues.body, pattern),
+      ilike(issues.key, pattern),
+      sql`exists (select 1 from project_key_aliases alias where alias.tenant_id = ${issues.tenantId}
+        and alias.project_id = ${issues.projectId} and (alias.key || '-' || ${issues.number}) ilike ${pattern})`,
     );
   }
 
@@ -2043,6 +2052,7 @@ export class WorkService {
       const dependencySummaries = dependenciesByIssue.get(issue.id) ?? [];
       const assignee = issue.assigneeId ? assigneeMap.get(issue.assigneeId) ?? null : null;
       return {
+        number: issue.number, key: issue.key,
         id: issue.id, projectId: issue.projectId, teamId: issue.teamId, title: issue.title, body: issue.body, acceptance: issue.acceptance,
         ownerId: issue.ownerId, priority: issue.priority, kind: issue.kind, estimateHours: issue.estimateHours, targetDate: issue.targetDate,
         reviewerId: issue.reviewerId, acceptorId: issue.acceptorId, status: issue.status, assigneeId: issue.assigneeId,

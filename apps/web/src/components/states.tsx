@@ -68,3 +68,8 @@ export function EmptyPanel({ title, description, action }: {
     </Card>
   );
 }
+
+/** A work item's display key, e.g. `PAY-12`, shown before its title. */
+export function IssueKey({ value }: { value: string }) {
+  return value ? <span className="issue-key">{value}</span> : null;
+}

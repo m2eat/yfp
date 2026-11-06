@@ -88,3 +88,12 @@
   .page-header__title.semi-typography { font-size: 22px; line-height: 30px; }
   .page-header__actions { max-width: 100%; }
 }
+
+.issue-key {
+  flex: none;
+  margin-right: 6px;
+  color: var(--semi-color-text-2);
+  font-family: var(--semi-font-family-code, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 0.85em;
+  font-weight: 500;
+}

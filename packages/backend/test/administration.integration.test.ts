@@ -484,6 +484,23 @@ describe('真实隔离数据库中的管理闭环', () => {
     expect(relabeled.labels).toEqual([]);
   });
 
+  it('派单候选人按模块负责、技能熟练度、容量与负载排序并给出理由', async () => {
+    const f = await fixture();
+    await runtime.db.update(people).set({ skills: ['TypeScript', 'React'], skillLevels: { React: 3 } }).where(eq(people.id, f.member.personId));
+    await runtime.db.update(people).set({ skills: ['Go'] }).where(eq(people.id, f.roleCandidate.personId));
+    const payment = await work.createModule(f.manager, f.projectId, { name: '支付', ownerId: f.roleCandidate.personId });
+    const issue = await work.createIssue(f.manager, f.projectId, { ...issueInput, title: '用 React 重写结算页', labels: ['前端'] });
+    const ranked = await work.listProjectCandidates(f.manager, f.projectId, { issueId: issue.id });
+    const member = ranked.find(candidate => candidate.person.id === f.member.personId)!;
+    expect(member.fit.reasons).toContain('技能 React（精通）与工作相关');
+    expect(ranked.indexOf(member)).toBeLessThan(ranked.findIndex(candidate => candidate.person.id === f.roleCandidate.personId));
+
+    const inModule = await work.createIssue(f.manager, f.projectId, { ...issueInput, title: '对账', moduleId: payment.id });
+    const byModule = await work.listProjectCandidates(f.manager, f.projectId, { issueId: inModule.id });
+    expect(byModule[0]?.person.id).toBe(f.roleCandidate.personId);
+    expect(byModule[0]?.fit.reasons[0]).toBe('负责模块「支付」');
+  });
+
   it('项目负责人不能委派更广的后代范围或超过自己有效期的授权', async () => {
     const f = await fixture();
     const expiry = new Date(Date.now() + 3600000).toISOString();

@@ -14,6 +14,7 @@ import {
 import {
   approveInputSchema,
   milestoneInputSchema,
+  projectCandidatesQuerySchema,
   milestoneUpdateInputSchema,
   projectModuleInputSchema,
   projectModuleUpdateInputSchema,
@@ -299,6 +300,22 @@ export class WorkController {
   @Put('projects/:projectId/scenario')
   updateScenario(@Req() request: Request, @Param('projectId') projectId: unknown, @Body() body: unknown) {
     return this.command(request, 'work.updateScenario', actor => this.work.updateScenario(actor, idSchema.parse(projectId), workScenarioUpdateInputSchema.parse(body)));
+  }
+
+  @Get('projects/:projectId/candidates')
+  async listCandidates(
+    @Req() request: Request,
+    @Param('projectId') projectId: unknown,
+    @Query('issueId') issueId: unknown,
+    @Query('duty') duty: unknown,
+  ) {
+    const actor = this.auth.requireActor(request);
+    const project = idSchema.parse(projectId);
+    // Candidates expose colleagues' capacity and load, so only project managers see them.
+    await this.work.requireWritableProject(actor, project, true);
+    return this.work.listProjectCandidates(actor, project, projectCandidatesQuerySchema.parse({
+      ...(issueId ? { issueId } : {}), ...(duty ? { duty } : {}),
+    }));
   }
 
   @Get('projects/:projectId/labels')

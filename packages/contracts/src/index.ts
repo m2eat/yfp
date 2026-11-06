@@ -86,6 +86,8 @@ export const capacityInputSchema = z.object({
 export const projectCandidatesQuerySchema = z.object({
   duty: dutySchema.optional(),
   weekStart: weekSchema.optional(),
+  /** Rank candidates for this work item (module, labels, wording, estimate, priority). */
+  issueId: idSchema.optional(),
 }).strict();
 export const proposalInputSchema = z.object({
   issueId: idSchema, personId: idSchema, weekStart: weekSchema, hours: hours.positive(),
@@ -366,6 +368,9 @@ export type ProjectCandidateView = {
   capacity: CapacityView;
   eligible: boolean;
   reasons: ProjectCandidateIneligibilityReason[];
+  profile: { positionName: string | null; gradeName: string | null; gradeRank: number | null; openAssigned: number };
+  /** How well the person fits; higher is better. Candidates come eligible first, then by score. */
+  fit: { score: number; reasons: string[] };
 };
 export type IssueStatus = z.infer<typeof issueStatusSchema>;
 export type IssueKind = z.infer<typeof issueKindSchema>;

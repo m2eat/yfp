@@ -122,6 +122,8 @@ import {
   projects,
   projectModules,
   milestones,
+  positions,
+  grades,
   proposals,
   roleGrants,
   runs,
@@ -264,6 +266,61 @@ type IssueScopeInput = Pick<IssueQuery,
 type PersonalWorkScopeInput = Pick<PersonalWorkSummaryQuery, 'projectId' | 'relation' | 'focus' | 'search'> & {
   status?: PersonalWorkQuery['status'];
 };
+
+const SKILL_LEVEL_NAMES = { 1: '了解', 2: '熟练', 3: '精通' } as const;
+
+/**
+ * Scores how well a person fits a piece of work, with the reasons in words: module ownership, matching skills
+ * (weighted by level), position, remaining capacity against the estimate, seniority for urgent work, and current load.
+ */
+function candidateFit(input: {
+  person: typeof people.$inferSelect;
+  issue: typeof issues.$inferSelect | undefined;
+  module: typeof projectModules.$inferSelect | undefined;
+  duty: string | undefined;
+  position: { name: string; skills: string[] } | undefined;
+  grade: { name: string; rank: number } | undefined;
+  capacity: CapacityView;
+  openAssigned: number;
+}): { score: number; reasons: string[] } {
+  const { person, issue, module, position, grade, capacity, openAssigned } = input;
+  let score = 0;
+  const reasons: string[] = [];
+  if (module?.ownerId === person.id) { score += 40; reasons.push(`负责模块「${module.name}」`); }
+  if (module?.reviewerId === person.id && input.duty === 'reviewer') { score += 30; reasons.push(`模块「${module.name}」默认评审人`); }
+  if (issue) {
+    const text = `${issue.title}\n${issue.body}\n${issue.labels.join(' ')}`.toLocaleLowerCase();
+    const labels = issue.labels.map(label => label.toLocaleLowerCase());
+    for (const skill of person.skills) {
+      const name = skill.toLocaleLowerCase();
+      if (name.length < 2 || !(labels.includes(name) || text.includes(name))) continue;
+      const level = person.skillLevels[skill] ?? 2;
+      score += level * 6;
+      reasons.push(`技能 ${skill}（${SKILL_LEVEL_NAMES[level]}）与工作相关`);
+    }
+    if (position && position.skills.some(skill => skill.length >= 2 && text.includes(skill.toLocaleLowerCase()))) {
+      score += 6;
+      reasons.push(`岗位「${position.name}」相关`);
+    }
+    if (issue.priority === 'high' && grade) {
+      score += Math.min(10, Math.max(0, grade.rank));
+      reasons.push(`高优先级工作，职级 ${grade.name}`);
+    }
+  }
+  const estimate = issue?.estimateHours ?? null;
+  if (capacity.known && capacity.remainingHours !== null) {
+    if (estimate !== null && capacity.remainingHours >= estimate) { score += 15; reasons.push(`本周剩余 ${capacity.remainingHours} 小时，足够 ${estimate} 小时估算`); }
+    else if (estimate !== null) { score -= 20; reasons.push(`本周剩余 ${capacity.remainingHours} 小时，不足 ${estimate} 小时估算`); }
+    else if (capacity.remainingHours > 0) { score += 5; reasons.push(`本周剩余 ${capacity.remainingHours} 小时`); }
+  } else {
+    reasons.push('本周容量未知');
+  }
+  if (openAssigned > 0) {
+    score -= Math.min(20, openAssigned * 2);
+    reasons.push(`手上未完成 ${openAssigned} 项`);
+  }
+  return { score, reasons };
+}
 
 /** Project lifecycle fields; lead names are filled in by {@link withProjectLeadNames}. */
 export function projectProfile(project: typeof projects.$inferSelect): ProjectProfileView {
@@ -803,16 +860,39 @@ export class WorkService {
         .map(capacity => [capacity.person.id, capacity]),
     );
     const now = Date.now();
+    const db = moduleReadDatabase(this.runtime);
+    const [issue] = parsed.issueId ? await db.select().from(issues)
+      .where(and(eq(issues.tenantId, actor.tenantId), eq(issues.projectId, projectId), eq(issues.id, parsed.issueId))) : [];
+    if (parsed.issueId && !issue) throw new DomainError(404, 'ISSUE_NOT_FOUND', '工作项不存在或不属于该项目');
+    const [module] = issue?.moduleId ? await db.select().from(projectModules)
+      .where(and(eq(projectModules.tenantId, actor.tenantId), eq(projectModules.id, issue.moduleId))) : [];
+    const personIds = rows.map(row => row.person.id);
+    const [positionRows, gradeRows, loadRows] = await Promise.all([
+      db.select({ id: positions.id, name: positions.name, skills: positions.skills }).from(positions).where(eq(positions.tenantId, actor.tenantId)),
+      db.select({ id: grades.id, name: grades.name, rank: grades.rank }).from(grades).where(eq(grades.tenantId, actor.tenantId)),
+      personIds.length === 0 ? [] : db.select({ personId: issues.assigneeId, total: sql<number>`count(*)` }).from(issues).where(and(
+        eq(issues.tenantId, actor.tenantId), inArray(issues.assigneeId, personIds), sql`${issues.status} not in ('done', 'cancelled')`,
+      )).groupBy(issues.assigneeId),
+    ]);
+    const positionById = new Map(positionRows.map(row => [row.id, row]));
+    const gradeById = new Map(gradeRows.map(row => [row.id, row]));
+    const loadByPerson = new Map(loadRows.map(row => [row.personId, Number(row.total)]));
 
-    return rows.map(({ person, membership, grant }) => {
+    const candidates = rows.map(({ person, membership, grant }): ProjectCandidateView => {
       const reasons: ProjectCandidateView['reasons'] = [];
       if (!person.active) reasons.push('person_inactive');
       if (!isCurrentWorkGrant(grant, now)) reasons.push('membership_expired');
       if (!membership.acceptingWork) reasons.push('not_accepting_work');
       if (parsed.duty && !membership.duties.includes(parsed.duty)) reasons.push('duty_not_assigned');
       const capacity = capacityByPerson.get(person.id)!;
+      const position = person.positionId ? positionById.get(person.positionId) : undefined;
+      const grade = person.gradeId ? gradeById.get(person.gradeId) : undefined;
+      const openAssigned = loadByPerson.get(person.id) ?? 0;
+      const fit = candidateFit({ person, issue, module, duty: parsed.duty, position, grade, capacity, openAssigned });
 
       return {
+        profile: { positionName: position?.name ?? null, gradeName: grade?.name ?? null, gradeRank: grade?.rank ?? null, openAssigned },
+        fit,
         person: capacity.person,
         membership: {
           role: grant.roleKey === workProjectManagerRoleKey ? 'manager' : 'member',
@@ -826,6 +906,7 @@ export class WorkService {
         reasons,
       };
     });
+    return candidates.sort((left, right) => Number(right.eligible) - Number(left.eligible) || right.fit.score - left.fit.score);
   }
 
   async setCapacity(actor: Actor, projectId: string, input: CapacityInput): Promise<CapacityView> {

@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import type { FormApi } from "@douyinfe/semi-ui/lib/es/form/interface";
 import { Banner, Button, Card, Dropdown, Form, Modal, TabPane, Tabs, Tag, Toast } from "@douyinfe/semi-ui";
 import { IconAlertCircle, IconArrowLeft, IconCalendarClock, IconChevronDown, IconEditStroked, IconPlus, IconTickCircle } from "@douyinfe/semi-icons";
 import { workScenarioDefaults, type MilestoneView, type ProjectModuleView, type WorkScenario } from "@yfp/contracts";
@@ -341,9 +342,17 @@ function SimpleAssignmentActions({ item, people, onSaved }: { item: WorkItem; pe
   const peopleOptions = people
     .filter(person => person.active && person.acceptingWork && person.duties.includes("executor"))
     .map(person => ({ value: person.id, label: person.jobTitle ? `${person.name} · ${person.jobTitle}` : person.name }));
+  const formApi = useRef<FormApi<SimpleAssignmentValues> | null>(null);
+  const recommendations = useQuery({
+    queryKey: ["candidates", item.id, item.rowVersion],
+    queryFn: () => workApi.candidates(item.projectId, item.id),
+    enabled: open,
+    staleTime: 30_000,
+  });
+  const top = (recommendations.data ?? []).filter(candidate => candidate.eligible).slice(0, 3);
 
   if (!open) return <Button onClick={() => { setError(null); setOpen(true); }} theme="solid">{item.assigneeId ? "重新分派" : "直接分派"}</Button>;
-  return <Form<SimpleAssignmentValues> autoScrollToError onSubmitFail={focusFirstInvalidField} className="work-detail-editor" initValues={{ personId: item.assigneeId ?? "", reason: "" }} key={`${item.id}:${item.rowVersion}`} onValueChange={() => setDirty(true)} onSubmit={values => {
+  return <Form<SimpleAssignmentValues> autoScrollToError getFormApi={api => { formApi.current = api; }} onSubmitFail={focusFirstInvalidField} className="work-detail-editor" initValues={{ personId: item.assigneeId ?? "", reason: "" }} key={`${item.id}:${item.rowVersion}`} onValueChange={() => setDirty(true)} onSubmit={values => {
     const personId = String(values.personId ?? "");
     const reason = String(values.reason ?? "").trim();
     if (!personId || !reason) return setError("请选择实际负责人并填写分派原因。");
@@ -351,6 +360,18 @@ function SimpleAssignmentActions({ item, people, onSaved }: { item: WorkItem; pe
     assign.mutate({ personId, reason }, { onSuccess: updated => { setOpen(false); setDirty(false); markClean(); onSaved(updated); }, onError: failure => setError(issueError(failure, "无法分派；请核对需求状态、成员资格和最新版本。")) });
   }}>
     <Banner bordered closeIcon={null} description="不会创建工时、容量或审核记录。实际负责人会收到确认通知；确认后才可开始并完成。" fullMode={false} title="简洁协作直接分派" type="info" />
+    {top.length > 0 ? <div className="assignment-recommendations" aria-label="推荐人选">
+      <span className="assignment-recommendations__title">推荐</span>
+      {top.map(candidate => <button className="assignment-recommendations__item" key={candidate.person.id} onClick={() => {
+        formApi.current?.setValue("personId", candidate.person.id);
+        if (!formApi.current?.getValue("reason")) formApi.current?.setValue("reason", candidate.fit.reasons.slice(0, 2).join("；"));
+        setDirty(true);
+      }} type="button">
+        <strong>{candidate.person.name}</strong>
+        <span>{[candidate.profile.positionName, candidate.profile.gradeName].filter(Boolean).join(" · ")}</span>
+        <small>{candidate.fit.reasons.slice(0, 2).join("；") || "暂无匹配信息"}</small>
+      </button>)}
+    </div> : null}
     <Form.Select field="personId" filter label="实际负责人" optionList={peopleOptions} rules={[{ required: true, message: "请选择实际负责人。" }]} />
     <Form.TextArea field="reason" label="分派原因" maxLength={2000} rows={3} rules={[{ required: true, message: "请填写分派原因。" }]} />
     {error ? <Banner bordered description={error} fullMode={false} title="无法分派" type="danger" /> : null}

@@ -39,6 +39,7 @@ const capacityToolInputSchema = z.object({ weekStart: z.iso.date() }).strict();
 const projectCandidateToolInputSchema = z.object({
   duty: z.enum(['executor', 'reviewer', 'acceptor', 'backup']).optional(),
   weekStart: z.iso.date().optional(),
+  issueId: idSchema.optional().describe('为该工作项排序候选人：模块负责人、技能与熟练度、岗位、容量、职级与当前负载'),
 }).strict();
 const ownIssueUpdateInputSchema = z.object({
   issueId: idSchema,
@@ -620,7 +621,7 @@ export function createWorkAgentContribution(runtime: Runtime, work: WorkService,
         contractVersion: CONTRACT_VERSION,
         action: 'list_project_candidates',
         scopes: [PROJECT_SCOPE],
-        description: '读取当前项目可派候选人的真实职责、负责模块、技能、容量、有效成员资格与资格理由；eligible 为 false 的候选人不得用于提案。',
+        description: '读取当前项目可派候选人的职责、负责模块、技能、岗位职级、容量、当前负载与资格；提供 issueId 时按匹配度排序并给出理由（fit.reasons），推荐时请引用这些理由。eligible 为 false 的候选人不得用于提案。',
         inputSchema: projectCandidateToolInputSchema,
         available: (actor, scope) => projectAvailable(work, actor, scope, true),
         execute: async (context, input) => {

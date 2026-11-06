@@ -135,3 +135,41 @@
   .work-detail-facts > div:nth-child(3) { grid-column: 1 / -1; }
   .work-detail-actions--primary > .semi-button { flex: 1 1 auto; }
 }
+
+.assignment-recommendations {
+  display: grid;
+  gap: 6px;
+}
+
+.assignment-recommendations__title {
+  color: var(--semi-color-text-2);
+  font-size: 12px;
+}
+
+.assignment-recommendations__item {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 2px 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--semi-color-border);
+  border-radius: 8px;
+  background: var(--semi-color-bg-0);
+  color: var(--semi-color-text-0);
+  text-align: left;
+  cursor: pointer;
+}
+
+.assignment-recommendations__item:hover {
+  border-color: var(--semi-color-primary);
+}
+
+.assignment-recommendations__item span {
+  color: var(--semi-color-text-2);
+  font-size: 12px;
+}
+
+.assignment-recommendations__item small {
+  grid-column: 1 / -1;
+  color: var(--semi-color-text-1);
+  font-size: 12px;
+}

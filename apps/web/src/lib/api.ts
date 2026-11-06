@@ -141,6 +141,12 @@ function workWrite<T>(
   return request<T>(path, { method, csrfToken, body });
 }
 
+export type OutboundWebhookView = {
+  id: string; name: string; url: string; eventTypes: string[]; enabled: boolean;
+  recent: Array<{ eventId: number; eventType: string; status: string; httpStatus: number | null; error: string | null; attemptedAt: string }>;
+};
+type OutboundWebhookInput = { name: string; url: string; eventTypes: string[]; enabled: boolean };
+
 export const api = {
   session: () => request<SessionView>("/session"),
 
@@ -181,6 +187,12 @@ export const api = {
   updateTeam: (teamId: string, csrfToken: string, input: TeamUpdateInput) =>
     workWrite<TeamView>("PUT", `/teams/${teamId}`, csrfToken, input),
 
+  outboundWebhooks: () => request<OutboundWebhookView[]>("/admin/outbound-webhooks"),
+  createOutboundWebhook: (csrfToken: string, input: OutboundWebhookInput) =>
+    write<{ secret: string; webhook: OutboundWebhookView }>("POST", "/admin/outbound-webhooks", csrfToken, input),
+  updateOutboundWebhook: (id: string, csrfToken: string, input: OutboundWebhookInput) =>
+    write<OutboundWebhookView>("PUT", `/admin/outbound-webhooks/${id}`, csrfToken, input),
+  removeOutboundWebhook: (id: string, csrfToken: string) => request<void>(`/admin/outbound-webhooks/${id}`, { method: "DELETE", csrfToken }),
   agentPolicies: () => request<AgentPolicyView[]>("/admin/agent-policies"),
   setAgentPolicy: (subjectType: "role" | "person", subjectKey: string, csrfToken: string, input: AgentPolicyInput) =>
     write<AgentPolicyView>("PUT", `/admin/agent-policies/${subjectType}/${encodeURIComponent(subjectKey)}`, csrfToken, input),

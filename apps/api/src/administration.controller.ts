@@ -37,6 +37,7 @@ import { WorkService } from '@yfp/backend/work';
 import { AdministrationService } from '@yfp/backend/administration';
 import { AccessService } from '@yfp/backend/access';
 import { AgentPolicyService } from '@yfp/backend/agent-policy';
+import { OutboundWebhookService, outboundWebhookInputSchema } from '@yfp/backend/outbound-webhooks';
 import { AuthService } from '@yfp/backend/auth';
 import type { Request } from 'express';
 import { z } from 'zod';
@@ -56,6 +57,7 @@ export class AdministrationController {
     private readonly work: WorkService,
     private readonly access: AccessService,
     private readonly agentPolicy: AgentPolicyService,
+    private readonly outboundWebhooks: OutboundWebhookService,
   ) {}
 
   private command<T>(request: Request, action: string, command: (actor: Actor) => Promise<T>): Promise<T> {
@@ -155,6 +157,27 @@ export class AdministrationController {
   @Get('agent/policy')
   myAgentPolicy(@Req() request: Request) {
     return this.agentPolicy.effective(this.auth.requireActor(request));
+  }
+
+  @Get('admin/outbound-webhooks')
+  listOutboundWebhooks(@Req() request: Request) {
+    return this.outboundWebhooks.list(this.auth.requireActor(request));
+  }
+
+  @Post('admin/outbound-webhooks')
+  createOutboundWebhook(@Req() request: Request, @Body() body: unknown) {
+    return this.outboundWebhooks.create(this.auth.requireActor(request), outboundWebhookInputSchema.parse(body));
+  }
+
+  @Put('admin/outbound-webhooks/:id')
+  updateOutboundWebhook(@Req() request: Request, @Param('id') id: unknown, @Body() body: unknown) {
+    return this.outboundWebhooks.update(this.auth.requireActor(request), idSchema.parse(id), outboundWebhookInputSchema.parse(body));
+  }
+
+  @Delete('admin/outbound-webhooks/:id')
+  @HttpCode(204)
+  async removeOutboundWebhook(@Req() request: Request, @Param('id') id: unknown): Promise<void> {
+    await this.outboundWebhooks.remove(this.auth.requireActor(request), idSchema.parse(id));
   }
 
   @Get('agent/usage')

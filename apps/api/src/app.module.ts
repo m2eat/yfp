@@ -13,6 +13,7 @@ import { AccessService } from '@yfp/backend/access';
 import { AgentPolicyService } from '@yfp/backend/agent-policy';
 import { DomainEventDispatcher } from '@yfp/backend/domain-events';
 import { CodeWebhookService } from '@yfp/backend/code-webhooks';
+import { OutboundWebhookService } from '@yfp/backend/outbound-webhooks';
 import { CollaborationService } from '@yfp/backend/collaboration';
 import { DirectoryService } from '@yfp/backend/directory';
 import { IntegrationService } from '@yfp/backend/integrations';
@@ -78,6 +79,7 @@ const serviceTokens: { [K in BackendServiceKey]: Type<BackendServices[K]> } = {
   agentPolicy: AgentPolicyService,
   domainEvents: DomainEventDispatcher,
   codeWebhooks: CodeWebhookService,
+  outboundWebhooks: OutboundWebhookService,
   collaboration: CollaborationService,
   directory: DirectoryService,
   integrations: IntegrationService,

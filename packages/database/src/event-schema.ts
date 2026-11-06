@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import { bigint, bigserial, index, integer, jsonb, pgTable, text, timestamp, uuid } from 'drizzle-orm/pg-core';
+import { bigint, bigserial, boolean, index, integer, jsonb, pgTable, text, timestamp, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
 
 export type DomainEventSubject = { owner: string; type: string; id: string };
 export type DomainEventVia = 'ui' | 'agent' | 'automation' | 'webhook' | 'system';
@@ -40,3 +40,35 @@ export const domainEventFailures = pgTable('domain_event_failures', {
   error: text().notNull(),
   failedAt: timestamp('failed_at', { withTimezone: true, mode: 'string' }).notNull().defaultNow(),
 }, table => [index('domain_event_failures_idx').on(table.subscriber, table.failedAt)]);
+
+/** Organization-configured endpoints that receive domain events as signed JSON. */
+export const outboundWebhooks = pgTable('outbound_webhooks', {
+  id: uuid().defaultRandom().primaryKey(),
+  tenantId: uuid('tenant_id').notNull(),
+  name: text().notNull(),
+  url: text().notNull(),
+  secretEncrypted: text('secret_encrypted').notNull(),
+  /** Event types or prefixes (`work.*`, `*`). */
+  eventTypes: text('event_types').array().notNull(),
+  enabled: boolean().notNull().default(true),
+  rowVersion: integer('row_version').notNull().default(1),
+  createdBy: uuid('created_by').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' }).notNull().defaultNow(),
+}, table => [index('outbound_webhooks_tenant_idx').on(table.tenantId)]);
+
+/** One attempt per webhook and event; a delivered pair is never sent again. */
+export const outboundWebhookDeliveries = pgTable('outbound_webhook_deliveries', {
+  id: uuid().defaultRandom().primaryKey(),
+  tenantId: uuid('tenant_id').notNull(),
+  webhookId: uuid('webhook_id').notNull().references(() => outboundWebhooks.id, { onDelete: 'cascade' }),
+  eventId: bigint('event_id', { mode: 'number' }).notNull(),
+  eventType: text('event_type').notNull(),
+  status: text().$type<'delivered' | 'failed'>().notNull(),
+  httpStatus: integer('http_status'),
+  error: text(),
+  attempts: integer().notNull().default(1),
+  attemptedAt: timestamp('attempted_at', { withTimezone: true, mode: 'string' }).notNull().defaultNow(),
+}, table => [
+  uniqueIndex('outbound_webhook_deliveries_identity').on(table.webhookId, table.eventId),
+  index('outbound_webhook_deliveries_recent_idx').on(table.tenantId, table.webhookId, table.attemptedAt),
+]);

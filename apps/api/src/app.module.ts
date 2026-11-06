@@ -17,10 +17,9 @@ import { FeishuCapabilityService } from '@yfp/backend/feishu-capabilities';
 import { ReportNotificationService } from '@yfp/backend/report-notifications';
 import { ReportService } from '@yfp/backend/reports';
 import {
-  backendModuleDefinitions,
   createBackend,
+  type BackendOptions,
   type BackendHttpContribution,
-  type BackendModuleDefinition,
   type BackendServiceKey,
   type BackendServices,
 } from '@yfp/backend/modules';
@@ -88,8 +87,8 @@ class HealthController {
 
 @Module({})
 export class AppModule {
-  static register(runtime: Runtime, definitions: readonly BackendModuleDefinition[] = backendModuleDefinitions) {
-    const backend = createBackend(runtime, definitions);
+  static register(runtime: Runtime, options: BackendOptions = {}) {
+    const backend = createBackend(runtime, options);
     return {
       module: AppModule,
       controllers: [HealthController, ...backend.http.map(name => controllers[name])],

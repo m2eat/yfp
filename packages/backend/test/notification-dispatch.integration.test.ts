@@ -49,7 +49,7 @@ import { projectGrant } from '../../../test/authorization-fixtures.js';
 import { enqueueJobForTest, runModuleJobForTest } from './module-job-fixtures.js';
 import { clearTestModuleState, provisionTestModules } from './module-fixtures.js';
 import { FeishuProtocolServer } from './feishu-protocol-server.js';
-import { backendModuleDefinitions, createBackend } from '../src/modules.js';
+import { createBackend } from '../src/modules.js';
 
 const appId = 'cli_notification_dispatch_m08';
 const appSecret = 'notification-dispatch-secret';

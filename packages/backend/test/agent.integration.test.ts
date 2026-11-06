@@ -20,6 +20,7 @@ import {
   type Runtime,
 } from '@yfp/database';
 import { builtinModuleCatalog, workScenarioDefaults, type Actor, type ModuleDeploymentDescriptor, type ReportPolicyRules } from '@yfp/contracts';
+import { assistantCommandToken, assistantMentionToken } from '@yfp/contracts';
 import { createBackend, type BackendAssembly } from '../src/modules.js';
 import type { AgentContribution } from '../src/agent-contributions.js';
 import type { WorkService } from '../src/work.js';
@@ -495,6 +496,34 @@ describe('Pi-backed persistent agent runtime', () => {
 
     await commands.undo(f.manager, activity!.id);
     expect(await work.getIssue(f.manager, issue.id)).toMatchObject({ status: 'cancelled' });
+  });
+
+  it('records tool calls as run steps and expands a chosen command for the model', async () => {
+    const f = await fixture();
+    const agent = createBackend(runtime).get('agent');
+    const commands = await agent.commands(f.manager, workScope(f.projectId));
+    expect(commands.map(command => command.key)).toEqual(expect.arrayContaining(['create-issue', 'risk-scan']));
+    expect(commands.map(command => command.key)).not.toContain('work-overview');
+
+    provider.queueToolCall('work_create_issue', { title: '梳理上线风险', priority: 'high' });
+    provider.queueText('已创建。');
+    const session = await agent.createSession(f.manager, { scope: workScope(f.projectId), title: '命令与步骤' });
+    const submitted = await agent.sendMessage(f.manager, session.id, {
+      content: `${assistantCommandToken('创建工作项', 'create-issue')} 梳理上线风险 ${assistantMentionToken('发布项目', 'work.project', f.projectId)}`,
+      clientMessageId: randomUUID(), expectedScopeVersion: session.scopeVersion,
+    });
+    await runAgentJob(agent, submitted.run.id);
+
+    const userTurn = JSON.stringify(provider.requests[0]);
+    expect(userTurn).toContain('命令：创建工作项。根据下面的描述在当前项目创建工作项');
+    expect(userTurn).not.toContain('command:create-issue');
+    expect(userTurn).toContain(`mention:work.project/${f.projectId}`);
+    const detail = await agent.getSession(f.manager, session.id);
+    expect(detail.runs[0]!.steps).toEqual([expect.objectContaining({
+      toolName: 'work_create_issue', status: 'succeeded', args: expect.stringContaining('梳理上线风险'),
+      startedAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/),
+    })]);
+    expect(detail.messages[0]!.content).toContain('command:create-issue');
   });
 
   it('prepares an assignment for confirmation without changing the issue until the user confirms', async () => {

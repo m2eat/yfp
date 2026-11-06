@@ -176,6 +176,16 @@ export function createReportsAgentContribution(reports: ReportService): AgentCon
       scopes: [PERSONAL_SCOPE, TEAM_SCOPE],
       content: reportGuidance,
     }],
+    commands: [
+      {
+        key: 'report-draft', scopes: [PERSONAL_SCOPE], label: '周报草稿', description: '根据本周工作起草我的周报',
+        instruction: '读取我本周的工作与报告上下文，起草一份周报草稿（完成、进展、风险、下周计划）；只保存草稿，不提交。',
+      },
+      {
+        key: 'team-digest', scopes: [TEAM_SCOPE], label: '团队周报汇总', description: '汇总团队成员的报告要点',
+        instruction: '汇总当前团队已提交报告的要点：共性进展、主要风险、需要负责人决策的事项，并注明未提交的成员。',
+      },
+    ],
     tools: [
       {
         name: 'reports_get_context',

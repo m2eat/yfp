@@ -274,10 +274,16 @@ export type IntakeView = {
   status: 'open' | 'accepted' | 'rejected' | 'deferred'; issueId: string | null; responseNote: string | null; rowVersion: number; createdAt: string;
 };
 export type RunStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled';
+/** One tool call made during a run, in call order. */
+export type AssistantRunStepView = {
+  toolCallId: string; toolName: string; status: 'running' | 'succeeded' | 'failed';
+  args: string | null; durationMs: number | null; startedAt: string;
+};
 export type RunView = {
   id: string; scope: AssistantScope | null; target: ResourceRef | null;
   artifacts: AssistantArtifactView[]; prompt: string; status: RunStatus; attempt: number;
   resultText: string | null; error: string | null; createdAt: string; updatedAt: string;
+  steps: AssistantRunStepView[];
 };
 export type RunEventView = { id: number; runId: string; type: string; payload: Record<string, unknown>; createdAt: string };
 export type ApiError = { error: { code: string; message: string } };

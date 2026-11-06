@@ -1,5 +1,6 @@
 import { Body, Controller, Get, Param, Patch, Post, Req, Res } from '@nestjs/common';
 import {
+  assistantScopeInputSchema,
   assistantMessageInputSchema,
   assistantRunInputSchema,
   assistantSessionInputSchema,
@@ -50,6 +51,11 @@ export class AgentController {
       this.auth.requireActor(request),
       assistantSessionInputSchema.parse(body),
     );
+  }
+
+  @Post('assistant/commands')
+  listCommands(@Req() request: Request, @Body() body: unknown) {
+    return this.agent.commands(this.auth.requireActor(request), assistantScopeInputSchema.parse((body as { scope?: unknown } | null)?.scope));
   }
 
   @Get('assistant/sessions/:id')

@@ -321,6 +321,28 @@ export function createWorkAgentContribution(runtime: Runtime, work: WorkService,
       scopes: [PERSONAL_SCOPE, PROJECT_SCOPE, TEAM_SCOPE],
       content: workGuidance,
     }],
+    commands: [
+      {
+        key: 'work-overview', scopes: [PERSONAL_SCOPE], label: '工作总览', description: '汇总跨项目待办、待确认安排与风险',
+        instruction: '汇总我在全部获权项目中的待办、待确认安排、逾期与冲突，按需要我先处理的顺序列出，并给出下一步建议。',
+      },
+      {
+        key: 'risk-scan', scopes: [PERSONAL_SCOPE, PROJECT_SCOPE], label: '风险排查', description: '找出逾期、冲突与承诺风险',
+        instruction: '排查当前范围内的逾期事项、排期冲突和承诺风险；每项说明原因、影响与建议处理人，没有风险时明确说明。',
+      },
+      {
+        key: 'week-plan', scopes: [PERSONAL_SCOPE, PROJECT_SCOPE], label: '本周计划', description: '梳理本周要推进、评审或验收的工作',
+        instruction: '按本周（以租户时区计）梳理需要推进、评审或验收的工作，按日期和优先级排列，并指出需要提前协调的依赖。',
+      },
+      {
+        key: 'create-issue', scopes: [PROJECT_SCOPE], label: '创建工作项', description: '根据描述创建工作项',
+        instruction: '根据下面的描述在当前项目创建工作项：提炼标题、补全验收标准与优先级；信息不足时先列出需要确认的问题再创建。',
+      },
+      {
+        key: 'assign-suggest', scopes: [PROJECT_SCOPE], label: '派单建议', description: '为未分配工作推荐执行人',
+        instruction: '分析当前项目未分配或待重新安排的工作，结合成员容量给出派单建议；需要确认的安排只生成提案，不直接改动。',
+      },
+    ],
     tools: [
       {
         name: 'work_get_personal_summary',

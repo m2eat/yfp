@@ -321,6 +321,23 @@ export type AssistantSessionView = {
   createdAt: string;
   updatedAt: string;
 };
+/** A `/` command the person can add to a message; the server expands it into an instruction for the model. */
+export type AssistantCommandView = { key: string; label: string; description: string; owner: string };
+/** `[@名称](mention:owner.type/uuid)` references an object; `[/名称](command:key)` invokes a command. */
+export const assistantMentionTokenPattern = /\[@([^\]\n]{1,120})\]\(mention:([a-z][a-z0-9-]*\.[a-z][a-z0-9-]*)\/([0-9a-f-]{36})\)/g;
+export const assistantCommandTokenPattern = /\[\/([^\]\n]{1,60})\]\(command:([a-z][a-z0-9-]*)\)/g;
+export function assistantMentionToken(label: string, type: string, id: string): string {
+  return `[@${label.replace(/[[\]\n]/g, ' ').trim().slice(0, 120)}](mention:${type}/${id})`;
+}
+/** Message text with mention and command tokens shown as `@名称` and `/名称`, for titles and previews. */
+export function assistantPlainText(content: string): string {
+  return content
+    .replace(new RegExp(assistantMentionTokenPattern.source, 'g'), (_token, label: string) => `@${label}`)
+    .replace(new RegExp(assistantCommandTokenPattern.source, 'g'), (_token, label: string) => `/${label}`);
+}
+export function assistantCommandToken(label: string, key: string): string {
+  return `[/${label.replace(/[[\]\n]/g, ' ').trim().slice(0, 60)}](command:${key})`;
+}
 export type AssistantSessionDetailView = AssistantSessionView & {
   messages: AssistantMessageView[];
   runs: RunView[];

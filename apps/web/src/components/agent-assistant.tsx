@@ -6,6 +6,7 @@ import {
   AIChatDialogue,
   AIChatInput,
   Avatar,
+  Badge,
   Banner,
   Button,
   Input,
@@ -14,6 +15,7 @@ import {
   Sidebar,
   Tag,
   Toast,
+  Tooltip,
 } from '@douyinfe/semi-ui';
 import {
   IconAlertCircle,
@@ -23,6 +25,12 @@ import {
   IconAIStrokedLevel3,
   IconArrowRight,
   IconArrowUp,
+  IconAt,
+  IconCommand,
+  IconHash,
+  IconListView,
+  IconMinimize,
+  IconSidebar,
   IconHistory,
   IconImage,
   IconInfoCircle,
@@ -41,10 +49,13 @@ import type {
   AssistantSessionDetailView,
   AssistantSessionView,
   ProposalView,
+  AssistantCommandView,
+  AssistantRunStepView,
   RunEventView,
   RunStatus,
   RunView,
 } from '@yfp/contracts';
+import { assistantCommandToken, assistantMentionToken, assistantPlainText } from '@yfp/contracts';
 import { api, isApiClientError } from '@/lib/api';
 import { assistantApi } from '@/lib/assistant-api';
 import { formatDateTime, runStatusLabel } from '@/lib/format';
@@ -56,6 +67,8 @@ import { usePanelDraft } from '@/components/workspace-panel';
 import { invalidateWorkData } from '@/components/work-view';
 import { AgentWorkContext } from '@/components/agent-work-context';
 import { AgentManagement } from '@/components/agent-management';
+import { ToolActivity } from '@/components/agent-chat/tool-activity';
+import { useMentionExtension, useMentionSources } from '@/components/agent-chat/mentions';
 import {
   isPersonalScope,
   isReportsRef,
@@ -88,16 +101,71 @@ const runStatusColor = {
 
 const dialogueRoleConfig = {
   assistant: { color: 'violet', name: 'Agent' },
-  user: { color: 'blue', name: '你' },
+  user: { color: 'blue', name: '' },
 };
 
 const dialogueRenderConfig: ComponentProps<typeof AIChatDialogue>['dialogueRenderConfig'] = {
-  renderDialogueAvatar: ({ message, defaultAvatar }) => message?.role === 'assistant'
-    ? <Avatar className="agent-assistant-avatar" size="small" shape="square"><IconAIStrokedLevel3 /></Avatar>
-    : defaultAvatar,
+  renderDialogueAvatar: ({ message }) => message?.role === 'assistant'
+    ? <Avatar className="agent-chat__avatar" size="extra-small" shape="square"><IconAIStrokedLevel3 /></Avatar>
+    : null,
+  renderDialogueTitle: ({ message, defaultTitle }) => message?.role === 'assistant' ? defaultTitle : null,
   renderDialogueAction: ({ message, defaultActionsObj }) => message?.role === 'assistant'
     && message.status === 'completed' ? defaultActionsObj?.copyNode : null,
 };
+
+/** `@` references and `/` commands travel as Markdown links; they render as chips in both directions. */
+const markdownRenderProps: ComponentProps<typeof AIChatDialogue>['markdownRenderProps'] = {
+  components: {
+    a: ({ href, children }: { href?: string; children?: ReactNode }) => {
+      if (href?.startsWith('mention:')) return <span className="agent-chat__chip is-mention" title={href.slice('mention:'.length)}>{children}</span>;
+      if (href?.startsWith('command:')) return <span className="agent-chat__chip is-command">{children}</span>;
+      return <a href={href} rel="noreferrer" target="_blank">{children}</a>;
+    },
+  },
+};
+
+const contentRenderers: ComponentProps<typeof AIChatDialogue>['renderDialogueContentItem'] = {
+  yfp_tools: (item: { steps: AssistantRunStepView[]; live: boolean }) => <ToolActivity live={item.live} steps={item.steps} />,
+};
+
+/** What a running run has streamed so far: answer text and tool progress, rebuilt from its events. */
+type RunStream = { lastEventId: number; text: string; steps: AssistantRunStepView[] };
+
+function applyStreamEvent(stream: RunStream | undefined, event: RunEventView): RunStream {
+  const current = stream ?? { lastEventId: 0, text: '', steps: [] };
+  if (event.id <= current.lastEventId) return current;
+  const next = { ...current, lastEventId: event.id };
+  const payload = event.payload;
+  if (event.type === 'model_delta' && typeof payload.delta === 'string') return { ...next, text: current.text + payload.delta };
+  if (event.type === 'tool_started' && typeof payload.toolCallId === 'string' && typeof payload.toolName === 'string') {
+    return { ...next, steps: [...current.steps, {
+      toolCallId: payload.toolCallId, toolName: payload.toolName, status: 'running',
+      args: typeof payload.args === 'string' ? payload.args : null, durationMs: null, startedAt: event.createdAt,
+    }] };
+  }
+  if (event.type === 'tool_finished' && typeof payload.toolCallId === 'string') {
+    return { ...next, steps: current.steps.map(step => step.toolCallId === payload.toolCallId ? {
+      ...step, status: payload.isError === true ? 'failed' as const : 'succeeded' as const,
+      durationMs: typeof payload.durationMs === 'number' ? payload.durationMs : null,
+    } : step) };
+  }
+  return next;
+}
+
+/** Turns `@` mention nodes and the chosen `/` command into the tokens the server understands. */
+function serializeInput(contents: Array<{ type: string; [key: string]: unknown }>): string {
+  return contents.map(content => {
+    if (content.type === 'text' && typeof content.text === 'string') return content.text;
+    if (content.type === 'mention' && typeof content.id === 'string' && typeof content.label === 'string') {
+      const [type, id] = content.id.split('/');
+      return type && id ? `${assistantMentionToken(content.label, type, id)} ` : `@${content.label}`;
+    }
+    if (content.type === 'skillSlot' && typeof content.value === 'string' && typeof content.label === 'string') {
+      return `${assistantCommandToken(content.label, content.value)} `;
+    }
+    return '';
+  }).join('');
+}
 
 type AssistantSuggestion = {
   description: string;
@@ -160,10 +228,12 @@ export function AgentAssistant({ open, suggestedScope, presentation = 'panel', i
   const [draftWorkAuthorizationEpoch, setDraftWorkAuthorizationEpoch] = useState(workAuthorizationEpoch);
   const [formError, setFormError] = useState<string | null>(null);
   const [runEvents, setRunEvents] = useState<Record<string, RunEventView>>({});
+  const [runStreams, setRunStreams] = useState<Record<string, RunStream>>({});
   const [streamErrors, setStreamErrors] = useState<Record<string, string>>({});
   const [compaction, setCompaction] = useState<AssistantCompactionView | null>(null);
   const [runInputs, setRunInputs] = useState<Record<string, AssistantRunInputView>>({});
   const [runInputErrors, setRunInputErrors] = useState<Record<string, string>>({});
+  const [steerKind, setSteerKind] = useState<AssistantRunInputView['kind']>('steer');
   const draftRef = useRef('');
   const draftImagesRef = useRef<DraftImage[]>([]);
   const draftRevisionRef = useRef(0);
@@ -190,7 +260,16 @@ export function AgentAssistant({ open, suggestedScope, presentation = 'panel', i
     queryKey: ['assistant', 'session', selectedSessionId],
     queryFn: () => assistantApi.session(selectedSessionId as string),
     enabled: open && Boolean(selectedSessionId),
-    refetchInterval: query => query.state.data?.runs.some(isPendingRun) ? 2_000 : false,
+    refetchInterval: query => query.state.data?.runs.some(isPendingRun) ? 4_000 : false,
+  });
+  const commandScope = selectedSessionId
+    ? selectedSessionQuery.data?.id === selectedSessionId ? selectedSessionQuery.data.scope : null
+    : suggestedScope?.scope ?? null;
+  const commandsQuery = useQuery({
+    queryKey: ['assistant', 'commands', JSON.stringify(commandScope)],
+    queryFn: () => assistantApi.commands(workspaceSession.csrfToken, commandScope!),
+    enabled: open && Boolean(commandScope),
+    staleTime: 5 * 60_000,
   });
   const runsQuery = useQuery({
     queryKey: ['assistant', 'runs'],
@@ -308,6 +387,8 @@ export function AgentAssistant({ open, suggestedScope, presentation = 'panel', i
       kind,
     }),
     onSuccess: input => {
+      clearSubmittedDraft();
+      Toast.success({ content: input.kind === 'steer' ? '已发给 Agent，会在下一步读取。' : '已排队，当前回答结束后处理。', stack: true });
       setRunInputs(previous => ({ ...previous, [input.runId]: input }));
       setRunInputErrors(previous => {
         const { [input.runId]: _error, ...remaining } = previous;
@@ -316,7 +397,10 @@ export function AgentAssistant({ open, suggestedScope, presentation = 'panel', i
       void queryClient.invalidateQueries({ queryKey: ['assistant', 'session', selectedSessionId] });
       void queryClient.invalidateQueries({ queryKey: ['assistant', 'runs'] });
     },
-    onError: (error, input) => setRunInputErrors(previous => ({ ...previous, [input.runId]: errorMessage(error, '无法提交运行输入') })),
+    onError: (error, input) => {
+      setRunInputErrors(previous => ({ ...previous, [input.runId]: errorMessage(error, '无法提交运行输入') }));
+      setFormError(errorMessage(error, '无法把补充内容发给正在运行的 Agent'));
+    },
   });
   const compactSession = useMutation({
     mutationFn: (sessionId: string) => assistantApi.compactSession(sessionId, workspaceSession.csrfToken),
@@ -352,8 +436,11 @@ export function AgentAssistant({ open, suggestedScope, presentation = 'panel', i
         const runEvent = parseRunEvent((event as MessageEvent<string>).data);
         if (!runEvent) return;
         setRunEvents(previous => ({ ...previous, [runId]: runEvent }));
+        setRunStreams(previous => ({ ...previous, [runId]: applyStreamEvent(previous[runId], runEvent) }));
         if (isTerminalEvent(runEvent)) source.close();
         if (runEvent.type === 'command' || runEvent.type === 'command_pending' || isTerminalEvent(runEvent)) void queryClient.invalidateQueries({ queryKey: activityQueryKey });
+        // Streaming text and tool progress are kept locally; only state changes refresh the session.
+        if (runEvent.type === 'model_delta' || runEvent.type === 'tool_started' || runEvent.type === 'tool_finished') return;
         void queryClient.invalidateQueries({ queryKey: ['assistant', 'session', selectedSessionId] });
         void queryClient.invalidateQueries({ queryKey: ['assistant', 'runs'] });
       });
@@ -530,6 +617,18 @@ export function AgentAssistant({ open, suggestedScope, presentation = 'panel', i
     }
     const content = draft.trim();
     const current = detail;
+    const activeRun = current?.runs.filter(isPendingRun).at(-1);
+    if (activeRun) {
+      if (draftImagesRef.current.length > 0) {
+        setFormError('Agent 运行中只能补充文字；图片请在本次回答结束后发送。');
+        return;
+      }
+      if (!content || submitRunInput.isPending) return;
+      if (!requireExecutionCapability(current?.scope ?? null)) return;
+      setFormError(null);
+      submitRunInput.mutate({ runId: activeRun.id, kind: steerKind, content });
+      return;
+    }
     if (modelsQuery.isPending) {
       setFormError('正在加载可用模型，请稍后再试。');
       return;
@@ -589,14 +688,18 @@ export function AgentAssistant({ open, suggestedScope, presentation = 'panel', i
       originSessionId: selectedSessionIdRef.current,
       pendingMessage,
       scope: suggestedScope.scope,
-      title: content ? content.slice(0, 60) : sessionTitleFor(suggestedScope),
+      title: content ? assistantPlainText(content).trim().slice(0, 60) : sessionTitleFor(suggestedScope),
     });
   }
 
 
   return <AssistantPanel
     cancelPending={cancelRun.isPending}
+    commands={commandsQuery.data ?? []}
     createPending={createSession.isPending}
+    runStreams={runStreams}
+    steerKind={steerKind}
+    onSteerKindChange={setSteerKind}
     detail={detail}
     detailError={selectedSessionQuery.isError ? selectedSessionQuery.error : null}
     compaction={compaction?.sessionId === detail?.id ? compaction : null}
@@ -644,22 +747,6 @@ export function AgentAssistant({ open, suggestedScope, presentation = 'panel', i
       setFormError(null);
     }}
     onSend={submitMessage}
-    onSubmitRunInput={({ runId, kind, content }) => {
-      const trimmed = content.trim();
-      if (!trimmed) {
-        setRunInputErrors(previous => ({ ...previous, [runId]: '请输入要发送给运行的内容。' }));
-        return;
-      }
-      if (!requireExecutionCapability(detail?.scope ?? null)) {
-        setRunInputErrors(previous => ({ ...previous, [runId]: '当前范围已停止执行；本地输入未提交。' }));
-        return;
-      }
-      setRunInputErrors(previous => {
-        const { [runId]: _error, ...remaining } = previous;
-        return remaining;
-      });
-      submitRunInput.mutate({ runId, kind, content: trimmed });
-    }}
     runEvents={runEvents}
     runs={runsQuery.data ?? []}
     runsError={runsQuery.isError ? runsQuery.error : null}
@@ -669,9 +756,7 @@ export function AgentAssistant({ open, suggestedScope, presentation = 'panel', i
     selectedSessionId={selectedSessionId}
     sendPending={sendMessage.isPending || createSession.isPending}
     sessions={sessionsQuery.data ?? []}
-    runInputErrors={runInputErrors}
     runInputPending={submitRunInput.isPending}
-    runInputs={runInputs}
     sessionsError={sessionsQuery.isError ? sessionsQuery.error : null}
     sessionsLoading={sessionsQuery.isPending}
     streamErrors={streamErrors}
@@ -685,6 +770,7 @@ type AssistantPanelProps = {
   cancelPending: boolean;
   capabilitiesError: unknown;
   capabilitiesLoading: boolean;
+  commands: AssistantCommandView[];
   compaction: AssistantCompactionView | null;
   compactPending: boolean;
   createPending: boolean;
@@ -718,11 +804,10 @@ type AssistantPanelProps = {
   onRetryModels: () => void;
   onSelectSession: (id: string) => void;
   onSend: () => void;
-  onSubmitRunInput: (input: PendingRunInput) => void;
+  onSteerKindChange: (kind: AssistantRunInputView['kind']) => void;
   runEvents: Record<string, RunEventView>;
-  runInputErrors: Record<string, string>;
   runInputPending: boolean;
-  runInputs: Record<string, AssistantRunInputView>;
+  runStreams: Record<string, RunStream>;
   runs: RunView[];
   runsError: unknown;
   runsLoading: boolean;
@@ -733,16 +818,28 @@ type AssistantPanelProps = {
   sessions: AssistantSessionView[];
   sessionsError: unknown;
   sessionsLoading: boolean;
+  steerKind: AssistantRunInputView['kind'];
   streamErrors: Record<string, string>;
   suggestedScope: AgentSuggestedScope | null;
   workspaceCsrfToken: string;
   workspaceIsAdmin: boolean;
 };
 
+const contextPanelStorageKey = 'yfp.agent.context-panel';
+
+function readContextPanelOpen(): boolean {
+  try {
+    return window.localStorage.getItem(contextPanelStorageKey) !== 'closed';
+  } catch {
+    return true;
+  }
+}
+
 function AssistantPanel({
   cancelPending,
   capabilitiesError,
   capabilitiesLoading,
+  commands,
   compaction,
   compactPending,
   createPending,
@@ -776,11 +873,10 @@ function AssistantPanel({
   onRetryModels,
   onSelectSession,
   onSend,
-  onSubmitRunInput,
+  onSteerKindChange,
   runEvents,
-  runInputErrors,
   runInputPending,
-  runInputs,
+  runStreams,
   runs,
   runsError,
   runsLoading,
@@ -791,6 +887,7 @@ function AssistantPanel({
   sessions,
   sessionsError,
   sessionsLoading,
+  steerKind,
   streamErrors,
   suggestedScope,
   workspaceCsrfToken,
@@ -799,9 +896,9 @@ function AssistantPanel({
   const { workAvailable, workContext } = useWorkspace();
   const projects = workContext?.projects ?? [];
   const [historyOpen, setHistoryOpen] = useState(false);
-
   const [activityOpen, setActivityOpen] = useState(false);
   const [contextOpen, setContextOpen] = useState(false);
+  const [contextPanelOpen, setContextPanelOpen] = useState(readContextPanelOpen);
   const [workspacePane, setWorkspacePane] = useState<'history' | 'conversation' | 'context'>('conversation');
   const [workspaceContextTab, setWorkspaceContextTab] = useState('work');
   const workspace = presentation === 'workspace';
@@ -818,6 +915,7 @@ function AssistantPanel({
   }, [draftStale]);
   const sessionScope = detail?.scope ?? null;
   const activeRuns = detail?.runs.filter(isPendingRun) ?? [];
+  const running = activeRuns.length > 0;
   const scopeMismatch = Boolean(sessionScope && suggestedScope && !scopesEqual(sessionScope, suggestedScope.scope));
   const promptScope = selectedSessionId ? sessionScope : suggestedScope?.scope;
   const promptLabel = sessionScope ? scopeLabel(sessionScope) : suggestedScope?.label ?? '';
@@ -825,6 +923,9 @@ function AssistantPanel({
   const scopeManager = Boolean(promptWorkScope && projects.some(project => project.id === promptWorkScope.projectId && project.role === 'manager'));
   const managementProjectId = scopeManager ? promptWorkScope?.projectId ?? null : null;
   const capabilityUnavailable = Boolean(promptScope) && !reportsExecutionDisabled && !capabilitiesLoading && !capabilitiesError && !executionAvailable;
+  const mentionSources = useMentionSources(promptScope ?? null, projects);
+  const mention = useMentionExtension(mentionSources);
+  const skills = useMemo(() => commands.map(command => ({ value: command.key, label: command.label, description: command.description })), [commands]);
   useEffect(() => {
     if (!managementProjectId && workspaceContextTab === 'management') setWorkspaceContextTab('activity');
   }, [managementProjectId, workspaceContextTab]);
@@ -847,24 +948,32 @@ function AssistantPanel({
     const artifactIds = new Set(proposalArtifactIds);
     return (proposalsQuery.data ?? []).filter(proposal => artifactIds.has(proposal.id));
   }, [proposalArtifactIds, proposalsQuery.data]);
+  const pendingProposals = assistantProposals.filter(proposal => proposal.status === 'pending').length;
   const imageModelMismatch = draftImages.length > 0 && Boolean(selectedModel && !selectedModel.supportsImages);
   const hasImageHistory = detail?.messages.some(message => message.images.length > 0) ?? false;
-  const canSend = !draftStale
-    && executionAvailable
-    && !capabilitiesLoading
-    && !capabilitiesError
-    && Boolean(selectedModel)
-    && !modelsLoading
-    && !modelsError
-    && !sendPending
-    && !detailLoading
-    && !detailError
-    && !imageModelMismatch
-    && (draft.trim().length > 0 || draftImages.length > 0)
-    && draft.length <= 8_000
-    && Boolean(detail || suggestedScope);
   const currentRunStopped = Boolean(activeRuns.at(-1) && !reportsAvailable && reportsTeamScopeData(activeRuns.at(-1)?.scope ?? null));
-
+  const hasDraft = draft.trim().length > 0;
+  // The editor reads its placeholder lazily, so it follows the run state without being recreated.
+  const placeholderRef = useRef('');
+  placeholderRef.current = running
+    ? steerKind === 'steer' ? '补充指示，Agent 会在下一步读取…' : '补充事项，当前回答结束后处理…'
+    : '向 Agent 提问，@ 引用工作，/ 使用命令…';
+  const canSend = running
+    ? hasDraft && !runInputPending && !currentRunStopped && !draftStale && draft.length <= 8_000
+    : !draftStale
+      && executionAvailable
+      && !capabilitiesLoading
+      && !capabilitiesError
+      && Boolean(selectedModel)
+      && !modelsLoading
+      && !modelsError
+      && !sendPending
+      && !detailLoading
+      && !detailError
+      && !imageModelMismatch
+      && (hasDraft || draftImages.length > 0)
+      && draft.length <= 8_000
+      && Boolean(detail || suggestedScope);
 
   function fillDraft(value: string) {
     if (draftStale) return;
@@ -878,6 +987,23 @@ function AssistantPanel({
     });
     setWorkspacePane('conversation');
     requestAnimationFrame(() => inputRef.current?.focusEditor('end'));
+  }
+
+  function insertTrigger(trigger: '@' | '/') {
+    const editor = inputRef.current?.getEditor();
+    if (!editor || draftStale) return;
+    const before = editor.state.doc.textBetween(Math.max(0, editor.state.selection.from - 1), editor.state.selection.from);
+    editor.chain().focus().insertContent(before && !/\s/.test(before) ? ` ${trigger}` : trigger).run();
+  }
+
+  function toggleContextPanel() {
+    const next = !contextPanelOpen;
+    setContextPanelOpen(next);
+    try {
+      window.localStorage.setItem(contextPanelStorageKey, next ? 'open' : 'closed');
+    } catch {
+      // The panel state is only a convenience.
+    }
   }
 
   function capturePaste(event: ClipboardEvent<HTMLDivElement>) {
@@ -895,90 +1021,80 @@ function AssistantPanel({
     if (files.length > 0) onAddImages(files);
   }
 
-  const conversation = <section className="agent-assistant-main" aria-label="Agent 助手">
-    <header className="agent-assistant-header">
-      <button className="agent-assistant-context-chip" onClick={() => setContextOpen(true)} type="button" aria-label="查看会话范围">
-        <IconInfoCircle />
-        <span>
-          <small>{detail ? '会话范围' : '当前范围'}</small>
-          <strong>{sessionScope ? scopeLabel(sessionScope) : suggestedScope?.label ?? '未选择范围'}</strong>
-        </span>
-      </button>
-      <div className="agent-assistant-context-actions">
-        {!workspace ? <Button aria-label="历史会话" icon={<IconHistory />} onClick={() => setHistoryOpen(true)} size="small" theme="borderless" type="tertiary">历史</Button> : null}
-        {detail ? <Button onClick={() => {
-          if (workspace) { setWorkspaceContextTab('activity'); setWorkspacePane('context'); }
-          else setActivityOpen(true);
-        }} size="small" theme="borderless" type="tertiary">运行{activeRuns.length > 0 ? <span className="agent-assistant-running-dot" /> : null}</Button> : null}
-        {detail ? <Button disabled={compactPending || reportsExecutionDisabled} loading={compactPending} onClick={onCompactSession} size="small" theme="borderless" type="tertiary">压缩上下文</Button> : null}
-        {workspace && assistantProposals.some(proposal => proposal.status === 'pending') ? <Button size="small" theme="light" type="warning" onClick={() => { setWorkspaceContextTab('proposals'); setWorkspacePane('context'); }}>待确认提案</Button> : null}
-        {suggestedScope ? <Button colorful disabled={reportsExecutionDisabled} icon={<IconPlus />} loading={createPending} onClick={workspace ? onNewSession : onCreate} size="small" theme="light">新对话</Button> : null}
-      </div>
-    </header>
-    {scopeMismatch && sessionScope && suggestedScope ? <Banner
-      bordered
-      description={`当前页面为 ${suggestedScope.label}；此会话固定在 ${scopeLabel(sessionScope)}。如需切换范围，请新建对话。`}
-      fullMode={false}
-      type="info"
-    /> : null}
+  const notices = <>
+    {scopeMismatch && sessionScope && suggestedScope ? <Banner bordered description={`当前页面为 ${suggestedScope.label}；此会话固定在 ${scopeLabel(sessionScope)}。如需切换范围，请新建对话。`} fullMode={false} type="info" /> : null}
     {reportsExecutionDisabled ? <Banner bordered closeIcon={null} description="工作报告已停用。会话与历史仍可查看；你的本地 Agent 输入未提交，重新启用后也不会自动发送。" fullMode={false} title="报告范围已停止执行" type="warning" /> : null}
     {draftStale ? <Banner bordered closeIcon={null} description={<span>Work 访问范围已在当前输入开始后变更。输入仍保留且不会发送；放弃后可按当前范围重新输入。<Button onClick={onDiscardDraft} size="small" theme="borderless">放弃当前输入</Button></span>} fullMode={false} title="Agent 输入版本已过期" type="warning" /> : null}
-    {capabilitiesLoading ? <p className="agent-assistant-model-notice" role="status">正在确认已部署的助手能力…</p> : null}
-    {capabilitiesError ? <p className="agent-assistant-model-notice" role="alert"><IconAlertCircle />无法确认已部署的助手能力；普通执行已停用，会话、历史和设置仍可使用。</p> : null}
-    {capabilityUnavailable ? <p className="agent-assistant-model-notice" role="status"><IconAlertCircle />当前范围没有可用的助手能力。普通执行已停用；会话、历史和设置仍可使用。</p> : null}
-    {modelsLoading ? <p className="agent-assistant-model-notice" role="status">正在加载可用模型…</p> : null}
-    {modelsError ? <p className="agent-assistant-model-notice" role="alert"><IconAlertCircle />无法加载可用模型。<Button onClick={onRetryModels} size="small" theme="borderless" type="tertiary">重试</Button></p> : null}
-    {!modelsLoading && !modelsError && models.length === 0 ? <p className="agent-assistant-model-notice" role="status"><IconAlertCircle />尚无可用模型。{workspaceIsAdmin ? <Link to="/admin?tab=models">配置 AI 模型</Link> : '请联系组织管理员配置。'}</p> : null}
-    {!modelsLoading && !modelsError && selectedModelId && !selectedModel ? <p className="agent-assistant-model-notice" role="alert"><IconAlertCircle />此会话上次使用的模型已不可用；请在下方选择可用模型。</p> : null}
+    {capabilitiesError ? <p className="agent-chat__notice" role="alert"><IconAlertCircle />无法确认已部署的助手能力；普通执行已停用，会话、历史和设置仍可使用。</p> : null}
+    {capabilityUnavailable ? <p className="agent-chat__notice" role="status"><IconAlertCircle />当前范围没有可用的助手能力。普通执行已停用；会话、历史和设置仍可使用。</p> : null}
+    {modelsError ? <p className="agent-chat__notice" role="alert"><IconAlertCircle />无法加载可用模型。<Button onClick={onRetryModels} size="small" theme="borderless" type="tertiary">重试</Button></p> : null}
+    {!modelsLoading && !modelsError && models.length === 0 ? <p className="agent-chat__notice" role="status"><IconAlertCircle />尚无可用模型。{workspaceIsAdmin ? <Link to="/admin?tab=models">配置 AI 模型</Link> : '请联系组织管理员配置。'}</p> : null}
+    {!modelsLoading && !modelsError && selectedModelId && !selectedModel ? <p className="agent-chat__notice" role="alert"><IconAlertCircle />此会话上次使用的模型已不可用；请在下方选择可用模型。</p> : null}
     {formError ? <Banner bordered description={formError} fullMode={false} title="助手操作未完成" type="danger" /> : null}
     {compaction ? <CompactionResult compaction={compaction} /> : null}
-    <div className="agent-assistant-scroll">
-      <Conversation
-        activeRuns={activeRuns}
-        cancelPending={cancelPending}
-        detail={detail}
-        detailError={detailError}
-        detailLoading={detailLoading}
-        emptySuggestions={emptySuggestions}
-        onCancelRun={onCancelRun}
-        onFillDraft={fillDraft}
-        onRetry={onRetryDetail}
-        onSubmitRunInput={onSubmitRunInput}
-        reportsAvailable={reportsAvailable}
-        runEvents={runEvents}
-        runInputErrors={runInputErrors}
-        runInputPending={runInputPending}
-        runInputs={runInputs}
-        streamErrors={streamErrors}
-        workspace={workspace}
-      />
-      {workspace && !detail?.messages.length && !detailLoading && !detailError ? <p className="agent-workspace-guidance">Agent 只读取当前固定范围内的真实工作；任何派单建议均须人工确认。</p> : null}
+  </>;
+
+  const conversation = <section className="agent-chat" aria-label="Agent 助手">
+    <header className="agent-chat__header">
+      <div className="agent-chat__heading">
+        <h2 className="agent-chat__title">{detail ? assistantPlainText(detail.title) : '新对话'}</h2>
+        <button className="agent-chat__scope" onClick={() => setContextOpen(true)} type="button" aria-label="查看会话范围">
+          <IconHash />{sessionScope ? scopeLabel(sessionScope) : suggestedScope?.label ?? '未选择范围'}
+        </button>
+        {running ? <span className="agent-chat__live"><span />运行中</span> : null}
+      </div>
+      <div className="agent-chat__actions">
+        {!workspace ? <Tooltip content="历史会话"><Button aria-label="历史会话" icon={<IconHistory />} onClick={() => setHistoryOpen(true)} theme="borderless" type="tertiary" /></Tooltip> : null}
+        {detail ? <Tooltip content="压缩上下文：把较早的对话压缩成摘要，节省上下文"><Button aria-label="压缩上下文" disabled={compactPending || reportsExecutionDisabled || running} icon={<IconMinimize />} loading={compactPending} onClick={onCompactSession} theme="borderless" type="tertiary" /></Tooltip> : null}
+        {!workspace && detail ? <Tooltip content="操作、运行与提案"><Button aria-label="操作、运行与提案" icon={<IconListView />} onClick={() => setActivityOpen(true)} theme="borderless" type="tertiary" /></Tooltip> : null}
+        {workspace ? <Tooltip content={contextPanelOpen ? '收起工作面板' : '展开工作面板'}>
+          <Badge count={pendingProposals || undefined} type="warning">
+            <Button aria-label="工作面板" aria-pressed={contextPanelOpen} className="agent-chat__panel-toggle" icon={<IconSidebar />} onClick={toggleContextPanel} theme={contextPanelOpen ? 'light' : 'borderless'} type="tertiary" />
+          </Badge>
+        </Tooltip> : null}
+        {suggestedScope && !workspace ? <Button disabled={reportsExecutionDisabled} icon={<IconPlus />} loading={createPending} onClick={onCreate} size="small" theme="light">新对话</Button> : null}
+      </div>
+    </header>
+    <div className="agent-chat__scroll">
+      <div className="agent-chat__thread">
+        <div className="agent-chat__notices">{notices}</div>
+        <Conversation
+          detail={detail}
+          detailError={detailError}
+          detailLoading={detailLoading}
+          emptySuggestions={emptySuggestions}
+          onFillDraft={fillDraft}
+          onRetry={onRetryDetail}
+          runStreams={runStreams}
+          streamErrors={streamErrors}
+          workspace={workspace}
+        />
+      </div>
     </div>
-    <section className="agent-assistant-composer" aria-label="向 Agent 发送消息">
+    <section className="agent-chat__composer" aria-label="向 Agent 发送消息">
       <LatestAgentAction csrfToken={workspaceCsrfToken} />
-      <div className="agent-assistant-composer-drop-target" onDragOver={event => event.preventDefault()} onDrop={captureDrop}>
+      <div className="agent-chat__drop-target" onDragOver={event => event.preventDefault()} onDrop={captureDrop}>
         <AIChatInput
           canSend={canSend}
-          className="agent-assistant-input"
+          className={`agent-chat__input${running ? ' is-running' : ''}`}
           clearContentOnGenerating={false}
-          generating={activeRuns.length > 0}
+          extensions={[mention.extension]}
+          generating={false}
+          keepSkillAfterSend={false}
           key={draftResetKey}
-          onContentChange={contents => onDraftChange(contents.map(content => content.type === 'text' && typeof content.text === 'string' ? content.text : '').join(''))}
+          onContentChange={contents => onDraftChange(serializeInput(contents))}
           onMessageSend={onSend}
           onPaste={capturePaste}
-          onStopGenerate={() => {
-            const currentRun = activeRuns.at(-1);
-            if (currentRun && !cancelPending && !currentRunStopped) onCancelRun(currentRun.id);
-          }}
-          placeholder="向 Agent 提问，或描述你想推进的工作…"
+          placeholder={() => placeholderRef.current}
           ref={inputRef}
-          renderConfigureArea={() => <div className="agent-assistant-composer-toolbar" aria-label="消息设置">
+          renderConfigureArea={() => <div className="agent-chat__configure" aria-label="消息设置">
             <span className="sr-only" id="agent-assistant-model-label">选择模型</span>
             <Select
               aria-labelledby="agent-assistant-model-label"
               borderless
-              className="agent-assistant-model-select"
-              disabled={draftStale || modelsLoading || Boolean(modelsError) || models.length === 0}
+              className="agent-chat__model"
+              disabled={draftStale || modelsLoading || Boolean(modelsError) || models.length === 0 || running}
+              dropdownMatchSelectWidth={false}
               optionList={models.map(model => ({
                 disabled: hasImageHistory && !model.supportsImages,
                 label: <span className="agent-assistant-model-option">
@@ -988,36 +1104,60 @@ function AssistantPanel({
                 selectedLabel: model.name,
                 value: model.id,
               }))}
+              prefix={<IconAIStrokedLevel3 />}
               renderSelectedItem={(option: { selectedLabel?: string }) => option.selectedLabel}
               placeholder={modelsLoading ? '正在加载模型' : '选择模型'}
               size="small"
               value={selectedModelId ?? undefined}
               onChange={value => onModelChange(typeof value === 'string' ? value : null)}
             />
+            {running ? <Select
+              aria-label="补充方式"
+              borderless
+              className="agent-chat__steer"
+              optionList={[
+                { label: '插话：下一步读取', value: 'steer' },
+                { label: '排队：回答后处理', value: 'follow_up' },
+              ]}
+              size="small"
+              value={steerKind}
+              onChange={value => { if (value === 'steer' || value === 'follow_up') onSteerKindChange(value); }}
+            /> : null}
           </div>}
           renderTopSlot={() => draftImages.length > 0 ? <DraftImages images={draftImages} onRemove={onRemoveImage} /> : null}
           topSlotPosition="top"
-          renderActionArea={() => <div className="agent-assistant-input-actions">
-            <Button aria-label="添加图片" disabled={draftStale || !executionAvailable || !selectedModel?.supportsImages || modelsLoading || Boolean(modelsError)} icon={<IconImage />} onClick={() => imageInputRef.current?.click()} size="small" theme="borderless" title={selectedModel?.supportsImages ? '添加图片，也可粘贴或拖入' : '当前模型不支持图片输入'} type="tertiary" />
-            {activeRuns.length > 0
-              ? <Button aria-label="停止生成" disabled={cancelPending || currentRunStopped} icon={<IconStop />} onClick={() => {
+          renderActionArea={() => <div className="agent-chat__input-actions">
+            <Tooltip content="引用项目、工作项或成员（@）"><Button aria-label="引用" disabled={draftStale} icon={<IconAt />} onClick={() => insertTrigger('@')} size="small" theme="borderless" type="tertiary" /></Tooltip>
+            {skills.length > 0 ? <Tooltip content="使用命令（/）"><Button aria-label="命令" disabled={draftStale || running} icon={<IconCommand />} onClick={() => insertTrigger('/')} size="small" theme="borderless" type="tertiary" /></Tooltip> : null}
+            <Tooltip content={selectedModel?.supportsImages ? '添加图片，也可粘贴或拖入' : '当前模型不支持图片输入'}><Button aria-label="添加图片" disabled={draftStale || running || !executionAvailable || !selectedModel?.supportsImages || modelsLoading || Boolean(modelsError)} icon={<IconImage />} onClick={() => imageInputRef.current?.click()} size="small" theme="borderless" type="tertiary" /></Tooltip>
+            {running && !hasDraft
+              ? <Tooltip content="停止"><Button aria-label="停止生成" className="agent-chat__send is-stop" disabled={cancelPending || currentRunStopped} icon={<IconStop />} onClick={() => {
                 const currentRun = activeRuns.at(-1);
                 if (currentRun && !currentRunStopped) onCancelRun(currentRun.id);
-              }} theme="solid" type="tertiary" />
-              : <Button aria-label={draftImages.length > 0 && !draft.trim() ? '发送图片' : '发送消息'} colorful disabled={!canSend} icon={<IconArrowUp />} loading={sendPending} onClick={onSend} theme="solid" />}
+              }} theme="solid" type="tertiary" /></Tooltip>
+              : <Button aria-label={running ? '发送补充' : draftImages.length > 0 && !hasDraft ? '发送图片' : '发送消息'} className="agent-chat__send" colorful disabled={!canSend} icon={<IconArrowUp />} loading={sendPending || runInputPending} onClick={onSend} theme="solid" />}
           </div>}
           sendHotKey="enter"
           showUploadButton={false}
+          skillHotKey="/"
+          skills={running ? [] : skills}
+          renderSkillItem={({ skill, className, onClick, onMouseEnter }) => <div className={`${className} agent-chat__skill`} onClick={onClick} onMouseEnter={onMouseEnter} role="option" aria-selected={className.includes('active')}>
+            <IconCommand />
+            <span className="agent-chat__skill-label">{skill.label}</span>
+            <span className="agent-chat__skill-description">{String(skill.description ?? '')}</span>
+          </div>}
+          transformer={mention.transformer}
         />
+        {mention.menu}
       </div>
       <input accept="image/png,image/jpeg,image/webp,image/gif" className="agent-assistant-file-input" multiple onChange={event => {
         if (!draftStale) onAddImages([...event.target.files ?? []]);
         event.target.value = '';
       }} ref={imageInputRef} type="file" />
       {imageModelMismatch ? <p className="agent-assistant-image-warning" role="alert">所选模型不支持图片输入。图片草稿已保留，请更换模型或移除图片。</p> : null}
-      <div className="agent-assistant-composer-hint">
+      <div className="agent-chat__hint">
         <span>AI 建议请核实后使用</span>
-        <span>Enter 发送 · Shift + Enter 换行</span>
+        <span><kbd>@</kbd> 引用 · <kbd>/</kbd> 命令 · <kbd>Enter</kbd> 发送 · <kbd>Shift</kbd>+<kbd>Enter</kbd> 换行</span>
       </div>
     </section>
     <Modal bodyStyle={{ ...modalBodyStyle, maxHeight: 'min(68svh, 680px)' }} centered footer={null} onCancel={() => setHistoryOpen(false)} title="历史会话" visible={historyOpen} width="min(620px, calc(100vw - 32px))">
@@ -1049,7 +1189,7 @@ function AssistantPanel({
 
   if (!workspace) return conversation;
 
-  return <div className="agent-workspace-container"><div className="agent-workspace" data-pane={workspacePane}>
+  return <div className="agent-workspace-container"><div className="agent-workspace" data-pane={workspacePane} data-context={contextPanelOpen ? 'open' : 'closed'}>
     {workspaceToolbar}
     <nav className="agent-workspace-mobile-nav" aria-label="Agent 工作台视图">
       <Button aria-pressed={workspacePane === 'history'} onClick={() => setWorkspacePane('history')} theme="borderless" icon={<IconHistory />}>会话</Button>
@@ -1057,7 +1197,6 @@ function AssistantPanel({
       <Button aria-pressed={workspacePane === 'context'} onClick={() => setWorkspacePane('context')} theme="borderless" icon={<IconInfoCircle />}>工作与执行</Button>
     </nav>
     <aside className="agent-workspace-history" aria-label="工作会话">
-      <div className="agent-workspace-section-title"><IconHistory /><h2>工作会话</h2></div>
       <SessionHistory
         error={sessionsError}
         loading={sessionsLoading}
@@ -1067,7 +1206,6 @@ function AssistantPanel({
         sessions={sessions}
         searchable
       />
-      <div className="agent-workspace-history-note"><IconInfoCircle /><span>会话范围在创建时固定；切换会话可继续原有工作。</span></div>
     </aside>
     <div className="agent-workspace-conversation">{conversation}</div>
     <aside className="agent-workspace-context" aria-label="工作、执行与管理">
@@ -1078,7 +1216,7 @@ function AssistantPanel({
         onActiveOptionChange={(_event, key) => setWorkspaceContextTab(key)}
         options={[
           { key: 'work', name: '工作', icon: <IconAISearchLevel2 /> },
-          { key: 'proposals', name: `提案${assistantProposals.some(proposal => proposal.status === 'pending') ? ` · ${assistantProposals.filter(proposal => proposal.status === 'pending').length}` : ''}`, icon: <IconAIEditLevel2 /> },
+          { key: 'proposals', name: `提案${pendingProposals > 0 ? ` · ${pendingProposals}` : ''}`, icon: <IconAIEditLevel2 /> },
           { key: 'activity', name: '运行', icon: <IconHistory /> },
           ...(managementProjectId ? [{ key: 'management', name: '管理', icon: <IconAIBellLevel2 /> }] : []),
         ]}
@@ -1099,7 +1237,7 @@ function AssistantPanel({
         resizable={false}
         showClose={false}
         style={{ width: '100%', height: '100%', border: 0, borderRadius: 0 }}
-        title="工作、执行与管理"
+        title="工作面板"
         visible
       />
     </aside>
@@ -1116,6 +1254,17 @@ function DraftImages({ images, onRemove }: { images: DraftImage[]; onRemove: (im
       </figcaption>
     </figure>)}
   </div>;
+}
+
+function sessionGroup(updatedAt: string): string {
+  const day = new Date(updatedAt);
+  const today = new Date();
+  const startOf = (date: Date) => new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+  const diff = (startOf(today) - startOf(day)) / 86_400_000;
+  if (diff <= 0) return '今天';
+  if (diff === 1) return '昨天';
+  if (diff < 7) return '近 7 天';
+  return '更早';
 }
 
 function SessionHistory({
@@ -1137,31 +1286,37 @@ function SessionHistory({
 }) {
   const [search, setSearch] = useState('');
   const filteredSessions = sessions.filter(item => item.title.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()));
-  return <section className="agent-assistant-sessions" aria-label="助手会话">
-    <div className="agent-assistant-history-actions">
-      <Button block={searchable} colorful={searchable} icon={<IconPlus />} onClick={onNewSession} size={searchable ? 'default' : 'small'} theme={searchable ? 'light' : 'outline'} type={searchable ? 'primary' : 'tertiary'}>新对话</Button>
-    </div>
-    {searchable ? <Input aria-label="搜索工作会话" prefix={<IconSearch />} placeholder="搜索会话" value={search} onChange={setSearch} showClear /> : null}
+  const groups = new Map<string, AssistantSessionView[]>();
+  for (const item of filteredSessions) {
+    const key = sessionGroup(item.updatedAt);
+    groups.set(key, [...groups.get(key) ?? [], item]);
+  }
+  return <section className="agent-sessions" aria-label="助手会话">
+    <Button block className="agent-sessions__new" icon={<IconPlus />} onClick={onNewSession} theme="light">新对话</Button>
+    {searchable ? <Input aria-label="搜索工作会话" className="agent-sessions__search" prefix={<IconSearch />} placeholder="搜索会话" value={search} onChange={setSearch} showClear size="small" /> : null}
     {loading ? <p className="agent-assistant-muted" role="status">正在读取会话…</p> : null}
     {error ? <div role="alert"><Banner bordered description={errorMessage(error, '无法读取会话列表')} fullMode={false} type="danger" /></div> : null}
-    {!loading && !error && sessions.length === 0 ? <p className="agent-assistant-muted" role="status">还没有会话。可以直接发送首条消息。</p> : null}
-    {search && filteredSessions.length === 0 && sessions.length > 0 ? <p className="agent-assistant-muted">没有匹配的会话。</p> : null}
-    {filteredSessions.length > 0 ? <div className="agent-assistant-session-list">
-      {filteredSessions.map(item => <Button
-        aria-current={item.id === selectedSessionId ? 'page' : undefined}
-        block
-        key={item.id}
-        onClick={() => onSelectSession(item.id)}
-        theme={item.id === selectedSessionId ? 'light' : 'borderless'}
-        type={item.id === selectedSessionId ? 'primary' : 'tertiary'}
-      >
-        <span className="agent-assistant-session-title">{item.title}</span>
-        <span className="agent-assistant-session-meta">{formatDateTime(item.updatedAt)}</span>
-        {searchable ? <span className="agent-assistant-session-scope">{scopeLabel(item.scope)}</span> : null}
-      </Button>)}
-    </div> : null}
+    {!loading && !error && sessions.length === 0 ? <p className="agent-sessions__empty" role="status">还没有会话，直接在右侧提问即可开始。</p> : null}
+    {search && filteredSessions.length === 0 && sessions.length > 0 ? <p className="agent-sessions__empty">没有匹配的会话。</p> : null}
+    <nav className="agent-sessions__list">
+      {[...groups].map(([group, items]) => <div className="agent-sessions__group" key={group}>
+        <span className="agent-sessions__group-title">{group}</span>
+        {items.map(item => <button
+          aria-current={item.id === selectedSessionId ? 'page' : undefined}
+          className="agent-sessions__item"
+          key={item.id}
+          onClick={() => onSelectSession(item.id)}
+          title={item.title}
+          type="button"
+        >
+          <span className="agent-sessions__title">{assistantPlainText(item.title)}</span>
+          <span className="agent-sessions__meta">{scopeLabel(item.scope)} · {formatDateTime(item.updatedAt).slice(-5)}</span>
+        </button>)}
+      </div>)}
+    </nav>
   </section>;
 }
+
 function TechnicalContext({
   detail,
   suggestedScope,
@@ -1208,90 +1363,105 @@ function ConversationWelcome({ suggestions, onFillDraft, workspace }: {
   </section>;
 }
 
+type ChatMessage = NonNullable<ComponentProps<typeof AIChatDialogue>['chats']>[number];
+
+function userChat(message: AssistantSessionDetailView['messages'][number]): ChatMessage {
+  const images = message.images ?? [];
+  return {
+    content: images.length > 0
+      ? [{
+        content: [
+          ...(message.content ? [{ text: message.content, type: 'input_text' as const }] : []),
+          ...images.map(image => ({ image_url: `data:${image.mimeType};base64,${image.data}`, type: 'input_image' as const })),
+        ],
+        type: 'message' as const,
+      }]
+      : message.content,
+    createdAt: Date.parse(message.createdAt),
+    id: message.id,
+    role: 'user',
+    status: 'completed',
+  };
+}
+
+function answerContent(steps: AssistantRunStepView[], live: boolean, text: string) {
+  return [
+    ...(steps.length > 0 ? [{ type: 'yfp_tools', steps, live }] : []),
+    ...(text ? [{ type: 'message', content: [{ type: 'output_text', text }] }] : []),
+  ];
+}
+
+/** Persisted messages plus, for a run without an answer yet, a live or failed answer built from the run. */
+function buildChats(detail: AssistantSessionDetailView, runStreams: Record<string, RunStream>, streamErrors: Record<string, string>): ChatMessage[] {
+  const runById = new Map(detail.runs.map(run => [run.id, run]));
+  const answered = new Set(detail.messages.filter(message => message.role === 'assistant').map(message => message.runId));
+  // A run's live answer follows its last message, so instructions sent mid-run stay above it.
+  const lastMessageOfRun = new Map(detail.messages.map((message, index) => [message.runId, index]));
+  const chats: ChatMessage[] = [];
+  for (const [index, message] of detail.messages.entries()) {
+    const run = runById.get(message.runId);
+    if (message.role === 'user') {
+      chats.push(userChat(message));
+      if (!run || answered.has(run.id) || lastMessageOfRun.get(run.id) !== index) continue;
+      const stream = runStreams[run.id];
+      if (isPendingRun(run)) {
+        const steps = stream && stream.steps.length >= run.steps.length ? stream.steps : run.steps;
+        chats.push({ id: `run-${run.id}`, role: 'assistant', status: 'in_progress', createdAt: Date.parse(run.createdAt), content: answerContent(steps, true, stream?.text ?? '') });
+      } else if (run.status === 'failed' || run.status === 'cancelled') {
+        const reason = streamErrors[run.id] ?? run.error ?? (run.status === 'cancelled' ? '已停止本次回答。' : '本次运行失败。');
+        chats.push({ id: `run-${run.id}`, role: 'assistant', status: 'failed', createdAt: Date.parse(run.updatedAt), content: answerContent(run.steps, false, reason) });
+      }
+      continue;
+    }
+    chats.push({
+      id: message.id,
+      role: 'assistant',
+      status: run ? dialogueStatus(run) : 'completed',
+      createdAt: Date.parse(message.createdAt),
+      content: answerContent(run?.steps ?? [], false, message.content),
+    });
+  }
+  return chats;
+}
+
 function Conversation({
-  activeRuns,
-  cancelPending,
   detail,
   detailError,
   detailLoading,
   emptySuggestions,
-  onCancelRun,
   onFillDraft,
   onRetry,
-  onSubmitRunInput,
-  reportsAvailable,
-  runEvents,
-  runInputErrors,
-  runInputPending,
-  runInputs,
+  runStreams,
   streamErrors,
   workspace,
 }: {
-  activeRuns: RunView[];
-  cancelPending: boolean;
   detail: AssistantSessionDetailView | undefined;
   detailError: unknown;
   detailLoading: boolean;
   emptySuggestions: AssistantSuggestion[];
-  onCancelRun: (runId: string) => void;
   onFillDraft: (value: string) => void;
   onRetry: () => void;
-  onSubmitRunInput: (input: PendingRunInput) => void;
-  reportsAvailable: boolean;
-  runEvents: Record<string, RunEventView>;
-  runInputErrors: Record<string, string>;
-  runInputPending: boolean;
-  runInputs: Record<string, AssistantRunInputView>;
+  runStreams: Record<string, RunStream>;
   streamErrors: Record<string, string>;
   workspace: boolean;
 }) {
-  if (detailLoading) return <p className="agent-assistant-muted">正在恢复会话消息与运行状态…</p>;
+  const chats = useMemo(() => detail ? buildChats(detail, runStreams, streamErrors) : [], [detail, runStreams, streamErrors]);
+  if (detailLoading) return <p className="agent-assistant-muted">正在恢复会话…</p>;
   if (detailError) return <Banner bordered description={<div>{errorMessage(detailError, '无法读取助手会话')} <Button onClick={onRetry} size="small" theme="outline">重试</Button></div>} fullMode={false} title="会话不可用" type="danger" />;
-  if (!detail || (detail.messages.length === 0 && activeRuns.length === 0)) return <ConversationWelcome suggestions={emptySuggestions} onFillDraft={onFillDraft} workspace={workspace} />;
-
-  const runById = new Map(detail.runs.map(run => [run.id, run]));
-  const chats = detail.messages.map(message => {
-    const images = message.images ?? [];
-    return {
-      content: message.role === 'user' && images.length > 0
-        ? [{
-          content: [
-            ...(message.content ? [{ text: message.content, type: 'input_text' as const }] : []),
-            ...images.map(image => ({ image_url: `data:${image.mimeType};base64,${image.data}`, type: 'input_image' as const })),
-          ],
-          type: 'message' as const,
-        }]
-        : message.content,
-      createdAt: Date.parse(message.createdAt),
-      id: message.id,
-      role: message.role,
-      status: message.role === 'assistant' ? dialogueStatus(runById.get(message.runId)) : 'completed' as const,
-    };
-  });
-  return <div className="agent-assistant-conversation" aria-live="polite">
+  if (!detail || chats.length === 0) return <ConversationWelcome suggestions={emptySuggestions} onFillDraft={onFillDraft} workspace={workspace} />;
+  return <div className="agent-chat__conversation" aria-live="polite">
     <AIChatDialogue
       align="leftRight"
       chats={chats}
-      className="agent-assistant-dialogue"
+      className="agent-chat__dialogue"
       dialogueRenderConfig={dialogueRenderConfig}
       escapeHtml
+      markdownRenderProps={markdownRenderProps}
       mode="userBubble"
+      renderDialogueContentItem={contentRenderers}
       roleConfig={dialogueRoleConfig}
       showReset={false}
     />
-    {activeRuns.map(run => <RunState
-      cancelPending={cancelPending}
-      event={runEvents[run.id]}
-      inputError={runInputErrors[run.id]}
-      inputPending={runInputPending}
-      inputResponse={runInputs[run.id]}
-      key={run.id}
-      onCancel={onCancelRun}
-      onSubmitInput={onSubmitRunInput}
-      reportsAvailable={reportsAvailable}
-      run={run}
-      streamError={streamErrors[run.id]}
-    />)}
   </div>;
 }
 
@@ -1405,7 +1575,7 @@ function RunHistory({ cancelPending, compact = false, error, loading, onCancelRu
         <span>{formatDateTime(run.updatedAt)}</span>
         {isPendingRun(run) ? <Button disabled={cancelPending || (!reportsAvailable && Boolean(reportsTeamScopeData(run.scope)))} icon={<IconStop />} onClick={() => onCancelRun(run.id)} size="small" theme="outline">取消</Button> : null}
       </header>
-      <p>{run.prompt}</p>
+      <p>{assistantPlainText(run.prompt)}</p>
       {run.resultText ? compact
         ? <details className="agent-assistant-run-result"><summary>查看执行结果</summary><p>{run.resultText}</p></details>
         : <p className="agent-assistant-run-result">{run.resultText}</p> : null}
@@ -1422,77 +1592,6 @@ function RunArtifacts({ artifacts }: { artifacts: AssistantArtifactView[] }) {
   </span>)}</p>;
 }
 
-
-function RunState({
-  cancelPending,
-  event,
-  inputError,
-  inputPending,
-  inputResponse,
-  onCancel,
-  onSubmitInput,
-  reportsAvailable,
-  run,
-  streamError,
-}: {
-  cancelPending: boolean;
-  event: RunEventView | undefined;
-  inputError: string | undefined;
-  inputPending: boolean;
-  inputResponse: AssistantRunInputView | undefined;
-  onCancel: (runId: string) => void;
-  onSubmitInput: (input: PendingRunInput) => void;
-  reportsAvailable: boolean;
-  run: RunView;
-  streamError: string | undefined;
-}) {
-  const steps = useMemo(() => [{
-    status: 'in_progress',
-    summary: run.status === 'queued' ? '请求已提交，正在排队' : 'Agent 正在处理',
-    actions: [{ summary: event ? runEventLabel(event) : '正在连接运行状态…' }],
-  }], [run.status, event]);
-  const reportsStopped = !reportsAvailable && Boolean(reportsTeamScopeData(run.scope));
-  return <div className="agent-assistant-run-state" role="status">
-    <div className="agent-assistant-run-progress"><AIChatDialogue.Step steps={steps} /></div>
-    <Button disabled={cancelPending || reportsStopped} icon={<IconStop />} onClick={() => onCancel(run.id)} size="small" theme="borderless" type="tertiary">取消</Button>
-    <RunInputComposer disabled={reportsStopped} error={inputError} pending={inputPending} response={inputResponse} runId={run.id} onSubmit={onSubmitInput} />
-    <RunTelemetry event={event} />
-    <RunArtifacts artifacts={run.artifacts} />
-    {streamError ? <Banner bordered description={streamError} fullMode={false} type="danger" /> : null}
-  </div>;
-}
-const runInputStatusLabel: Record<AssistantRunInputView['status'], string> = {
-  queued: '已入队',
-  consumed: '已读取',
-  cancelled: '已取消',
-};
-
-function RunInputComposer({ disabled, error, pending, response, runId, onSubmit }: {
-  disabled: boolean;
-  error: string | undefined;
-  pending: boolean;
-  response: AssistantRunInputView | undefined;
-  runId: string;
-  onSubmit: (input: PendingRunInput) => void;
-}) {
-  const [content, setContent] = useState('');
-  const [kind, setKind] = useState<AssistantRunInputView['kind']>('steer');
-  useEffect(() => {
-    if (response) setContent('');
-  }, [response?.id]);
-  return <section className="agent-assistant-run-input" aria-label="运行中输入">
-    <div className="agent-assistant-run-input__controls">
-      <Select aria-label="输入类型" disabled={disabled || pending} optionList={[{ label: '转向当前处理', value: 'steer' }, { label: '补充后续事项', value: 'follow_up' }]} size="small" value={kind} onChange={value => {
-        if (value === 'steer' || value === 'follow_up') setKind(value);
-      }} />
-      <Input aria-label={kind === 'steer' ? '转向内容' : '后续事项'} disabled={disabled || pending} maxLength={8_000} onChange={setContent} placeholder={kind === 'steer' ? '告诉 Agent 当前运行应如何调整…' : '补充在当前运行结束后应处理的事项…'} value={content} />
-      <Button disabled={disabled || pending || !content.trim()} loading={pending} onClick={() => onSubmit({ runId, kind, content })} size="small" theme="solid">发送</Button>
-    </div>
-    <p>{disabled ? "工作报告已停用。此运行仅保留历史状态，本地输入不会提交或在重新启用后自动重放。" : "输入将持久化为队列项，Agent 仅在轮次之间读取；不会中断正在执行的工具调用。"}</p>
-    {response ? <p className="agent-assistant-run-input__status">本次提交状态：{runInputStatusLabel[response.status]} · {formatDateTime(response.createdAt)}</p> : null}
-    {error ? <Banner bordered description={error} fullMode={false} type="danger" /> : null}
-  </section>;
-}
 
 function RunTelemetry({ event }: { event: RunEventView | undefined }) {
   const payload = event?.payload;

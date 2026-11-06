@@ -51,6 +51,15 @@ export type AgentSkillDefinition = {
   content: string;
 };
 
+/** A user-invoked command (typed after `/`): its instruction is added to the message only when chosen. */
+export type AgentCommandDefinition = {
+  key: string;
+  scopes: readonly string[];
+  label: string;
+  description: string;
+  instruction: string;
+};
+
 export type AgentToolContext = {
   actor: Actor;
   scope: AssistantScope;
@@ -93,6 +102,7 @@ export type AgentContribution = {
   scopes: readonly AgentScopeDefinition[];
   skills: readonly AgentSkillDefinition[];
   tools: readonly AgentToolDefinition[];
+  commands?: readonly AgentCommandDefinition[];
   tasks?: readonly AgentTaskDefinition[];
   authorizeSource?(actor: Actor, ref: AssistantSourceRef): Promise<void>;
   artifact?(actor: Actor, ref: ResourceRef): Promise<AssistantArtifactView>;
@@ -124,6 +134,7 @@ export class AgentContributionRegistry {
   private readonly scopes = new Map<string, { owner: string; definition: AgentScopeDefinition }>();
   private readonly toolDefinitions = new Map<string, { owner: string; definition: AgentToolDefinition }>();
   private readonly skills = new Map<string, { owner: string; definition: AgentSkillDefinition }>();
+  private readonly commandDefinitions = new Map<string, { owner: string; definition: AgentCommandDefinition }>();
   private readonly tasks = new Map<string, { owner: string; definition: AgentTaskDefinition }>();
   private sealed = false;
 
@@ -144,6 +155,7 @@ export class AgentContributionRegistry {
     const tools = new Map<string, { owner: string; definition: AgentToolDefinition }>();
     const skills = new Map<string, { owner: string; definition: AgentSkillDefinition }>();
     const tasks = new Map<string, { owner: string; definition: AgentTaskDefinition }>();
+    const commands = new Map<string, { owner: string; definition: AgentCommandDefinition }>();
     const contributions = new Map<string, AgentContribution>();
 
     for (const contribution of this.registered.values()) {
@@ -159,6 +171,10 @@ export class AgentContributionRegistry {
       for (const definition of contribution.skills) {
         claim(skills, definition.key, contribution.owner, 'skill');
         skills.set(definition.key, { owner: contribution.owner, definition });
+      }
+      for (const definition of contribution.commands ?? []) {
+        claim(commands, definition.key, contribution.owner, 'command');
+        commands.set(definition.key, { owner: contribution.owner, definition });
       }
       for (const definition of contribution.tasks ?? []) {
         const key = qualified(contribution.owner, definition.type);
@@ -189,11 +205,13 @@ export class AgentContributionRegistry {
     this.scopes.clear();
     this.toolDefinitions.clear();
     this.skills.clear();
+    this.commandDefinitions.clear();
     this.tasks.clear();
     for (const [key, value] of contributions) this.contributions.set(key, value);
     for (const [key, value] of scopes) this.scopes.set(key, value);
     for (const [key, value] of tools) this.toolDefinitions.set(key, value);
     for (const [key, value] of skills) this.skills.set(key, value);
+    for (const [key, value] of commands) this.commandDefinitions.set(key, value);
     for (const [key, value] of tasks) this.tasks.set(key, value);
     this.sealed = true;
   }
@@ -254,6 +272,22 @@ export class AgentContributionRegistry {
       .filter(({ owner, definition }) => enabledOwners.has(owner) && definition.scopes.includes(qualifiedScope))
       .map(({ owner, definition }) => skillManifest(owner, definition));
     return { contractVersion: supportedContractVersion, origin: 'created', tools, skills };
+  }
+
+  /** Commands the person can invoke with `/` in this scope. */
+  async commands(actor: Actor, scope: AssistantScopeInput): Promise<Array<{ owner: string; definition: AgentCommandDefinition }>> {
+    this.assertSealed();
+    const parsedScope = assistantScopeInputSchema.parse(scope);
+    this.scopeDefinition(parsedScope);
+    await this.authorizeScope(actor, parsedScope, 'read');
+    const qualifiedScope = scopeKey(parsedScope);
+    const enabledOwners = await this.enabledOwners(actor, [...this.commandDefinitions.values()].map(command => command.owner));
+    return [...this.commandDefinitions.values()]
+      .filter(({ owner, definition }) => enabledOwners.has(owner) && definition.scopes.includes(qualifiedScope));
+  }
+
+  command(key: string): { owner: string; definition: AgentCommandDefinition } | null {
+    return this.commandDefinitions.get(key) ?? null;
   }
 
   async toolOwners(actor: Actor, scope: AssistantScope): Promise<string[]> {
@@ -531,7 +565,8 @@ async function requireActiveActor(runtime: Runtime, actor: Actor): Promise<void>
 function validateContribution(contribution: AgentContribution): void {
   if (!contribution || typeof contribution !== 'object' || !contributionKeyPattern.test(contribution.owner)
     || !Array.isArray(contribution.scopes) || !Array.isArray(contribution.skills) || !Array.isArray(contribution.tools)
-    || (contribution.tasks !== undefined && !Array.isArray(contribution.tasks))) {
+    || (contribution.tasks !== undefined && !Array.isArray(contribution.tasks))
+    || (contribution.commands !== undefined && !Array.isArray(contribution.commands))) {
     throw registryError('invalid_contribution', 'Agent contribution is incomplete.');
   }
   if (contribution.authorizeSource !== undefined && typeof contribution.authorizeSource !== 'function'
@@ -582,6 +617,17 @@ function validateContribution(contribution: AgentContribution): void {
     }
     if (skillKeys.has(definition.key)) throw registryError('duplicate_contribution', `Duplicate skill "${definition.key}".`);
     skillKeys.add(definition.key);
+  }
+
+  const commandKeys = new Set<string>();
+  for (const definition of contribution.commands ?? []) {
+    if (!definition || !contributionKeyPattern.test(definition.key) || !nonEmpty(definition.label) || !nonEmpty(definition.description)
+      || !nonEmpty(definition.instruction) || !Array.isArray(definition.scopes) || definition.scopes.length === 0
+      || definition.scopes.some((scope: string) => !qualifiedScope(scope))) {
+      throw registryError('invalid_contribution', `Invalid command in "${contribution.owner}".`);
+    }
+    if (commandKeys.has(definition.key)) throw registryError('duplicate_contribution', `Duplicate command "${definition.key}".`);
+    commandKeys.add(definition.key);
   }
 
   const taskTypes = new Set<string>();

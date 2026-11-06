@@ -237,6 +237,31 @@ describe('ReportNotificationService', () => {
   });
 
 
+  it('lets the Agent prepare a nudge that only sends after the manager confirms it', async () => {
+    const f = await fixture();
+    await runReminderJob(f, f.teamA);
+    const { CommandBus } = await import('../src/commands.js');
+    const { createReportCommands } = await import('../src/report-commands.js');
+    const { commandActivities } = await import('@yfp/database');
+    const bus = new CommandBus(runtime);
+    bus.register(createReportCommands(f.reportsService, f.reportNotifications));
+    const nudge = { teamId: f.teamA, nudge: { kind: 'daily' as const, date: localDate(f.now), personIds: [f.member.personId] } };
+    const nudges = () => runtime.db.select({ id: notificationDeliveries.id }).from(notificationDeliveries)
+      .where(and(eq(notificationDeliveries.tenantId, f.tenantId), like(notificationDeliveries.eventKey, 'report:nudge:%')));
+    try {
+      const pending = await bus.prepare(f.manager, 'reports.nudge', nudge, { kind: 'agent', run: { id: randomUUID(), token: randomUUID() } });
+      expect(pending).toMatchObject({ status: 'pending' });
+      expect(pending.summary).toContain('催交报告团队 A');
+      expect(await nudges()).toHaveLength(0);
+      const confirmed = await bus.confirm(f.manager, pending.id);
+      expect(confirmed.result).toEqual({ queued: 1, skipped: 0 });
+      expect(confirmed.activity.summary).toBe('已催交 1 人');
+      expect(await nudges()).toHaveLength(1);
+    } finally {
+      await runtime.db.delete(commandActivities).where(eq(commandActivities.tenantId, f.tenantId));
+    }
+  });
+
   it('enforces a manager-only nudge cooldown and removes prequeued reminders after submission', async () => {
     const f = await fixture();
     await runReminderJob(f, f.teamA);

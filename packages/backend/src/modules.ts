@@ -38,6 +38,7 @@ import { OrganizationDirectoryService } from './org-directory.js';
 import { AccessService } from './access.js';
 import { DomainEventDispatcher } from './domain-events.js';
 import { CodeWebhookService } from './code-webhooks.js';
+import { createReportCommands } from './report-commands.js';
 import { OutboundWebhookService } from './outbound-webhooks.js';
 import { AutomationService } from './automations.js';
 import { AgentPolicyService } from './agent-policy.js';
@@ -320,6 +321,7 @@ export function createBackend(runtime: Runtime, options: BackendOptions = {}): B
   agent.onRunSettled(feishuBot.onRunSettled);
   const dailyDigest = new DailyDigestService(runtime, work, commands, notifications, agentPolicy);
   commands.register(createWorkCommands(runtime, work, collaboration));
+  commands.register(createReportCommands(reports, reportNotifications));
   const auth = new AuthService(runtime);
   auth.setAccess(access, agentPolicy);
   Object.assign(services, {
@@ -358,7 +360,7 @@ export function createBackend(runtime: Runtime, options: BackendOptions = {}): B
   const agentContributions = [
     createIdentityAgentContribution(runtime, organizationDirectory),
     createWorkAgentContribution(runtime, work, commands),
-    createReportsAgentContribution(reports),
+    createReportsAgentContribution(reports, commands),
     createManagementAgentContribution(management),
   ];
   for (const contribution of options.extendAgent?.(agentContributions, get) ?? agentContributions) agentRegistry.register(contribution);

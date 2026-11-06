@@ -13,6 +13,7 @@ import {
 } from '@yfp/contracts';
 import type { AgentContribution, AgentToolContext } from './agent-contributions.js';
 import { DomainError } from './errors.js';
+import type { CommandBus } from './commands.js';
 import type { ReportService } from './reports.js';
 
 const CONTRACT_VERSION = 1;
@@ -156,7 +157,11 @@ async function teamAvailable(reports: ReportService, actor: Actor, scope: Assist
   }
 }
 
-export function createReportsAgentContribution(reports: ReportService): AgentContribution {
+const nudgeToolInputSchema = z.object({
+  personIds: z.array(z.uuid()).max(200).optional().describe('只催交这些人；不填则为所有未提交的必交人员'),
+}).strict();
+
+export function createReportsAgentContribution(reports: ReportService, commands?: CommandBus): AgentContribution {
   return {
     owner: 'reports',
     scopes: [{
@@ -335,6 +340,33 @@ export function createReportsAgentContribution(reports: ReportService): AgentCon
           return result;
         },
       },
+      ...(commands ? [{
+        name: 'reports_nudge_missing',
+        contractVersion: CONTRACT_VERSION,
+        risk: 'confirm' as const,
+        action: 'nudge_missing_reports',
+        scopes: [TEAM_SCOPE],
+        description: '为当前团队、周期中未提交的必交人员准备“催交”提醒（站内与飞书）；不会立即发送，需用户确认后执行。',
+        inputSchema: nudgeToolInputSchema,
+        available: (actor: Actor, scope: AssistantScope) => teamAvailable(reports, actor, scope),
+        execute: async (context: AgentToolContext, input: unknown) => {
+          const scope = requireTeamScope(context.scope);
+          const { personIds } = nudgeToolInputSchema.parse(input);
+          const view = await reports.listTeam(context.actor, { teamId: scope.teamId, kind: scope.reportKind, date: scope.date, page: 1, pageSize: 50 });
+          const pending = view.rows.filter(row => row.required && row.status !== 'submitted' && (!personIds || personIds.includes(row.person.id)))
+            .map(row => row.person.id);
+          if (pending.length === 0) return { status: 'nothing_to_do', note: '没有需要催交的人员。' };
+          await context.checkpoint();
+          const activity = await commands.prepare(context.actor, 'reports.nudge', {
+            teamId: scope.teamId, nudge: { kind: scope.reportKind, date: scope.date, personIds: pending },
+          }, { kind: 'agent', run: context.run });
+          await context.emit('command_pending', { activityId: activity.id, command: activity.command, summary: activity.summary });
+          return {
+            status: 'awaiting_confirmation', activityId: activity.id, summary: activity.summary,
+            note: '尚未发送；需用户在界面确认后才会催交。请告知用户去确认，不要声称已经发送。',
+          };
+        },
+      }] : []),
       {
         name: 'reports_read_team_report',
         contractVersion: CONTRACT_VERSION,

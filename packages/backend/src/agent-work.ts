@@ -82,6 +82,12 @@ const scopedIssueQueryInputSchema = z.object({
   includeDescendants: z.boolean().default(false),
   label: z.string().trim().min(1).max(30).optional().describe('只看带此标签的工作项'),
 }).strict();
+const codeReviewToolInputSchema = z.object({ issueId: idSchema }).strict();
+const analysisToolInputSchema = z.object({
+  weekStart: z.iso.date().describe('统计周的周一'),
+  metric: z.enum(['all', 'open', 'overdue', 'targetRisk', 'pendingConfirmation', 'conflicts', 'review', 'blocked', 'stale', 'completed']).optional()
+    .describe('列出哪一类工作项：overdue 逾期、targetRisk 目标日期风险、blocked 阻塞、stale 长期未更新等'),
+}).strict();
 const assignmentContextInputSchema = z.object({ projectId: idSchema, weekStart: z.iso.date() }).strict();
 const assignmentProposalInputSchema = proposalInputSchema.extend({ projectId: idSchema }).strict();
 const saveProposalInputSchema = z.union([proposalInputSchema, assignmentProposalInputSchema]);
@@ -647,6 +653,56 @@ export function createWorkAgentContribution(runtime: Runtime, work: WorkService,
           await context.recordSources([projectSource(authorization.project, { manager: true })]);
           await context.checkpoint();
           return people.slice(0, MAX_READ_ITEMS);
+        },
+      },
+      {
+        name: 'work_get_code_review',
+        contractVersion: CONTRACT_VERSION,
+        action: 'read_code_review',
+        scopes: [PROJECT_SCOPE],
+        description: '读取当前项目中一个工作项关联的 PR：状态（打开/合并/关闭）、检查结果、外部评审、本地评审决定与阻碍完成的原因。不含代码正文。',
+        inputSchema: codeReviewToolInputSchema,
+        available: (actor, scope) => projectAvailable(work, actor, scope, false),
+        execute: async (context, input) => {
+          const { data, authorization } = await requireToolProject(work, context, false);
+          const { issueId } = codeReviewToolInputSchema.parse(input);
+          await requireScopedIssue(work, context, data.projectId, issueId);
+          const review = await work.getCodeReview(context.actor, issueId);
+          await context.recordSources([projectSource(authorization.project, { manager: false })]);
+          await context.checkpoint();
+          return {
+            blockers: review.blockers, reviewApproved: review.reviewApproved, acceptanceRecorded: review.acceptanceRecorded,
+            links: review.links.filter(link => link.active).map(link => ({
+              connection: link.connectionName, number: link.number, restricted: link.restricted, error: link.error,
+              state: link.observation?.snapshot.state ?? null, title: link.observation?.snapshot.title ?? null, url: link.observation?.snapshot.url ?? null,
+              checks: link.observation?.snapshot.checks.map(check => ({ name: check.name, state: check.state })) ?? [],
+              reviews: link.observation?.snapshot.reviews.length ?? 0, observedAt: link.observation?.observedAt ?? null,
+            })),
+            decisions: review.decisions.filter(decision => decision.current).map(decision => ({ kind: decision.kind, by: decision.actor.name, reason: decision.reason })),
+          };
+        },
+      },
+      {
+        name: 'work_analyze',
+        contractVersion: CONTRACT_VERSION,
+        action: 'analyze_work',
+        scopes: [PROJECT_SCOPE, PERSONAL_SCOPE],
+        description: '统计一周的工作情况：各状态与优先级数量、逾期/风险/阻塞/待确认/长期未更新等计数、成员负载，并列出指定类别的前 20 项。项目范围统计当前项目（仅项目负责人），个人范围统计你负责管理的全部项目。',
+        inputSchema: analysisToolInputSchema,
+        available: async (actor, scope) => isScope(scope, 'work', 'project') ? projectAvailable(work, actor, scope, true) : isScope(scope, 'identity', 'personal'),
+        execute: async (context, input) => {
+          const parsed = analysisToolInputSchema.parse(input);
+          const project = isScope(context.scope, 'work', 'project') ? (await requireToolProject(work, context, true)).data.projectId : null;
+          const view = await work.queryAnalysis(context.actor, {
+            scope: project ? 'project' : 'managed', ...(project ? { projectId: project } : {}),
+            weekStart: parsed.weekStart, metric: parsed.metric ?? 'all', pageSize: 20,
+          });
+          await context.checkpoint();
+          return {
+            window: view.window, counts: view.counts, byStatus: view.byStatus, byPriority: view.byPriority,
+            projects: view.scope.projects.map(item => item.name), loads: view.loads.slice(0, 30), notes: view.rules.notes,
+            items: view.items.slice(0, 20), total: view.total,
+          };
         },
       },
       {

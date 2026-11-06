@@ -1,0 +1,1113 @@
+import { randomUUID } from 'node:crypto';
+import {
+  adminPersonCreateInputSchema,
+  adminPersonUpdateInputSchema,
+  membershipInputSchema,
+  profileUpdateInputSchema,
+  projectCreateInputSchema,
+  projectUpdateInputSchema,
+  teamInputSchema,
+  teamUpdateInputSchema,
+  type Actor,
+  type AdminPersonCreateInput,
+  type AdminPersonUpdateInput,
+  type AdminPersonView,
+  type DirectoryPage,
+  type MembershipInput,
+  type PersonView,
+  type ProfileSettingsView,
+  type ProfileUpdateInput,
+  type ProjectCreateInput,
+  type ProjectMemberView,
+  type ProjectRecordView,
+  type ProjectTreeNode,
+  type ProjectUpdateInput,
+  type TeamInput,
+  type TeamUpdateInput,
+  type TeamView,
+} from '@yfp/contracts';
+import {
+  auditEvents,
+  baselineItems,
+  planBaselines,
+  externalIdentities,
+  issues,
+  memberships,
+  people,
+  projects,
+  proposals,
+  roleGrants,
+  runs,
+  sessions,
+  teams,
+  tenants,
+  type Runtime,
+} from '@yfp/database';
+import { and, asc, eq, ilike, inArray, or, sql } from 'drizzle-orm';
+import { DomainError } from './errors.js';
+import { captureModuleInvocationSource, moduleReadDatabase, moduleTransaction } from './module-admission.js';
+import {
+  advanceAuthorizationVersion,
+  hasOrganizationAdmin,
+  organizationAdminPredicate,
+  setOrganizationAdminGrant,
+} from './grants.js';
+import {
+  type EffectiveProjectMembership,
+  isCurrentWorkGrant,
+  toEffectiveProjectMembership,
+  workProjectGrantPredicate,
+  workProjectManagerRoleKey,
+  workProjectMemberRoleKey,
+  workProjectResourceType,
+  workProjectScopeVersion,
+  workRoleKey,
+} from './work-memberships.js';
+import { WorkService } from './work.js';
+import { recordPlanChange } from './plan-baseline.js';
+
+type Transaction = Parameters<Parameters<Runtime['db']['transaction']>[0]>[0];
+type Executor = Runtime['db'] | Transaction;
+type ProjectRecord = typeof projects.$inferSelect;
+type PersonRecord = typeof people.$inferSelect;
+
+const toPersonView = (person: PersonRecord): PersonView => ({
+  id: person.id,
+  name: person.name,
+  jobTitle: person.jobTitle,
+  skills: person.skills,
+  responsibilities: person.responsibilities,
+  active: person.active,
+});
+
+const toProjectRecordView = (
+  project: ProjectRecord,
+  membership: EffectiveProjectMembership | null,
+): ProjectRecordView => ({
+  id: project.id,
+  teamId: project.teamId,
+  parentId: project.parentId,
+  name: project.name,
+  description: project.description,
+  archived: project.archived,
+  rowVersion: project.rowVersion,
+  role: membership?.role ?? null,
+  membershipVersion: membership?.rowVersion ?? null,
+  includeDescendants: membership?.includeDescendants ?? null,
+  scenario: project.scenario,
+});
+
+const toTeamView = (team: typeof teams.$inferSelect): TeamView => ({
+  id: team.id,
+  name: team.name,
+  rowVersion: team.rowVersion,
+});
+
+const toMemberView = (
+  person: PersonRecord,
+  membership: typeof memberships.$inferSelect,
+  grant: typeof roleGrants.$inferSelect,
+): ProjectMemberView => {
+  const effective = toEffectiveProjectMembership(grant, membership);
+  if (!effective) throw new Error('Invalid Work project grant');
+  return {
+    ...toPersonView(person),
+    role: effective.role,
+    membershipVersion: membership.rowVersion,
+    includeDescendants: effective.includeDescendants,
+    duties: membership.duties,
+    responsibleModules: membership.responsibleModules,
+    acceptingWork: membership.acceptingWork,
+    validUntil: effective.validUntil,
+  };
+};
+
+const toAdminPersonView = (
+  person: PersonRecord,
+  isAdmin: boolean,
+  openId: string | null,
+  outstandingIssueCount: number,
+): AdminPersonView => ({
+  ...toPersonView(person),
+  isAdmin,
+  rowVersion: person.rowVersion,
+  openId,
+  outstandingIssueCount,
+});
+
+
+export class AdministrationService {
+  constructor(
+    private readonly runtime: Runtime,
+    private readonly work: WorkService,
+  ) {}
+
+  async listProjects(actor: Actor): Promise<ProjectRecordView[]> {
+    await this.activePerson(actor, moduleReadDatabase(this.runtime));
+    if (await hasOrganizationAdmin(moduleReadDatabase(this.runtime), actor)) {
+      const [projectRows, membershipRows, grantRows] = await Promise.all([
+        moduleReadDatabase(this.runtime).select().from(projects).where(eq(projects.tenantId, actor.tenantId))
+          .orderBy(asc(projects.name), asc(projects.id)),
+        moduleReadDatabase(this.runtime).select().from(memberships).where(and(
+          eq(memberships.tenantId, actor.tenantId),
+          eq(memberships.personId, actor.personId),
+        )),
+        moduleReadDatabase(this.runtime).select().from(roleGrants).where(and(
+          eq(roleGrants.tenantId, actor.tenantId),
+          eq(roleGrants.personId, actor.personId),
+          eq(roleGrants.resourceType, workProjectResourceType),
+          eq(roleGrants.scopeVersion, workProjectScopeVersion),
+          inArray(roleGrants.roleKey, [workProjectManagerRoleKey, workProjectMemberRoleKey]),
+        )),
+      ]);
+      const membershipsByProject = new Map(membershipRows.map(membership => [membership.projectId, membership]));
+      const grantsByProject = new Map(grantRows.map(grant => [grant.resourceId, grant]));
+      return projectRows.map(project => toProjectRecordView(
+        project,
+        grantsByProject.has(project.id)
+          ? toEffectiveProjectMembership(grantsByProject.get(project.id)!, membershipsByProject.get(project.id) ?? null)
+          : null,
+      ));
+    }
+    const [visible, ancestors] = await Promise.all([
+      this.work.listProjects(actor),
+      this.work.listProjectAncestors(actor),
+    ]);
+    const ancestorIds = ancestors.map(ancestor => ancestor.id);
+    const ancestorRows = ancestorIds.length === 0
+      ? []
+      : await moduleReadDatabase(this.runtime).select().from(projects).where(and(
+        eq(projects.tenantId, actor.tenantId),
+        inArray(projects.id, ancestorIds),
+      ));
+    const ancestorsById = new Map(ancestorRows.map(project => [project.id, project]));
+    const visibleViews = visible.map(project => ({
+      id: project.id,
+      teamId: project.teamId,
+      parentId: project.parentId,
+      name: project.name,
+      description: project.description,
+      archived: project.archived,
+      rowVersion: project.rowVersion,
+      scenario: project.scenario,
+      role: project.role,
+      membershipVersion: project.membershipVersion,
+      includeDescendants: project.includeDescendants,
+    }));
+    const ancestorViews = ancestors.flatMap(ancestor => {
+      const project = ancestorsById.get(ancestor.id);
+      return project ? [toProjectRecordView(project, null)] : [];
+    });
+    return [...visibleViews, ...ancestorViews].sort((left, right) => left.name.localeCompare(right.name) || left.id.localeCompare(right.id));
+  }
+
+  async listProjectTree(actor: Actor): Promise<ProjectTreeNode[]> {
+    const projects = await this.listProjects(actor);
+    const visible = new Map(projects.map(project => [project.id, { ...project, children: [] as ProjectTreeNode[] }]));
+    const roots: ProjectTreeNode[] = [];
+    for (const node of visible.values()) {
+      const parent = node.parentId ? visible.get(node.parentId) : undefined;
+      if (parent) parent.children.push(node);
+      else roots.push(node);
+    }
+    const sortTree = (nodes: ProjectTreeNode[]): void => {
+      nodes.sort((left, right) => left.name.localeCompare(right.name) || left.id.localeCompare(right.id));
+      for (const node of nodes) sortTree(node.children);
+    };
+    sortTree(roots);
+    return roots;
+  }
+
+  async createProject(actor: Actor, input: ProjectCreateInput): Promise<ProjectRecordView> {
+    const parsed = projectCreateInputSchema.parse(input);
+    return moduleTransaction(this.runtime, actor, 'work', 'work.create_project', async tx => {
+      await this.activePerson(actor, tx);
+      const isAdmin = await hasOrganizationAdmin(tx, actor);
+      let delegatedValidUntil: string | null = null;
+      if (parsed.parentId) {
+        const parent = await this.lockProject(tx, actor.tenantId, parsed.parentId);
+        this.requireWritableProject(parent);
+        if (!isAdmin) {
+          const authorization = await this.work.requireWritableProject(actor, parent.id, true, tx);
+          delegatedValidUntil = authorization.membership.validUntil;
+        }
+      } else if (!isAdmin) {
+        throw new DomainError(403, 'ORG_ADMIN_REQUIRED', '只有组织管理员可以创建顶层项目');
+      }
+      const [team] = await tx.select({ id: teams.id }).from(teams).where(and(
+        eq(teams.tenantId, actor.tenantId),
+        eq(teams.id, parsed.teamId),
+      ));
+      if (!team) throw new DomainError(404, 'TEAM_NOT_FOUND', '团队不存在或已不可用');
+      const [project] = await tx.insert(projects).values({
+        tenantId: actor.tenantId,
+        teamId: parsed.teamId,
+        parentId: parsed.parentId,
+        name: parsed.name,
+        description: parsed.description,
+        archived: false,
+      }).returning();
+      const [membership] = await tx.insert(memberships).values({
+        tenantId: actor.tenantId,
+        projectId: project.id,
+        personId: actor.personId,
+      }).returning();
+      const [grant] = await tx.insert(roleGrants).values({
+        tenantId: actor.tenantId,
+        personId: actor.personId,
+        roleKey: workProjectManagerRoleKey,
+        resourceType: workProjectResourceType,
+        resourceId: project.id,
+        scopeVersion: workProjectScopeVersion,
+        validUntil: delegatedValidUntil,
+      }).returning();
+      await advanceAuthorizationVersion(tx, actor.tenantId);
+      await this.audit(tx, actor, 'project.created', project.id, { teamId: parsed.teamId, parentId: parsed.parentId });
+      return toProjectRecordView(project, toEffectiveProjectMembership(grant, membership));
+    }, { authorization: 'write' });
+  }
+
+  async getProject(actor: Actor, projectId: string): Promise<ProjectRecordView> {
+    await this.activePerson(actor, moduleReadDatabase(this.runtime));
+    const [project] = await moduleReadDatabase(this.runtime).select().from(projects).where(and(
+      eq(projects.tenantId, actor.tenantId),
+      eq(projects.id, projectId),
+    ));
+    if (!project) throw new DomainError(404, 'PROJECT_NOT_FOUND', '项目不存在');
+    if (await hasOrganizationAdmin(moduleReadDatabase(this.runtime), actor)) {
+      const [[membership], [grant]] = await Promise.all([
+        moduleReadDatabase(this.runtime).select().from(memberships).where(and(
+          eq(memberships.tenantId, actor.tenantId),
+          eq(memberships.projectId, projectId),
+          eq(memberships.personId, actor.personId),
+        )),
+        moduleReadDatabase(this.runtime).select().from(roleGrants).where(and(
+          eq(roleGrants.tenantId, actor.tenantId),
+          eq(roleGrants.personId, actor.personId),
+          eq(roleGrants.resourceType, workProjectResourceType),
+          eq(roleGrants.resourceId, projectId),
+          eq(roleGrants.scopeVersion, workProjectScopeVersion),
+          inArray(roleGrants.roleKey, [workProjectManagerRoleKey, workProjectMemberRoleKey]),
+        )),
+      ]);
+      return toProjectRecordView(project, grant ? toEffectiveProjectMembership(grant, membership ?? null) : null);
+    }
+    try {
+      const authorization = await this.work.requireProject(actor, projectId);
+      return toProjectRecordView(project, authorization.membership);
+    } catch (error) {
+      if (!(error instanceof DomainError) || error.code !== 'PROJECT_ACCESS_DENIED') throw error;
+      const ancestors = await this.work.listProjectAncestors(actor);
+      if (!ancestors.some(ancestor => ancestor.id === projectId)) throw error;
+      return toProjectRecordView(project, null);
+    }
+  }
+
+  async updateProject(actor: Actor, projectId: string, input: ProjectUpdateInput): Promise<ProjectRecordView> {
+    const parsed = projectUpdateInputSchema.parse(input);
+    return moduleTransaction(this.runtime, actor, 'work', 'work.update_project', async tx => {
+      const project = await this.lockProject(tx, actor.tenantId, projectId);
+      const access = await this.requireProjectManagerOrAdmin(actor, projectId, tx);
+      if (project.rowVersion !== parsed.version) {
+        throw new DomainError(409, 'PROJECT_VERSION_CONFLICT', '项目已被其他操作更新，请刷新后重试');
+      }
+      if (project.archived && parsed.archived) {
+        throw new DomainError(409, 'PROJECT_ARCHIVED', '项目已归档，恢复后才能继续修改业务数据');
+      }
+      if (!project.archived && parsed.archived) await this.assertProjectCanArchive(tx, actor.tenantId, projectId);
+      const parentId = parsed.parentId === undefined ? project.parentId : parsed.parentId;
+      if (parentId !== project.parentId) {
+        if (parentId) {
+          const parent = await this.lockProject(tx, actor.tenantId, parentId);
+          this.requireWritableProject(parent);
+          await this.assertProjectMoveAcyclic(tx, actor.tenantId, project.id, parent.id);
+          if (!access.isOrganizationAdmin) await this.work.requireWritableProject(actor, parent.id, true, tx);
+        }
+      }
+      const [updated] = await tx.update(projects).set({
+        name: parsed.name,
+        description: parsed.description,
+        archived: parsed.archived,
+        parentId,
+        rowVersion: sql`${projects.rowVersion} + 1`,
+      }).where(and(
+        eq(projects.tenantId, actor.tenantId),
+        eq(projects.id, projectId),
+        eq(projects.rowVersion, parsed.version),
+      )).returning();
+      if (!updated) throw new DomainError(409, 'PROJECT_VERSION_CONFLICT', '项目已被其他操作更新，请刷新后重试');
+      if (parentId !== project.parentId) await advanceAuthorizationVersion(tx, actor.tenantId);
+      await this.audit(tx, actor, parsed.archived ? 'project.archived' : 'project.updated', projectId, {
+        version: parsed.version,
+        archived: parsed.archived,
+        parentId,
+        previousParentId: project.parentId,
+      });
+      return toProjectRecordView(updated, access.membership);
+    }, { authorization: 'write' });
+  }
+
+  async listMembers(actor: Actor, projectId: string): Promise<ProjectMemberView[]> {
+    await this.activePerson(actor, moduleReadDatabase(this.runtime));
+    if (await hasOrganizationAdmin(moduleReadDatabase(this.runtime), actor)) {
+      const [project] = await moduleReadDatabase(this.runtime).select({ id: projects.id }).from(projects).where(and(
+        eq(projects.tenantId, actor.tenantId),
+        eq(projects.id, projectId),
+      ));
+      if (!project) throw new DomainError(404, 'PROJECT_NOT_FOUND', '项目不存在');
+    } else {
+      await this.work.requireProject(actor, projectId);
+    }
+
+    const rows = await moduleReadDatabase(this.runtime)
+      .select({ person: people, membership: memberships, grant: roleGrants })
+      .from(memberships)
+      .innerJoin(people, and(
+        eq(people.tenantId, memberships.tenantId),
+        eq(people.id, memberships.personId),
+      ))
+      .innerJoin(roleGrants, workProjectGrantPredicate(
+        actor.tenantId,
+        memberships.projectId,
+        memberships.personId,
+      ))
+      .where(and(eq(memberships.tenantId, actor.tenantId), eq(memberships.projectId, projectId)))
+      .orderBy(asc(people.name), asc(people.id));
+    return rows.map(({ person, membership, grant }) => toMemberView(person, membership, grant));
+  }
+
+  async setMember(actor: Actor, projectId: string, input: MembershipInput): Promise<ProjectMemberView> {
+    const parsed = membershipInputSchema.parse(input);
+    return moduleTransaction(this.runtime, actor, 'work', 'work.set_member', async tx => {
+      const project = await this.lockProject(tx, actor.tenantId, projectId);
+      this.requireWritableProject(project);
+      const access = await this.requireProjectManagerOrAdmin(actor, projectId, tx);
+
+      const [person] = await tx.select().from(people).where(and(
+        eq(people.tenantId, actor.tenantId),
+        eq(people.id, parsed.personId),
+      )).for('update');
+      if (!person) throw new DomainError(404, 'PERSON_NOT_FOUND', '人员不存在');
+      if (!person.active) throw new DomainError(409, 'PERSON_INACTIVE', '停用人员不能加入或调整项目角色');
+
+      const [[current], [currentGrant]] = await Promise.all([
+        tx.select().from(memberships).where(and(
+          eq(memberships.tenantId, actor.tenantId),
+          eq(memberships.projectId, projectId),
+          eq(memberships.personId, parsed.personId),
+        )).for('update'),
+        tx.select().from(roleGrants).where(and(
+          eq(roleGrants.tenantId, actor.tenantId),
+          eq(roleGrants.personId, parsed.personId),
+          eq(roleGrants.resourceType, workProjectResourceType),
+          eq(roleGrants.resourceId, projectId),
+          eq(roleGrants.scopeVersion, workProjectScopeVersion),
+          inArray(roleGrants.roleKey, [workProjectManagerRoleKey, workProjectMemberRoleKey]),
+        )).for('update'),
+      ]);
+      if (parsed.expectedVersion === null) {
+        if (current || currentGrant) throw new DomainError(409, 'MEMBERSHIP_VERSION_CONFLICT', '该人员已在项目中，请刷新后重试');
+        const includeDescendants = parsed.includeDescendants ?? false;
+        this.assertGrantDelegationCeiling(access, {
+          includeDescendants,
+          validUntil: parsed.validUntil ?? null,
+        });
+        const [created] = await tx.insert(memberships).values({
+          tenantId: actor.tenantId,
+          projectId,
+          personId: parsed.personId,
+          duties: parsed.duties ?? ['executor'],
+          responsibleModules: parsed.responsibleModules ?? '',
+          acceptingWork: parsed.acceptingWork ?? true,
+        }).returning();
+        const [grant] = await tx.insert(roleGrants).values({
+          tenantId: actor.tenantId,
+          personId: parsed.personId,
+          roleKey: workRoleKey(parsed.role),
+          resourceType: workProjectResourceType,
+          resourceId: projectId,
+          scopeVersion: workProjectScopeVersion,
+          includeDescendants,
+          validUntil: parsed.validUntil ?? null,
+        }).returning();
+        await advanceAuthorizationVersion(tx, actor.tenantId);
+        await this.audit(tx, actor, 'project.member_added', parsed.personId, { projectId, role: parsed.role });
+        return toMemberView(person, created, grant);
+      }
+      if (!current || !currentGrant || current.rowVersion !== parsed.expectedVersion) {
+        throw new DomainError(409, 'MEMBERSHIP_VERSION_CONFLICT', '成员关系已被其他操作更新，请刷新后重试');
+      }
+      const includeDescendants = parsed.includeDescendants ?? currentGrant.includeDescendants;
+      if (parsed.role === 'member' && includeDescendants) {
+        throw new DomainError(400, 'INVALID_DESCENDANT_SCOPE', '普通成员不能获得子项目管理范围');
+      }
+      const validUntil = parsed.validUntil === undefined ? currentGrant.validUntil : parsed.validUntil;
+      const wasActiveManager = currentGrant.roleKey === workProjectManagerRoleKey && isCurrentWorkGrant(currentGrant);
+      const remainsActiveManager = parsed.role === 'manager' && (validUntil === null || Date.parse(validUntil) > Date.now());
+      if (wasActiveManager && !remainsActiveManager) {
+        await this.assertNotLastActiveManager(tx, actor.tenantId, projectId);
+      }
+      const authorityChanged = currentGrant.roleKey !== workRoleKey(parsed.role)
+        || currentGrant.includeDescendants !== includeDescendants
+        || currentGrant.validUntil !== validUntil;
+      if (authorityChanged) {
+        this.assertGrantDelegationCeiling(access, currentGrant);
+        this.assertGrantDelegationCeiling(access, { includeDescendants, validUntil });
+      }
+      const [updated] = await tx.update(memberships).set({
+        duties: parsed.duties ?? current.duties,
+        responsibleModules: parsed.responsibleModules ?? current.responsibleModules,
+        acceptingWork: parsed.acceptingWork ?? current.acceptingWork,
+        rowVersion: sql`${memberships.rowVersion} + 1`,
+      }).where(and(
+        eq(memberships.tenantId, actor.tenantId),
+        eq(memberships.projectId, projectId),
+        eq(memberships.personId, parsed.personId),
+        eq(memberships.rowVersion, parsed.expectedVersion),
+      )).returning();
+      if (!updated) throw new DomainError(409, 'MEMBERSHIP_VERSION_CONFLICT', '成员关系已被其他操作更新，请刷新后重试');
+      const grant = authorityChanged
+        ? (await tx.update(roleGrants).set({
+          roleKey: workRoleKey(parsed.role),
+          includeDescendants,
+          validUntil,
+          rowVersion: sql`${roleGrants.rowVersion} + 1`,
+        }).where(and(
+          eq(roleGrants.tenantId, actor.tenantId),
+          eq(roleGrants.id, currentGrant.id),
+          eq(roleGrants.rowVersion, currentGrant.rowVersion),
+        )).returning())[0]
+        : currentGrant;
+      if (!grant) throw new DomainError(409, 'MEMBERSHIP_VERSION_CONFLICT', '成员关系已被其他操作更新，请刷新后重试');
+      if (authorityChanged) await advanceAuthorizationVersion(tx, actor.tenantId);
+      await this.audit(tx, actor, 'project.member_updated', parsed.personId, { projectId, role: parsed.role });
+      return toMemberView(person, updated, grant);
+    }, { authorization: 'write' });
+  }
+
+  async removeMember(actor: Actor, projectId: string, personId: string, version: number): Promise<void> {
+    if (!Number.isInteger(version) || version <= 0) {
+      throw new DomainError(400, 'INVALID_INPUT', 'version 必须是正整数');
+    }
+    await moduleTransaction(this.runtime, actor, 'work', 'work.remove_member', async tx => {
+      const project = await this.lockProject(tx, actor.tenantId, projectId);
+      this.requireWritableProject(project);
+      const access = await this.requireProjectManagerOrAdmin(actor, projectId, tx);
+
+      const [[current], [grant]] = await Promise.all([
+        tx.select().from(memberships).where(and(
+          eq(memberships.tenantId, actor.tenantId),
+          eq(memberships.projectId, projectId),
+          eq(memberships.personId, personId),
+        )).for('update'),
+        tx.select().from(roleGrants).where(and(
+          eq(roleGrants.tenantId, actor.tenantId),
+          eq(roleGrants.personId, personId),
+          eq(roleGrants.resourceType, workProjectResourceType),
+          eq(roleGrants.resourceId, projectId),
+          eq(roleGrants.scopeVersion, workProjectScopeVersion),
+          inArray(roleGrants.roleKey, [workProjectManagerRoleKey, workProjectMemberRoleKey]),
+        )).for('update'),
+      ]);
+      if (!current) throw new DomainError(404, 'MEMBERSHIP_NOT_FOUND', '项目中不存在该成员');
+      if (!grant || current.rowVersion !== version) {
+        throw new DomainError(409, 'MEMBERSHIP_VERSION_CONFLICT', '成员关系已被其他操作更新，请刷新后重试');
+      }
+      this.assertGrantDelegationCeiling(access, grant);
+      const [person] = await tx.select({ active: people.active }).from(people).where(and(
+        eq(people.tenantId, actor.tenantId),
+        eq(people.id, personId),
+      ));
+      if (!person) throw new DomainError(404, 'PERSON_NOT_FOUND', '人员不存在');
+      if (grant.roleKey === workProjectManagerRoleKey && isCurrentWorkGrant(grant) && person.active) {
+        await this.assertNotLastActiveManager(tx, actor.tenantId, projectId);
+      }
+      await this.assertNoActiveProjectWork(tx, actor.tenantId, projectId, personId);
+      const removed = await tx.delete(memberships).where(and(
+        eq(memberships.tenantId, actor.tenantId),
+        eq(memberships.projectId, projectId),
+        eq(memberships.personId, personId),
+        eq(memberships.rowVersion, version),
+      )).returning({ personId: memberships.personId });
+      if (removed.length === 0) {
+        throw new DomainError(409, 'MEMBERSHIP_VERSION_CONFLICT', '成员关系已被其他操作更新，请刷新后重试');
+      }
+      const deletedGrant = await tx.delete(roleGrants).where(and(
+        eq(roleGrants.tenantId, actor.tenantId),
+        eq(roleGrants.id, grant.id),
+        eq(roleGrants.rowVersion, grant.rowVersion),
+      )).returning({ id: roleGrants.id });
+      if (deletedGrant.length === 0) {
+        throw new DomainError(409, 'MEMBERSHIP_VERSION_CONFLICT', '成员关系已被其他操作更新，请刷新后重试');
+      }
+      await advanceAuthorizationVersion(tx, actor.tenantId);
+      await this.audit(tx, actor, 'project.member_removed', personId, { projectId, version });
+    }, { authorization: 'write' });
+  }
+
+  async listTeams(actor: Actor): Promise<TeamView[]> {
+    await this.activePerson(actor, moduleReadDatabase(this.runtime));
+    if (await hasOrganizationAdmin(moduleReadDatabase(this.runtime), actor)) {
+      const rows = await moduleReadDatabase(this.runtime).select().from(teams).where(eq(teams.tenantId, actor.tenantId))
+        .orderBy(asc(teams.name), asc(teams.id));
+      return rows.map(toTeamView);
+    }
+    const projectIds = (await this.work.listProjects(actor)).map(project => project.id);
+    if (projectIds.length === 0) return [];
+    const rows = await moduleReadDatabase(this.runtime)
+      .select({ team: teams })
+      .from(teams)
+      .innerJoin(projects, and(eq(projects.tenantId, teams.tenantId), eq(projects.teamId, teams.id)))
+      .where(and(
+        eq(teams.tenantId, actor.tenantId),
+        inArray(projects.id, projectIds),
+      ))
+      .groupBy(teams.id, teams.tenantId, teams.name, teams.rowVersion)
+      .orderBy(asc(teams.name), asc(teams.id));
+    return rows.map(({ team }) => toTeamView(team));
+  }
+
+  async createTeam(actor: Actor, input: TeamInput): Promise<TeamView> {
+    const parsed = teamInputSchema.parse(input);
+    return moduleTransaction(this.runtime, actor, 'work', 'work.create_team', async tx => {
+      await this.requireAdmin(actor, tx);
+      const [team] = await tx.insert(teams).values({
+        tenantId: actor.tenantId,
+        name: parsed.name,
+      }).returning();
+      await this.audit(tx, actor, 'team.created', team.id, {});
+      return toTeamView(team);
+    });
+  }
+
+  async updateTeam(actor: Actor, teamId: string, input: TeamUpdateInput): Promise<TeamView> {
+    const parsed = teamUpdateInputSchema.parse(input);
+    return moduleTransaction(this.runtime, actor, 'work', 'work.update_team', async tx => {
+      await this.requireAdmin(actor, tx);
+      const [current] = await tx.select().from(teams).where(and(
+        eq(teams.tenantId, actor.tenantId),
+        eq(teams.id, teamId),
+      )).for('update');
+      if (!current) throw new DomainError(404, 'TEAM_NOT_FOUND', '团队不存在');
+      if (current.rowVersion !== parsed.version) {
+        throw new DomainError(409, 'TEAM_VERSION_CONFLICT', '团队已被其他操作更新，请刷新后重试');
+      }
+      const [updated] = await tx.update(teams).set({
+        name: parsed.name,
+        rowVersion: sql`${teams.rowVersion} + 1`,
+      }).where(and(
+        eq(teams.tenantId, actor.tenantId),
+        eq(teams.id, teamId),
+        eq(teams.rowVersion, parsed.version),
+      )).returning();
+      if (!updated) throw new DomainError(409, 'TEAM_VERSION_CONFLICT', '团队已被其他操作更新，请刷新后重试');
+      await this.audit(tx, actor, 'team.updated', teamId, { version: parsed.version });
+      return toTeamView(updated);
+    });
+  }
+
+  async listPeople(actor: Actor, page: number, search?: string): Promise<DirectoryPage> {
+    await this.requireAdmin(actor, moduleReadDatabase(this.runtime));
+    if (!Number.isInteger(page) || page < 1) throw new DomainError(400, 'INVALID_INPUT', 'page 必须是正整数');
+    const normalizedSearch = search?.trim() ?? '';
+    if (normalizedSearch.length > 100) throw new DomainError(400, 'INVALID_INPUT', 'search 不能超过 100 个字符');
+    const escapedSearch = normalizedSearch.replace(/[\\%_]/g, '\\$&');
+    const predicate = and(
+      eq(people.tenantId, actor.tenantId),
+      normalizedSearch ? ilike(people.name, `%${escapedSearch}%`) : undefined,
+    );
+    const [[totalRow], personRows] = await Promise.all([
+      moduleReadDatabase(this.runtime).select({ total: sql<number>`count(*)` }).from(people).where(predicate),
+      moduleReadDatabase(this.runtime).select().from(people).where(predicate)
+        .orderBy(asc(people.name), asc(people.id)).limit(25).offset((page - 1) * 25),
+    ]);
+    if (personRows.length === 0) return { items: [], total: Number(totalRow?.total ?? 0) };
+
+    const personIds = personRows.map(person => person.id);
+    const [identityRows, outstandingRows, adminGrantRows] = await Promise.all([
+      moduleReadDatabase(this.runtime).select({ personId: externalIdentities.personId, openId: externalIdentities.openId })
+        .from(externalIdentities)
+        .where(and(eq(externalIdentities.tenantId, actor.tenantId), inArray(externalIdentities.personId, personIds)))
+        .orderBy(asc(externalIdentities.id)),
+      moduleReadDatabase(this.runtime).select({ personId: issues.assigneeId, total: sql<number>`count(*)` })
+        .from(issues)
+        .where(and(
+          eq(issues.tenantId, actor.tenantId),
+          inArray(issues.assigneeId, personIds),
+          sql`${issues.status} not in ('done', 'cancelled')`,
+        ))
+        .groupBy(issues.assigneeId),
+      moduleReadDatabase(this.runtime).select({ personId: roleGrants.personId }).from(roleGrants).where(and(
+        eq(roleGrants.tenantId, actor.tenantId),
+        inArray(roleGrants.personId, personIds),
+        eq(roleGrants.roleKey, 'identity.organization-admin'),
+        eq(roleGrants.resourceType, 'identity.organization'),
+        eq(roleGrants.resourceId, actor.tenantId),
+        eq(roleGrants.scopeVersion, 0),
+        or(sql`${roleGrants.validUntil} is null`, sql`${roleGrants.validUntil} > now()`),
+      )),
+    ]);
+    const openIds = new Map<string, string>();
+    for (const identity of identityRows) {
+      if (!openIds.has(identity.personId)) openIds.set(identity.personId, identity.openId);
+    }
+    const outstanding = new Map<string, number>();
+    for (const row of outstandingRows) {
+      if (row.personId) outstanding.set(row.personId, Number(row.total));
+    }
+    const adminPersonIds = new Set(adminGrantRows.map(grant => grant.personId));
+    return {
+      items: personRows.map(person => toAdminPersonView(
+        person,
+        adminPersonIds.has(person.id),
+        openIds.get(person.id) ?? null,
+        outstanding.get(person.id) ?? 0,
+      )),
+      total: Number(totalRow?.total ?? 0),
+    };
+  }
+
+  async createPerson(actor: Actor, input: AdminPersonCreateInput): Promise<AdminPersonView> {
+    const parsed = adminPersonCreateInputSchema.parse(input);
+    return moduleTransaction(this.runtime, actor, 'identity', 'identity.create_person', async tx => {
+      await this.requireAdmin(actor, tx);
+      const appId = process.env.FEISHU_APP_ID;
+      if (!appId) {
+        throw new DomainError(503, 'FEISHU_NOT_CONFIGURED', '飞书应用尚未配置，无法预置身份');
+      }
+      const [tenant] = await tx.select({ feishuTenantKey: tenants.feishuTenantKey }).from(tenants)
+        .where(eq(tenants.id, actor.tenantId));
+      if (!tenant) throw new DomainError(403, 'TENANT_NOT_FOUND', '当前租户不可用');
+      const [identity] = await tx.select({ personId: externalIdentities.personId }).from(externalIdentities).where(and(
+        eq(externalIdentities.providerTenantKey, tenant.feishuTenantKey),
+        eq(externalIdentities.appId, appId),
+        eq(externalIdentities.openId, parsed.openId),
+      ));
+      if (identity) {
+        throw new DomainError(409, 'IDENTITY_ALREADY_PROVISIONED', '该飞书身份已被预置，不能覆盖既有人员资料或角色');
+      }
+
+      const personId = randomUUID();
+      const [person] = await tx.insert(people).values({
+        id: personId,
+        tenantId: actor.tenantId,
+        name: parsed.name,
+        jobTitle: parsed.jobTitle,
+        skills: parsed.skills,
+        responsibilities: parsed.responsibilities,
+        active: true,
+      }).returning();
+      await tx.insert(externalIdentities).values({
+        id: randomUUID(),
+        tenantId: actor.tenantId,
+        personId,
+        providerTenantKey: tenant.feishuTenantKey,
+        appId,
+        openId: parsed.openId,
+      });
+      if (parsed.isAdmin && await setOrganizationAdminGrant(tx, actor, personId, true)) {
+        await advanceAuthorizationVersion(tx, actor.tenantId);
+      }
+      await this.audit(tx, actor, 'person.provisioned', personId, { isAdmin: parsed.isAdmin });
+      return toAdminPersonView(person, parsed.isAdmin, parsed.openId, 0);
+    }, { authorization: 'write' });
+  }
+
+  async updatePerson(actor: Actor, personId: string, input: AdminPersonUpdateInput): Promise<AdminPersonView> {
+    const parsed = adminPersonUpdateInputSchema.parse(input);
+    return moduleTransaction(this.runtime, actor, 'identity', 'identity.update_person', async tx => {
+      await this.requireAdmin(actor, tx);
+      const [current] = await tx.select().from(people).where(and(
+        eq(people.tenantId, actor.tenantId),
+        eq(people.id, personId),
+      )).for('update');
+      if (!current) throw new DomainError(404, 'PERSON_NOT_FOUND', '人员不存在');
+      if (current.rowVersion !== parsed.version) {
+        throw new DomainError(409, 'PERSON_VERSION_CONFLICT', '人员资料已被其他操作更新，请刷新后重试');
+      }
+      if (current.active && !parsed.active && parsed.isAdmin) {
+        const [currentAdmin] = await tx.select({ id: people.id }).from(people).where(and(
+          eq(people.tenantId, actor.tenantId),
+          eq(people.id, personId),
+          eq(people.active, true),
+          organizationAdminPredicate(actor.tenantId, personId),
+        ));
+        if (currentAdmin) {
+          const [count] = await tx.select({ total: sql<number>`count(*)` }).from(people).where(and(
+            eq(people.tenantId, actor.tenantId),
+            eq(people.active, true),
+            organizationAdminPredicate(actor.tenantId, people.id),
+          ));
+          if (Number(count?.total ?? 0) <= 1) {
+            throw new DomainError(409, 'LAST_ACTIVE_ADMIN', '至少需要保留一名在职组织管理员');
+          }
+        }
+      }
+      if (current.active && !parsed.active) {
+        await this.assertNotLastActiveManagerForPerson(tx, actor.tenantId, personId);
+        const outstandingIssueCount = await this.countOutstandingIssues(tx, actor.tenantId, personId);
+        if (outstandingIssueCount > 0 && !parsed.acknowledgeOutstanding) {
+          throw new DomainError(409, 'OUTSTANDING_WORK_ACKNOWLEDGEMENT_REQUIRED', `该人员仍有 ${outstandingIssueCount} 项未完成任务，请确认后再停用`);
+        }
+      }
+
+      const adminGrantChanged = await setOrganizationAdminGrant(tx, actor, personId, parsed.isAdmin);
+      const [updated] = await tx.update(people).set({
+        name: parsed.name,
+        jobTitle: parsed.jobTitle,
+        skills: parsed.skills,
+        responsibilities: parsed.responsibilities,
+        active: parsed.active,
+        rowVersion: sql`${people.rowVersion} + 1`,
+      }).where(and(
+        eq(people.tenantId, actor.tenantId),
+        eq(people.id, personId),
+        eq(people.rowVersion, parsed.version),
+      )).returning();
+      if (!updated) throw new DomainError(409, 'PERSON_VERSION_CONFLICT', '人员资料已被其他操作更新，请刷新后重试');
+      if (current.active && !updated.active) {
+        await tx.delete(sessions).where(and(eq(sessions.tenantId, actor.tenantId), eq(sessions.personId, personId)));
+      }
+      if (adminGrantChanged || current.active !== updated.active) {
+        await advanceAuthorizationVersion(tx, actor.tenantId);
+      }
+      await this.audit(tx, actor, 'person.updated', personId, {
+        version: parsed.version,
+        active: parsed.active,
+        isAdmin: parsed.isAdmin,
+      });
+      const openId = await this.openIdForPerson(tx, actor.tenantId, personId);
+      const outstandingIssueCount = await this.countOutstandingIssues(tx, actor.tenantId, personId);
+      return toAdminPersonView(updated, parsed.isAdmin, openId, outstandingIssueCount);
+    }, { authorization: 'write' });
+  }
+
+  async getProfile(actor: Actor): Promise<ProfileSettingsView> {
+    const person = await this.activePerson(actor, moduleReadDatabase(this.runtime));
+    return {
+      person: toPersonView(person),
+      rowVersion: person.rowVersion,
+      defaultPage: person.defaultPage,
+    };
+  }
+
+  async updateProfile(actor: Actor, input: ProfileUpdateInput): Promise<ProfileSettingsView> {
+    const parsed = profileUpdateInputSchema.parse(input);
+    return moduleTransaction(this.runtime, actor, 'identity', 'identity.update_profile', async tx => {
+      const [current] = await tx.select().from(people).where(and(
+        eq(people.tenantId, actor.tenantId),
+        eq(people.id, actor.personId),
+        eq(people.active, true),
+      )).for('update');
+      if (!current) throw new DomainError(403, 'ACTOR_INACTIVE', '当前身份无效或已停用');
+      if (current.rowVersion !== parsed.version) {
+        throw new DomainError(409, 'PERSON_VERSION_CONFLICT', '个人资料已被其他操作更新，请刷新后重试');
+      }
+      const [updated] = await tx.update(people).set({
+        name: parsed.name,
+        jobTitle: parsed.jobTitle,
+        skills: parsed.skills,
+        responsibilities: parsed.responsibilities,
+        defaultPage: parsed.defaultPage,
+        rowVersion: sql`${people.rowVersion} + 1`,
+      }).where(and(
+        eq(people.tenantId, actor.tenantId),
+        eq(people.id, actor.personId),
+        eq(people.rowVersion, parsed.version),
+      )).returning();
+      if (!updated) throw new DomainError(409, 'PERSON_VERSION_CONFLICT', '个人资料已被其他操作更新，请刷新后重试');
+      await this.audit(tx, actor, 'profile.updated', actor.personId, { version: parsed.version, defaultPage: parsed.defaultPage });
+      return {
+        person: toPersonView(updated),
+        rowVersion: updated.rowVersion,
+        defaultPage: updated.defaultPage,
+      };
+    });
+  }
+
+  private async activePerson(actor: Actor, db: Executor): Promise<PersonRecord> {
+    const [person] = await db.select().from(people).where(and(
+      eq(people.tenantId, actor.tenantId),
+      eq(people.id, actor.personId),
+      eq(people.active, true),
+    ));
+    if (!person) throw new DomainError(403, 'ACTOR_INACTIVE', '当前身份无效或已停用');
+    return person;
+  }
+
+  private async requireAdmin(actor: Actor, db: Executor): Promise<PersonRecord> {
+    const person = await this.activePerson(actor, db);
+    if (!await hasOrganizationAdmin(db, actor)) {
+      throw new DomainError(403, 'ORG_ADMIN_REQUIRED', '该操作需要组织管理员权限');
+    }
+    return person;
+  }
+
+  private async requireProjectManagerOrAdmin(
+    actor: Actor,
+    projectId: string,
+    tx: Transaction,
+  ): Promise<{ membership: EffectiveProjectMembership | null; isOrganizationAdmin: boolean }> {
+    await this.activePerson(actor, tx);
+    if (await hasOrganizationAdmin(tx, actor)) {
+      const [[businessMembership], [grant]] = await Promise.all([
+        tx.select().from(memberships).where(and(
+          eq(memberships.tenantId, actor.tenantId),
+          eq(memberships.projectId, projectId),
+          eq(memberships.personId, actor.personId),
+        )),
+        tx.select().from(roleGrants).where(and(
+          eq(roleGrants.tenantId, actor.tenantId),
+          eq(roleGrants.personId, actor.personId),
+          eq(roleGrants.resourceType, workProjectResourceType),
+          eq(roleGrants.resourceId, projectId),
+          eq(roleGrants.scopeVersion, workProjectScopeVersion),
+          inArray(roleGrants.roleKey, [workProjectManagerRoleKey, workProjectMemberRoleKey]),
+        )),
+      ]);
+      return {
+        membership: grant ? toEffectiveProjectMembership(grant, businessMembership ?? null) : null,
+        isOrganizationAdmin: true,
+      };
+    }
+    const authorization = await this.work.requireProject(actor, projectId, true, tx);
+    return { membership: authorization.membership, isOrganizationAdmin: false };
+  }
+
+  private assertGrantDelegationCeiling(
+    access: { membership: EffectiveProjectMembership | null; isOrganizationAdmin: boolean },
+    grant: Pick<typeof roleGrants.$inferSelect, 'includeDescendants' | 'validUntil'>,
+  ): void {
+    if (access.isOrganizationAdmin) return;
+    const delegator = access.membership;
+    if (!delegator) throw new DomainError(403, 'MANAGER_ROLE_REQUIRED', '该操作需要项目负责人权限');
+    if (grant.includeDescendants && !delegator.includeDescendants) {
+      throw new DomainError(403, 'DESCENDANT_DELEGATION_DENIED', '当前项目负责人未获授子项目管理范围，不能变更子项目管理授权');
+    }
+    if (delegator.validUntil !== null && (
+      grant.validUntil === null
+      || Date.parse(grant.validUntil) > Date.parse(delegator.validUntil)
+    )) {
+      throw new DomainError(403, 'DELEGATION_EXPIRY_EXCEEDED', '授予的项目权限不能晚于当前负责人的有效期');
+    }
+  }
+
+  private async lockProject(tx: Transaction, tenantId: string, projectId: string): Promise<ProjectRecord> {
+    const [project] = await tx.select().from(projects).where(and(
+      eq(projects.tenantId, tenantId),
+      eq(projects.id, projectId),
+    )).for('update');
+    if (!project) throw new DomainError(404, 'PROJECT_NOT_FOUND', '项目不存在');
+    return project;
+  }
+
+  private requireWritableProject(project: ProjectRecord): void {
+    if (project.archived) {
+      throw new DomainError(409, 'PROJECT_ARCHIVED', '项目已归档，恢复后才能继续修改业务数据');
+    }
+  }
+
+  private async assertProjectMoveAcyclic(tx: Transaction, tenantId: string, projectId: string, parentId: string): Promise<void> {
+    let currentId: string | null = parentId;
+    const visited = new Set<string>();
+    while (currentId && !visited.has(currentId)) {
+      if (currentId === projectId) throw new DomainError(409, 'PROJECT_HIERARCHY_CYCLE', '项目不能移动到自身或其后代项目下');
+      visited.add(currentId);
+      const [current] = await tx.select({ parentId: projects.parentId }).from(projects).where(and(
+        eq(projects.tenantId, tenantId),
+        eq(projects.id, currentId),
+      ));
+      currentId = current?.parentId ?? null;
+    }
+    if (currentId) throw new DomainError(409, 'PROJECT_HIERARCHY_CYCLE', '项目层级存在循环，不能继续移动');
+  }
+
+  private async assertProjectCanArchive(tx: Transaction, tenantId: string, projectId: string): Promise<void> {
+    const workEpoch = this.currentWorkEpoch(tx);
+    const [[unfinished], [pending], [activeRuns], [children]] = await Promise.all([
+      tx.select({ total: sql<number>`count(*)` }).from(issues).where(and(
+        eq(issues.tenantId, tenantId),
+        eq(issues.projectId, projectId),
+        sql`${issues.status} not in ('done', 'cancelled')`,
+      )),
+      tx.select({ total: sql<number>`count(*)` }).from(proposals).where(and(
+        eq(proposals.tenantId, tenantId),
+        eq(proposals.projectId, projectId),
+        eq(proposals.status, 'pending'),
+        eq(proposals.workEpoch, workEpoch),
+      )),
+      tx.select({ total: sql<number>`count(*)` }).from(runs).where(and(
+        eq(runs.tenantId, tenantId),
+        sql`${runs.target} @> ${
+          JSON.stringify({ owner: 'work', type: 'project', id: projectId, contractVersion: 1 })
+        }::jsonb`,
+        sql`${runs.status} in ('queued', 'running')`,
+      )),
+      tx.select({ total: sql<number>`count(*)` }).from(projects).where(and(
+        eq(projects.tenantId, tenantId),
+        eq(projects.parentId, projectId),
+        eq(projects.archived, false),
+      )),
+    ]);
+    const unfinishedCount = Number(unfinished?.total ?? 0);
+    const pendingCount = Number(pending?.total ?? 0);
+    const activeRunCount = Number(activeRuns?.total ?? 0);
+    const activeChildCount = Number(children?.total ?? 0);
+    if (unfinishedCount || pendingCount || activeRunCount || activeChildCount) {
+      throw new DomainError(
+        409,
+        'PROJECT_ARCHIVE_BLOCKED',
+        `项目仍有 ${unfinishedCount} 项未完成任务、${pendingCount} 条待处理提案、${activeRunCount} 个运行中的 Agent 任务和 ${activeChildCount} 个未归档子项目`,
+      );
+    }
+  }
+
+  private async assertNotLastActiveManager(tx: Transaction, tenantId: string, projectId: string): Promise<void> {
+    const managers = await tx.select({ id: people.id }).from(roleGrants).innerJoin(people, and(
+      eq(people.tenantId, roleGrants.tenantId),
+      eq(people.id, roleGrants.personId),
+    )).where(and(
+      eq(roleGrants.tenantId, tenantId),
+      eq(roleGrants.resourceType, workProjectResourceType),
+      eq(roleGrants.resourceId, projectId),
+      eq(roleGrants.scopeVersion, workProjectScopeVersion),
+      eq(roleGrants.roleKey, workProjectManagerRoleKey),
+      eq(people.active, true),
+      or(sql`${roleGrants.validUntil} is null`, sql`${roleGrants.validUntil} > now()`),
+    )).for('update');
+    if (managers.length <= 1) {
+      throw new DomainError(409, 'LAST_ACTIVE_MANAGER', '至少需要保留一名在职项目负责人');
+    }
+  }
+
+  private async assertNotLastActiveManagerForPerson(tx: Transaction, tenantId: string, personId: string): Promise<void> {
+    const managedProjects = await tx.select({ projectId: roleGrants.resourceId }).from(roleGrants).where(and(
+      eq(roleGrants.tenantId, tenantId),
+      eq(roleGrants.personId, personId),
+      eq(roleGrants.resourceType, workProjectResourceType),
+      eq(roleGrants.scopeVersion, workProjectScopeVersion),
+      eq(roleGrants.roleKey, workProjectManagerRoleKey),
+      or(sql`${roleGrants.validUntil} is null`, sql`${roleGrants.validUntil} > now()`),
+    )).for('update');
+    for (const { projectId } of managedProjects) {
+      const managers = await tx.select({ id: people.id }).from(roleGrants).innerJoin(people, and(
+        eq(people.tenantId, roleGrants.tenantId),
+        eq(people.id, roleGrants.personId),
+      )).where(and(
+        eq(roleGrants.tenantId, tenantId),
+        eq(roleGrants.resourceType, workProjectResourceType),
+        eq(roleGrants.resourceId, projectId),
+        eq(roleGrants.scopeVersion, workProjectScopeVersion),
+        eq(roleGrants.roleKey, workProjectManagerRoleKey),
+        eq(people.active, true),
+        or(sql`${roleGrants.validUntil} is null`, sql`${roleGrants.validUntil} > now()`),
+      )).for('update');
+      if (managers.length <= 1) {
+        throw new DomainError(409, 'LAST_ACTIVE_MANAGER', '该人员是项目唯一在职负责人，请先交接项目负责人后再停用');
+      }
+    }
+  }
+
+  private async assertNoActiveProjectWork(tx: Transaction, tenantId: string, projectId: string, personId: string): Promise<void> {
+    const workEpoch = this.currentWorkEpoch(tx);
+    const [assigned] = await tx.select({ total: sql<number>`count(*)` }).from(issues).where(and(
+        eq(issues.tenantId, tenantId),
+        eq(issues.projectId, projectId),
+        eq(issues.assigneeId, personId),
+        sql`${issues.status} not in ('done', 'cancelled')`,
+      ));
+    const [pending] = await tx.select({ total: sql<number>`count(*)` }).from(proposals).where(and(
+        eq(proposals.tenantId, tenantId),
+        eq(proposals.projectId, projectId),
+        eq(proposals.status, 'pending'),
+        eq(proposals.workEpoch, workEpoch),
+        sql`${proposals.content}->>'personId' = ${personId}`,
+      ));
+    const [activeRuns] = await tx.select({ total: sql<number>`count(*)` }).from(runs).where(and(
+        eq(runs.tenantId, tenantId),
+        sql`${runs.target} @> ${
+          JSON.stringify({ owner: 'work', type: 'project', id: projectId, contractVersion: 1 })
+        }::jsonb`,
+        eq(runs.actorId, personId),
+        sql`${runs.status} in ('queued', 'running')`,
+      ));
+    const assignedCount = Number(assigned?.total ?? 0);
+    const pendingCount = Number(pending?.total ?? 0);
+    const activeRunCount = Number(activeRuns?.total ?? 0);
+    if (assignedCount || pendingCount || activeRunCount) {
+      throw new DomainError(
+        409,
+        'MEMBER_HAS_ACTIVE_WORK',
+        `该成员仍有 ${assignedCount} 项未完成任务、${pendingCount} 条待处理提案和 ${activeRunCount} 个运行中的 Agent 任务；当前版本不支持交接，请先处理后再移除`,
+      );
+    }
+  }
+
+  private async countOutstandingIssues(db: Executor, tenantId: string, personId: string): Promise<number> {
+    const [result] = await db.select({ total: sql<number>`count(*)` }).from(issues).where(and(
+      eq(issues.tenantId, tenantId),
+      eq(issues.assigneeId, personId),
+      sql`${issues.status} not in ('done', 'cancelled')`,
+    ));
+    return Number(result?.total ?? 0);
+  }
+
+  private async openIdForPerson(db: Executor, tenantId: string, personId: string): Promise<string | null> {
+    const [identity] = await db.select({ openId: externalIdentities.openId }).from(externalIdentities).where(and(
+      eq(externalIdentities.tenantId, tenantId),
+      eq(externalIdentities.personId, personId),
+    )).orderBy(asc(externalIdentities.id)).limit(1);
+    return identity?.openId ?? null;
+  }
+
+  private currentWorkEpoch(tx: Transaction): number {
+    const binding = captureModuleInvocationSource(this.runtime, tx, 'work').bindings.get('work');
+    if (!binding || !Number.isSafeInteger(binding.epoch) || binding.epoch <= 0) {
+      throw new DomainError(409, 'MODULE_EPOCH_CHANGED', '工作模块当前执行版本不可用；请重新核对后再操作');
+    }
+    return binding.epoch;
+  }
+
+
+  private async audit(
+    tx: Transaction,
+    actor: Actor,
+    action: string,
+    entityId: string,
+    details: Record<string, unknown>,
+  ): Promise<void> {
+    const [event] = await tx.insert(auditEvents).values({
+      tenantId: actor.tenantId,
+      actorId: actor.personId,
+      action,
+      entityId,
+      details,
+    }).returning({ id: auditEvents.id });
+    if (action !== 'project.updated' && action !== 'project.archived') return;
+    const movedSubtree = details.previousParentId !== details.parentId;
+    const tracked = await tx.select({ id: issues.id }).from(issues).where(and(
+      eq(issues.tenantId, actor.tenantId),
+      movedSubtree ? sql`${issues.projectId} in (
+        with recursive subtree as (
+          select id from projects where tenant_id = ${actor.tenantId} and id = ${entityId}
+          union
+          select child.id from projects child join subtree parent on child.parent_id = parent.id
+          where child.tenant_id = ${actor.tenantId}
+        ) select id from subtree
+      )` : eq(issues.projectId, entityId),
+      sql`(exists (select 1 from ${baselineItems}
+        where ${baselineItems.tenantId} = ${issues.tenantId} and ${baselineItems.issueId} = ${issues.id})
+        or exists (select 1 from ${planBaselines}
+        where ${planBaselines.tenantId} = ${issues.tenantId}
+        and ${planBaselines.projects} @> jsonb_build_array(jsonb_build_object('id', ${issues.projectId}::text))))`,
+    )).orderBy(asc(issues.id));
+    for (const issue of tracked) {
+      const changeDetails = { ...details, projectId: entityId, sourceProjectEventId: event!.id };
+      const [source] = await tx.insert(auditEvents).values({
+        tenantId: actor.tenantId, actorId: actor.personId, action: 'issue.project_changed',
+        entityId: issue.id, details: changeDetails,
+      }).returning({ id: auditEvents.id });
+      await recordPlanChange(tx, actor, 'issue.project_changed', issue.id, changeDetails, source!.id);
+    }
+  }
+}

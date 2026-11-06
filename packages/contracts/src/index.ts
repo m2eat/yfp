@@ -1,0 +1,304 @@
+import { z } from 'zod';
+import type { AssistantArtifactView, AssistantScope } from './assistant.js';
+import type { ResourceRef } from './resources.js';
+import type { TenantModuleAvailabilityView } from './tenant-modules.js';
+import type { IssueWorkflow, WorkScenario } from './work-scenarios.js';
+export const idSchema = z.uuid();
+export const dateSchema = z.iso.date();
+export const dateTimeSchema = z.iso.datetime({ offset: true });
+export const weekSchema = dateSchema.refine(value => new Date(`${value}T00:00:00Z`).getUTCDay() === 1, '容量窗口必须从周一开始');
+const hours = z.number().finite().min(0).max(168);
+const text = (max: number) => z.string().trim().max(max);
+export const issueStatusSchema = z.enum(['triage', 'backlog', 'planned', 'active', 'review', 'done', 'cancelled']);
+export const issueKindSchema = z.enum(['feature', 'issue']);
+export const dutySchema = z.enum(['executor', 'reviewer', 'acceptor', 'backup']);
+
+export const issueInputSchema = z.object({
+  title: text(200).min(1), body: text(12_000).default(''), acceptance: text(6_000).default(''),
+  priority: z.enum(['low', 'normal', 'high']).default('normal'), kind: issueKindSchema.default('feature'),
+  estimateHours: hours.positive().nullable().default(null), targetDate: dateSchema.nullable().default(null),
+  reviewerId: idSchema.nullable().default(null), acceptorId: idSchema.nullable().default(null),
+  scenarioVersion: z.number().int().positive().default(1),
+}).strict();
+export const issueUpdateInputSchema = z.object({
+  version: z.number().int().positive(), title: text(200).min(1).optional(), body: text(12_000).optional(),
+  acceptance: text(6_000).optional(), priority: z.enum(['low', 'normal', 'high']).optional(),
+  kind: issueKindSchema.optional(), estimateHours: hours.positive().nullable().optional(),
+  targetDate: dateSchema.nullable().optional(), reviewerId: idSchema.nullable().optional(),
+  acceptorId: idSchema.nullable().optional(),
+}).strict().refine(input => Object.keys(input).length > 1, '请至少修改一个工作项字段');
+const issueBaseQuerySchema = z.object({
+  mode: z.enum(['project', 'personal']).default('project'),
+  includeDescendants: z.boolean().default(false),
+  status: z.array(issueStatusSchema).max(7).default([]), assigneeId: idSchema.optional(),
+  assignmentStatus: z.enum(['pending_ack', 'accepted', 'conflict']).optional(), overdue: z.boolean().optional(),
+  kind: issueKindSchema.optional(), priority: z.enum(['low', 'normal', 'high']).optional(), search: text(200).optional(),
+}).strict();
+export const issueQuerySchema = issueBaseQuerySchema.extend({
+  schedule: z.enum(['all', 'scheduled', 'unscheduled']).default('all'),
+  windowStart: dateSchema.optional(), windowEnd: dateSchema.optional(),
+  page: z.number().int().positive().default(1), pageSize: z.number().int().min(1).max(100).default(50),
+}).strict()
+  .refine(input => (input.windowStart === undefined) === (input.windowEnd === undefined), '排期窗口必须同时提供开始和结束日期')
+  .refine(input => !input.windowStart || !input.windowEnd || input.windowStart <= input.windowEnd, '排期窗口结束日期不能早于开始日期')
+  .refine(input => input.schedule === 'scheduled' || (input.windowStart === undefined && input.windowEnd === undefined), '排期窗口仅适用于已排期集合');
+export const workSummaryQuerySchema = issueBaseQuerySchema;
+export const projectWorkSummariesQuerySchema = z.object({
+  projectIds: z.array(idSchema).min(1).max(50).refine(ids => new Set(ids).size === ids.length, '项目范围不能包含重复项目'),
+}).strict();
+export const personalWorkRelationSchema = z.enum(['all', 'assigned', 'created', 'reviewing', 'accepting']);
+export const personalWorkFocusSchema = z.enum(['all', 'pending', 'review', 'conflict', 'overdue']);
+export const personalWorkSummaryQuerySchema = z.object({
+  projectId: idSchema.optional(), relation: personalWorkRelationSchema.default('all'),
+  focus: personalWorkFocusSchema.default('all'), search: text(200).optional(),
+}).strict();
+export const personalWorkQuerySchema = personalWorkSummaryQuerySchema.extend({
+  status: z.array(issueStatusSchema).max(7).default([]),
+  sort: z.enum(['updated', 'schedule']).default('updated'),
+  page: z.number().int().positive().default(1), pageSize: z.number().int().min(1).max(100).default(20),
+}).strict();
+export const capacityInputSchema = z.object({
+  personId: idSchema, weekStart: weekSchema, grossHours: hours,
+  unavailableHours: hours, fixedHours: hours, bufferHours: hours,
+  expectedVersion: z.number().int().positive().nullable(),
+}).strict();
+export const projectCandidatesQuerySchema = z.object({
+  duty: dutySchema.optional(),
+  weekStart: weekSchema.optional(),
+}).strict();
+export const proposalInputSchema = z.object({
+  issueId: idSchema, personId: idSchema, weekStart: weekSchema, hours: hours.positive(),
+  dueAt: dateTimeSchema, plannedStart: dateSchema.nullable().default(null), plannedEnd: dateSchema.nullable().default(null),
+  rationale: text(4000).min(1),
+}).strict().refine(input => !input.plannedStart || !input.plannedEnd || input.plannedStart <= input.plannedEnd, '计划结束日期不能早于开始日期');
+export const approveInputSchema = z.object({ version: z.number().int().positive(), contentHash: z.string().regex(/^[a-f0-9]{64}$/) }).strict();
+export const responseInputSchema = z.object({
+  version: z.number().int().positive(), response: z.enum(['accept', 'conflict']), note: text(2000),
+}).strict().refine(value => value.response !== 'conflict' || value.note.length > 0, '反馈冲突时请填写原因');
+export const transitionInputSchema = z.object({ version: z.number().int().positive(), status: z.enum(['active', 'review', 'done', 'cancelled']) }).strict();
+export const blockInputSchema = z.object({ version: z.number().int().positive(), reason: text(2000).nullable() }).strict();
+export const returnInputSchema = z.object({ version: z.number().int().positive(), reason: text(2000).min(1) }).strict();
+export const reopenInputSchema = z.object({ version: z.number().int().positive(), reason: text(2000).min(1) }).strict();
+export const dependencySetInputSchema = z.object({
+  version: z.number().int().positive(),
+  dependencies: z.array(z.object({ dependsOnIssueId: idSchema, kind: z.enum(['blocks', 'relates']) }).strict()).max(100),
+}).strict();
+export const intakeInputSchema = z.object({
+  title: text(200).min(1), body: text(8000).default(''), requestedDate: dateSchema.nullable().default(null),
+}).strict();
+export const intakeAcceptInputSchema = z.object({
+  version: z.number().int().positive(), issue: issueInputSchema,
+}).strict();
+export const intakeRejectInputSchema = z.object({ version: z.number().int().positive(), reason: text(2000).min(1) }).strict();
+export const personInputSchema = z.object({
+  name: text(100).min(1), jobTitle: text(100), skills: z.array(text(80).min(1)).max(30),
+  responsibilities: text(2000), openId: z.string().trim().min(1).max(200).regex(/^ou_[A-Za-z0-9_-]+$/, '请输入飞书应用范围内的 open_id'),
+}).strict();
+export const projectCreateInputSchema = z.object({
+  teamId: idSchema, parentId: idSchema.nullable().default(null), name: text(200).min(1), description: text(4000),
+}).strict();
+export const projectUpdateInputSchema = z.object({
+  version: z.number().int().positive(), name: text(200).min(1), description: text(4000), archived: z.boolean(), parentId: idSchema.nullable().optional(),
+}).strict();
+export const membershipInputSchema = z.object({
+  personId: idSchema, role: z.enum(['manager', 'member']), expectedVersion: z.number().int().positive().nullable(),
+  includeDescendants: z.boolean().optional(), duties: z.array(dutySchema).max(4).optional(),
+  responsibleModules: text(1000).optional(), acceptingWork: z.boolean().optional(), validUntil: dateTimeSchema.nullable().optional(),
+}).strict().refine(input => input.role === 'manager' || input.includeDescendants !== true, '只有项目负责人可以获得子项目管理范围');
+export const adminPersonCreateInputSchema = personInputSchema.extend({ isAdmin: z.boolean() }).strict();
+export const adminPersonUpdateInputSchema = z.object({
+  version: z.number().int().positive(), name: text(100).min(1), jobTitle: text(100),
+  skills: z.array(text(80).min(1)).max(30), responsibilities: text(2000),
+  isAdmin: z.boolean(), active: z.boolean(), acknowledgeOutstanding: z.boolean(),
+}).strict();
+export const profileUpdateInputSchema = z.object({
+  version: z.number().int().positive(), name: text(100).min(1), jobTitle: text(100),
+  skills: z.array(text(80).min(1)).max(30), responsibilities: text(2000),
+  defaultPage: z.enum(['home', 'projects', 'tasks']),
+}).strict();
+export const teamInputSchema = z.object({ name: text(200).min(1) }).strict();
+export const teamUpdateInputSchema = z.object({ version: z.number().int().positive(), name: text(200).min(1) }).strict();
+export const workbenchFocusSchema = z.enum(['all', 'pending', 'conflict', 'review', 'overdue']);
+
+export type Actor = { tenantId: string; personId: string };
+export type IssueInput = z.input<typeof issueInputSchema>;
+export type CapacityInput = z.input<typeof capacityInputSchema>;
+export type IssueUpdateInput = z.input<typeof issueUpdateInputSchema>;
+export type IssueQuery = z.output<typeof issueQuerySchema>;
+export type WorkSummaryQuery = z.output<typeof workSummaryQuerySchema>;
+export type ProjectWorkSummariesQuery = z.output<typeof projectWorkSummariesQuerySchema>;
+export type ProjectCandidatesQuery = z.output<typeof projectCandidatesQuerySchema>;
+export type ProposalInput = z.input<typeof proposalInputSchema>;
+export type ApproveInput = z.input<typeof approveInputSchema>;
+export type ResponseInput = z.input<typeof responseInputSchema>;
+export type TransitionInput = z.input<typeof transitionInputSchema>;
+export type BlockInput = z.input<typeof blockInputSchema>;
+export type ReturnInput = z.input<typeof returnInputSchema>;
+export type ReopenInput = z.input<typeof reopenInputSchema>;
+export type DependencySetInput = z.input<typeof dependencySetInputSchema>;
+export type IntakeInput = z.input<typeof intakeInputSchema>;
+export type IntakeAcceptInput = z.input<typeof intakeAcceptInputSchema>;
+export type IntakeRejectInput = z.input<typeof intakeRejectInputSchema>;
+export type PersonInput = z.input<typeof personInputSchema>;
+export type ProjectCreateInput = z.input<typeof projectCreateInputSchema>;
+export type ProjectUpdateInput = z.input<typeof projectUpdateInputSchema>;
+export type MembershipInput = z.input<typeof membershipInputSchema>;
+export type AdminPersonCreateInput = z.input<typeof adminPersonCreateInputSchema>;
+export type AdminPersonUpdateInput = z.input<typeof adminPersonUpdateInputSchema>;
+export type ProfileUpdateInput = z.input<typeof profileUpdateInputSchema>;
+export type TeamInput = z.input<typeof teamInputSchema>;
+export type TeamUpdateInput = z.input<typeof teamUpdateInputSchema>;
+export type WorkbenchFocus = z.output<typeof workbenchFocusSchema>;
+export type PersonView = { id: string; name: string; jobTitle: string; skills: string[]; responsibilities: string; active: boolean };
+export type ProjectView = {
+  id: string; teamId: string; parentId: string | null; name: string; description: string; archived: boolean; rowVersion: number;
+  role: 'manager' | 'member'; membershipVersion: number; includeDescendants: boolean;
+  scenario: WorkScenario;
+};
+export type ProjectAncestorView = { id: string; parentId: string | null; name: string; archived: boolean };
+export type TeamView = { id: string; name: string; rowVersion: number };
+export type ProjectRecordView = {
+  id: string; teamId: string; parentId: string | null; name: string; description: string; archived: boolean; rowVersion: number;
+  role: 'manager' | 'member' | null; membershipVersion: number | null; includeDescendants: boolean | null;
+  scenario: WorkScenario;
+};
+export type ProjectTreeNode = ProjectRecordView & { children: ProjectTreeNode[] };
+export type ProjectMemberView = PersonView & {
+  role: 'manager' | 'member'; membershipVersion: number; includeDescendants: boolean; duties: Array<'executor' | 'reviewer' | 'acceptor' | 'backup'>;
+  responsibleModules: string; acceptingWork: boolean; validUntil: string | null;
+};
+export type AdminPersonView = PersonView & {
+  isAdmin: boolean; rowVersion: number; openId: string | null; outstandingIssueCount: number;
+};
+export type ProfileSettingsView = {
+  person: PersonView; rowVersion: number; defaultPage: 'home' | 'projects' | 'tasks';
+};
+export type DirectoryPage = { items: AdminPersonView[]; total: number };
+export type WorkContextView = {
+  projects: ProjectView[];
+  projectAncestors: ProjectAncestorView[];
+};
+export type SessionView = {
+  person: PersonView; tenant: { id: string; name: string; timezone: string };
+  isAdmin: boolean; preferences: { defaultPage: 'home' | 'projects' | 'tasks' };
+  csrfToken: string; integrations: { feishu: boolean; model: boolean };
+  modules: TenantModuleAvailabilityView;
+};
+export type CapacityView = {
+  person: PersonView; weekStart: string; grossHours: number | null; unavailableHours: number | null;
+  fixedHours: number | null; bufferHours: number | null; availableHours: number | null;
+  allocatedHours: number; remainingHours: number | null; version: number | null;
+  updatedAt: string | null; known: boolean;
+};
+export type ProjectCandidateIneligibilityReason =
+  | 'person_inactive'
+  | 'membership_expired'
+  | 'not_accepting_work'
+  | 'duty_not_assigned';
+export type ProjectCandidateView = {
+  person: PersonView;
+  membership: {
+    role: 'manager' | 'member';
+    duties: Array<'executor' | 'reviewer' | 'acceptor' | 'backup'>;
+    responsibleModules: string;
+    acceptingWork: boolean;
+    validUntil: string | null;
+  };
+  capacity: CapacityView;
+  eligible: boolean;
+  reasons: ProjectCandidateIneligibilityReason[];
+};
+export type IssueStatus = z.infer<typeof issueStatusSchema>;
+export type IssueKind = z.infer<typeof issueKindSchema>;
+export type AssignmentStatus = 'pending_ack' | 'accepted' | 'conflict';
+export type WorkItemVersionView = {
+  id: string; issueId: string; version: number; title: string; body: string; acceptance: string;
+  createdBy: string; approvedBy: string | null; approvedAt: string | null; createdAt: string; wasCurrent: boolean;
+};
+export type DependencySummary = { id: string; title: string; status: IssueStatus; kind: 'blocks' | 'relates' };
+export type IssueView = {
+  id: string; projectId: string; teamId: string; title: string; body: string; acceptance: string;
+  ownerId: string | null; priority: 'low' | 'normal' | 'high'; kind: IssueKind; estimateHours: number | null; targetDate: string | null;
+  reviewerId: string | null; acceptorId: string | null; status: IssueStatus; assigneeId: string | null; assignee: PersonView | null;
+  assignmentStatus: AssignmentStatus | null; proposedDueAt: string | null; committedDueAt: string | null; responseNote: string | null;
+  plannedStart: string | null; plannedEnd: string | null; blockedReason: string | null; actualStartedAt: string | null; actualCompletedAt: string | null;
+  dependencyIds: string[]; dependencySummaries: DependencySummary[];
+  rowVersion: number; createdAt: string; updatedAt: string;
+  workflow: IssueWorkflow;
+};
+export type WorkQueryView = {
+  asOf: string; scope: { projectId: string; includeDescendants: boolean; mode: 'project' | 'personal' }; filters: IssueQuery;
+  total: number; items: IssueView[];
+};
+export type WorkSummaryView = {
+  asOf: string; scope: { projectId: string; includeDescendants: boolean; mode: 'project' | 'personal' };
+  total: number; byStatus: Record<IssueStatus, number>; pendingConfirmation: number; conflicts: number; overdue: number;
+  scheduled: number; unscheduled: number; earliestPlannedStart: string | null;
+};
+export type ProjectWorkSummariesView = {
+  asOf: string; items: Array<{ projectId: string; scope: 'project' | 'personal'; open: number; active: number; overdue: number }>;
+};
+export type WorkbenchView = {
+  asOf: string; scope: 'project' | 'personal';
+  counts: { open: number; pendingConfirmation: number; conflicts: number; review: number; overdue: number };
+  issues: IssueView[]; pendingProposals: number;
+};
+export type PersonalWorkRelation = z.output<typeof personalWorkRelationSchema>;
+export type PersonalWorkFocus = z.output<typeof personalWorkFocusSchema>;
+export type PersonalWorkQuery = z.output<typeof personalWorkQuerySchema>;
+export type PersonalWorkSummaryQuery = z.output<typeof personalWorkSummaryQuerySchema>;
+export type PersonalWorkItemView = IssueView & { relations: Array<Exclude<PersonalWorkRelation, 'all'>> };
+export type PersonalWorkQueryView = { asOf: string; filters: PersonalWorkQuery; total: number; items: PersonalWorkItemView[] };
+export type PersonalWorkSummaryView = {
+  asOf: string; total: number; byStatus: Record<IssueStatus, number>;
+  counts: { open: number; pendingConfirmation: number; review: number; conflicts: number; overdue: number };
+};
+export type ProposalContent = z.output<typeof proposalInputSchema> & {
+  action: 'assign' | 'replan'; issueVersion: number; capacityVersion: number; capacityUsed: number;
+  issueTitle: string; personName: string; capacityRemaining: number; priorAssigneeId: string | null;
+  priorWeekStart: string | null; priorHours: number | null; priorCommittedDueAt: string | null;
+};
+export type ProposalView = {
+  id: string; projectId: string; createdBy: string; runId: string | null;
+  content: ProposalContent; contentHash: string; version: number;
+  status: 'pending' | 'applied' | 'rejected'; expiresAt: string;
+  approvedBy: string | null; approvedAt: string | null; executedAt: string | null; createdAt: string;
+};
+export type CommitmentView = {
+  id: string; issueId: string; personId: string; weekStart: string; hours: number; dueAt: string;
+  plannedStart: string | null; plannedEnd: string | null; state: 'pending_ack' | 'committed' | 'conflicted' | 'superseded' | 'cancelled';
+  reason: string; approvedBy: string | null; acceptedAt: string | null; supersededAt: string | null; createdAt: string;
+};
+export type IntakeView = {
+  id: string; projectId: string; title: string; body: string; requestedDate: string | null; createdBy: string;
+  status: 'open' | 'accepted' | 'rejected' | 'deferred'; issueId: string | null; responseNote: string | null; rowVersion: number; createdAt: string;
+};
+export type RunStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled';
+export type RunView = {
+  id: string; scope: AssistantScope | null; target: ResourceRef | null;
+  artifacts: AssistantArtifactView[]; prompt: string; status: RunStatus; attempt: number;
+  resultText: string | null; error: string | null; createdAt: string; updatedAt: string;
+};
+export type RunEventView = { id: number; runId: string; type: string; payload: Record<string, unknown>; createdAt: string };
+export type ApiError = { error: { code: string; message: string } };
+
+export * from './collaboration.js';
+export * from './markdown.js';
+export * from './integrations.js';
+export * from './assistant.js';
+export * from './feishu-capabilities.js';
+export * from './reports.js';
+export * from './agent-management.js';
+export * from './authorization.js';
+export * from './module-catalog.js';
+export * from './tenant-modules.js';
+export * from './module-jobs.js';
+export * from './stable-json.js';
+export * from './external-operations.js';
+export * from './resources.js';
+export * from './retention.js';
+export * from './deployment-governance.js';
+export * from './work-scenarios.js';
+export * from './work-analysis.js';
+export * from './plan-baseline.js';
+export * from './code-review.js';

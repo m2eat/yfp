@@ -1,0 +1,95 @@
+import { resourceRefSchema, sameResource, type Actor, type ResourceRef } from '@yfp/contracts';
+import type { ModuleTransaction } from './module-admission.js';
+import { DomainError } from './errors.js';
+
+export type ResourceView = { resource: ResourceRef; version: number; label: string; href: string | null };
+export type ThreadResourceAccess = { resource: ResourceRef; version: number; canManage: boolean };
+export type ThreadResourceOwner = {
+  authorize(actor: Actor, resource: ResourceRef, write: boolean, tx?: ModuleTransaction): Promise<ThreadResourceAccess>;
+  recipients(actor: Actor, resource: ResourceRef, personIds: readonly string[], tx: ModuleTransaction): Promise<Array<{ id: string; name: string }>>;
+  changed?(actor: Actor, resource: ResourceRef, eventKey: string): Promise<void>;
+};
+export type ResourceReader = {
+  type: string;
+  contractVersion: number;
+  read(actor: Actor, resource: ResourceRef, tx?: ModuleTransaction): Promise<ResourceView>;
+  thread?: ThreadResourceOwner;
+};
+export type ResourceContribution = { owner: string; readers: readonly ResourceReader[] };
+
+export class ResourceOwnerRegistry {
+  private readonly readers = new Map<string, ResourceReader>();
+  private sealed = false;
+
+  register(contribution: ResourceContribution): void {
+    if (this.sealed) throw new Error('Resource owner registry is sealed');
+    for (const reader of contribution.readers) {
+      const ref = resourceRefSchema.parse({ owner: contribution.owner, type: reader.type, contractVersion: reader.contractVersion, id: 'registration' });
+      const key = this.key(ref);
+      if (this.readers.has(key) || typeof reader.read !== 'function') throw new Error(`Invalid or duplicate resource reader: ${key}`);
+      this.readers.set(key, reader);
+    }
+  }
+
+  seal(): void { this.sealed = true; }
+
+  async read(actor: Actor, rawResource: ResourceRef, tx?: ModuleTransaction): Promise<ResourceView> {
+    const resource = resourceRefSchema.parse(rawResource);
+    const view = await this.reader(resource).read(actor, resource, tx);
+    if (!sameResource(resource, view.resource) || !Number.isInteger(view.version) || view.version < 1
+      || typeof view.label !== 'string' || !safeResourceHref(view.href)) {
+      throw denied();
+    }
+    return view;
+  }
+
+  async thread(actor: Actor, rawResource: ResourceRef, write: boolean, tx?: ModuleTransaction): Promise<ThreadResourceAccess> {
+    const resource = resourceRefSchema.parse(rawResource);
+    const access = await this.threadOwner(resource).authorize(actor, resource, write, tx);
+    if (!sameResource(resource, access.resource) || !Number.isInteger(access.version) || access.version < 1 || typeof access.canManage !== 'boolean') throw denied();
+    return access;
+  }
+
+  recipients(actor: Actor, resource: ResourceRef, personIds: readonly string[], tx: ModuleTransaction): Promise<Array<{ id: string; name: string }>> {
+    return this.threadOwner(resourceRefSchema.parse(resource)).recipients(actor, resource, personIds, tx);
+  }
+
+  async changed(actor: Actor, resource: ResourceRef, eventKey: string): Promise<void> {
+    await this.threadOwner(resourceRefSchema.parse(resource)).changed?.(actor, resource, eventKey);
+  }
+
+  private reader(resource: ResourceRef): ResourceReader {
+    if (!this.sealed) throw new Error('Resource owner registry is not sealed');
+    const reader = this.readers.get(this.key(resource));
+    if (!reader) throw denied();
+    return reader;
+  }
+
+  private threadOwner(resource: ResourceRef): ThreadResourceOwner {
+    const owner = this.reader(resource).thread;
+    if (!owner) throw denied();
+    return owner;
+  }
+
+  private key(resource: ResourceRef): string { return `${resource.owner}:${resource.type}:${resource.contractVersion}`; }
+}
+
+function denied(): DomainError {
+  return new DomainError(403, 'RESOURCE_OWNER_UNAVAILABLE', '资源类型、版本或读取资格不可用');
+}
+
+function safeResourceHref(href: string | null): boolean {
+  if (href === null) return true;
+  if (typeof href !== 'string') return false;
+  for (let index = 0; index < href.length; index += 1) {
+    const code = href.charCodeAt(index);
+    if (code <= 32 || code === 92) return false;
+  }
+  if (href.startsWith('/') && !href.startsWith('//')) return true;
+  try {
+    const url = new URL(href);
+    return url.protocol === 'https:' && !url.username && !url.password;
+  } catch {
+    return false;
+  }
+}

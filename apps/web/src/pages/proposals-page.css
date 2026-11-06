@@ -1,0 +1,222 @@
+.proposals-page {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
+.proposals-page__review-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 20px;
+  align-items: center;
+  margin: 0;
+  padding: 0 0 12px;
+  border-bottom: 1px solid var(--semi-color-border);
+  color: var(--semi-color-text-2);
+  font-size: 13px;
+}
+
+.proposals-page__review-nav a,
+.proposals-page__review-nav [aria-current="page"] {
+  padding-block: 4px;
+}
+
+.proposals-page__review-nav a {
+  color: inherit;
+  text-decoration: none;
+}
+
+.proposals-page__review-nav a:hover {
+  color: var(--semi-color-primary);
+}
+
+.proposals-page__review-nav [aria-current="page"] {
+  color: var(--semi-color-primary);
+  font-weight: 600;
+}
+
+.proposals-page__list {
+  display: grid;
+  gap: 12px;
+}
+
+.proposals-page__card.semi-card {
+  border-radius: 10px;
+  box-shadow: none;
+}
+
+.proposals-page__card .semi-card-header {
+  padding: 18px 20px 0;
+}
+
+.proposals-page__card .semi-card-body {
+  padding: 16px 20px 20px;
+}
+
+.proposals-page__card-title {
+  display: grid;
+  min-width: 0;
+  gap: 3px;
+}
+
+.proposals-page__card-title strong {
+  overflow-wrap: anywhere;
+  color: var(--semi-color-text-0);
+  font-size: 15px;
+  line-height: 22px;
+}
+
+.proposals-page__card-subtitle,
+.proposals-page__rationale-label {
+  color: var(--semi-color-text-2);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.proposals-page__card-content {
+  display: grid;
+  gap: 16px;
+}
+
+.proposals-page__facts {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px 20px;
+  margin: 0;
+}
+
+.proposals-page__facts > div {
+  min-width: 0;
+}
+
+.proposals-page__facts dt,
+.proposals-page__rationale-label {
+  display: block;
+  margin-bottom: 3px;
+}
+
+.proposals-page__facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+  color: var(--semi-color-text-0);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 20px;
+}
+
+.proposals-page__rationale {
+  margin: 0;
+  color: var(--semi-color-text-1);
+  font-size: 13px;
+  line-height: 22px;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.proposals-page__audit {
+  margin: 0;
+  padding-top: 12px;
+  border-top: 1px solid var(--semi-color-border);
+}
+
+.proposals-page__audit summary {
+  cursor: pointer;
+  color: var(--semi-color-text-2);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.proposals-page__audit[open] summary {
+  margin-bottom: 8px;
+}
+
+.proposals-page__audit > div {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px 16px;
+}
+
+.proposals-page__audit span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.proposals-page__audit .proposals-page__audit-hash {
+  grid-column: 1 / -1;
+}
+
+.proposals-page__card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.proposals-page__card-status {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 4px;
+}
+
+.proposals-page__dialog-intro {
+  margin: 0 0 20px;
+  color: var(--semi-color-text-2);
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.proposals-page__form,
+.proposals-page__form-fields {
+  display: grid;
+  gap: 20px;
+}
+
+.proposals-page__field {
+  display: grid;
+  min-width: 0;
+  gap: 8px;
+}
+
+.proposals-page__field > label {
+  color: var(--semi-color-text-1);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.proposals-page__field-hint {
+  color: var(--semi-color-text-2);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.proposals-page__schedule-fields {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.proposals-page__capacity-preview {
+  margin: 0;
+}
+
+.proposals-page__form-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 4px;
+}
+
+@media (max-width: 767px) {
+  .proposals-page { gap: 20px; }
+  .proposals-page__card .semi-card-header { padding: 16px 16px 0; }
+  .proposals-page__card .semi-card-body { padding: 14px 16px 16px; }
+  .proposals-page__facts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@media (max-width: 480px) {
+  .proposals-page__review-nav { gap: 4px 14px; }
+  .proposals-page__schedule-fields { grid-template-columns: 1fr; gap: 14px; }
+  .proposals-page__audit > div { grid-template-columns: 1fr; }
+  .proposals-page__form-actions .semi-button { flex: 1; }
+}

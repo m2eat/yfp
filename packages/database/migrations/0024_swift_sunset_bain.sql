@@ -1,0 +1,2 @@
+ALTER TABLE "tenant_module_graphs" DROP CONSTRAINT "tenant_module_graph_preset";--> statement-breakpoint
+ALTER TABLE "tenant_module_graphs" ADD CONSTRAINT "tenant_module_graph_preset" CHECK ("tenant_module_graphs"."preset" is null or "tenant_module_graphs"."preset" in ('standard','core','reports','custom'));

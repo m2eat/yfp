@@ -1,0 +1,183 @@
+.governance-panel {
+  display: grid;
+  min-width: 0;
+  gap: 24px;
+}
+
+.governance-panel__status,
+.governance-panel__section-heading,
+.governance-panel__record-header,
+.governance-panel__record-actions {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.governance-panel__status {
+  justify-content: space-between;
+  border-bottom: 1px solid var(--semi-color-border);
+  padding-bottom: 16px;
+}
+
+.governance-panel__status-copy,
+.governance-panel__section-heading > div,
+.governance-panel__record-header > div {
+  min-width: 0;
+}
+
+.governance-panel__status-copy p,
+.governance-panel__section-heading p,
+.governance-panel__record-copy,
+.governance-panel__notice,
+.governance-panel__empty {
+  margin: 0;
+  color: var(--semi-color-text-2);
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.governance-panel__section {
+  min-width: 0;
+}
+
+.governance-panel__section-heading {
+  justify-content: space-between;
+  margin-bottom: 12px;
+}
+
+.governance-panel__section-heading h2,
+.governance-panel__section-heading h3,
+.governance-panel__record-header h3 {
+  margin: 0;
+  color: var(--semi-color-text-0);
+  font-size: 16px;
+  line-height: 24px;
+}
+
+.governance-panel__record-list {
+  display: grid;
+  gap: 12px;
+}
+
+.governance-panel__record {
+  min-width: 0;
+  border: 1px solid var(--semi-color-border);
+  border-radius: 8px;
+  padding: 16px;
+}
+
+.governance-panel__record-header {
+  align-items: flex-start;
+  justify-content: space-between;
+}
+
+.governance-panel__record p {
+  margin: 12px 0 0;
+}
+
+.governance-panel__stage-list {
+  display: grid;
+  gap: 6px;
+  margin: 16px 0 0;
+  padding-left: 20px;
+  color: var(--semi-color-text-1);
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.governance-panel__record-actions {
+  margin-top: 16px;
+}
+
+.governance-panel__blockers {
+  margin-top: 16px;
+  border-top: 1px solid var(--semi-color-border);
+  padding-top: 12px;
+}
+
+.governance-panel__blockers > strong {
+  color: var(--semi-color-danger);
+}
+
+.governance-panel__blockers ul {
+  display: grid;
+  gap: 8px;
+  margin: 8px 0 0;
+  padding-left: 20px;
+}
+
+.governance-panel__blockers details {
+  display: inline;
+}
+
+.governance-panel__history,
+.governance-panel__technical,
+.governance-panel__action {
+  min-width: 0;
+  border-top: 1px solid var(--semi-color-border);
+  padding-top: 16px;
+}
+
+.governance-panel__history > summary,
+.governance-panel__technical > summary,
+.governance-panel__action > summary {
+  color: var(--semi-color-text-0);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.governance-panel__history > .governance-panel__record-list,
+.governance-panel__technical > :not(summary),
+.governance-panel__action > :not(summary) {
+  margin-top: 16px;
+}
+
+.governance-panel__technical pre {
+  max-height: 320px;
+  overflow: auto;
+  margin-bottom: 0;
+  border-radius: 6px;
+  padding: 12px;
+  color: var(--semi-color-text-1);
+  font-size: 12px;
+  line-height: 18px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: var(--semi-color-fill-0);
+}
+
+.governance-panel__policy-grid {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.governance-panel__grant-list {
+  display: grid;
+  gap: 8px;
+  margin-top: 16px;
+}
+
+.governance-panel__grant {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.governance-panel__grant code {
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 767px) {
+  .governance-panel__policy-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .governance-panel__status .semi-button {
+    flex: 1 1 auto;
+  }
+}

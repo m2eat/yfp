@@ -1,0 +1,857 @@
+import { useEffect, useMemo, useState } from "react";
+import { useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Banner, Button, Card, Dropdown, Form, Modal, TabPane, Tabs, Tag, Toast } from "@douyinfe/semi-ui";
+import { IconAlertCircle, IconArrowLeft, IconCalendarClock, IconChevronDown, IconEditStroked, IconPlus, IconTickCircle } from "@douyinfe/semi-icons";
+import { workScenarioDefaults, type WorkScenario } from "@yfp/contracts";
+
+import { MarkdownSourceField, MarkdownView, type MarkdownViewSource } from "@/components/markdown-view";
+import { codeReviewBlockerText } from "@/lib/code-review";
+import { ReminderDialog } from "@/components/project-integrations";
+import { ThreadPanel } from "@/components/thread-panel";
+import { WorkAnalysisSurface } from "@/components/work-analysis";
+import {
+  ScheduleProposalSurface,
+  WorkStatusTag,
+  WorkSurface,
+  invalidateWorkData,
+  workKindMeta,
+  workPriorityMeta,
+  workStatusMeta,
+} from "@/components/work-view";
+import { projectHref, useWorkCommandEpoch, useWorkContext, useWorkspace } from "@/components/workspace";
+import { type DetailIntent, usePanelDraft, useWorkspacePanel } from "@/components/workspace-panel";
+import { EmptyPanel, ErrorPanel, LoadingPanel, PageHeader } from "@/components/states";
+import { formatDate, formatDateTime, formatHours } from "@/lib/format";
+import { focusFirstInvalidField, modalBodyStyle } from "@/lib/form";
+import { getTaskDetailSlots, isTaskDetailSlotKey } from "@/lib/ui-contributions";
+import { parseWorkUrlState, serializeWorkUrlState, type WorkUrlState } from "@/lib/work-query";
+import {
+  type Commitment,
+  type Intake,
+  type IssueCreateInput,
+  type IssueResponseInput,
+  type IssueUpdateInput,
+  type ProjectMemberDuty,
+  type WorkItem,
+  type WorkKind,
+  type WorkPerson,
+  type WorkPriority,
+  type WorkStatus,
+  workApi,
+} from "@/lib/work-api";
+import "./tasks-page.css";
+
+type TransitionStatus = "active" | "review" | "done" | "cancelled";
+const statusTransitions: Record<WorkStatus, TransitionStatus[]> = {
+  triage: ["cancelled"],
+  backlog: ["cancelled"],
+  planned: ["active", "cancelled"],
+  active: ["review", "cancelled"],
+  review: ["done", "cancelled"],
+  done: [],
+  cancelled: [],
+};
+const simpleStatusTransitions: Record<WorkStatus, TransitionStatus[]> = {
+  triage: ["cancelled"],
+  backlog: ["cancelled"],
+  planned: ["active", "cancelled"],
+  active: ["done", "cancelled"],
+  review: ["cancelled"],
+  done: [],
+  cancelled: [],
+};
+
+const kindOptions = Object.entries(workKindMeta).map(([value, label]) => ({ value, label }));
+const priorityOptions = Object.entries(workPriorityMeta).map(([value, meta]) => ({ value, label: meta.label }));
+
+type IssueFormValues = {
+  title?: string;
+  body?: string;
+  acceptance?: string;
+  kind?: WorkKind;
+  priority?: WorkPriority;
+  estimateHours?: string;
+  targetDate?: Date | string | null;
+  reviewerId?: string | null;
+  acceptorId?: string | null;
+};
+type IntakeValues = { title?: string; body?: string; requestedDate?: Date | string | null };
+type ReasonValues = { reason?: string };
+type SimpleAssignmentValues = { personId?: string; reason?: string };
+type DependencyValues = { dependencies?: string };
+
+function asDateString(value: Date | string | null | undefined): string | null {
+  if (typeof value === "string") return value.slice(0, 10) || null;
+  if (!value) return null;
+  return `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, "0")}-${String(value.getDate()).padStart(2, "0")}`;
+}
+
+type IssuePayloadValues = Omit<IssueCreateInput, "scenarioVersion">;
+
+function issueInput(values: IssueFormValues): IssuePayloadValues | null {
+  const title = String(values.title ?? "").trim();
+  const estimateText = String(values.estimateHours ?? "").trim();
+  const estimateHours = estimateText === "" ? null : Number(estimateText);
+  if (!title || (estimateHours !== null && (!Number.isFinite(estimateHours) || estimateHours <= 0))) return null;
+  return {
+    title,
+    body: String(values.body ?? "").trim(),
+    acceptance: String(values.acceptance ?? "").trim(),
+    kind: values.kind ?? "feature",
+    priority: values.priority ?? "normal",
+    estimateHours,
+    targetDate: asDateString(values.targetDate),
+    reviewerId: values.reviewerId || null,
+    acceptorId: values.acceptorId || null,
+  };
+}
+
+function issueError(error: unknown, fallback: string): string {
+  return error instanceof Error ? error.message : fallback;
+}
+
+function toPeople(members: ProjectMemberDuty[]): WorkPerson[] {
+  return members.map(member => ({ id: member.id, name: member.name, jobTitle: member.jobTitle, active: member.active }));
+}
+
+function issueResource(id: string): MarkdownViewSource {
+  return { owner: "work", type: "issue", contractVersion: 1, id };
+}
+
+function IssueFields({ people, scenario, disabled = false, includePeople = true, markdown, source }: {
+  people: WorkPerson[];
+  scenario: WorkScenario;
+  disabled?: boolean;
+  includePeople?: boolean;
+  markdown?: Pick<IssueFormValues, "body" | "acceptance">;
+  source?: MarkdownViewSource;
+}) {
+  const visible = new Set(scenario.visibleFields);
+  const strict = scenario.preset === "strict";
+  const peopleOptions = [{ value: "", label: "未指定" }, ...people.filter(person => person.active).map(person => ({ value: person.id, label: person.name }))];
+  return <>
+    <Form.Input disabled={disabled} field="title" label="标题" placeholder="一句话描述要做的事" maxLength={200} rules={[{ required: true, message: "请输入标题。" }]} />
+    <div className="grid gap-4 sm:grid-cols-2">
+      <Form.Select disabled={disabled} field="kind" label="类型" optionList={kindOptions} />
+      {visible.has("priority") ? <Form.Select disabled={disabled} field="priority" label="优先级" optionList={priorityOptions} /> : null}
+    </div>
+    <MarkdownSourceField disabled={disabled} field="body" label="需求说明" markdown={markdown?.body} maxLength={12000} placeholder="补充背景、目标或需要解决的问题" rows={4} source={source} />
+    {visible.has("acceptance") ? <MarkdownSourceField disabled={disabled} field="acceptance" label="验收标准" markdown={markdown?.acceptance} maxLength={6000} placeholder="列出可验证的交付结果" rows={3} source={source} /> : null}
+    {strict ? <div className="grid gap-4 sm:grid-cols-2">
+      <Form.Input allowEmptyString disabled={disabled} field="estimateHours" label="估算工时" min="0" step="0.5" type="number" />
+      {visible.has("targetDate") ? <Form.DatePicker disabled={disabled} field="targetDate" format="yyyy-MM-dd" label="目标日期" /> : null}
+      {includePeople ? <Form.Select disabled={disabled} field="reviewerId" filter label="评审人" optionList={peopleOptions} /> : null}
+      {includePeople ? <Form.Select disabled={disabled} field="acceptorId" filter label="验收人" optionList={peopleOptions} /> : null}
+    </div> : visible.has("targetDate") ? <Form.DatePicker disabled={disabled} field="targetDate" format="yyyy-MM-dd" label="目标日期" /> : null}
+  </>;
+}
+
+export function CreateWorkSurface({ projectId, mode }: { projectId: string; mode: "issue" | "intake" }) {
+  const { project, projectLineage, session, workAvailable } = useWorkspace();
+  const workCommand = useWorkCommandEpoch();
+  const panel = useWorkspacePanel();
+  const queryClient = useQueryClient();
+  const currentProject = project?.id === projectId ? project : null;
+  const [capturedScenario, setCapturedScenario] = useState<WorkScenario | null>(() => currentProject?.scenario ?? null);
+  const [formEpoch, setFormEpoch] = useState(0);
+  const [dirty, setDirty] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [receipt, setReceipt] = useState<Intake | null>(null);
+  const markClean = usePanelDraft(`create:${projectId}:${mode}`, dirty);
+  const isArchived = Boolean(currentProject?.archived);
+  const canCreateOfficial = currentProject?.role === "manager" && !isArchived;
+  const members = useQuery({ queryKey: ["project-members", projectId], queryFn: () => workApi.projectMembers(projectId), enabled: mode === "issue" && canCreateOfficial && Boolean(projectId) });
+  const createIssue = useMutation({ mutationFn: (input: IssueCreateInput) => workApi.createIssue(projectId, input, session.csrfToken, workCommand.requireCurrent()) });
+  const createIntake = useMutation({ mutationFn: (input: { title: string; body: string; requestedDate: string | null }) => workApi.createIntake(projectId, input, session.csrfToken, workCommand.requireCurrent()) });
+  const currentName = currentProject?.name ?? projectLineage.at(-1)?.name ?? "当前项目";
+  const currentScenario = currentProject?.scenario ?? null;
+  const capturedScenarioVersion = capturedScenario?.version ?? null;
+  const scenarioChanged = mode === "issue" && Boolean(currentScenario && capturedScenario && currentScenario.version !== capturedScenario.version);
+
+  useEffect(() => {
+    setError(null);
+    setReceipt(null);
+    setDirty(false);
+    setCapturedScenario(currentProject?.scenario ?? null);
+    setFormEpoch(epoch => epoch + 1);
+  }, [mode, projectId]);
+  useEffect(() => {
+    if (capturedScenario === null && currentProject?.scenario) setCapturedScenario(currentProject.scenario);
+  }, [capturedScenario, currentProject?.scenario]);
+
+
+  function discardStaleDraft() {
+    setError(null);
+    setReceipt(null);
+    setDirty(false);
+    setCapturedScenario(currentProject?.scenario ?? null);
+    markClean();
+    setFormEpoch(epoch => epoch + 1);
+    workCommand.captureCurrent();
+    void members.refetch();
+  }
+
+  const staleNotice = workCommand.stale ? <Banner bordered closeIcon={null} description={<span>Work 能力已在此表单载入后变更。当前输入仍保留且不会提交；{workAvailable ? <Button onClick={discardStaleDraft} size="small" theme="borderless">放弃输入并重新载入</Button> : "重新启用 Work 后，可放弃输入并重新载入。"}</span>} fullMode={false} title="创建表单当前只读" type="warning" /> : null;
+  const scenarioNotice = scenarioChanged ? <Banner bordered closeIcon={null} description={<span>此草稿已固定在配置 v{capturedScenarioVersion}；项目当前是 v{currentScenario?.version}。输入已保留，不会静默采用新规则。{workAvailable ? <Button onClick={discardStaleDraft} size="small" theme="borderless">放弃输入并重新载入</Button> : "重新启用 Work 后，可放弃输入并重新载入。"}</span>} fullMode={false} title="项目协作配置已更新" type="warning" /> : null;
+
+  function createOfficial(values: IssueFormValues) {
+    if (scenarioChanged) return;
+    const input = issueInput(values);
+    if (!input) {
+      setError("请填写标题；工时估算须为大于 0 的数字或留空。");
+      return;
+    }
+    if (!capturedScenarioVersion) {
+      setError("项目协作配置尚未就绪，请重新打开创建表单。");
+      return;
+    }
+    setError(null);
+    createIssue.mutate({ ...input, scenarioVersion: capturedScenarioVersion }, {
+      onSuccess: issue => {
+        invalidateWorkData(queryClient, projectId, issue.id);
+        setDirty(false);
+        markClean();
+        Toast.success("已加入待安排需求。");
+        panel.openDetail(issue.id);
+      },
+      onError: reason => {
+        setError(issueError(reason, "无法创建需求；已保留输入内容。"));
+        void queryClient.invalidateQueries({ queryKey: ["work-context"] });
+      },
+    });
+  }
+
+  function submitIntake(values: IntakeValues) {
+    const title = String(values.title ?? "").trim();
+    if (!title) {
+      setError("请填写请求标题。");
+      return;
+    }
+    setError(null);
+    createIntake.mutate({ title, body: String(values.body ?? "").trim(), requestedDate: asDateString(values.requestedDate) }, {
+      onSuccess: intake => {
+        void queryClient.invalidateQueries({ queryKey: ["intakes", projectId] });
+        setReceipt(intake);
+        setDirty(false);
+        markClean();
+      },
+      onError: reason => setError(issueError(reason, "无法提交请求；已保留输入内容。")),
+    });
+  }
+
+  if (isArchived) return <section className="work-create-surface work-create-surface--read-only"><Banner bordered closeIcon={null} description="该项目已归档，只能查看历史内容，不能创建需求或提交请求。" fullMode={false} title="项目已归档" type="warning" /></section>;
+  if (mode === "issue" && !canCreateOfficial) return <section className="work-create-surface work-create-surface--read-only"><Banner bordered closeIcon={null} description="只有当前项目管理者可以创建正式需求。可改为提交待处理请求。" fullMode={false} title="无正式创建权限" type="warning" /><Button onClick={() => panel.openCreate("intake")} theme="outline">提交需求请求</Button></section>;
+  if (!currentScenario || !capturedScenario) return <section className="work-create-surface work-create-surface--read-only"><Banner bordered closeIcon={null} description="尚未读取项目协作配置；不会以默认规则替代当前配置。" fullMode={false} title="暂不能创建" type="warning" /></section>;
+  if (mode === "intake") return <section className="work-create-surface work-create-surface--intake">
+    <p className="work-create-surface__intro">提交到 <strong>{currentName}</strong>，由项目管理者确认后转为正式需求。当前使用{capturedScenario.preset === "simple" ? "简洁协作" : "严格安排"}配置 v{capturedScenario.version}。</p>
+    {staleNotice}
+    {scenarioNotice}
+    {receipt ? <Banner bordered closeIcon={null} description={`请求编号 ${receipt.id}，正在等待项目管理者处理。`} fullMode={false} title={`已提交到 ${currentName}`} type="success" /> : <Form<IntakeValues> autoScrollToError onSubmitFail={focusFirstInvalidField} className="work-create-form" key={`${mode}:${projectId}:${formEpoch}`} onValueChange={() => setDirty(true)} onSubmit={submitIntake}>
+      <Form.Input disabled={workCommand.stale} field="title" label="请求标题" placeholder="一句话描述你的需求" maxLength={200} rules={[{ required: true, message: "请输入标题。" }]} />
+      <Form.TextArea disabled={workCommand.stale} field="body" label="说明" maxLength={8000} rows={5} />
+      <Form.DatePicker disabled={workCommand.stale} field="requestedDate" format="yyyy-MM-dd" label="期望日期" />
+      {error ? <Banner bordered description={error} fullMode={false} title="无法提交请求" type="danger" /> : null}
+      <Button className="work-create-form__submit" disabled={workCommand.stale} theme="solid" htmlType="submit" loading={createIntake.isPending}>提交需求</Button>
+    </Form>}
+  </section>;
+  if (members.isPending) return <LoadingPanel rows={4} />;
+  if (members.isError) return <ErrorPanel error={members.error} onRetry={() => members.refetch()} title="无法准备创建表单" />;
+  const people = toPeople(members.data);
+  return <section className="work-create-surface">
+    <p className="work-create-surface__intro">创建到 <strong>{currentName}</strong>。此草稿固定使用{capturedScenario.preset === "simple" ? "简洁协作" : "严格安排"}配置 v{capturedScenario.version}。</p>
+    {capturedScenario.preset === "simple" ? <Banner bordered closeIcon={null} description="保存后由项目管理者直接分派；实际负责人确认后可开始和完成，无需工时、容量或审核。" fullMode={false} title="简洁协作" type="info" /> : null}
+    {staleNotice}
+    {scenarioNotice}
+    <Form<IssueFormValues> autoScrollToError onSubmitFail={focusFirstInvalidField} className="work-create-form" initValues={{ kind: "feature", priority: "normal" }} key={`${mode}:${projectId}:${formEpoch}`} onValueChange={() => setDirty(true)} onSubmit={createOfficial}>
+      <IssueFields disabled={workCommand.stale || scenarioChanged} people={people} scenario={capturedScenario} />
+      {error ? <Banner bordered description={error} fullMode={false} title="无法创建需求" type="danger" /> : null}
+      <Button className="work-create-form__submit" disabled={workCommand.stale || scenarioChanged} theme="solid" htmlType="submit" loading={createIssue.isPending}>创建需求</Button>
+    </Form>
+  </section>;
+}
+
+function AssignmentActions({ item, onSaved }: { item: WorkItem; onSaved: (next: WorkItem) => void }) {
+  const { session } = useWorkspace();
+  const workCommand = useWorkCommandEpoch();
+  const [params] = useSearchParams();
+  const [conflictVersion, setConflictVersion] = useState<number | null>(() =>
+    params.get("intent") === "report-conflict" && Number(params.get("version")) === item.rowVersion
+      && item.assigneeId === session.person.id && item.assignmentStatus === "pending_ack" ? item.rowVersion : null);
+  const [dirty, setDirty] = useState(false);
+  const markClean = usePanelDraft(`assignment:${item.id}`, dirty);
+  const [error, setError] = useState<string | null>(null);
+  const respond = useMutation({ mutationFn: (input: IssueResponseInput) => workApi.respondToIssue(item.id, input, session.csrfToken, workCommand.requireCurrent()) });
+  if (conflictVersion === null && (item.assigneeId !== session.person.id || item.assignmentStatus !== "pending_ack")) return null;
+  function respondToAssignment(input: IssueResponseInput) {
+    setError(null);
+    respond.mutate(input, { onSuccess: updated => { setConflictVersion(null); setDirty(false); markClean(); onSaved(updated); }, onError: reason => setError(issueError(reason, "无法处理安排反馈")) });
+  }
+  return <div className="flex flex-col gap-3">
+    {conflictVersion === null ? <div className="flex flex-wrap gap-2">
+      <Button icon={<IconTickCircle />} loading={respond.isPending} onClick={() => respondToAssignment({ version: item.rowVersion, response: "accept", note: "" })}>接受安排</Button>
+      <Button icon={<IconAlertCircle />} onClick={() => setConflictVersion(item.rowVersion)} theme="outline">反馈冲突</Button>
+    </div> : <Form<ReasonValues> autoScrollToError onSubmitFail={focusFirstInvalidField} onValueChange={() => setDirty(true)} onSubmit={values => {
+      const note = String(values.reason ?? "").trim();
+      if (!note) return setError("请说明冲突原因。");
+      respondToAssignment({ version: conflictVersion, response: "conflict", note });
+    }}><Form.TextArea field="reason" label="冲突原因" maxLength={2000} rows={3} rules={[{ required: true, message: "请说明冲突原因。" }]} />
+    <Button htmlType="submit" loading={respond.isPending}>提交冲突</Button>
+    <Button disabled={respond.isPending} onClick={() => { setConflictVersion(null); setDirty(false); markClean(); }} theme="borderless">取消反馈</Button></Form>}
+    {error ? <Banner bordered description={error} fullMode={false} title="无法处理安排" type="danger" /> : null}
+  </div>;
+}
+function SimpleAssignmentActions({ item, people, onSaved }: { item: WorkItem; people: ProjectMemberDuty[]; onSaved: (next: WorkItem) => void }) {
+  const { session } = useWorkspace();
+  const workCommand = useWorkCommandEpoch();
+  const [open, setOpen] = useState(false);
+  const [dirty, setDirty] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const markClean = usePanelDraft(`simple-assignment:${item.id}`, dirty);
+  const assign = useMutation({ mutationFn: (input: { personId: string; reason: string }) => workApi.assignSimpleIssue(item.id, { version: item.rowVersion, ...input }, session.csrfToken, workCommand.requireCurrent()) });
+  const peopleOptions = people
+    .filter(person => person.active && person.acceptingWork && person.duties.includes("executor"))
+    .map(person => ({ value: person.id, label: person.jobTitle ? `${person.name} · ${person.jobTitle}` : person.name }));
+
+  if (!open) return <Button onClick={() => { setError(null); setOpen(true); }} theme="solid">{item.assigneeId ? "重新分派" : "直接分派"}</Button>;
+  return <Form<SimpleAssignmentValues> autoScrollToError onSubmitFail={focusFirstInvalidField} className="work-detail-editor" initValues={{ personId: item.assigneeId ?? "", reason: "" }} key={`${item.id}:${item.rowVersion}`} onValueChange={() => setDirty(true)} onSubmit={values => {
+    const personId = String(values.personId ?? "");
+    const reason = String(values.reason ?? "").trim();
+    if (!personId || !reason) return setError("请选择实际负责人并填写分派原因。");
+    setError(null);
+    assign.mutate({ personId, reason }, { onSuccess: updated => { setOpen(false); setDirty(false); markClean(); onSaved(updated); }, onError: failure => setError(issueError(failure, "无法分派；请核对需求状态、成员资格和最新版本。")) });
+  }}>
+    <Banner bordered closeIcon={null} description="不会创建工时、容量或审核记录。实际负责人会收到确认通知；确认后才可开始并完成。" fullMode={false} title="简洁协作直接分派" type="info" />
+    <Form.Select disabled={workCommand.stale} field="personId" filter label="实际负责人" optionList={peopleOptions} rules={[{ required: true, message: "请选择实际负责人。" }]} />
+    <Form.TextArea disabled={workCommand.stale} field="reason" label="分派原因" maxLength={2000} rows={3} rules={[{ required: true, message: "请填写分派原因。" }]} />
+    {error ? <Banner bordered description={error} fullMode={false} title="无法分派" type="danger" /> : null}
+    <div className="flex gap-2"><Button disabled={workCommand.stale} htmlType="submit" loading={assign.isPending}>发送确认</Button><Button disabled={assign.isPending} onClick={() => { setOpen(false); setDirty(false); markClean(); }} theme="outline">取消</Button></div>
+  </Form>;
+}
+
+function WorkflowMigrationActions({ item, scenario, onSaved }: { item: WorkItem; scenario: WorkScenario; onSaved: (next: WorkItem) => void }) {
+  const { session } = useWorkspace();
+  const workCommand = useWorkCommandEpoch();
+  const [command, setCommand] = useState<{ version: number; scenarioVersion: number } | null>(null);
+  const [dirty, setDirty] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const markClean = usePanelDraft(`workflow-migration:${item.id}`, dirty);
+  const migrate = useMutation({ mutationFn: (reason: string) => workApi.migrateIssueWorkflow(item.id, { version: command!.version, scenarioVersion: command!.scenarioVersion, reason }, session.csrfToken, workCommand.requireCurrent()) });
+  const needsMigration = item.workflow.preset !== scenario.preset || item.workflow.scenarioVersion !== scenario.version;
+
+  if (!needsMigration) return null;
+  if (!command) return <Button onClick={() => { setError(null); setCommand({ version: item.rowVersion, scenarioVersion: scenario.version }); }} theme="outline">迁移至当前流程</Button>;
+  return <Form<ReasonValues> autoScrollToError onSubmitFail={focusFirstInvalidField} className="work-detail-editor" onValueChange={() => setDirty(true)} onSubmit={values => {
+    const reason = String(values.reason ?? "").trim();
+    if (!reason) return setError("请说明迁移原因。");
+    setError(null);
+    migrate.mutate(reason, { onSuccess: updated => { setCommand(null); setDirty(false); markClean(); onSaved(updated); }, onError: failure => setError(issueError(failure, "无法迁移流程；服务端会保留不符合迁移条件的既有承诺和历史。")) });
+  }}>
+    <Banner bordered closeIcon={null} description={`目标为当前${scenario.preset === "simple" ? "简洁协作" : "严格安排"}配置 v${command.scenarioVersion}。仅未触及的待分诊或待规划需求可以迁移；已有分派、承诺、提案、实际开始或历史记录会被服务端拒绝。`} fullMode={false} title="显式迁移固定流程" type="warning" />
+    <Form.TextArea disabled={workCommand.stale} field="reason" label="迁移原因" maxLength={2000} rows={3} rules={[{ required: true, message: "请说明迁移原因。" }]} />
+    {error ? <Banner bordered description={error} fullMode={false} title="迁移未完成" type="danger" /> : null}
+    <div className="flex gap-2"><Button disabled={workCommand.stale} htmlType="submit" loading={migrate.isPending}>确认迁移</Button><Button disabled={migrate.isPending} onClick={() => { setCommand(null); setDirty(false); markClean(); }} theme="outline">取消</Button></div>
+  </Form>;
+}
+
+function DetailEditor({ item, people, scenario, onSaved }: { item: WorkItem; people: WorkPerson[]; scenario: WorkScenario; onSaved: (next: WorkItem) => void }) {
+  const { session } = useWorkspace();
+  const workCommand = useWorkCommandEpoch();
+  const queryClient = useQueryClient();
+  const [draftItem, setDraftItem] = useState<WorkItem | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [dirty, setDirty] = useState(false);
+  const markClean = usePanelDraft(`issue-edit:${item.id}`, dirty);
+  const save = useMutation({ mutationFn: (input: IssueUpdateInput) => workApi.updateIssue(item.id, input, session.csrfToken, workCommand.requireCurrent()) });
+  function submit(values: IssueFormValues) {
+    const input = issueInput(values);
+    if (!input || !draftItem) return setError("请填写标题；工时估算须为大于 0 的数字或留空。");
+    setError(null);
+    save.mutate({ ...input, version: draftItem.rowVersion }, {
+      onSuccess: updated => { setDraftItem(null); setDirty(false); markClean(); onSaved(updated); },
+      onError: reason => {
+        setError(issueError(reason, "无法保存。已保留输入，请核对最新内容。"));
+        void queryClient.invalidateQueries({ queryKey: ["issue", item.id] });
+      },
+    });
+  }
+  if (!draftItem) return <Button icon={<IconEditStroked />} onClick={() => { setError(null); setDraftItem(item); }} theme="outline">编辑详情</Button>;
+  return <Form<IssueFormValues> autoScrollToError onSubmitFail={focusFirstInvalidField} className="work-detail-editor"
+    initValues={{ title: draftItem.title, body: draftItem.body, acceptance: draftItem.acceptance, kind: draftItem.kind, priority: draftItem.priority, estimateHours: draftItem.estimateHours === null ? "" : String(draftItem.estimateHours), targetDate: draftItem.targetDate ?? undefined, reviewerId: draftItem.reviewerId, acceptorId: draftItem.acceptorId }}
+    key={`${draftItem.id}:${draftItem.rowVersion}`} onValueChange={() => setDirty(true)} onSubmit={submit}>{draftItem.rowVersion !== item.rowVersion ? <Banner closeIcon={null} fullMode={false} type="warning" title="内容已被更新" description="上方详情已显示最新事实；你的输入和原始版本仍保留。核对后可取消本次编辑，再从最新版本重新编辑。" /> : null}
+  <IssueFields includePeople markdown={{ body: draftItem.body, acceptance: draftItem.acceptance }} people={people} scenario={scenario} source={issueResource(item.id)} />
+  {error ? <Banner bordered description={error} fullMode={false} title="未保存" type="danger" /> : null}
+  <div className="flex gap-2">
+    <Button theme="solid" htmlType="submit" loading={save.isPending}>保存</Button>
+    <Button disabled={save.isPending} onClick={() => { setDraftItem(null); setDirty(false); markClean(); }} theme="outline">取消编辑</Button>
+  </div></Form>;
+}
+
+function StatusActions({ item, onSaved, primary = false }: { item: WorkItem; onSaved: (next: WorkItem) => void; primary?: boolean }) {
+  const { session, workAuthorizationEpoch } = useWorkspace();
+  const workCommand = useWorkCommandEpoch();
+  const { projects } = useWorkContext();
+  const [error, setError] = useState<string | null>(null);
+  const manager = projects.some(project => project.id === item.projectId && project.role === "manager");
+  const executor = item.assigneeId === session.person.id && item.assignmentStatus === "accepted";
+  const simple = item.workflow.preset === "simple";
+  const codeReview = useQuery({
+    queryKey: ["issue-code-review", item.id, session.tenant.id, session.person.id, workAuthorizationEpoch, workCommand.currentEpoch],
+    queryFn: () => workApi.getCodeReview(item.id),
+    enabled: !simple && item.status === "review",
+  });
+  const transition = useMutation({ mutationFn: (status: TransitionStatus) => workApi.transitionIssue(item.id, { version: item.rowVersion, status }, session.csrfToken, workCommand.requireCurrent()) });
+  const candidates = (simple ? simpleStatusTransitions : statusTransitions)[item.status].filter(status => (primary ? status !== "cancelled" : status === "cancelled") && (status === "cancelled" ? manager : status === "done" ? simple ? executor : manager || item.acceptorId === session.person.id : executor));
+  if (!candidates.length) return null;
+  const candidate = candidates[0];
+  const hasActiveCodeLinks = codeReview.data?.links.some(link => link.active) ?? false;
+  const codeGateBlocked = candidate === "done" && !simple && (codeReview.isPending || codeReview.isError || !codeReview.data || (hasActiveCodeLinks && (!codeReview.data.reviewApproved || codeReview.data.blockers.length > 0)));
+  const codeGateReason = codeReview.isPending
+    ? "正在读取当前代码准入事实；确认前不会发送业务验收命令。"
+    : codeReview.isError
+      ? "无法读取当前代码准入事实；为避免绕过可能存在的代码门禁，验收完成已暂停。"
+      : codeReview.data
+        ? [...codeReview.data.blockers.map(codeReviewBlockerText), ...(hasActiveCodeLinks && !codeReview.data.reviewApproved ? ["当前需求版本尚无有效的本地技术批准。"] : [])].join("；")
+        : "";
+  const label = candidate === "done" && simple ? "完成任务" : ({ active: "开始执行", review: "提交审核", done: "验收完成", cancelled: "取消需求" } satisfies Record<TransitionStatus, string>)[candidate];
+  if (primary) return <div className="flex flex-col gap-2"><Button disabled={codeGateBlocked} loading={transition.isPending} onClick={() => transition.mutate(candidate, { onSuccess: onSaved, onError: reason => setError(issueError(reason, candidate === "done" && !simple ? "业务验收被当前代码门禁拒绝；请刷新并核对代码证据。" : "无法变更状态")) })}>{label}</Button>{codeGateBlocked ? <Banner bordered closeIcon={null} description={`${codeGateReason} 请在“代码评审”中关联/刷新实际证据并完成指定评审；满足后仍需由指定验收人点击这里的现有“验收完成”命令，代码插件不会自动完成任务。`} fullMode={false} title="代码准入尚未满足" type="warning" /> : null}{error ? <Banner fullMode={false} type="danger" description={error} /> : null}</div>;
+  return <div className="flex flex-col gap-2"><Dropdown clickToHide position="bottomLeft" trigger="click" render={<Dropdown.Menu>{candidates.map(status => <Dropdown.Item key={status} onClick={() => { setError(null); transition.mutate(status, { onSuccess: onSaved, onError: reason => setError(issueError(reason, "无法变更状态；请核对最新需求事实。")) }); }}>{status === "done" && simple ? "完成任务" : ({ active: "开始执行", review: "提交审核", done: "验收完成", cancelled: "取消需求" } satisfies Record<TransitionStatus, string>)[status]}</Dropdown.Item>)}</Dropdown.Menu>}><Button disabled={transition.isPending} icon={<IconChevronDown />} theme="outline">变更状态</Button></Dropdown>{error ? <Banner bordered description={error} fullMode={false} title="操作失败" type="danger" /> : null}</div>;
+}
+
+function BlockActions({ item, onSaved }: { item: WorkItem; onSaved: (next: WorkItem) => void }) {
+  const { session } = useWorkspace();
+  const workCommand = useWorkCommandEpoch();
+  const [draftVersion, setDraftVersion] = useState<number | null>(null);
+  const [dirty, setDirty] = useState(false);
+  const markClean = usePanelDraft(`block:${item.id}`, dirty);
+  const [error, setError] = useState<string | null>(null);
+  const save = useMutation({ mutationFn: (reason: string | null) => workApi.setIssueBlocked(item.id, { version: draftVersion ?? item.rowVersion, reason }, session.csrfToken, workCommand.requireCurrent()) });
+  if (item.blockedReason && draftVersion === null) return <div className="flex flex-col gap-2"><Banner bordered closeIcon={null} description={item.blockedReason} fullMode={false} title="当前阻塞" type="danger" /><Button loading={save.isPending} onClick={() => save.mutate(null, { onSuccess: onSaved, onError: reason => setError(issueError(reason, "无法解除阻塞")) })} theme="outline">解除阻塞</Button>{error ? <Banner bordered description={error} fullMode={false} title="操作失败" type="danger" /> : null}</div>;
+  if (draftVersion === null) return <Button icon={<IconAlertCircle />} onClick={() => setDraftVersion(item.rowVersion)} theme="outline">记录阻塞</Button>;
+  return <Form<ReasonValues> autoScrollToError onSubmitFail={focusFirstInvalidField} onValueChange={() => setDirty(true)} onSubmit={values => {
+    const reason = String(values.reason ?? "").trim();
+    if (!reason) return setError("请说明阻塞原因。");
+    save.mutate(reason, { onSuccess: updated => { setDraftVersion(null); setDirty(false); markClean(); onSaved(updated); }, onError: failure => setError(issueError(failure, "无法记录阻塞")) });
+  }}><Form.TextArea field="reason" label="阻塞原因" maxLength={2000} rows={3} rules={[{ required: true, message: "请说明阻塞原因。" }]} />
+  {error ? <Banner bordered description={error} fullMode={false} title="操作失败" type="danger" /> : null}
+  <Button htmlType="submit" loading={save.isPending}>保存阻塞</Button>
+  <Button disabled={save.isPending} onClick={() => { setDraftVersion(null); setDirty(false); markClean(); }} theme="borderless">取消</Button></Form>;
+}
+
+function DependencyActions({ item, onSaved }: { item: WorkItem; onSaved: (next: WorkItem) => void }) {
+  const { session } = useWorkspace();
+  const workCommand = useWorkCommandEpoch();
+  const [draftItem, setDraftItem] = useState<WorkItem | null>(null);
+  const [dirty, setDirty] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const markClean = usePanelDraft(`issue-dependencies:${item.id}`, dirty);
+  const save = useMutation({ mutationFn: (dependencies: Array<{ dependsOnIssueId: string; kind: "blocks" | "relates" }>) => workApi.setIssueDependencies(item.id, { version: draftItem!.rowVersion, dependencies }, session.csrfToken, workCommand.requireCurrent()) });
+  const initialDependencies = draftItem?.dependencySummaries.map(dependency => `${dependency.id} ${dependency.kind}`).join("\n");
+
+  function submit(values: DependencyValues) {
+    const uniqueIds = new Set<string>();
+    const dependencies: Array<{ dependsOnIssueId: string; kind: "blocks" | "relates" }> = [];
+    for (const line of String(values.dependencies ?? "").split("\n")) {
+      const entry = line.trim();
+      if (!entry) continue;
+      const [dependsOnIssueId, relationship] = entry.split(/\s+/);
+      if (!dependsOnIssueId || (relationship !== "blocks" && relationship !== "relates")) {
+        setError("每行请输入“需求 ID blocks”或“需求 ID relates”。");
+        return;
+      }
+      if (dependsOnIssueId === item.id || uniqueIds.has(dependsOnIssueId)) {
+        setError("依赖不能指向自身，且每个需求只能出现一次。");
+        return;
+      }
+      uniqueIds.add(dependsOnIssueId);
+      dependencies.push({ dependsOnIssueId, kind: relationship });
+    }
+    setError(null);
+    save.mutate(dependencies, {
+      onSuccess: updated => {
+        setDraftItem(null);
+        setDirty(false);
+        markClean();
+        onSaved(updated);
+      },
+      onError: reason => setError(issueError(reason, "无法更新依赖；请核对需求 ID 和访问范围。")),
+    });
+  }
+
+  if (!draftItem) return <Button onClick={() => setDraftItem(item)} theme="outline">调整依赖</Button>;
+  return <Form<DependencyValues> autoScrollToError onSubmitFail={focusFirstInvalidField} initValues={{ dependencies: initialDependencies }} key={`${draftItem.id}:${draftItem.rowVersion}`} onValueChange={() => setDirty(true)} onSubmit={submit}><div onInput={() => setDirty(true)}>
+    <Form.TextArea field="dependencies" label="依赖需求" maxLength={8000} placeholder={"每行一个：需求 ID blocks\n或：需求 ID relates"} rows={Math.max(3, item.dependencySummaries.length + 1)} />
+  </div>
+  {error ? <Banner bordered description={error} fullMode={false} title="未保存依赖" type="danger" /> : null}
+  <div className="flex gap-2"><Button htmlType="submit" loading={save.isPending}>保存依赖</Button><Button disabled={save.isPending} onClick={() => { setDraftItem(null); setDirty(false); markClean(); }} theme="outline">取消</Button></div></Form>;
+}
+
+function LifecycleActions({ item, onSaved }: { item: WorkItem; onSaved: (next: WorkItem) => void }) {
+  const { session } = useWorkspace();
+  const workCommand = useWorkCommandEpoch();
+  const [command, setCommand] = useState<{ kind: "return" | "reopen"; version: number } | null>(null);
+  const [dirty, setDirty] = useState(false);
+  const markClean = usePanelDraft(`lifecycle:${item.id}`, dirty);
+  const [error, setError] = useState<string | null>(null);
+  const mutation = useMutation({ mutationFn: (reason: string) => command!.kind === "return"
+    ? workApi.returnIssue(item.id, { version: command!.version, reason }, session.csrfToken, workCommand.requireCurrent())
+    : workApi.reopenIssue(item.id, { version: command!.version, reason }, session.csrfToken, workCommand.requireCurrent()) });
+  if (!command && item.status !== "review" && item.status !== "done") return null;
+  return <div className="flex flex-col gap-2">{command ? <Form<ReasonValues> autoScrollToError onSubmitFail={focusFirstInvalidField} onValueChange={() => setDirty(true)} onSubmit={values => {
+    const reason = String(values.reason ?? "").trim();
+    if (!reason) return setError("请填写原因。");
+    mutation.mutate(reason, { onSuccess: updated => { setCommand(null); setDirty(false); markClean(); onSaved(updated); }, onError: failure => setError(issueError(failure, "无法执行该操作")) });
+  }}><Form.TextArea field="reason" label="原因" maxLength={2000} rows={3} rules={[{ required: true, message: "请填写原因。" }]} />
+  {error ? <Banner bordered description={error} fullMode={false} title="操作失败" type="danger" /> : null}
+  <Button htmlType="submit" loading={mutation.isPending}>{command.kind === "return" ? "确认退回" : "确认重新打开"}</Button>
+  <Button disabled={mutation.isPending} onClick={() => { setCommand(null); setDirty(false); markClean(); }} theme="borderless">取消</Button></Form> : <Button onClick={() => setCommand({ kind: item.status === "review" ? "return" : "reopen", version: item.rowVersion })} theme="outline">{item.status === "review" ? "退回返工" : "重新打开"}</Button>}</div>;
+}
+
+function WorkItemHistory({ item }: { item: WorkItem }) {
+  const [params] = useSearchParams();
+  const selectedVersion = params.get("intent") ? null : params.get("version");
+  const history = useQuery({ queryKey: ["issue-versions", item.id], queryFn: () => workApi.issueVersions(item.id) });
+  useEffect(() => {
+    if (!history.isSuccess || !selectedVersion || params.get("comment") || window.location.hash.startsWith("#comment-")) return;
+    const frame = requestAnimationFrame(() => document.getElementById(`version-${selectedVersion}`)?.scrollIntoView({ block: "center" }));
+    return () => cancelAnimationFrame(frame);
+  }, [history.isSuccess, params, selectedVersion]);
+  if (history.isPending) return <LoadingPanel rows={1} />;
+  if (history.isError) return <ErrorPanel error={history.error} onRetry={() => history.refetch()} title="无法加载历史版本" />;
+  if (!history.data.length && !selectedVersion) return null;
+  return <section aria-label="历史版本" className="work-detail-history">
+    <p className="work-detail-history__intro">历史版本只读显示，不替代当前字段。</p>
+    {selectedVersion && !history.data.some(version => version.id === selectedVersion) ? <Banner closeIcon={null} description="链接指定的历史版本不存在或不在当前访问范围内。" fullMode={false} type="warning" /> : null}
+    <div className="work-detail-history__entries">{history.data.map(version => <details className="work-detail-history__entry" id={`version-${version.id}`} key={version.id} open={selectedVersion === version.id}>
+      <summary>{version.issueId === item.id ? "当前需求历史" : "关联需求历史"} · v{version.version} · {formatDateTime(version.createdAt)}</summary>
+      <section className="work-detail-stack"><h3>需求说明</h3>{version.body ? <MarkdownView markdown={version.body} source={issueResource(version.issueId)} /> : <p className="work-detail-empty">未填写</p>}<h3>验收标准</h3>{version.acceptance ? <MarkdownView markdown={version.acceptance} source={issueResource(version.issueId)} /> : <p className="work-detail-empty">未填写</p>}</section>
+    </details>)}</div>
+  </section>;
+}
+
+function CommitmentHistory({ commitments, people }: { commitments: Commitment[]; people: WorkPerson[] }) {
+  const personName = (id: string) => people.find(person => person.id === id)?.name ?? id;
+  return <section aria-label={`承诺记录 ${commitments.length} 条`} className="work-detail-commitments">
+    <p className="work-detail-history__intro">批准、接受、冲突、替代和取消均来自实际承诺记录。</p>
+    {commitments.length ? <ul className="work-relation-list">{commitments.map(commitment => <li key={commitment.id}><div className="flex flex-wrap gap-2"><Tag color={commitment.state === "committed" ? "green" : commitment.state === "conflicted" ? "red" : "grey"} size="small">{commitment.state === "committed" ? "已承诺" : commitment.state === "pending_ack" ? "待确认" : commitment.state === "conflicted" ? "冲突" : commitment.state === "superseded" ? "已替代" : "已取消"}</Tag><span>{personName(commitment.personId)}</span><span>{formatHours(commitment.hours)}</span></div><p className="work-detail-history__intro">计划 {formatDate(commitment.plannedStart)} — {formatDate(commitment.plannedEnd)} · 到期 {formatDateTime(commitment.dueAt)}{commitment.reason ? ` · ${commitment.reason}` : ""}</p></li>)}</ul> : <p className="work-detail-empty">尚无承诺记录。</p>}
+  </section>;
+}
+
+function RequirementContent({ item, scenario }: { item: WorkItem; scenario: WorkScenario }) {
+  const source = issueResource(item.id);
+  return <div className="work-detail-stack work-detail-description">
+    <section><h3>需求说明</h3>{item.body ? <MarkdownView markdown={item.body} source={source} /> : <p className="work-detail-empty">尚未补充需求说明。</p>}</section>
+    {scenario.visibleFields.includes("acceptance") ? <section><h3>验收标准</h3>{item.acceptance ? <MarkdownView markdown={item.acceptance} source={source} /> : <p className="work-detail-empty">尚未补充验收标准。</p>}</section> : null}
+  </div>;
+}
+
+export function TaskDetailSurface({ taskId, initialIntent, embedded = false }: { taskId: string; initialIntent?: DetailIntent; embedded?: boolean }) {
+  const { project, projectId: collectionProjectId, session, workAvailable, workContext } = useWorkspace();
+  const projectAncestors = workContext?.projectAncestors ?? [];
+  const projects = workContext?.projects ?? [];
+  const panel = useWorkspacePanel();
+  const location = useLocation();
+  const queryClient = useQueryClient();
+  const [params, setParams] = useSearchParams();
+  const selectedTab = params.get("detailTab");
+  const activeTab = selectedTab && (selectedTab === "info" || selectedTab === "summary" || selectedTab === "discussion" || isTaskDetailSlotKey(selectedTab))
+    ? selectedTab
+    : params.get("comment") || location.hash.startsWith("#comment-") ? "discussion"
+    : params.get("intent") || initialIntent ? "info" : "summary";
+  const changeTab = (tab: string) => {
+    const next = new URLSearchParams(params);
+    next.set("detailTab", tab);
+    setParams(next, { replace: true, state: location.state });
+  };
+  const requestedSchedule = initialIntent?.kind === "schedule" || params.get("intent") === "schedule";
+  const [scheduleOpen, setScheduleOpen] = useState(requestedSchedule);
+  const [scheduleVisited, setScheduleVisited] = useState(requestedSchedule);
+  const detail = useQuery({ queryKey: ["issue", taskId], queryFn: () => workApi.issue(taskId), enabled: Boolean(taskId) });
+  const members = useQuery({
+    queryKey: ["project-members", detail.data?.projectId],
+    queryFn: () => workApi.projectMembers(detail.data?.projectId ?? ""),
+    enabled: workAvailable && Boolean(detail.data?.projectId),
+  });
+  const commitments = useQuery({ queryKey: ["commitments", taskId], queryFn: () => workApi.commitments(taskId), enabled: Boolean(taskId) });
+
+  useEffect(() => { setScheduleOpen(requestedSchedule); if (requestedSchedule) setScheduleVisited(true); }, [requestedSchedule, taskId]);
+  if (detail.isPending) return <LoadingPanel rows={5} />;
+  if (detail.isError) return <ErrorPanel error={detail.error} onRetry={() => detail.refetch()} title="无法打开需求" />;
+
+  const item = detail.data;
+  const people = members.data ? toPeople(members.data) : [];
+  const membersReady = members.isSuccess;
+  const detailProject = project?.id === item.projectId ? project : projects.find(candidate => candidate.id === item.projectId) ?? null;
+  const isArchivedDetail = Boolean(detailProject?.archived);
+  const workReadOnly = !workAvailable || isArchivedDetail;
+  const canManage = detailProject?.role === "manager" && !isArchivedDetail;
+  const canBlock = !isArchivedDetail && (canManage || item.assigneeId === session.person.id) && item.status !== "done" && item.status !== "cancelled";
+  const canReturn = !isArchivedDetail && item.status === "review" && (canManage || item.reviewerId === session.person.id || item.acceptorId === session.person.id);
+  const simpleWorkflow = item.workflow.preset === "simple";
+  const taskDetailSlotContext = {
+    issueId: item.id,
+    projectId: item.projectId,
+    readOnly: workReadOnly,
+    workflow: { codeReviewEligible: !simpleWorkflow, preset: item.workflow.preset },
+  } as const;
+  const taskDetailSlots = getTaskDetailSlots(taskDetailSlotContext);
+  const itemScenario = detailProject?.scenario.preset === item.workflow.preset
+    ? detailProject.scenario
+    : { ...workScenarioDefaults(item.workflow.preset), version: item.workflow.scenarioVersion };
+  const expectedVersion = Number(params.get("version"));
+  const intent = params.get("intent");
+  const collectionState = parseWorkUrlState(params, { canUseManager: project?.role === "manager", canIncludeDescendants: Boolean(project?.includeDescendants), defaultView: detailProject?.scenario.defaultView }).state;
+  const searchText = collectionState.search.toLocaleLowerCase();
+  const committedOverdue = item.status !== "done" && item.status !== "cancelled" && Boolean(item.committedDueAt && new Date(item.committedDueAt).getTime() < Date.now());
+  const hasCollectionContext = embedded && location.pathname === "/tasks";
+  const knownProjectNodes = [...projectAncestors, ...projects];
+  const actualPathParts: string[] = [];
+  const seenProjectIds = new Set<string>();
+  let pathProjectId: string | null = item.projectId;
+  while (pathProjectId && !seenProjectIds.has(pathProjectId)) {
+    seenProjectIds.add(pathProjectId);
+    const node = knownProjectNodes.find(candidate => candidate.id === pathProjectId);
+    if (!node) break;
+    actualPathParts.unshift(node.name);
+    pathProjectId = node.parentId;
+  }
+  const analysisCollection = hasCollectionContext && params.get("analysis") === "1";
+  const outsideCurrentFilter = hasCollectionContext && (analysisCollection ? !panel.loadedItems.some(loaded => loaded.id === item.id) : (
+    Boolean(collectionProjectId && collectionProjectId !== item.projectId && !(collectionState.includeDescendants && seenProjectIds.has(collectionProjectId)))
+    || Boolean(collectionState.mode === "personal" && item.assigneeId !== session.person.id)
+    || (collectionState.statuses.length > 0 && !collectionState.statuses.includes(item.status))
+    || Boolean(collectionState.assigneeId && collectionState.assigneeId !== item.assigneeId)
+    || Boolean(collectionState.assignmentStatus && collectionState.assignmentStatus !== item.assignmentStatus)
+    || Boolean(collectionState.priority && collectionState.priority !== item.priority)
+    || Boolean(collectionState.kind && collectionState.kind !== item.kind)
+    || Boolean(collectionState.overdue && !committedOverdue)
+    || Boolean(searchText && !`${item.title}\n${item.body}`.toLocaleLowerCase().includes(searchText))
+  ));
+  const projectLabel = actualPathParts.length ? actualPathParts.join(" / ") : detailProject?.name ?? item.projectId;
+  const saved = (updated: WorkItem) => {
+    queryClient.setQueryData(["issue", item.id], updated);
+    invalidateWorkData(queryClient, item.projectId, item.id);
+  };
+
+  const content = <div className="work-detail-surface">
+    <header className="work-detail-surface__heading">
+      <div>
+        <div className="work-detail-surface__tags">
+          <WorkStatusTag status={item.status} />
+          <Tag color="grey" size="small" type="ghost">{workKindMeta[item.kind]}</Tag>
+          {itemScenario.visibleFields.includes("priority") ? <Tag color={workPriorityMeta[item.priority].color} size="small" type="ghost">{workPriorityMeta[item.priority].label}优先级</Tag> : null}
+          <Tag color={simpleWorkflow ? "cyan" : "purple"} size="small" type="light">{simpleWorkflow ? "简洁协作" : "严格安排"} · 配置 v{item.workflow.scenarioVersion}</Tag>
+          {item.assignmentStatus === "pending_ack" ? <Tag color="orange" size="small">待确认安排</Tag> : null}
+          {item.blockedReason ? <Tag color="red" size="small">已阻塞</Tag> : null}
+        </div>
+        <h1>{item.title}</h1>
+      </div>
+    </header>
+    {intent && ["schedule", "report-conflict", "submit-review"].includes(intent) ? <Banner bordered closeIcon={null} description={expectedVersion > 0 && expectedVersion !== item.rowVersion ? "链接中的动作版本已过期。请核对当前事实后重新选择操作；打开链接不会自动执行。" : intent === "report-conflict" ? "请核对当前安排，再填写冲突原因。" : intent === "submit-review" ? "请核对交付内容，再选择提交审核。" : simpleWorkflow ? "此需求固定为简洁协作，不使用容量安排。由项目管理者直接分派，实际负责人确认后开始和完成。" : "请核对需求及容量，再生成安排提案。"} fullMode={false} title={expectedVersion > 0 && expectedVersion !== item.rowVersion ? "动作提示已过期" : "待处理动作"} type={expectedVersion > 0 && expectedVersion !== item.rowVersion ? "warning" : "info"} /> : null}
+    {outsideCurrentFilter ? <Banner bordered closeIcon={null} description={`该需求位于 ${projectLabel}，仍按实际项目权限显示；关闭后将回到原筛选集合。`} fullMode={false} title={analysisCollection ? "不在当前已加载的分析来源页中" : "当前筛选外的需求"} type="info" /> : null}
+    {workReadOnly ? <Banner bordered closeIcon={null} description={workAvailable ? "该项目已归档，需求、历史和讨论仍可查看，但不能继续写入或安排。" : "Work 当前已停用。需求、历史和讨论仍可查看，但不能继续写入或安排；重新启用不会自动提交任何本地输入。"} fullMode={false} title={workAvailable ? "项目已归档" : "Work 当前只读"} type="warning" /> : null}
+    {members.isError ? <ErrorPanel error={members.error} onRetry={() => members.refetch()} title="成员资料暂不可用，人员相关操作已暂停" /> : null}
+    {scheduleVisited && !simpleWorkflow && canManage && membersReady ? <div className="work-detail-schedule" hidden={!scheduleOpen}>
+      <ScheduleProposalSurface key={`${item.id}:${initialIntent?.dates?.start ?? ""}:${initialIntent?.dates?.end ?? ""}`} canApprove initialDates={initialIntent?.dates} item={item} onDone={() => setScheduleOpen(false)} people={toPeople(members.data.filter(member => member.active && member.acceptingWork && member.duties.includes("executor")))} />
+    </div> : null}
+    {scheduleOpen && simpleWorkflow ? <Banner closeIcon={null} fullMode={false} type="info" title="简洁协作不需要安排提案" description="请返回基本信息，由项目管理者直接分派；实际负责人确认后可以开始和完成。" /> : scheduleOpen && (!canManage || !membersReady) ? <Banner closeIcon={null} fullMode={false} type="warning" title="暂不能安排" description="安排需要当前项目管理资格及可用的成员资料。" /> : null}
+    <div className="work-detail-content" hidden={scheduleOpen && !simpleWorkflow && canManage && membersReady}>
+      <Tabs activeKey={isTaskDetailSlotKey(activeTab) && !taskDetailSlots.some(slot => slot.tabKey === activeTab) ? "summary" : activeTab} className="work-detail-tabs" keepDOM lazyRender onChange={changeTab} size="medium" tabPaneMotion={false}>
+        <TabPane itemKey="info" tab="基本信息">
+          <section className="work-detail-overview" aria-label="需求基本信息">
+            <dl className="work-plan-dates work-detail-facts">
+              <div><dt>执行负责人</dt><dd>{item.assignee?.name ?? "未分配"}</dd></div>
+              {item.committedDueAt || itemScenario.visibleFields.includes("targetDate") ? <div><dt>{item.committedDueAt ? "承诺截止" : "目标日期"}</dt><dd>{item.committedDueAt ? formatDateTime(item.committedDueAt) : formatDate(item.targetDate)}</dd></div> : null}
+              <div><dt>所属项目</dt><dd>{projectLabel}</dd></div>
+              <div><dt>固定流程</dt><dd>{simpleWorkflow ? "简洁协作" : "严格安排"} · 契约 v{item.workflow.contractVersion} · 配置 v{item.workflow.scenarioVersion}</dd></div>
+              <div><dt>创建时间</dt><dd>{formatDateTime(item.createdAt)}</dd></div>
+              {item.committedDueAt && itemScenario.visibleFields.includes("targetDate") ? <div><dt>目标日期</dt><dd>{formatDate(item.targetDate)}</dd></div> : null}
+              <div><dt>计划区间</dt><dd>{formatDate(item.plannedStart)} — {formatDate(item.plannedEnd)}</dd></div>
+              {!simpleWorkflow ? <div><dt>评审人</dt><dd>{item.reviewerId ? people.find(person => person.id === item.reviewerId)?.name ?? item.reviewerId : "未指定"}</dd></div> : null}
+              {!simpleWorkflow ? <div><dt>验收人</dt><dd>{item.acceptorId ? people.find(person => person.id === item.acceptorId)?.name ?? item.acceptorId : "未指定"}</dd></div> : null}
+            </dl>
+            {simpleWorkflow ? <Banner bordered closeIcon={null} description="此工作项固定为简洁协作：项目管理者直接分派，实际负责人确认后开始并完成；不会要求工时、容量、评审或验收。" fullMode={false} title="简洁协作流程" type="info" /> : null}
+            <fieldset className="work-detail-actions work-detail-actions--primary" disabled={!workAvailable} style={{ border: 0, padding: 0, minWidth: 0 }}>
+              {!isArchivedDetail && detailProject ? <AssignmentActions item={item} onSaved={saved} /> : null}
+              {!isArchivedDetail && detailProject ? <StatusActions item={item} onSaved={saved} primary /> : null}
+              {canManage && simpleWorkflow && membersReady && (item.status === "backlog" || item.status === "planned") && item.assignmentStatus !== "accepted" ? <SimpleAssignmentActions item={item} onSaved={saved} people={members.data} /> : null}
+              {canManage && !simpleWorkflow && membersReady && (item.status === "backlog" || item.assignmentStatus === "conflict") ? <Button icon={<IconCalendarClock />} onClick={() => { setScheduleVisited(true); setScheduleOpen(true); }} theme="solid">安排执行</Button> : null}
+              <Button theme="borderless" onClick={panel.openAgent}>让助手帮忙</Button>
+              {!isArchivedDetail && (canManage || canBlock || canReturn) ? <details className="work-detail-more-actions"><summary>更多操作</summary><div className="work-detail-actions work-detail-actions--more">
+                {canManage && membersReady ? <DetailEditor item={item} onSaved={saved} people={people} scenario={itemScenario} /> : null}
+                {canManage && detailProject ? <WorkflowMigrationActions item={item} onSaved={saved} scenario={detailProject.scenario} /> : null}
+                {canManage && !simpleWorkflow && membersReady && item.status !== "backlog" && item.status !== "triage" && item.status !== "done" && item.status !== "cancelled" ? <Button icon={<IconCalendarClock />} onClick={() => { setScheduleVisited(true); setScheduleOpen(true); }}>调整安排</Button> : null}
+                {canManage ? <StatusActions item={item} onSaved={saved} /> : null}
+                {canBlock ? <BlockActions item={item} onSaved={saved} /> : null}
+                {canReturn || (canManage && item.status === "done") ? <LifecycleActions item={item} onSaved={saved} /> : null}
+                {canManage ? <DependencyActions item={item} onSaved={saved} /> : null}
+                {canManage ? <ReminderDialog projectId={item.projectId} source={{ resource: issueResource(item.id), label: item.title }} /> : null}
+              </div></details> : null}
+            </fieldset>
+            {item.responseNote ? <Banner closeIcon={null} description={item.responseNote} fullMode={false} title="成员反馈" type="warning" /> : null}
+            <section className="work-detail-stack work-detail-relations"><h2>关联与依赖</h2>
+              {item.dependencySummaries.length ? <ul className="work-relation-list">{item.dependencySummaries.map(dependency => <li key={dependency.id}><Button onClick={() => panel.openDetail(dependency.id)} theme="borderless">{dependency.title}</Button> · {dependency.kind === "blocks" ? "阻塞关系" : "关联"} · {workStatusMeta[dependency.status].label}</li>)}</ul> : <p className="work-detail-empty">尚无关联需求。</p>}
+            </section>
+            <details className="work-detail-history-disclosure"><summary>承诺记录</summary>{commitments.isPending ? <LoadingPanel rows={1} /> : commitments.isError ? <ErrorPanel error={commitments.error} onRetry={() => commitments.refetch()} title="无法加载承诺记录" /> : <CommitmentHistory commitments={commitments.data} people={people} />}</details>
+          </section>
+        </TabPane>
+        <TabPane itemKey="summary" tab="需求摘要">
+          <div className="work-detail-stack work-detail-summary">
+            <RequirementContent item={item} scenario={itemScenario} />
+            <details className="work-detail-history-disclosure" open={Boolean(params.get("version") && !params.get("intent"))}><summary>历史版本</summary><WorkItemHistory item={item} /></details>
+          </div>
+        </TabPane>
+        {taskDetailSlots.map(slot => <TabPane itemKey={slot.tabKey} key={slot.id} tab={slot.tab}>
+          {slot.render(taskDetailSlotContext)}
+        </TabPane>)}
+        <TabPane className="work-detail-discussion" itemKey="discussion" tab="探讨">
+          <ThreadPanel projectId={item.projectId} resource={issueResource(item.id)} readOnly={workReadOnly} openingPost={
+            <article className="thread-panel__opening" aria-label="探讨起点：需求原文">
+              <header><Tag size="small" color="blue">需求原文</Tag><time dateTime={item.createdAt}>{formatDateTime(item.createdAt)}</time><span>当前版本</span></header>
+              <h2>{item.title}</h2>
+              <details className="thread-panel__opening-details">
+                <summary>{itemScenario.visibleFields.includes("acceptance") ? "查看需求说明与验收标准" : "查看需求说明"}</summary>
+                <RequirementContent item={item} scenario={itemScenario} />
+              </details>
+            </article>
+          } />
+        </TabPane>
+      </Tabs>
+    </div>
+  </div>;
+  return content;
+}
+
+function IntakeTriage({ projectId, scenario, onOpenDetail, onReview }: { projectId: string; scenario: WorkScenario; onOpenDetail: (id: string) => void; onReview: () => void }) {
+  const { session } = useWorkspace();
+  const workCommand = useWorkCommandEpoch();
+  const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  const [params, setParams] = useSearchParams();
+  const requestedIntakeId = params.get("intake");
+  const [open, setOpen] = useState(Boolean(requestedIntakeId));
+  const [selected, setSelected] = useState<Intake | null>(null);
+  const intakes = useQuery({ queryKey: ["intakes", projectId], queryFn: () => workApi.intakes(projectId), enabled: open });
+  const accept = useMutation({ mutationFn: ({ intake, issue }: { intake: Intake; issue: IssueCreateInput }) => workApi.acceptIntake(intake.id, { version: intake.rowVersion, issue }, session.csrfToken, workCommand.requireCurrent()) });
+  const reject = useMutation({ mutationFn: ({ intake, reason }: { intake: Intake; reason: string }) => workApi.rejectIntake(intake.id, { version: intake.rowVersion, reason }, session.csrfToken, workCommand.requireCurrent()) });
+  const pending = intakes.data?.filter(intake => intake.status === "open") ?? [];
+  useEffect(() => {
+    if (requestedIntakeId) setOpen(true);
+  }, [requestedIntakeId]);
+  useEffect(() => {
+    if (!requestedIntakeId || !intakes.data) return;
+    const intake = intakes.data.find(item => item.id === requestedIntakeId && item.status === "open");
+    if (intake) setSelected(intake);
+    else Toast.warning("该请求已处理或不在当前授权项目中。");
+    const next = new URLSearchParams(params);
+    next.delete("intake");
+    setParams(next, { replace: true });
+  }, [intakes.data, params, requestedIntakeId, setParams]);
+  function resolved(issue?: WorkItem) {
+    void queryClient.invalidateQueries({ queryKey: ["intakes", projectId] });
+    invalidateWorkData(queryClient, projectId, issue?.id);
+    setSelected(null);
+    if (issue) { setOpen(false); onOpenDetail(issue.id); }
+  }
+  return <section className="work-intake-triage">
+    <Dropdown clickToHide position="bottomRight" trigger="click" render={<Dropdown.Menu>
+      <Dropdown.Item onKeyDown={event => { if (event.key === "Enter" || event.key === " ") event.preventDefault(); }} onClick={() => setOpen(true)}>请求{intakes.data ? ` · ${pending.length}` : ""}</Dropdown.Item>
+      <Dropdown.Item onClick={onReview}>待审核需求</Dropdown.Item>
+      <Dropdown.Item onClick={() => navigate(projectHref("/proposals", projectId))}>安排提案</Dropdown.Item>
+    </Dropdown.Menu>}><Button icon={<IconChevronDown />} iconPosition="right" type="tertiary" theme="outline">待处理{open && pending.length ? ` · ${pending.length}` : ""}</Button></Dropdown>
+    <Modal visible={open} title="需求请求" footer={null} centered width="min(640px, calc(100vw - 32px))" bodyStyle={modalBodyStyle}
+      closable={!selected} maskClosable={!selected} onCancel={() => { if (!selected) setOpen(false); }}>
+      {selected ? <IntakeDecision key={selected.id} intake={selected} scenario={scenario} error={accept.error ?? reject.error} onAccept={(issue, onSaved) => accept.mutate({ intake: selected, issue }, { onSuccess: created => { onSaved(); resolved(created); } })} onClose={() => setSelected(null)} onReject={reason => reject.mutate({ intake: selected, reason }, { onSuccess: () => resolved() })} pending={accept.isPending || reject.isPending} />
+        : intakes.isPending ? <LoadingPanel rows={2} /> : intakes.isError ? <ErrorPanel error={intakes.error} onRetry={() => intakes.refetch()} title="无法加载需求请求" />
+        : <div className="work-intake-triage__list">{pending.length ? pending.map(intake => <Card bodyStyle={{ padding: 16 }} key={intake.id}><strong>{intake.title}</strong><p>{intake.body || "未填写说明"}</p><Button onClick={() => { accept.reset(); reject.reset(); setSelected(intake); }} size="small" theme="light">处理</Button></Card>) : <EmptyPanel title="暂无待处理请求" description="成员提交的需求请求会显示在这里。" />}</div>}
+    </Modal>
+  </section>;
+}
+
+function IntakeDecision({ intake, scenario, pending, error, onAccept, onReject, onClose }: { intake: Intake; scenario: WorkScenario; pending: boolean; error: unknown; onAccept: (issue: IssueCreateInput, onSaved: () => void) => void; onReject: (reason: string) => void; onClose: () => void }) {
+  const [mode, setMode] = useState<"accept" | "reject">("accept");
+  const [capturedScenario] = useState(() => scenario);
+  const [validationError, setValidationError] = useState<string | null>(null);
+  const [dirty, setDirty] = useState(false);
+  const markClean = usePanelDraft(`intake:${intake.id}`, dirty);
+  const close = () => {
+    const leave = () => { markClean(); onClose(); };
+    if (dirty) Modal.confirm({ title: "放弃未保存的处理内容？", content: "请求本身仍保留，尚未提交的处理内容会丢失。", okText: "放弃修改", cancelText: "继续处理", onOk: leave });
+    else leave();
+  };
+  return <Card className="work-intake-decision" title={mode === "accept" ? "接收请求" : "拒绝请求"}>
+    <div className="flex gap-2"><Button disabled={pending} onClick={() => setMode("accept")} size="small" theme={mode === "accept" ? "solid" : "outline"}>接收</Button><Button disabled={pending} onClick={() => setMode("reject")} size="small" theme={mode === "reject" ? "solid" : "outline"}>拒绝</Button></div>
+    {scenario.version !== capturedScenario.version ? <Banner bordered closeIcon={null} description={`当前处理草稿固定为配置 v${capturedScenario.version}；项目已更新为 v${scenario.version}。请取消后重新打开，不能静默采用新规则。`} fullMode={false} title="项目协作配置已更新" type="warning" /> : null}
+    {error || validationError ? <Banner bordered description={validationError ?? issueError(error, "处理失败，请核对请求状态后重试。")} fullMode={false} title="请求尚未处理" type="danger" /> : null}
+    <div hidden={mode !== "accept"}>
+      <Form<IssueFormValues> autoScrollToError onSubmitFail={focusFirstInvalidField} initValues={{ title: intake.title, body: intake.body, kind: "issue", priority: "normal", targetDate: intake.requestedDate ?? undefined }} onValueChange={() => setDirty(true)} onSubmit={values => {
+        const input = issueInput(values);
+        if (!input) return setValidationError("请填写正式需求标题和有效工时。");
+        setValidationError(null);
+        onAccept({ ...input, scenarioVersion: capturedScenario.version }, markClean);
+      }}><IssueFields markdown={{ body: intake.body }} people={[]} includePeople={false} scenario={capturedScenario} />
+      <div className="flex gap-2"><Button htmlType="submit" loading={pending}>接收并创建</Button><Button disabled={pending} onClick={close} theme="outline">取消</Button></div></Form>
+    </div>
+    <div hidden={mode !== "reject"}>
+      <Form<ReasonValues> autoScrollToError onSubmitFail={focusFirstInvalidField} onValueChange={() => setDirty(true)} onSubmit={values => {
+        const reason = String(values.reason ?? "").trim();
+        if (!reason) return setValidationError("请填写拒绝原因。");
+        setValidationError(null);
+        onReject(reason);
+      }}><Form.TextArea field="reason" label="拒绝原因" maxLength={2000} rows={3} rules={[{ required: true, message: "请填写拒绝原因。" }]} />
+      <div className="flex gap-2"><Button htmlType="submit" loading={pending}>确认拒绝</Button><Button disabled={pending} onClick={close} theme="outline">取消</Button></div></Form>
+    </div>
+  </Card>;
+}
+
+export function TasksPage() {
+  const { project, projectId, workAvailable } = useWorkspace();
+  const panel = useWorkspacePanel();
+  const [params, setParams] = useSearchParams();
+  const [correctionNotice, setCorrectionNotice] = useState<string | null>(null);
+  const manager = project?.role === "manager";
+  const archived = Boolean(project?.archived);
+  const canAnalyze = Boolean(manager && !archived && workAvailable);
+  const analysisOpen = canAnalyze && params.get("analysis") === "1";
+  const parsed = useMemo(() => parseWorkUrlState(params, { canUseManager: manager, canIncludeDescendants: Boolean(project?.includeDescendants), defaultView: project?.scenario.defaultView }), [manager, params, project?.includeDescendants, project?.scenario.defaultView]);
+  const members = useQuery({ queryKey: ["project-members", projectId], queryFn: () => workApi.projectMembers(projectId as string), enabled: Boolean(projectId) && !analysisOpen });
+  useEffect(() => {
+    if (!project || !projectId || !parsed.normalized) return;
+    if (parsed.corrections.length) setCorrectionNotice(parsed.corrections.join(" "));
+    setParams(serializeWorkUrlState(params, parsed.state), { replace: true });
+  }, [params, parsed, project, projectId, setParams]);
+
+  if (!project || !projectId) return <EmptyPanel description="选择项目后查看统一需求工作区。" title="未选择项目" />;
+
+  const people = toPeople(members.data ?? []);
+  const change = (next: WorkUrlState) => setParams(serializeWorkUrlState(params, next));
+  const openDetail = (id: string, intent?: DetailIntent) => panel.openDetail(id, { intent });
+  const canWrite = Boolean(manager && !archived);
+  const toggleAnalysis = () => {
+    const next = new URLSearchParams(params);
+    if (analysisOpen) next.delete("analysis");
+    else next.set("analysis", "1");
+    setParams(next);
+  };
+  return <div className="flex flex-col gap-4">
+    <PageHeader
+      actions={<>
+        {canAnalyze ? <Button aria-pressed={analysisOpen} onClick={toggleAnalysis} theme={analysisOpen ? "solid" : "outline"}>管理分析</Button> : null}
+        {!analysisOpen && canWrite ? <IntakeTriage onOpenDetail={id => openDetail(id)} onReview={() => change({ ...parsed.state, page: 1, statuses: ["review"] })} projectId={projectId} scenario={project.scenario} /> : null}
+        {!analysisOpen ? manager ? <Dropdown clickToHide position="bottomRight" trigger="click" render={<Dropdown.Menu><Dropdown.Item disabled={archived} onClick={() => panel.openCreate("issue")}>新建需求</Dropdown.Item><Dropdown.Item disabled={archived} onClick={() => panel.openCreate("intake")}>提交需求请求</Dropdown.Item></Dropdown.Menu>}><Button theme="solid" disabled={archived} icon={<IconPlus />}>新建需求</Button></Dropdown> : <Button theme="solid" disabled={archived} icon={<IconPlus />} onClick={() => panel.openCreate("intake")}>提交需求</Button> : null}
+      </>}
+      description={`项目：${project.name}`}
+      title="需求"
+    />
+    {correctionNotice ? <Banner closeIcon={null} description={correctionNotice} fullMode={false} title="已修正链接参数" type="warning" /> : null}
+    {!analysisOpen && members.isError ? <ErrorPanel error={members.error} onRetry={() => members.refetch()} title="成员资料暂不可用，需求仍可浏览" /> : null}
+    {analysisOpen ? <WorkAnalysisSurface currentProject={{ id: project.id, name: project.name }} onLoadedItems={panel.setLoadedItems} onOpenDetail={(id, source) => panel.openDetail(id, { analysisSource: source })} /> : <WorkSurface canIncludeDescendants={Boolean(project.includeDescendants)} canSchedule={canWrite} canUseManager={Boolean(manager)} onChange={change} onLoadedItems={panel.setLoadedItems} onOpenDetail={openDetail} people={people} projectId={projectId} value={parsed.state} visibleFields={project.scenario.visibleFields} />}
+  </div>;
+}
+
+export function TaskDetailPage() {
+  const { taskId } = useParams<{ taskId: string }>();
+  const navigate = useNavigate();
+  if (!taskId) return <EmptyPanel action={<Button icon={<IconArrowLeft />} onClick={() => navigate("/tasks")}>返回需求</Button>} description="链接缺少需求标识。" title="无法打开需求" />;
+  return <div className="work-detail-page"><TaskDetailSurface key={taskId} taskId={taskId} /></div>;
+}

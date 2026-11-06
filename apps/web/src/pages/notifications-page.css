@@ -1,0 +1,24 @@
+.notification-filters { display: flex; gap: 24px; border-bottom: 1px solid var(--semi-color-border); }
+.notification-filters .semi-button { position: relative; height: 44px; padding: 0 0 12px; border-radius: 0; color: var(--semi-color-text-2); background: transparent; }
+.notification-filters .semi-button[aria-pressed="true"] { color: var(--semi-color-primary); font-weight: 600; }
+.notification-filters .semi-button[aria-pressed="true"]::after { position: absolute; right: 0; bottom: -1px; left: 0; height: 2px; background: var(--semi-color-primary); content: ""; }
+.notification-filters .semi-button-content { gap: 8px; }
+.notification-filters .semi-button-content > span { font-size: 12px; font-variant-numeric: tabular-nums; }
+.notification-list { min-width: 0; border: 1px solid var(--semi-color-border); border-radius: 10px; overflow: hidden; }
+.notification-item { display: flex; min-width: 0; flex-direction: column; gap: 12px; padding: 24px; border-bottom: 1px solid var(--semi-color-border); background: var(--semi-color-bg-1); }
+.notification-item:last-child { border-bottom: 0; }
+.notification-item--unread { box-shadow: inset 3px 0 var(--semi-color-primary); }
+.notification-item__heading, .notification-item__heading > div { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.notification-item__heading { justify-content: space-between; gap: 8px 16px; }
+.notification-item__heading h2 { margin: 0; color: var(--semi-color-text-0); font-size: 15px; font-weight: 600; line-height: 24px; }
+.notification-item__heading time, .notification-item__read { color: var(--semi-color-text-2); font-size: 12px; }
+.notification-item__message { margin: 0; color: var(--semi-color-text-1); font-size: 14px; line-height: 1.75; white-space: pre-wrap; overflow-wrap: anywhere; }
+.notification-item__metadata { display: flex; min-width: 0; flex-direction: column; align-items: flex-start; gap: 10px; }
+.notification-item__metadata .semi-banner { width: 100%; overflow-wrap: anywhere; }
+.notification-item__actions { display: flex; flex-wrap: wrap; gap: 8px; }
+@media (max-width: 620px) {
+  .notifications-page { gap: 20px; }
+  .notification-item { padding: 18px 16px; }
+  .notification-item__heading { align-items: flex-start; flex-direction: column; gap: 4px; }
+  .notification-item__actions .semi-button { font-size: 13px; }
+}

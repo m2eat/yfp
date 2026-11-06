@@ -1,0 +1,262 @@
+import { z } from 'zod';
+import type { RunView } from './index.js';
+import { reportKindSchema } from './reports.js';
+import { resourceRefSchema, type ResourceRef } from './resources.js';
+
+const id = z.uuid();
+const maxImageBytes = 4 * 1024 * 1024;
+const maxImageTotalBytes = 12 * 1024 * 1024;
+const maxEncodedImageBytes = Math.ceil(maxImageBytes / 3) * 4;
+
+function decodedBase64ByteLength(value: string): number {
+  const padding = value.endsWith('==') ? 2 : value.endsWith('=') ? 1 : 0;
+  return (value.length / 4) * 3 - padding;
+}
+
+function isBase64(value: string): boolean {
+  if (value.length < 4 || value.length % 4 !== 0) return false;
+  let paddingStart = value.length;
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code === 0x3d) {
+      paddingStart = index;
+      break;
+    }
+    const alphaNumeric = (code >= 0x41 && code <= 0x5a)
+      || (code >= 0x61 && code <= 0x7a)
+      || (code >= 0x30 && code <= 0x39);
+    if (!alphaNumeric && code !== 0x2b && code !== 0x2f) return false;
+  }
+  if (paddingStart === value.length) return true;
+  const paddingLength = value.length - paddingStart;
+  if (paddingLength > 2 || paddingStart === 0) return false;
+  for (let index = paddingStart; index < value.length; index += 1) {
+    if (value.charCodeAt(index) !== 0x3d) return false;
+  }
+  return paddingLength === 1 ? paddingStart % 4 === 3 : paddingStart % 4 === 2;
+}
+
+const contributionKey = z.string().regex(/^[a-z][a-z0-9-]*$/).max(100);
+export const personalAssistantScopeDataSchema = z.object({}).strict();
+export const workAssistantScopeDataSchema = z.object({
+  projectId: id,
+  issueId: id.nullable().optional(),
+  managerOnly: z.boolean().optional(),
+}).strict();
+export const reportsAssistantScopeDataSchema = z.object({
+  teamId: id,
+  reportKind: reportKindSchema,
+  date: z.iso.date(),
+  personId: id.nullable().optional(),
+}).strict();
+export const assistantScopeInputSchema = z.object({
+  owner: contributionKey,
+  type: contributionKey,
+  contractVersion: z.number().int().positive(),
+  data: z.record(z.string(), z.unknown()),
+}).strict();
+
+const assistantExpectedModuleEpochsSchema = z.record(contributionKey, z.number().int().positive()).refine(
+  value => Object.keys(value).length <= 16,
+  '最多可固定 16 个模块执行版本',
+);
+
+export const assistantSessionInputSchema = z.object({
+  title: z.string().trim().min(1).max(120).optional(),
+  scope: assistantScopeInputSchema,
+}).strict();
+
+export const assistantModelProviderSchema = z.enum(['openai', 'openai-compatible', 'anthropic', 'google']);
+export const assistantModelApiSchema = z.enum([
+  'openai-responses',
+  'openai-completions',
+  'anthropic-messages',
+  'google-generative-ai',
+]);
+export const assistantReasoningSchema = z.enum(['default', 'off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
+export const assistantContextStrategySchema = z.enum(['summary', 'truncate']);
+export const assistantRunInputKindSchema = z.enum(['steer', 'follow_up']);
+export const assistantRunInputStatusSchema = z.enum(['queued', 'consumed', 'cancelled']);
+export const assistantImageMimeTypeSchema = z.enum(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
+export const assistantImageInputSchema = z.object({
+  name: z.string().trim().min(1).max(255),
+  mimeType: assistantImageMimeTypeSchema,
+  data: z.string().max(maxEncodedImageBytes).refine(isBase64, '图片数据必须为 base64 编码').refine(
+    value => decodedBase64ByteLength(value) <= maxImageBytes,
+    '单张图片不能超过 4 MiB',
+  ),
+}).strict();
+export const assistantMessageInputSchema = z.object({
+  content: z.string().trim().max(8_000),
+  modelId: id.optional(),
+  images: z.array(assistantImageInputSchema).max(4).optional(),
+  clientMessageId: id,
+  expectedScopeVersion: z.number().int().positive(),
+  expectedModuleEpochs: assistantExpectedModuleEpochsSchema.optional(),
+}).strict().superRefine((input, context) => {
+  if (!input.content && !input.images?.length) {
+    context.addIssue({ code: 'custom', path: ['content'], message: '消息内容或图片至少需要一项' });
+  }
+  const totalImageBytes = (input.images ?? []).reduce((total, image) => total + decodedBase64ByteLength(image.data), 0);
+  if (totalImageBytes > maxImageTotalBytes) {
+    context.addIssue({ code: 'custom', path: ['images'], message: '图片总大小不能超过 12 MiB' });
+  }
+});
+export const assistantModelInputSchema = z.object({
+  name: z.string().trim().min(1).max(120),
+  provider: assistantModelProviderSchema,
+  api: assistantModelApiSchema.optional(),
+  modelId: z.string().trim().min(1).max(200),
+  baseUrl: z.string().trim().url().max(2_048).nullable().optional(),
+  apiKey: z.string().max(4_096).optional(),
+  supportsImages: z.boolean(),
+  contextWindow: z.number().int().min(2_048).max(2_000_000).optional(),
+  maxOutputTokens: z.number().int().min(1).max(200_000).optional(),
+  reasoning: assistantReasoningSchema.optional(),
+  maxSteps: z.number().int().min(1).max(100).optional(),
+  timeoutMs: z.number().int().min(1_000).max(600_000).optional(),
+  contextStrategy: assistantContextStrategySchema.optional(),
+  compressionThreshold: z.number().min(0.1).max(0.95).optional(),
+  maxCostUsd: z.number().positive().max(10_000).nullable().optional(),
+  enabled: z.boolean(),
+  isDefault: z.boolean(),
+  version: z.number().int().positive().optional(),
+}).strict();
+export const assistantSettingsInputSchema = z.object({
+  instructions: z.string().trim().max(8_000),
+  stylePrompt: z.string().trim().max(4_000),
+  version: z.number().int().nonnegative(),
+}).strict();
+export const assistantRunInputSchema = z.object({
+  kind: assistantRunInputKindSchema,
+  content: z.string().trim().min(1).max(8_000),
+  clientMessageId: id,
+}).strict();
+export const assistantSourceRefSchema = resourceRefSchema.extend({
+  data: z.record(z.string(), z.unknown()),
+}).strict();
+export const assistantCapabilitySnapshotSchema = z.object({
+  contractVersion: z.literal(1),
+  origin: z.enum(['created', 'migrated']),
+  tools: z.array(z.object({
+    owner: contributionKey,
+    name: z.string().regex(/^[a-z][a-z0-9_]*$/),
+    contractVersion: z.number().int().positive(),
+    action: z.string().min(1),
+    schemaHash: z.string().regex(/^[a-f0-9]{64}$/),
+  }).strict()),
+  skills: z.array(z.object({
+    owner: contributionKey,
+    key: z.string().min(1),
+    contractVersion: z.number().int().positive(),
+    digest: z.string().regex(/^[a-f0-9]{64}$/),
+  }).strict()),
+}).strict();
+export const assistantTaskInputSchema = assistantScopeInputSchema;
+
+export type AssistantScopeInput = z.infer<typeof assistantScopeInputSchema>;
+export type AssistantSessionInput = z.infer<typeof assistantSessionInputSchema>;
+export type AssistantMessageInput = z.input<typeof assistantMessageInputSchema>;
+export type AssistantModelProvider = z.infer<typeof assistantModelProviderSchema>;
+export type AssistantModelApi = z.infer<typeof assistantModelApiSchema>;
+export type AssistantReasoning = z.infer<typeof assistantReasoningSchema>;
+export type AssistantContextStrategy = z.infer<typeof assistantContextStrategySchema>;
+export type AssistantRunInputKind = z.infer<typeof assistantRunInputKindSchema>;
+export type AssistantRunInputStatus = z.infer<typeof assistantRunInputStatusSchema>;
+export type AssistantImageMimeType = z.infer<typeof assistantImageMimeTypeSchema>;
+export type AssistantImageInput = z.infer<typeof assistantImageInputSchema>;
+export type AssistantModelInput = z.input<typeof assistantModelInputSchema>;
+export type AssistantSettingsInput = z.input<typeof assistantSettingsInputSchema>;
+export type AssistantRunInput = z.input<typeof assistantRunInputSchema>;
+export type WorkAssistantScopeData = z.infer<typeof workAssistantScopeDataSchema>;
+export type ReportsAssistantScopeData = z.infer<typeof reportsAssistantScopeDataSchema>;
+export type AssistantSourceRef = z.infer<typeof assistantSourceRefSchema>;
+export type AssistantScope = AssistantScopeInput;
+export type AssistantCapabilitySnapshot = z.infer<typeof assistantCapabilitySnapshotSchema>;
+export type AssistantTaskInput = z.infer<typeof assistantTaskInputSchema>;
+export type AssistantArtifactView = { reference: ResourceRef; label: string; href: string };
+export type AssistantCapabilitiesView = {
+  scopes: Array<{ owner: string; type: string; contractVersion: number; title: string; available: boolean }>;
+};
+export type AssistantModelView = {
+  id: string;
+  name: string;
+  provider: AssistantModelProvider;
+  modelId: string;
+  supportsImages: boolean;
+  isDefault: boolean;
+  contextWindow: number;
+  maxOutputTokens: number;
+  reasoning: AssistantReasoning;
+  maxSteps: number;
+  timeoutMs: number;
+  contextStrategy: AssistantContextStrategy;
+  compressionThreshold: number;
+  maxCostUsd: number | null;
+};
+export type AssistantModelAdminView = AssistantModelView & {
+  api: AssistantModelApi;
+  baseUrl: string | null;
+  enabled: boolean;
+  hasApiKey: boolean;
+  version: number;
+};
+export type AssistantModelCheckView = {
+  ok: boolean;
+  message: string;
+  latencyMs: number;
+  provider: AssistantModelProvider;
+  modelId: string;
+};
+export type AssistantSettingsView = {
+  instructions: string;
+  stylePrompt: string;
+  version: number;
+};
+export type AssistantRunInputView = {
+  id: string;
+  runId: string;
+  kind: AssistantRunInputKind;
+  content: string;
+  clientMessageId: string;
+  status: AssistantRunInputStatus;
+  createdAt: string;
+  consumedAt: string | null;
+};
+export type AssistantCompactionView = {
+  id: string;
+  sessionId: string;
+  summary: string;
+  sourceMessageCount: number;
+  tokenCount: number;
+  createdAt: string;
+};
+export type AssistantMessageView = {
+  id: string;
+  sessionId: string;
+  runId: string;
+  role: 'user' | 'assistant';
+  content: string;
+  images: AssistantImageInput[];
+  modelId: string | null;
+  sourceRefs: AssistantSourceRef[];
+  createdAt: string;
+};
+export type AssistantSessionView = {
+  id: string;
+  title: string;
+  scope: AssistantScope;
+  scopeVersion: number;
+  modelId: string | null;
+  createdAt: string;
+  updatedAt: string;
+};
+export type AssistantSessionDetailView = AssistantSessionView & {
+  messages: AssistantMessageView[];
+  runs: RunView[];
+};
+export type AssistantMessageSubmission = {
+  message: AssistantMessageView;
+  run: RunView;
+  session: AssistantSessionView;
+};

@@ -1,0 +1,114 @@
+import { createHash, timingSafeEqual } from 'node:crypto';
+import * as lark from '@larksuiteoapi/node-sdk';
+import { DomainError } from './errors.js';
+
+export type FeishuCallbackConfig = {
+  appId: string;
+  encryptKey: string;
+  tenantKey: string;
+  verificationToken: string;
+};
+export type FeishuCallbackHeaderValue = string | string[] | undefined;
+
+export function callbackConfig(): FeishuCallbackConfig | null {
+  const appId = process.env.FEISHU_APP_ID?.trim();
+  const encryptKey = process.env.FEISHU_ENCRYPT_KEY?.trim();
+  const tenantKey = process.env.FEISHU_TENANT_KEY?.trim();
+  const verificationToken = process.env.FEISHU_VERIFICATION_TOKEN?.trim();
+  if (!appId || !encryptKey || !tenantKey || !verificationToken) return null;
+  return { appId, encryptKey, tenantKey, verificationToken };
+}
+
+export function parseCallbackEnvelope(rawBody: Buffer): Record<string, unknown> {
+  return parseObject(rawBody.toString('utf8'), '飞书卡片回调不是有效 JSON。');
+}
+
+export function verifiedChallenge(payload: Record<string, unknown>, config: FeishuCallbackConfig): { challenge: string } {
+  const token = stringField(payload.token);
+  const challenge = stringField(payload.challenge);
+  if (!token || !challenge || !sameSecret(token, config.verificationToken)) {
+    throw new DomainError(403, 'FEISHU_CALLBACK_REJECTED', '飞书 URL 验证令牌无效。');
+  }
+  return { challenge };
+}
+
+export function decryptVerifiedCallbackPayload(
+  rawBody: Buffer,
+  headers: Record<string, FeishuCallbackHeaderValue>,
+  envelope: Record<string, unknown>,
+  config: FeishuCallbackConfig,
+): Record<string, unknown> {
+  verifySignature(rawBody, headers, config.encryptKey);
+  const encrypted = stringField(envelope.encrypt);
+  if (!encrypted) {
+    throw new DomainError(400, 'FEISHU_CALLBACK_INVALID', '飞书卡片动作未提供经加密密钥验证的加密负载。');
+  }
+  try {
+    return parseObject(new lark.AESCipher(config.encryptKey).decrypt(encrypted), '飞书卡片加密负载无效。');
+  } catch (error) {
+    if (error instanceof DomainError) throw error;
+    throw new DomainError(403, 'FEISHU_CALLBACK_REJECTED', '飞书卡片加密负载无法解密。');
+  }
+}
+
+export function verifyCallbackEventHeader(header: Record<string, unknown>, config: FeishuCallbackConfig): void {
+  if (!sameSecret(stringField(header.token) ?? '', config.verificationToken)
+    || stringField(header.app_id) !== config.appId
+    || stringField(header.tenant_key) !== config.tenantKey) {
+    throw new DomainError(403, 'FEISHU_CALLBACK_REJECTED', '飞书卡片回调的应用、租户或验证令牌不匹配。');
+  }
+}
+
+export function objectField(value: unknown): Record<string, unknown> | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  return value as Record<string, unknown>;
+}
+
+export function stringField(value: unknown): string | null {
+  return typeof value === 'string' && value.length > 0 ? value : null;
+}
+
+function verifySignature(rawBody: Buffer, headers: Record<string, FeishuCallbackHeaderValue>, encryptKey: string): void {
+  const timestamp = headerValue(headers, 'x-lark-request-timestamp');
+  const nonce = headerValue(headers, 'x-lark-request-nonce');
+  const signature = headerValue(headers, 'x-lark-signature');
+  if (!timestamp || !nonce || !signature || !/^[a-f0-9]{64}$/.test(signature)) {
+    throw new DomainError(403, 'FEISHU_CALLBACK_REJECTED', '飞书卡片回调缺少有效的 v2 签名头。');
+  }
+  const parsedTimestamp = Number(timestamp);
+  const timestampMs = timestamp.length <= 10 ? parsedTimestamp * 1_000 : parsedTimestamp;
+  if (!Number.isFinite(timestampMs) || Math.abs(Date.now() - timestampMs) > 5 * 60 * 1_000) {
+    throw new DomainError(403, 'FEISHU_CALLBACK_REJECTED', '飞书卡片回调时间戳无效或已过期。');
+  }
+  const expected = createHash('sha256')
+    .update(timestamp, 'utf8')
+    .update(nonce, 'utf8')
+    .update(encryptKey, 'utf8')
+    .update(rawBody)
+    .digest('hex');
+  if (!sameSecret(expected, signature)) {
+    throw new DomainError(403, 'FEISHU_CALLBACK_REJECTED', '飞书卡片回调签名无效。');
+  }
+}
+
+function headerValue(headers: Record<string, FeishuCallbackHeaderValue>, name: string): string | null {
+  const value = headers[name] ?? headers[name.toLowerCase()] ?? headers[name.toUpperCase()];
+  if (Array.isArray(value)) return value[0] ?? null;
+  return typeof value === 'string' && value.length > 0 ? value : null;
+}
+
+function parseObject(value: string, message: string): Record<string, unknown> {
+  try {
+    const parsed: unknown = JSON.parse(value);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('invalid');
+    return parsed as Record<string, unknown>;
+  } catch {
+    throw new DomainError(400, 'FEISHU_CALLBACK_INVALID', message);
+  }
+}
+
+function sameSecret(left: string, right: string): boolean {
+  const leftValue = Buffer.from(left);
+  const rightValue = Buffer.from(right);
+  return leftValue.length === rightValue.length && timingSafeEqual(leftValue, rightValue);
+}

@@ -1,0 +1,139 @@
+{
+  "name": "@yfp/backend",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./modules": {
+      "types": "./dist/modules.d.ts",
+      "default": "./dist/modules.js"
+    },
+    "./resource-owners": {
+      "types": "./dist/resource-owners.d.ts",
+      "default": "./dist/resource-owners.js"
+    },
+    "./authorization": {
+      "types": "./dist/authorization.d.ts",
+      "default": "./dist/authorization.js"
+    },
+    "./tenant-modules": {
+      "types": "./dist/tenant-modules.d.ts",
+      "default": "./dist/tenant-modules.js"
+    },
+    "./module-retention": {
+      "types": "./dist/module-retention.d.ts",
+      "default": "./dist/module-retention.js"
+    },
+    "./deployment-governance": {
+      "types": "./dist/deployment-governance.d.ts",
+      "default": "./dist/deployment-governance.js"
+    },
+    "./module-admission": {
+      "types": "./dist/module-admission.d.ts",
+      "default": "./dist/module-admission.js"
+    },
+    "./module-jobs": {
+      "types": "./dist/module-jobs.d.ts",
+      "default": "./dist/module-jobs.js"
+    },
+    "./module-job-worker": {
+      "types": "./dist/module-job-worker.d.ts",
+      "default": "./dist/module-job-worker.js"
+    },
+    "./external-operations": {
+      "types": "./dist/external-operations.d.ts",
+      "default": "./dist/external-operations.js"
+    },
+    "./external-operation-control": {
+      "types": "./dist/external-operation-control.d.ts",
+      "default": "./dist/external-operation-control.js"
+    },
+    "./work": {
+      "types": "./dist/work.d.ts",
+      "default": "./dist/work.js"
+    },
+    "./errors": {
+      "types": "./dist/errors.d.ts",
+      "default": "./dist/errors.js"
+    },
+    "./auth": {
+      "types": "./dist/auth.d.ts",
+      "default": "./dist/auth.js"
+    },
+    "./agent": {
+      "types": "./dist/agent.d.ts",
+      "default": "./dist/agent.js"
+    },
+    "./agent-contributions": {
+      "types": "./dist/agent-contributions.d.ts",
+      "default": "./dist/agent-contributions.js"
+    },
+    "./model-registry": {
+      "types": "./dist/model-registry.d.ts",
+      "default": "./dist/model-registry.js"
+    },
+    "./notifications": {
+      "types": "./dist/notifications.d.ts",
+      "default": "./dist/notifications.js"
+    },
+    "./administration": {
+      "types": "./dist/administration.d.ts",
+      "default": "./dist/administration.js"
+    },
+    "./collaboration": {
+      "types": "./dist/collaboration.d.ts",
+      "default": "./dist/collaboration.js"
+    },
+    "./directory": {
+      "types": "./dist/directory.d.ts",
+      "default": "./dist/directory.js"
+    },
+    "./integrations": {
+      "types": "./dist/integrations.d.ts",
+      "default": "./dist/integrations.js"
+    },
+    "./feishu-capabilities": {
+      "types": "./dist/feishu-capabilities.d.ts",
+      "default": "./dist/feishu-capabilities.js"
+    },
+    "./notification-events": {
+      "types": "./dist/notification-events.d.ts",
+      "default": "./dist/notification-events.js"
+    },
+    "./reports": {
+      "types": "./dist/reports.d.ts",
+      "default": "./dist/reports.js"
+    },
+    "./report-notifications": {
+      "types": "./dist/report-notifications.d.ts",
+      "default": "./dist/report-notifications.js"
+    },
+    "./assistant-settings": {
+      "types": "./dist/assistant-settings.d.ts",
+      "default": "./dist/assistant-settings.js"
+    },
+    "./agent-context": {
+      "types": "./dist/agent-context.d.ts",
+      "default": "./dist/agent-context.js"
+    },
+    "./agent-management": {
+      "types": "./dist/agent-management.d.ts",
+      "default": "./dist/agent-management.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@aws-sdk/client-s3": "3.1154.0",
+    "@earendil-works/pi-agent-core": "1.4.0",
+    "@earendil-works/pi-ai": "1.4.0",
+    "@larksuiteoapi/node-sdk": "1.76.0",
+    "@yfp/contracts": "workspace:*",
+    "@yfp/database": "workspace:*",
+    "drizzle-orm": "0.45.4",
+    "pg-boss": "12.38.0",
+    "zod": "4.6.7"
+  }
+}

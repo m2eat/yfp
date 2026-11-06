@@ -1,0 +1,235 @@
+import { sql } from 'drizzle-orm';
+import { pgTable, uuid, text, boolean, integer, doublePrecision, timestamp, date, jsonb, bigserial, primaryKey, unique, foreignKey, check, index } from 'drizzle-orm/pg-core';
+import type { PgTableExtraConfigValue } from 'drizzle-orm/pg-core';
+import type { ProposalContent, IssueStatus, AssignmentStatus, RunStatus, IssueKind, AssistantScope, ResourceRef, AssistantCapabilitySnapshot, AssistantTaskInput, NotificationSource, WorkScenario, IssueWorkflow } from '@yfp/contracts';
+
+export const tenants = pgTable('tenants', {
+  id: uuid().defaultRandom().primaryKey(), name: text().notNull(),
+  feishuTenantKey: text('feishu_tenant_key').notNull().unique(), timezone: text().notNull().default('Asia/Shanghai'),
+  authorizationVersion: integer('authorization_version').notNull().default(1),
+});
+export const people = pgTable('people', {
+  id: uuid().defaultRandom().primaryKey(), tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  name: text().notNull(), jobTitle: text('job_title').notNull().default(''), skills: text().array().notNull().default(sql`'{}'::text[]`),
+  responsibilities: text().notNull().default(''), active: boolean().notNull().default(true),
+  rowVersion: integer('row_version').notNull().default(1),
+  defaultPage: text('default_page').$type<'home' | 'projects' | 'tasks'>().notNull().default('home'),
+}, t => [unique().on(t.tenantId, t.id), check('people_default_page', sql`${t.defaultPage} in ('home', 'projects', 'tasks')`)]);
+export const externalIdentities = pgTable('external_identities', {
+  id: uuid().defaultRandom().primaryKey(), tenantId: uuid('tenant_id').notNull(), personId: uuid('person_id').notNull(),
+  providerTenantKey: text('provider_tenant_key').notNull(), appId: text('app_id').notNull(), openId: text('open_id').notNull(),
+}, t => [unique().on(t.providerTenantKey, t.appId, t.openId), unique().on(t.tenantId, t.personId, t.appId),
+  foreignKey({ columns: [t.tenantId, t.personId], foreignColumns: [people.tenantId, people.id] }),
+]);
+export const teams = pgTable('teams', {
+  id: uuid().defaultRandom().primaryKey(), tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  name: text().notNull(), rowVersion: integer('row_version').notNull().default(1),
+}, t => [unique().on(t.tenantId, t.id)]);
+export const projects = pgTable('projects', {
+  id: uuid().defaultRandom().primaryKey(), tenantId: uuid('tenant_id').notNull(), teamId: uuid('team_id').notNull(),
+  parentId: uuid('parent_id'), name: text().notNull(), description: text().notNull().default(''),
+  archived: boolean().notNull().default(false), rowVersion: integer('row_version').notNull().default(1),
+  scenario: jsonb().$type<WorkScenario>().notNull().default(sql`'{"version":1,"preset":"strict","defaultView":"table","visibleFields":["priority","targetDate","acceptance"],"enabledChecks":["overdue","blocked","unassigned","intake","review","capacity","dependency","report"]}'::jsonb`),
+}, (t): PgTableExtraConfigValue[] => [unique().on(t.tenantId, t.id), unique().on(t.tenantId, t.id, t.teamId),
+  foreignKey({ columns: [t.tenantId, t.teamId], foreignColumns: [teams.tenantId, teams.id] }),
+  foreignKey({ columns: [t.tenantId, t.parentId], foreignColumns: [projects.tenantId, projects.id] }),
+  check('project_parent_not_self', sql`${t.parentId} is null or ${t.parentId} <> ${t.id}`),
+  check('project_scenario', sql`jsonb_typeof(${t.scenario}) = 'object'
+    and ${t.scenario} ?& array['version','preset','defaultView','visibleFields','enabledChecks']
+    and ${t.scenario} - array['version','preset','defaultView','visibleFields','enabledChecks'] = '{}'::jsonb
+    and jsonb_typeof(${t.scenario}->'version') = 'number' and (${t.scenario}->>'version') ~ '^[1-9][0-9]*$'
+    and ${t.scenario}->>'preset' in ('strict','simple') and ${t.scenario}->>'defaultView' in ('table','board','gantt')
+    and jsonb_typeof(${t.scenario}->'visibleFields') = 'array' and ${t.scenario}->'visibleFields' <@ '["priority","targetDate","acceptance"]'::jsonb
+    and jsonb_typeof(${t.scenario}->'enabledChecks') = 'array' and ${t.scenario}->'enabledChecks' <@ '["overdue","blocked","unassigned","intake","review","capacity","dependency","report"]'::jsonb
+    and (${t.scenario}->>'preset' <> 'strict' or ${t.scenario}->'visibleFields' ? 'acceptance')`),
+  index('projects_parent_idx').on(t.tenantId, t.parentId),
+]);
+export const memberships = pgTable('memberships', {
+  tenantId: uuid('tenant_id').notNull(), projectId: uuid('project_id').notNull(), personId: uuid('person_id').notNull(),
+  duties: text().array().$type<Array<'executor' | 'reviewer' | 'acceptor' | 'backup'>>().notNull().default(sql`array['executor']::text[]`),
+  responsibleModules: text('responsible_modules').notNull().default(''), acceptingWork: boolean('accepting_work').notNull().default(true),
+  rowVersion: integer('row_version').notNull().default(1),
+}, t => [primaryKey({ columns: [t.tenantId, t.projectId, t.personId] }),
+  foreignKey({ columns: [t.tenantId, t.projectId], foreignColumns: [projects.tenantId, projects.id] }),
+  foreignKey({ columns: [t.tenantId, t.personId], foreignColumns: [people.tenantId, people.id] }),
+  check('membership_duties', sql`${t.duties} <@ array['executor','reviewer','acceptor','backup']::text[]`),
+]);
+export const capacityWindows = pgTable('capacity_windows', {
+  tenantId: uuid('tenant_id').notNull(), personId: uuid('person_id').notNull(), weekStart: date('week_start').notNull(),
+  grossHours: doublePrecision('gross_hours').notNull(), unavailableHours: doublePrecision('unavailable_hours').notNull(),
+  fixedHours: doublePrecision('fixed_hours').notNull(), bufferHours: doublePrecision('buffer_hours').notNull(),
+  rowVersion: integer('row_version').notNull().default(1), updatedAt: timestamp('updated_at', { withTimezone: true, mode: 'string' }).notNull().defaultNow(),
+}, t => [primaryKey({ columns: [t.tenantId, t.personId, t.weekStart] }),
+  foreignKey({ columns: [t.tenantId, t.personId], foreignColumns: [people.tenantId, people.id] }),
+  check('capacity_monday', sql`extract(isodow from ${t.weekStart}) = 1`),
+  check('capacity_hours_bounds', sql`${t.grossHours} between 0 and 168 and ${t.unavailableHours} between 0 and 168 and ${t.fixedHours} between 0 and 168 and ${t.bufferHours} between 0 and 168`),
+]);
+export const issues = pgTable('issues', {
+  id: uuid().defaultRandom().primaryKey(), tenantId: uuid('tenant_id').notNull(), projectId: uuid('project_id').notNull(), teamId: uuid('team_id').notNull(),
+  title: text().notNull(), body: text().notNull().default(''), acceptance: text().notNull().default(''), ownerId: uuid('owner_id'),
+  priority: text().$type<'low' | 'normal' | 'high'>().notNull().default('normal'), kind: text().$type<IssueKind>().notNull().default('feature'),
+  estimateHours: doublePrecision('estimate_hours'), status: text().$type<IssueStatus>().notNull().default('triage'), assigneeId: uuid('assignee_id'),
+  reviewerId: uuid('reviewer_id'), acceptorId: uuid('acceptor_id'), assignmentStatus: text('assignment_status').$type<AssignmentStatus>(), targetDate: date('target_date'),
+  plannedStart: date('planned_start'), plannedEnd: date('planned_end'), proposedDueAt: timestamp('proposed_due_at', { withTimezone: true, mode: 'string' }),
+  committedDueAt: timestamp('committed_due_at', { withTimezone: true, mode: 'string' }), responseNote: text('response_note'), blockedReason: text('blocked_reason'),
+  actualStartedAt: timestamp('actual_started_at', { withTimezone: true, mode: 'string' }), actualCompletedAt: timestamp('actual_completed_at', { withTimezone: true, mode: 'string' }),
+  rowVersion: integer('row_version').notNull().default(1), createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true, mode: 'string' }).notNull().defaultNow(),
+  workflow: jsonb().$type<IssueWorkflow>().notNull().default(sql`'{"preset":"strict","contractVersion":1,"scenarioVersion":1}'::jsonb`),
+}, t => [unique().on(t.tenantId, t.id),
+  foreignKey({ columns: [t.tenantId, t.projectId, t.teamId], foreignColumns: [projects.tenantId, projects.id, projects.teamId] }),
+  foreignKey({ columns: [t.tenantId, t.ownerId], foreignColumns: [people.tenantId, people.id] }),
+  foreignKey({ columns: [t.tenantId, t.assigneeId], foreignColumns: [people.tenantId, people.id] }),
+  foreignKey({ columns: [t.tenantId, t.reviewerId], foreignColumns: [people.tenantId, people.id] }),
+  foreignKey({ columns: [t.tenantId, t.acceptorId], foreignColumns: [people.tenantId, people.id] }),
+  check('issue_status', sql`${t.status} in ('triage','backlog','planned','active','review','done','cancelled')`),
+  check('issue_kind', sql`${t.kind} in ('feature','issue')`), check('issue_priority', sql`${t.priority} in ('low','normal','high')`),
+  check('issue_estimate', sql`${t.estimateHours} is null or ${t.estimateHours} > 0 and ${t.estimateHours} <= 168`),
+  check('issue_assignment', sql`(${t.assigneeId} is null and ${t.assignmentStatus} is null) or (${t.assigneeId} is not null and ${t.assignmentStatus} in ('pending_ack','accepted','conflict'))`),
+  check('issue_plan_range', sql`${t.plannedStart} is null or ${t.plannedEnd} is null or ${t.plannedStart} <= ${t.plannedEnd}`),
+  check('issue_workflow', sql`jsonb_typeof(${t.workflow}) = 'object'
+    and ${t.workflow} ?& array['preset','contractVersion','scenarioVersion']
+    and ${t.workflow} - array['preset','contractVersion','scenarioVersion'] = '{}'::jsonb
+    and ${t.workflow}->>'preset' in ('strict','simple') and ${t.workflow}->'contractVersion' = '1'::jsonb
+    and jsonb_typeof(${t.workflow}->'scenarioVersion') = 'number' and (${t.workflow}->>'scenarioVersion') ~ '^[1-9][0-9]*$'`),
+  index('issues_project_idx').on(t.tenantId, t.projectId),
+]);
+export const issueFeatureHistories = pgTable('issue_feature_histories', {
+  id: uuid().defaultRandom().primaryKey(), tenantId: uuid('tenant_id').notNull(), issueId: uuid('issue_id').notNull(),
+  version: integer().notNull(), title: text().notNull(), body: text().notNull(), acceptance: text().notNull(),
+  createdBy: uuid('created_by').notNull(), approvedBy: uuid('approved_by'), approvedAt: timestamp('approved_at', { withTimezone: true, mode: 'string' }),
+  wasCurrent: boolean('was_current').notNull().default(false), createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' }).notNull().defaultNow(),
+}, t => [unique().on(t.tenantId, t.id), unique().on(t.tenantId, t.issueId, t.version),
+  foreignKey({ columns: [t.tenantId, t.issueId], foreignColumns: [issues.tenantId, issues.id] }),
+  foreignKey({ columns: [t.tenantId, t.createdBy], foreignColumns: [people.tenantId, people.id] }),
+  foreignKey({ columns: [t.tenantId, t.approvedBy], foreignColumns: [people.tenantId, people.id] }),
+]);
+export const issueFeatureHistoryLinks = pgTable('issue_feature_history_links', {
+  tenantId: uuid('tenant_id').notNull(), issueId: uuid('issue_id').notNull(), featureIssueId: uuid('feature_issue_id').notNull(), featureHistoryId: uuid('feature_history_id').notNull(),
+}, t => [primaryKey({ columns: [t.tenantId, t.issueId, t.featureHistoryId] }),
+  foreignKey({ columns: [t.tenantId, t.issueId], foreignColumns: [issues.tenantId, issues.id] }),
+  foreignKey({ columns: [t.tenantId, t.featureIssueId], foreignColumns: [issues.tenantId, issues.id] }),
+  foreignKey({ columns: [t.tenantId, t.featureHistoryId], foreignColumns: [issueFeatureHistories.tenantId, issueFeatureHistories.id] }),
+  index('issue_feature_history_feature_idx').on(t.tenantId, t.featureIssueId),
+]);
+export const issueDependencies = pgTable('issue_dependencies', {
+  tenantId: uuid('tenant_id').notNull(), issueId: uuid('issue_id').notNull(), dependsOnIssueId: uuid('depends_on_issue_id').notNull(),
+  kind: text().$type<'blocks' | 'relates'>().notNull(),
+}, t => [primaryKey({ columns: [t.tenantId, t.issueId, t.dependsOnIssueId] }),
+  foreignKey({ columns: [t.tenantId, t.issueId], foreignColumns: [issues.tenantId, issues.id] }),
+  foreignKey({ columns: [t.tenantId, t.dependsOnIssueId], foreignColumns: [issues.tenantId, issues.id] }),
+  check('issue_dependency_kind', sql`${t.kind} in ('blocks','relates')`),
+  check('issue_dependency_not_self', sql`${t.issueId} <> ${t.dependsOnIssueId}`),
+  index('issue_dependencies_source_idx').on(t.tenantId, t.issueId),
+]);
+export const allocations = pgTable('allocations', {
+  id: uuid().defaultRandom().primaryKey(), tenantId: uuid('tenant_id').notNull(), issueId: uuid('issue_id').notNull(),
+  personId: uuid('person_id').notNull(), weekStart: date('week_start').notNull(), hours: doublePrecision().notNull(),
+  state: text().$type<'tentative' | 'confirmed'>().notNull(),
+}, t => [unique().on(t.tenantId, t.issueId),
+  foreignKey({ columns: [t.tenantId, t.issueId], foreignColumns: [issues.tenantId, issues.id] }),
+  foreignKey({ columns: [t.tenantId, t.personId, t.weekStart], foreignColumns: [capacityWindows.tenantId, capacityWindows.personId, capacityWindows.weekStart] }),
+  check('allocation_hours', sql`${t.hours} > 0 and ${t.hours} <= 168`), check('allocation_state', sql`${t.state} in ('tentative','confirmed')`),
+  index('allocation_window_idx').on(t.tenantId, t.personId, t.weekStart),
+]);
+export const issueCommitments = pgTable('issue_commitments', {
+  id: uuid().defaultRandom().primaryKey(), tenantId: uuid('tenant_id').notNull(), issueId: uuid('issue_id').notNull(), personId: uuid('person_id').notNull(),
+  weekStart: date('week_start').notNull(), hours: doublePrecision().notNull(), dueAt: timestamp('due_at', { withTimezone: true, mode: 'string' }).notNull(),
+  plannedStart: date('planned_start'), plannedEnd: date('planned_end'), state: text().$type<'pending_ack' | 'committed' | 'conflicted' | 'superseded' | 'cancelled'>().notNull(),
+  reason: text().notNull(), approvedBy: uuid('approved_by'), acceptedAt: timestamp('accepted_at', { withTimezone: true, mode: 'string' }),
+  supersededAt: timestamp('superseded_at', { withTimezone: true, mode: 'string' }), createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' }).notNull().defaultNow(),
+}, t => [unique().on(t.tenantId, t.id),
+  foreignKey({ columns: [t.tenantId, t.issueId], foreignColumns: [issues.tenantId, issues.id] }),
+  foreignKey({ columns: [t.tenantId, t.personId], foreignColumns: [people.tenantId, people.id] }),
+  foreignKey({ columns: [t.tenantId, t.approvedBy], foreignColumns: [people.tenantId, people.id] }),
+  check('issue_commitment_hours', sql`${t.hours} > 0 and ${t.hours} <= 168`),
+  check('issue_commitment_state', sql`${t.state} in ('pending_ack','committed','conflicted','superseded','cancelled')`),
+  index('issue_commitments_issue_idx').on(t.tenantId, t.issueId),
+]);
+export const workIntakes = pgTable('work_intakes', {
+  id: uuid().defaultRandom().primaryKey(), tenantId: uuid('tenant_id').notNull(), projectId: uuid('project_id').notNull(), title: text().notNull(), body: text().notNull().default(''),
+  requestedDate: date('requested_date'), createdBy: uuid('created_by').notNull(), status: text().$type<'open' | 'accepted' | 'rejected' | 'deferred'>().notNull().default('open'),
+  issueId: uuid('issue_id'), responseNote: text('response_note'), rowVersion: integer('row_version').notNull().default(1), createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' }).notNull().defaultNow(),
+}, t => [unique().on(t.tenantId, t.id), unique().on(t.tenantId, t.issueId),
+  foreignKey({ columns: [t.tenantId, t.projectId], foreignColumns: [projects.tenantId, projects.id] }),
+  foreignKey({ columns: [t.tenantId, t.createdBy], foreignColumns: [people.tenantId, people.id] }),
+  foreignKey({ columns: [t.tenantId, t.issueId], foreignColumns: [issues.tenantId, issues.id] }),
+  check('work_intake_status', sql`${t.status} in ('open','accepted','rejected','deferred')`),
+  index('work_intakes_project_idx').on(t.tenantId, t.projectId),
+]);
+export const runs = pgTable('runs', {
+  id: uuid().defaultRandom().primaryKey(), tenantId: uuid('tenant_id').notNull(), actorId: uuid('actor_id').notNull(),
+  jobId: uuid('job_id'),
+  scope: jsonb().$type<AssistantScope | null>(),
+  scopeVersion: integer('scope_version').notNull().default(1),
+  target: jsonb().$type<ResourceRef | null>(),
+  artifacts: jsonb().$type<ResourceRef[]>().notNull().default(sql`'[]'::jsonb`),
+  capabilitySnapshot: jsonb('capability_snapshot').$type<AssistantCapabilitySnapshot | null>(),
+  task: jsonb().$type<AssistantTaskInput | null>(),
+  prompt: text().notNull(), status: text().$type<RunStatus>().notNull().default('queued'), attempt: integer().notNull().default(0),
+  executionToken: uuid('execution_token'), resultText: text('result_text'), error: text(),
+  createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true, mode: 'string' }).notNull().defaultNow(),
+}, t => [unique().on(t.tenantId, t.id),
+  foreignKey({ columns: [t.tenantId, t.actorId], foreignColumns: [people.tenantId, people.id] }),
+  check('run_status', sql`${t.status} in ('queued','running','succeeded','failed','cancelled')`),
+  check('runs_scope_version', sql`${t.scopeVersion} > 0`),
+  check('runs_scope_object', sql`${t.scope} is null or jsonb_typeof(${t.scope}) = 'object'`),
+  check('runs_target_object', sql`${t.target} is null or jsonb_typeof(${t.target}) = 'object'`),
+  check('runs_artifacts_array', sql`jsonb_typeof(${t.artifacts}) = 'array'`),
+  index('runs_target_idx').using('gin', t.target),
+]);
+export const proposals = pgTable('proposals', {
+  id: uuid().defaultRandom().primaryKey(), tenantId: uuid('tenant_id').notNull(), projectId: uuid('project_id').notNull(), createdBy: uuid('created_by').notNull(), runId: uuid('run_id'),
+  content: jsonb().$type<ProposalContent>().notNull(), contentHash: text('content_hash').notNull(), version: integer().notNull().default(1),
+  status: text().$type<'pending' | 'applied' | 'rejected'>().notNull().default('pending'),
+  workEpoch: integer('work_epoch'),
+  expiresAt: timestamp('expires_at', { withTimezone: true, mode: 'string' }).notNull(), approvedBy: uuid('approved_by'),
+  approvedAt: timestamp('approved_at', { withTimezone: true, mode: 'string' }), executedAt: timestamp('executed_at', { withTimezone: true, mode: 'string' }),
+  createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' }).notNull().defaultNow(),
+}, t => [unique().on(t.tenantId, t.id), unique().on(t.tenantId, t.runId),
+  foreignKey({ columns: [t.tenantId, t.projectId], foreignColumns: [projects.tenantId, projects.id] }),
+  foreignKey({ columns: [t.tenantId, t.createdBy], foreignColumns: [people.tenantId, people.id] }),
+  foreignKey({ columns: [t.tenantId, t.approvedBy], foreignColumns: [people.tenantId, people.id] }),
+  foreignKey({ columns: [t.tenantId, t.runId], foreignColumns: [runs.tenantId, runs.id] }),
+  check('proposal_status', sql`${t.status} in ('pending','applied','rejected')`),
+  check('proposal_work_epoch', sql`${t.workEpoch} is null or ${t.workEpoch} > 0`),
+]);
+export const auditEvents = pgTable('audit_events', {
+  id: uuid().defaultRandom().primaryKey(), tenantId: uuid('tenant_id').notNull(), actorId: uuid('actor_id').notNull(),
+  action: text().notNull(), entityId: uuid('entity_id').notNull(), details: jsonb().$type<Record<string, unknown>>().notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' }).notNull().defaultNow(),
+}, t => [foreignKey({ columns: [t.tenantId, t.actorId], foreignColumns: [people.tenantId, people.id] })]);
+export const notifications = pgTable('notifications', {
+  id: uuid().defaultRandom().primaryKey(), tenantId: uuid('tenant_id').notNull(), personId: uuid('person_id').notNull(),
+  source: jsonb().$type<NotificationSource>().notNull(), eventKey: text('event_key').notNull(),
+  kind: text().notNull(), message: text().notNull(), readAt: timestamp('read_at', { withTimezone: true, mode: 'string' }),
+  createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' }).notNull().defaultNow(),
+}, t => [unique().on(t.tenantId, t.personId, t.eventKey),
+  foreignKey({ columns: [t.tenantId, t.personId], foreignColumns: [people.tenantId, people.id] }),
+  check('notifications_source_object', sql`jsonb_typeof(${t.source}) = 'object'`),
+]);
+export const runEvents = pgTable('run_events', {
+  id: bigserial({ mode: 'number' }).primaryKey(), tenantId: uuid('tenant_id').notNull(), runId: uuid('run_id').notNull(),
+  type: text().notNull(), payload: jsonb().$type<Record<string, unknown>>().notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' }).notNull().defaultNow(),
+}, t => [foreignKey({ columns: [t.tenantId, t.runId], foreignColumns: [runs.tenantId, runs.id] }), index('run_events_cursor_idx').on(t.tenantId, t.runId, t.id)]);
+export const sessions = pgTable('sessions', {
+  tokenHash: text('token_hash').primaryKey(), tenantId: uuid('tenant_id').notNull(), personId: uuid('person_id').notNull(), csrfToken: text('csrf_token').notNull(),
+  expiresAt: timestamp('expires_at', { withTimezone: true, mode: 'string' }).notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' }).notNull().defaultNow(),
+}, t => [foreignKey({ columns: [t.tenantId, t.personId], foreignColumns: [people.tenantId, people.id] })]);
+export const feishuUserCredentials = pgTable('feishu_user_credentials', {
+  tenantId: uuid('tenant_id').notNull(), personId: uuid('person_id').notNull(),
+  accessTokenEncrypted: text('access_token_encrypted').notNull(),
+  accessTokenExpiresAt: timestamp('access_token_expires_at', { withTimezone: true, mode: 'string' }).notNull(),
+  refreshTokenEncrypted: text('refresh_token_encrypted'),
+  refreshTokenExpiresAt: timestamp('refresh_token_expires_at', { withTimezone: true, mode: 'string' }),
+  updatedAt: timestamp('updated_at', { withTimezone: true, mode: 'string' }).notNull().defaultNow(),
+}, t => [primaryKey({ columns: [t.tenantId, t.personId] }),
+  foreignKey({ columns: [t.tenantId, t.personId], foreignColumns: [people.tenantId, people.id] }),
+]);
+export const oauthStates = pgTable('oauth_states', {
+  stateHash: text('state_hash').primaryKey(),
+  expiresAt: timestamp('expires_at', { withTimezone: true, mode: 'string' }).notNull(),
+});

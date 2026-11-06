@@ -1,0 +1,76 @@
+.code-connections { display: grid; min-width: 0; gap: 16px; padding: 20px; border: 1px solid var(--semi-color-border); border-radius: 10px; background: var(--semi-color-bg-1); }
+.code-connections__header { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 12px 24px; }
+.code-connections__header > div { flex: 1 1 360px; min-width: 0; }
+.code-connections__header h2 { margin: 0; color: var(--semi-color-text-0); font-size: 16px; font-weight: 600; line-height: 24px; }
+.code-connections__header p { margin: 4px 0 0; color: var(--semi-color-text-2); font-size: 13px; line-height: 20px; }
+.code-connections__table { min-width: 0; border: 1px solid var(--semi-color-border); border-radius: 8px; overflow: hidden; }
+.code-connections__connection, .code-connections__repository, .code-connections__check-state, .code-connections__checks { display: grid; gap: 5px; min-width: 0; }
+.code-connections__connection > div { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.code-connections__connection strong, .code-connections__repository code, .code-connections__check-state span, .code-connections__checks span, .code-connections__muted { overflow-wrap: anywhere; }
+.code-connections__connection > span, .code-connections__repository > span, .code-connections__check-state > span, .code-connections__muted { color: var(--semi-color-text-2); font-size: 12px; line-height: 18px; }
+.code-connections__repository a { color: var(--semi-color-link); font-size: 12px; line-height: 18px; text-decoration: none; }
+.code-connections__repository a:hover { text-decoration: underline; }
+.code-connections__readers, .code-connections__actions { display: flex; flex-wrap: wrap; gap: 4px; }
+.code-connections__checks b { color: var(--semi-color-text-3); font-weight: 400; }
+.code-connection-dialog { display: flex; flex-direction: column; gap: 20px; min-width: 0; }
+.code-connection-dialog__intro { margin: 0; color: var(--semi-color-text-2); font-size: 14px; line-height: 21px; }
+.code-connection-dialog__form { display: flex; flex-direction: column; gap: 20px; min-width: 0; }
+.code-connection-dialog__form .semi-form-field { min-width: 0; margin-bottom: 0; padding-block: 0; }
+.code-connection-dialog__grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; min-width: 0; }
+.code-connection-dialog__grid > .semi-form-field { min-width: 0; }
+.code-connection-dialog__fixed { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 12px 14px; border: 1px solid var(--semi-color-border); border-radius: 8px; background: var(--semi-color-fill-0); color: var(--semi-color-text-2); font-size: 13px; line-height: 20px; }
+.code-connection-dialog__fixed span { flex: 1 1 220px; min-width: 0; }
+.code-connection-dialog__fixed code { max-width: 100%; overflow-wrap: anywhere; }
+.code-connection-dialog__actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; padding-top: 4px; }
+
+.code-connection-dialog__checks {
+  display: grid;
+  min-width: 0;
+  gap: 12px;
+  padding-top: 16px;
+  border-top: 1px solid var(--semi-color-border);
+}
+
+.code-connection-dialog__checks > summary {
+  cursor: pointer;
+  color: var(--semi-color-text-1);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 20px;
+}
+
+.code-connection-dialog__checks > p,
+.code-connection-dialog__check-list > p {
+  margin: 0;
+  color: var(--semi-color-text-2);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.code-connection-dialog__check-list,
+.code-connection-dialog__check-fields {
+  display: grid;
+  min-width: 0;
+  gap: 12px;
+}
+
+.code-connection-dialog__check-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 12px;
+  min-width: 0;
+}
+
+.code-connection-dialog__check-row > .semi-form-field {
+  min-width: 0;
+}
+
+@media (max-width: 640px) {
+  .code-connections { gap: 14px; padding: 16px; }
+  .code-connections__header > .semi-button { width: 100%; }
+  .code-connection-dialog__grid { grid-template-columns: 1fr; }
+  .code-connection-dialog__check-row { grid-template-columns: 1fr; align-items: stretch; }
+  .code-connection-dialog__actions { justify-content: stretch; }
+  .code-connection-dialog__actions .semi-button { flex: 1 1 auto; }
+}

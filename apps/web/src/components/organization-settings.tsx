@@ -1,0 +1,345 @@
+import { useMemo, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { IconEditStroked, IconPlus } from "@douyinfe/semi-icons";
+import { Banner, Button, Form, Input, Modal, Table, Tag, Toast } from "@douyinfe/semi-ui";
+import type { ColumnProps } from "@douyinfe/semi-ui/lib/es/table/interface";
+import { useNavigate } from "react-router-dom";
+import type { AdminPersonUpdateInput, AdminPersonView, TeamInput, TeamUpdateInput, TeamView } from "@yfp/contracts";
+
+import { api } from "@/lib/api";
+import { focusFirstInvalidField, modalBodyStyle } from "@/lib/form";
+import { useWorkCommandEpoch, useWorkspace } from "@/components/workspace";
+import { ErrorPanel, LoadingPanel } from "@/components/states";
+import { DirectorySettings } from "@/components/directory-settings";
+
+const wideModalWidth = "min(640px, calc(100vw - 32px))";
+const compactModalWidth = "min(520px, calc(100vw - 32px))";
+const directoryPageSize = 25;
+
+type PersonUpdateValues = {
+  acknowledgeOutstanding?: "acknowledged" | "unacknowledged";
+  active?: "active" | "inactive";
+  isAdmin?: "admin" | "member";
+  jobTitle?: string;
+  name?: string;
+  responsibilities?: string;
+  skills?: string;
+};
+type TeamValues = { name?: string };
+
+function errorMessage(error: unknown, fallback: string) {
+  return error instanceof Error ? error.message : fallback;
+}
+
+function scopeFor(tenantId: string, personId: string) {
+  return [tenantId, personId] as const;
+}
+
+function PersonStatus({ person }: { person: AdminPersonView }) {
+  return (
+    <div className="flex flex-wrap gap-1">
+      <Tag color={person.active ? "green" : "grey"} size="small" type={person.active ? "light" : "ghost"}>{person.active ? "在职" : "已停用"}</Tag>
+      <Tag color={person.isAdmin ? "green" : "grey"} size="small" type={person.isAdmin ? "light" : "ghost"}>{person.isAdmin ? "组织管理员" : "普通成员"}</Tag>
+    </div>
+  );
+}
+
+function EditAdminPersonDialog({ person }: { person: AdminPersonView }) {
+  const { refreshSession, session } = useWorkspace();
+  const queryClient = useQueryClient();
+  const [open, setOpen] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
+  const scope = scopeFor(session.tenant.id, session.person.id);
+  const updatePerson = useMutation({
+    mutationFn: (input: AdminPersonUpdateInput) => api.updateAdminPerson(person.id, session.csrfToken, input),
+    onSuccess: async (updated) => {
+      queryClient.invalidateQueries({ queryKey: ["adminPeople", ...scope] });
+      queryClient.invalidateQueries({ queryKey: ["profile", ...scope] });
+      queryClient.invalidateQueries({ queryKey: ["projects", ...scope] });
+      queryClient.invalidateQueries({ queryKey: ["authorization", ...scope] });
+      await refreshSession();
+      setOpen(false);
+      Toast.success(`已更新 ${updated.name}`);
+    },
+    onError: (error) => setFormError(errorMessage(error, "更新人员失败")),
+  });
+
+  function submit(values: PersonUpdateValues) {
+    const active = values.active !== "inactive";
+    const acknowledged = values.acknowledgeOutstanding === "acknowledged";
+    if (!active && person.outstandingIssueCount > 0 && !acknowledged) {
+      setFormError("该人员仍有未完成工作。请确认已知悉后再停用。");
+      return;
+    }
+    setFormError(null);
+    updatePerson.mutate({
+      acknowledgeOutstanding: acknowledged,
+      active,
+      isAdmin: values.isAdmin === "admin",
+      jobTitle: String(values.jobTitle ?? "").trim(),
+      name: String(values.name ?? "").trim(),
+      responsibilities: String(values.responsibilities ?? "").trim(),
+      skills: String(values.skills ?? "").split(/[，,\n]/).map((skill) => skill.trim()).filter(Boolean),
+      version: person.rowVersion,
+    });
+  }
+
+  return <>
+    <Button icon={<IconEditStroked />} onClick={() => { setFormError(null); setOpen(true); }} size="small" theme="outline">编辑</Button>
+    <Modal
+      bodyStyle={modalBodyStyle}
+      centered
+      closable={!updatePerson.isPending}
+      footer={null}
+      maskClosable={!updatePerson.isPending}
+      onCancel={() => { if (!updatePerson.isPending) setOpen(false); }}
+      title={`编辑 ${person.name}`}
+      visible={open}
+      width={wideModalWidth}
+    >
+      <div className="administration-dialog administration-dialog--person">
+        <p className="administration-dialog__intro">不能在此重绑身份。停用会立即撤销会话并保留历史；服务端会保护最后一位在职组织管理员。</p>
+        <Form<PersonUpdateValues>
+          autoScrollToError
+          className="administration-dialog__form"
+          initValues={{
+            acknowledgeOutstanding: "unacknowledged",
+            active: person.active ? "active" : "inactive",
+            isAdmin: person.isAdmin ? "admin" : "member",
+            jobTitle: person.jobTitle,
+            name: person.name,
+            responsibilities: person.responsibilities,
+            skills: person.skills.join("，"),
+          }}
+          key={`${person.rowVersion}:${open ? "open" : "closed"}`}
+          onSubmit={submit}
+          onSubmitFail={focusFirstInvalidField}
+        >
+          <Form.Input field="name" label="姓名" maxLength={100} rules={[{ message: "请输入姓名。", required: true }]} />
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Form.Input field="jobTitle" label="职位" maxLength={100} />
+            <Form.Select field="isAdmin" label="组织角色" optionList={[{ label: "普通成员", value: "member" }, { label: "组织管理员", value: "admin" }]} />
+            <Form.Select field="active" label="账号状态" optionList={[{ label: "在职", value: "active" }, { label: "停用", value: "inactive" }]} />
+          </div>
+          <Form.Input extraText="用逗号或换行分隔多个技能。" field="skills" label="技能" maxLength={2400} />
+          <Form.TextArea field="responsibilities" label="职责与经验" maxLength={2000} rows={4} />
+          {person.outstandingIssueCount > 0 ? <>
+            <Banner bordered description={`该人员有 ${person.outstandingIssueCount} 项未完成工作。若停用，请确认已知悉，具体工作交接需先在相应项目中处理。`} fullMode={false} title="存在未完成工作" type="warning" />
+            <Form.Select field="acknowledgeOutstanding" label="停用确认" optionList={[{ label: "尚未确认", value: "unacknowledged" }, { label: "我已知悉未完成工作", value: "acknowledged" }]} />
+          </> : null}
+          {formError ? <Banner bordered description={formError} fullMode={false} title="无法更新人员" type="danger" /> : null}
+          <div className="administration-dialog__actions">
+            <Button disabled={updatePerson.isPending} onClick={() => setOpen(false)} theme="borderless">取消</Button>
+            <Button disabled={updatePerson.isPending} htmlType="submit" loading={updatePerson.isPending} theme="solid">保存更改</Button>
+          </div>
+        </Form>
+      </div>
+    </Modal>
+  </>;
+}
+
+function DirectoryPanel() {
+  const { session } = useWorkspace();
+  const [page, setPage] = useState(1);
+  const [search, setSearch] = useState("");
+  const [searchDraft, setSearchDraft] = useState("");
+  const scope = scopeFor(session.tenant.id, session.person.id);
+  const peopleQuery = useQuery({
+    queryKey: ["adminPeople", ...scope, page, search],
+    queryFn: () => api.adminPeople(page, search),
+  });
+  const columns = useMemo<ColumnProps<AdminPersonView>[]>(() => [
+    {
+      dataIndex: "name",
+      render: (_value: unknown, person: AdminPersonView) => <div className="flex flex-col"><span className="font-medium">{person.name}</span><span className="text-xs text-muted-foreground">{person.jobTitle || "未填写职位"}</span></div>,
+      title: "人员",
+      width: 180,
+    },
+    {
+      dataIndex: "isAdmin",
+      render: (_value: unknown, person: AdminPersonView) => <PersonStatus person={person} />,
+      title: "身份与状态",
+      width: 220,
+    },
+    {
+      dataIndex: "skills",
+      render: (skills: string[]) => skills.length > 0 ? <div className="flex flex-wrap gap-1">{skills.map((skill) => <Tag color="grey" key={skill} size="small" type="ghost">{skill}</Tag>)}</div> : <span className="text-sm text-muted-foreground">未填写</span>,
+      title: "技能",
+      width: 260,
+    },
+    {
+      dataIndex: "outstandingIssueCount",
+      render: (count: number) => count > 0 ? <Tag color="orange" size="small">{count} 项未完成工作</Tag> : <Tag color="green" size="small" type="ghost">无未完成工作</Tag>,
+      title: "工作状态",
+      width: 160,
+    },
+    {
+      align: "right",
+      fixed: "right",
+      render: (_value: unknown, person: AdminPersonView) => <EditAdminPersonDialog person={person} />,
+      title: "操作",
+      width: 110,
+    },
+  ], []);
+
+  if (peopleQuery.isPending) return <LoadingPanel rows={5} />;
+  if (peopleQuery.isError) return <ErrorPanel error={peopleQuery.error} onRetry={() => peopleQuery.refetch()} title="无法加载人员目录" />;
+
+  const { items, total } = peopleQuery.data;
+  const pageCount = Math.max(1, Math.ceil(total / directoryPageSize));
+  function submitSearch() {
+    setSearch(searchDraft.trim());
+    setPage(1);
+  }
+
+  return <section aria-labelledby="administration-directory-title" className="administration-directory">
+    <header className="administration-directory__header">
+      <div className="administration-directory__heading">
+        <h2 id="administration-directory-title">人员目录</h2>
+        <p>仅显示目录运营状态，不显示其他项目的任务内容。</p>
+      </div>
+      <div className="administration-directory__toolbar">
+        <form className="administration-directory__search-form" onSubmit={(event) => { event.preventDefault(); submitSearch(); }}>
+          <Input aria-label="搜索人员" className="administration-directory__search" maxLength={100} onChange={setSearchDraft} placeholder="姓名、职位或技能" showClear value={searchDraft} />
+          <Button htmlType="submit">搜索</Button>
+          {search || searchDraft ? <Button htmlType="button" onClick={() => { setSearch(""); setSearchDraft(""); setPage(1); }} theme="outline">清除</Button> : null}
+        </form>
+        <span className="administration-directory__result-count">共 {total} 人</span>
+      </div>
+    </header>
+    {items.length === 0 ? <div className="administration-directory__empty"><strong>{search ? "没有匹配的人员" : "没有人员"}</strong><p>{search ? "可调整搜索条件后重试。" : "可使用上方飞书同步导入通讯录授权范围内的人员。"}</p></div> : <>
+      <div className="administration-directory__table hidden md:block"><Table key={`${page}:${search}`} columns={columns} dataSource={items} pagination={false} rowKey="id" scroll={{ x: 900, y: "var(--yfp-table-body-max-height)" }} /></div>
+      <div className="administration-directory__mobile-list grid gap-3 md:hidden">
+        {items.map((person) => <article className="administration-directory__mobile-item" key={person.id}>
+          <div className="administration-directory__mobile-heading">
+            <div><h3>{person.name}</h3><p>{person.jobTitle || "未填写职位"}</p></div>
+            <PersonStatus person={person} />
+          </div>
+          {person.skills.length > 0 ? <div className="flex flex-wrap gap-1">{person.skills.map((skill) => <Tag color="grey" key={skill} size="small" type="ghost">{skill}</Tag>)}</div> : null}
+          <div className="administration-directory__mobile-actions">
+            <span className={person.outstandingIssueCount > 0 ? "administration-directory__work-state administration-directory__work-state--warning" : "administration-directory__work-state"}>{person.outstandingIssueCount > 0 ? `${person.outstandingIssueCount} 项未完成工作` : "无未完成工作"}</span>
+            <EditAdminPersonDialog person={person} />
+          </div>
+        </article>)}
+      </div>
+    </>}
+    <footer className="administration-directory__pagination">
+      <span>第 {page} / {pageCount} 页</span>
+      <div className="flex gap-2"><Button disabled={page <= 1} onClick={() => setPage((current) => current - 1)} theme="outline">上一页</Button><Button disabled={page >= pageCount} onClick={() => setPage((current) => current + 1)} theme="outline">下一页</Button></div>
+    </footer>
+  </section>;
+}
+
+export function OrganizationPeopleSettings() {
+  const navigate = useNavigate();
+  return <div className="administration-page__people">
+    <DirectorySettings onOpenSettings={() => navigate("/admin?tab=feishu")} />
+    <DirectoryPanel />
+  </div>;
+}
+
+function CreateTeamDialog() {
+  const { refreshSession, session, workAvailable } = useWorkspace();
+  const queryClient = useQueryClient();
+  const [open, setOpen] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
+  const scope = scopeFor(session.tenant.id, session.person.id);
+  const workCommand = useWorkCommandEpoch();
+  const createTeam = useMutation({
+    mutationFn: (input: TeamInput) => api.createTeam(session.csrfToken, input, workCommand.requireCurrent()),
+    onSuccess: async (team) => {
+      queryClient.invalidateQueries({ queryKey: ["teams", ...scope] });
+      queryClient.invalidateQueries({ queryKey: ["projects", ...scope] });
+      await refreshSession();
+      setOpen(false);
+      Toast.success(`已创建团队“${team.name}”`);
+    },
+    onError: (error) => setFormError(errorMessage(error, "创建团队失败")),
+  });
+
+  return <>
+    <Button disabled={workCommand.stale && !workAvailable} icon={<IconPlus />} onClick={() => { if (workCommand.stale) { workCommand.captureCurrent(); return; } setFormError(null); setOpen(true); }} theme="solid">{workCommand.stale ? "重新载入团队表单" : "新建团队"}</Button>
+    <Modal bodyStyle={modalBodyStyle} centered closable={!createTeam.isPending} footer={null} maskClosable={!createTeam.isPending} onCancel={() => { if (!createTeam.isPending) setOpen(false); }} title="新建团队" visible={open} width={compactModalWidth}>
+      <div className="administration-dialog">
+        <p className="administration-dialog__intro">团队用于项目归属。成员、报告管理员和提醒策略会在工作报告中另行配置。</p>
+        {workCommand.stale ? <Banner bordered description={<span>Work 能力已在此表单载入后变更。当前输入不会保存；<Button onClick={() => { setOpen(false); workCommand.captureCurrent(); }} size="small" theme="borderless">放弃输入</Button></span>} fullMode={false} title="团队表单当前只读" type="warning" /> : null}
+        <Form<TeamValues> autoScrollToError className="administration-dialog__form" initValues={{ name: "" }} key={open ? "open" : "closed"} onSubmit={(values) => { setFormError(null); createTeam.mutate({ name: String(values.name ?? "").trim() }); }} onSubmitFail={focusFirstInvalidField}>
+          <Form.Input disabled={workCommand.stale} field="name" label="团队名称" maxLength={200} rules={[{ message: "请输入团队名称。", required: true }]} />
+          {formError ? <Banner bordered description={formError} fullMode={false} title="无法创建团队" type="danger" /> : null}
+          <div className="administration-dialog__actions"><Button disabled={createTeam.isPending} onClick={() => setOpen(false)} theme="borderless">取消</Button><Button disabled={workCommand.stale || createTeam.isPending} htmlType="submit" loading={createTeam.isPending} theme="solid">创建团队</Button></div>
+        </Form>
+      </div>
+    </Modal>
+  </>;
+}
+
+function EditTeamDialog({ team }: { team: TeamView }) {
+  const { refreshSession, session, workAvailable } = useWorkspace();
+  const queryClient = useQueryClient();
+  const [open, setOpen] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
+  const scope = scopeFor(session.tenant.id, session.person.id);
+  const workCommand = useWorkCommandEpoch();
+  const updateTeam = useMutation({
+    mutationFn: (input: TeamUpdateInput) => api.updateTeam(team.id, session.csrfToken, input, workCommand.requireCurrent()),
+    onSuccess: async (updated) => {
+      queryClient.invalidateQueries({ queryKey: ["teams", ...scope] });
+      queryClient.invalidateQueries({ queryKey: ["projects", ...scope] });
+      await refreshSession();
+      setOpen(false);
+      Toast.success(`已更新团队“${updated.name}”`);
+    },
+    onError: (error) => setFormError(errorMessage(error, "更新团队失败")),
+  });
+
+  return <>
+    <Button disabled={workCommand.stale && !workAvailable} icon={<IconEditStroked />} onClick={() => { if (workCommand.stale) { workCommand.captureCurrent(); return; } setFormError(null); setOpen(true); }} size="small" theme="outline">{workCommand.stale ? "重新载入团队表单" : "编辑"}</Button>
+    <Modal bodyStyle={modalBodyStyle} centered closable={!updateTeam.isPending} footer={null} maskClosable={!updateTeam.isPending} onCancel={() => { if (!updateTeam.isPending) setOpen(false); }} title={`编辑 ${team.name}`} visible={open} width={compactModalWidth}>
+      <div className="administration-dialog">
+        <p className="administration-dialog__intro">更名会更新项目归属显示，不会改变成员资格、访问权限或报告规则。</p>
+        {workCommand.stale ? <Banner bordered description={<span>Work 能力已在此表单载入后变更。当前输入不会保存；<Button onClick={() => { setOpen(false); workCommand.captureCurrent(); }} size="small" theme="borderless">放弃输入</Button></span>} fullMode={false} title="团队表单当前只读" type="warning" /> : null}
+        <Form<TeamValues> autoScrollToError className="administration-dialog__form" initValues={{ name: team.name }} key={`${team.rowVersion}:${open ? "open" : "closed"}`} onSubmit={(values) => { setFormError(null); updateTeam.mutate({ name: String(values.name ?? "").trim(), version: team.rowVersion }); }} onSubmitFail={focusFirstInvalidField}>
+          <Form.Input disabled={workCommand.stale} field="name" label="团队名称" maxLength={200} rules={[{ message: "请输入团队名称。", required: true }]} />
+          {formError ? <Banner bordered description={formError} fullMode={false} title="无法更新团队" type="danger" /> : null}
+          <div className="administration-dialog__actions"><Button disabled={updateTeam.isPending} onClick={() => setOpen(false)} theme="borderless">取消</Button><Button disabled={workCommand.stale || updateTeam.isPending} htmlType="submit" loading={updateTeam.isPending} theme="solid">保存更改</Button></div>
+        </Form>
+      </div>
+    </Modal>
+  </>;
+}
+
+export function OrganizationTeamSettings() {
+  const { session } = useWorkspace();
+  const scope = scopeFor(session.tenant.id, session.person.id);
+  const teamsQuery = useQuery({
+    queryKey: ["teams", ...scope],
+    queryFn: api.teams,
+  });
+  const columns = useMemo<ColumnProps<TeamView>[]>(() => [
+    { dataIndex: "name", render: (name: string) => <span className="font-medium">{name}</span>, title: "团队名称" },
+    { align: "right", fixed: "right", render: (_value: unknown, team: TeamView) => <EditTeamDialog team={team} />, title: "操作", width: 110 },
+  ], []);
+
+  if (teamsQuery.isPending) return <LoadingPanel rows={3} />;
+  if (teamsQuery.isError) return <ErrorPanel error={teamsQuery.error} onRetry={() => teamsQuery.refetch()} title="无法加载团队" />;
+
+  const teams = teamsQuery.data;
+  return <section aria-labelledby="administration-teams-title" className="administration-surface administration-teams">
+    <header className="administration-surface__header">
+      <div className="administration-surface__heading">
+        <h2 id="administration-teams-title">团队</h2>
+        <p>团队名称用于项目归属。成员、报告管理员和提醒策略在「工作报告」中集中配置，且独立于项目访问权限。</p>
+      </div>
+      <div className="administration-surface__header-actions">
+        <Tag color="grey" type="light">{teams.length} 个团队</Tag>
+        <CreateTeamDialog />
+      </div>
+    </header>
+    {teams.length === 0 ? <div className="administration-surface__empty"><strong>还没有团队</strong><p>使用右上角的「新建团队」后，即可在项目管理中选择归属，并在工作报告中配置成员和提交规则。</p></div> : <>
+      <div className="administration-teams__table hidden md:block"><Table columns={columns} dataSource={teams} pagination={false} rowKey="id" scroll={{ y: "var(--yfp-table-body-max-height)" }} /></div>
+      <div className="administration-teams__mobile-list grid gap-3 md:hidden">
+        {teams.map((team) => <article className="administration-teams__mobile-item" key={team.id}><strong>{team.name}</strong><EditTeamDialog team={team} /></article>)}
+      </div>
+    </>}
+  </section>;
+}

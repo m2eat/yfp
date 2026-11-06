@@ -1,0 +1,38 @@
+services:
+  minio:
+    image: quay.io/minio/minio:RELEASE.2025-04-22T22-12-26Z
+    command: [server, /data, --console-address, ':9001']
+    environment:
+      MINIO_ROOT_USER: ${S3_ACCESS_KEY_ID:?Configure a local S3 access key}
+      MINIO_ROOT_PASSWORD: ${S3_SECRET_ACCESS_KEY:?Configure a local S3 secret}
+    ports:
+      - '127.0.0.1:${S3_PORT:-59400}:9000'
+      - '127.0.0.1:${S3_CONSOLE_PORT:-59401}:9001'
+    volumes:
+      - attachment_objects:/data
+    healthcheck:
+      test: [CMD, curl, -f, http://localhost:9000/minio/health/live]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+  clamav:
+    image: clamav/clamav:1.4@sha256:3bba6dd5ac6663d55b80f86a3126e146612d93b593cc2617188d13f637d91260
+    platform: linux/amd64
+    ports:
+      - '127.0.0.1:${CLAMAV_PORT:-53310}:3310'
+    volumes:
+      - attachment_signatures:/var/lib/clamav
+      - ./deploy/clamd.conf:/etc/clamav/clamd.conf:ro
+    mem_limit: 4g
+    cpus: 2
+    healthcheck:
+      test: [CMD-SHELL, 'test "$$(printf "PING\n" | nc 127.0.0.1 3310)" = PONG']
+      interval: 30s
+      timeout: 5s
+      start_period: 120s
+      retries: 5
+    restart: unless-stopped
+volumes:
+  attachment_objects:
+  attachment_signatures:

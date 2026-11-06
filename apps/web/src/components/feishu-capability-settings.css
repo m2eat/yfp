@@ -1,0 +1,73 @@
+.administration-feishu__status {
+  display: grid;
+  min-width: 0;
+  gap: 16px;
+  padding: 20px;
+  border: 1px solid var(--semi-color-border);
+  border-radius: 10px;
+  background: var(--semi-color-bg-1);
+}
+
+.administration-feishu__status-heading,
+.administration-feishu__next-action {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px 16px;
+}
+
+.administration-feishu__status-heading > div,
+.administration-feishu__next-action > div {
+  min-width: 0;
+}
+
+.administration-feishu__status-heading h2,
+.administration-feishu__next-action strong {
+  color: var(--semi-color-text-0);
+}
+
+.administration-feishu__status-heading h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 24px;
+}
+
+.administration-feishu__status-heading p,
+.administration-feishu__next-action p {
+  margin: 2px 0 0;
+  color: var(--semi-color-text-2);
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.administration-feishu__next-action {
+  align-items: center;
+  padding: 12px;
+  border-radius: 8px;
+  background: var(--semi-color-fill-0);
+}
+
+.administration-feishu__next-action > div {
+  flex: 1 1 360px;
+}
+
+details.administration-feishu__section > summary {
+  cursor: pointer;
+  padding: 16px 20px;
+  color: var(--semi-color-text-1);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 20px;
+}
+
+details.administration-feishu__section[open] > summary {
+  border-bottom: 1px solid var(--semi-color-border);
+}
+
+@media (max-width: 767px) {
+  .administration-feishu__status { padding: 16px; }
+  .administration-feishu__next-action .semi-button { width: 100%; }
+  details.administration-feishu__section > summary { padding: 14px 16px; }
+}

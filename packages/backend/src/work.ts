@@ -1,0 +1,2475 @@
+import { createHash, randomUUID } from 'node:crypto';
+import {
+  approveInputSchema,
+  blockInputSchema,
+  capacityInputSchema,
+  projectCandidatesQuerySchema,
+  dependencySetInputSchema,
+  idSchema,
+  intakeAcceptInputSchema,
+  intakeInputSchema,
+  intakeRejectInputSchema,
+  personInputSchema,
+  issueInputSchema,
+  issueQuerySchema,
+  moduleEpochHeaderSchema,
+  issueUpdateInputSchema,
+  personalWorkQuerySchema,
+  personalWorkSummaryQuerySchema,
+  projectWorkSummariesQuerySchema,
+  proposalInputSchema,
+  workSummaryQuerySchema,
+  reopenInputSchema,
+  responseInputSchema,
+  returnInputSchema,
+  transitionInputSchema,
+  workbenchFocusSchema,
+  workScenarioUpdateInputSchema,
+  issueWorkflowMigrationInputSchema,
+  simpleIssueAssignmentInputSchema,
+  type WorkScenarioView,
+  type WorkScenarioUpdateInput,
+  type IssueWorkflowMigrationInput,
+  type SimpleIssueAssignmentInput,
+  type IssueWorkflow,
+  type Actor,
+  type ManualNotificationPreviewInput,
+  type NotificationAction,
+  type NotificationSource,
+  type ResourceRef,
+  type ApproveInput,
+  type BlockInput,
+  type CapacityInput,
+  type CapacityView,
+  type CommitmentView,
+  type ProjectCandidateView,
+  type DependencySetInput,
+  type IntakeAcceptInput,
+  type IntakeInput,
+  type IntakeRejectInput,
+  type IntakeView,
+  type IssueInput,
+  type IssueQuery,
+  type IssueUpdateInput,
+  type IssueView,
+  type NotificationView,
+  type PersonalWorkItemView,
+  type PersonalWorkQuery,
+  type PersonalWorkQueryView,
+  type PersonalWorkSummaryQuery,
+  type PersonalWorkSummaryView,
+  type ProjectCandidatesQuery,
+  type PersonInput,
+  type PersonView,
+  type ProjectView,
+  type ProjectAncestorView,
+  type ProposalContent,
+  type ProposalInput,
+  type ProposalView,
+  type WorkItemVersionView,
+  type ResponseInput,
+  type ReturnInput,
+  type ReopenInput,
+  type TransitionInput,
+  type WorkbenchFocus,
+  type WorkbenchView,
+  type WorkContextView,
+  type WorkQueryView,
+  type ProjectWorkSummariesView,
+  type WorkSummaryQuery,
+  type ManagementEventScanScheduler,
+  type WorkSummaryView,
+  type WorkAnalysisInput,
+  type WorkAnalysisView,
+  type PlanBaselineScopeInput,
+  type PlanBaselinePreviewInput,
+  type PlanBaselineApproveInput,
+  type PlanBaselineCompareInput,
+  type CodeConnectionList,
+  type CodeConnectionView,
+  type CreateCodeConnectionInput,
+  type DecideCodeReviewInput,
+  type IssueCodeReviewView,
+  type CodeDecisionEvidenceView,
+  type LinkCodePullInput,
+  type UnlinkCodePullInput,
+  type UpdateCodeConnectionInput,
+} from '@yfp/contracts';
+import {
+  allocations,
+  auditEvents,
+  capacityWindows,
+  externalIdentities,
+  feishuChats,
+  issueCommitments,
+  issueDependencies,
+  issueFeatureHistories,
+  issueFeatureHistoryLinks,
+  issues,
+  memberships,
+  people,
+  projectChatBindings,
+  projects,
+  proposals,
+  roleGrants,
+  runs,
+  tenants,
+  workIntakes,
+  type Runtime,
+} from '@yfp/database';
+import { and, asc, desc, eq, ilike, inArray, or, sql } from 'drizzle-orm';
+import { DomainError } from './errors.js';
+import { advanceAuthorizationVersion } from './grants.js';
+import { requireRetainedHistory } from './module-retention.js';
+import {
+  assertModuleTransaction,
+  captureModuleInvocationSource,
+  moduleReadDatabase,
+  moduleTransaction,
+  readModuleAvailability,
+  withModuleInvocation,
+} from './module-admission.js';
+import type { NotificationEventInput } from './notification-events.js';
+import { requireModuleJob } from './module-jobs.js';
+import {
+  type EffectiveProjectMembership,
+  isCurrentWorkGrant,
+  toEffectiveProjectMembership,
+  workProjectGrantPredicate,
+  workProjectManagerRoleKey,
+  workProjectMemberRoleKey,
+  workProjectResourceType,
+  workProjectScopeVersion,
+} from './work-memberships.js';
+import type {
+  NotificationDispatchAccess,
+  NotificationPreviewQualification,
+  NotificationSourceAccess,
+  NotificationTarget,
+} from './notification-source-owners.js';
+import { queryWorkAnalysis } from './work-analysis.js';
+import { previewPlanBaseline, approvePlanBaseline, listPlanBaselines, comparePlanBaseline, recordPlanChange } from './plan-baseline.js';
+import {
+  checkCodeConnection as checkCodeConnectionCommand,
+  createCodeConnection as createCodeConnectionCommand,
+  decideCodeReview as decideCodeReviewCommand,
+  enforceCodeCompletion,
+  getCodeReview as getCodeReviewQuery,
+  getCodeDecisionEvidence as getCodeDecisionEvidenceQuery,
+  linkCodePull as linkCodePullCommand,
+  listCodeConnections as listCodeConnectionsQuery,
+  refreshCodeReview as refreshCodeReviewCommand,
+  refreshCodeReviewForCompletion,
+  unlinkCodePull as unlinkCodePullCommand,
+  updateCodeConnection as updateCodeConnectionCommand,
+} from './code-review.js';
+
+
+type Transaction = Parameters<Parameters<Runtime['db']['transaction']>[0]>[0];
+type Executor = Runtime['db'] | Transaction;
+type ProjectRecord = typeof projects.$inferSelect;
+type IssueRecord = typeof issues.$inferSelect;
+type NotificationReader = {
+  enqueueEvent(tx: Transaction, input: NotificationEventInput): Promise<void>;
+  listNotifications(actor: Actor): Promise<NotificationView[]>;
+};
+
+type ProjectAuthorization = {
+  project: ProjectRecord;
+  membership: EffectiveProjectMembership;
+  inherited: boolean;
+  canManageDescendants: boolean;
+};
+
+export type WorkIssueAuthorizationAction = 'query' | 'single' | 'write' | 'reference' | 'history';
+
+type CapacityRecord = typeof capacityWindows.$inferSelect;
+
+const proposalTtlMilliseconds = 24 * 60 * 60 * 1000;
+const capacityFreshnessMilliseconds = 14 * 24 * 60 * 60 * 1000;
+function agentIntakeId(runId: string, draftKey: string): string {
+  const bytes = createHash('sha256').update(`${runId}:${draftKey}`).digest().subarray(0, 16);
+  bytes[6] = (bytes[6]! & 0x0f) | 0x50;
+  bytes[8] = (bytes[8]! & 0x3f) | 0x80;
+  const value = bytes.toString('hex');
+  return `${value.slice(0, 8)}-${value.slice(8, 12)}-${value.slice(12, 16)}-${value.slice(16, 20)}-${value.slice(20)}`;
+}
+function issueNotificationSource(id: string, version: number): NotificationSource {
+  return {
+    resource: { owner: 'work', type: 'issue', contractVersion: 1, id },
+    version,
+    data: {},
+  };
+}
+
+
+type WritableRun = { id: string; jobId: string; artifacts: ResourceRef[] };
+
+
+const toPersonView = (person: typeof people.$inferSelect): PersonView => ({
+  id: person.id,
+  name: person.name,
+  jobTitle: person.jobTitle,
+  skills: person.skills,
+  responsibilities: person.responsibilities,
+  active: person.active,
+});
+
+const toProposalView = (proposal: typeof proposals.$inferSelect): ProposalView => ({
+  id: proposal.id,
+  projectId: proposal.projectId,
+  createdBy: proposal.createdBy,
+  runId: proposal.runId,
+  content: proposal.content,
+  contentHash: proposal.contentHash,
+  version: proposal.version,
+  status: proposal.status,
+  expiresAt: proposal.expiresAt,
+  approvedBy: proposal.approvedBy,
+  approvedAt: proposal.approvedAt,
+  executedAt: proposal.executedAt,
+  createdAt: proposal.createdAt,
+});
+
+const toIntakeView = (intake: typeof workIntakes.$inferSelect): IntakeView => ({
+  id: intake.id,
+  projectId: intake.projectId,
+  title: intake.title,
+  body: intake.body,
+  requestedDate: intake.requestedDate,
+  createdBy: intake.createdBy,
+  status: intake.status,
+  issueId: intake.issueId,
+  responseNote: intake.responseNote,
+  rowVersion: intake.rowVersion,
+  createdAt: intake.createdAt,
+});
+
+type IssueScopeInput = Pick<IssueQuery,
+  'mode' | 'includeDescendants' | 'status' | 'assigneeId' | 'assignmentStatus' | 'overdue' | 'kind' | 'priority' | 'search'
+> & Partial<Pick<IssueQuery, 'schedule' | 'windowStart' | 'windowEnd'>>;
+
+type PersonalWorkScopeInput = Pick<PersonalWorkSummaryQuery, 'projectId' | 'relation' | 'focus' | 'search'> & {
+  status?: PersonalWorkQuery['status'];
+};
+
+export class WorkService {
+  private managementScanScheduler: ManagementEventScanScheduler | null = null;
+
+  constructor(
+    private readonly runtime: Runtime,
+    private readonly notifications?: NotificationReader,
+  ) {}
+
+  setManagementScanScheduler(scheduler: ManagementEventScanScheduler): void {
+    this.managementScanScheduler = scheduler;
+  }
+
+  withCommandEpoch<T>(actor: Actor, rawEpoch: unknown, action: string, command: () => Promise<T>): Promise<T> {
+    const epoch = moduleEpochHeaderSchema.parse(rawEpoch);
+    return withModuleInvocation(this.runtime, actor, 'work', action, command, {
+      expectedModuleEpochs: { work: epoch },
+    });
+  }
+
+  queryAnalysis(actor: Actor, input: WorkAnalysisInput): Promise<WorkAnalysisView> {
+    return queryWorkAnalysis(this.runtime, this, actor, input);
+  }
+
+  previewPlanBaseline(actor: Actor, input: PlanBaselinePreviewInput) {
+    return previewPlanBaseline(this.runtime, this, actor, input);
+  }
+
+  approvePlanBaseline(actor: Actor, input: PlanBaselineApproveInput) {
+    return approvePlanBaseline(this.runtime, this, actor, input);
+  }
+
+  listPlanBaselines(actor: Actor, scope: PlanBaselineScopeInput) {
+    return listPlanBaselines(this.runtime, this, actor, scope);
+  }
+
+  comparePlanBaseline(actor: Actor, baselineId: string, query: PlanBaselineCompareInput) {
+    return comparePlanBaseline(this.runtime, this, actor, baselineId, query);
+  }
+
+  listCodeConnections(actor: Actor, projectId: string): Promise<CodeConnectionList> {
+    return listCodeConnectionsQuery(this.runtime, this, actor, projectId);
+  }
+
+  createCodeConnection(actor: Actor, projectId: string, input: CreateCodeConnectionInput): Promise<CodeConnectionView> {
+    return createCodeConnectionCommand(this.runtime, this, actor, projectId, input);
+  }
+
+  updateCodeConnection(actor: Actor, connectionId: string, input: UpdateCodeConnectionInput): Promise<CodeConnectionView> {
+    return updateCodeConnectionCommand(this.runtime, this, actor, connectionId, input);
+  }
+
+  checkCodeConnection(actor: Actor, connectionId: string, input: unknown): Promise<CodeConnectionView> {
+    return checkCodeConnectionCommand(this.runtime, this, actor, connectionId, input);
+  }
+
+  getCodeReview(actor: Actor, issueId: string): Promise<IssueCodeReviewView> {
+    return getCodeReviewQuery(this.runtime, this, actor, issueId);
+  }
+
+  getCodeDecisionEvidence(actor: Actor, issueId: string, decisionId: string): Promise<CodeDecisionEvidenceView> {
+    return getCodeDecisionEvidenceQuery(this.runtime, this, actor, issueId, decisionId);
+  }
+
+  linkCodePull(actor: Actor, issueId: string, input: LinkCodePullInput): Promise<IssueCodeReviewView> {
+    return linkCodePullCommand(this.runtime, this, actor, issueId, input);
+  }
+
+  unlinkCodePull(actor: Actor, issueId: string, linkId: string, input: UnlinkCodePullInput): Promise<IssueCodeReviewView> {
+    return unlinkCodePullCommand(this.runtime, this, actor, issueId, linkId, input);
+  }
+
+  refreshCodeReview(actor: Actor, issueId: string, input: unknown): Promise<IssueCodeReviewView> {
+    return refreshCodeReviewCommand(this.runtime, this, actor, issueId, input);
+  }
+
+  decideCodeReview(actor: Actor, issueId: string, input: DecideCodeReviewInput): Promise<IssueCodeReviewView> {
+    return decideCodeReviewCommand(this.runtime, this, actor, issueId, input);
+  }
+
+  async requireProject(actor: Actor, projectId: string, manager = false, tx?: Transaction): Promise<ProjectAuthorization> {
+    const db: Executor = tx ?? moduleReadDatabase(this.runtime);
+    await this.requireActivePerson(actor, db);
+    const [project] = await db.select().from(projects).where(and(
+      eq(projects.tenantId, actor.tenantId),
+      eq(projects.id, projectId),
+    ));
+    if (!project) throw new DomainError(404, 'PROJECT_NOT_FOUND', '项目不存在');
+
+    let current: ProjectRecord | undefined = project;
+    let inherited = false;
+    const visited = new Set<string>();
+    while (current && !visited.has(current.id)) {
+      visited.add(current.id);
+      const [row] = await db.select({ grant: roleGrants, businessMembership: memberships }).from(roleGrants)
+        .leftJoin(memberships, and(
+          eq(memberships.tenantId, actor.tenantId),
+          eq(memberships.projectId, current.id),
+          eq(memberships.personId, actor.personId),
+        ))
+        .where(workProjectGrantPredicate(actor.tenantId, current.id, actor.personId, true));
+      const membership = row ? toEffectiveProjectMembership(row.grant, row.businessMembership) : null;
+      if (membership && (!inherited || (membership.role === 'manager' && membership.includeDescendants))) {
+        if (manager && membership.role !== 'manager') {
+          throw new DomainError(403, 'MANAGER_ROLE_REQUIRED', '该操作需要项目负责人权限');
+        }
+        return {
+          project,
+          membership,
+          inherited,
+          canManageDescendants: membership.role === 'manager' && membership.includeDescendants,
+        };
+      }
+      if (!current.parentId) break;
+      const [parent] = await db.select().from(projects).where(and(
+        eq(projects.tenantId, actor.tenantId),
+        eq(projects.id, current.parentId),
+      ));
+      current = parent;
+      inherited = true;
+    }
+    throw new DomainError(403, 'PROJECT_ACCESS_DENIED', '您无权访问该项目');
+  }
+
+  async requireWritableProject(actor: Actor, projectId: string, manager = false, tx?: Transaction): Promise<ProjectAuthorization> {
+    if (tx) assertModuleTransaction(tx, actor.tenantId, 'work');
+    const authorization = await this.requireProject(actor, projectId, manager, tx);
+    const [project] = tx
+      ? await tx.select().from(projects).where(and(
+        eq(projects.tenantId, actor.tenantId),
+        eq(projects.id, projectId),
+      )).for('update')
+      : await moduleReadDatabase(this.runtime).select().from(projects).where(and(
+        eq(projects.tenantId, actor.tenantId),
+        eq(projects.id, projectId),
+      ));
+    if (!project || project.archived) {
+      throw new DomainError(409, 'PROJECT_ARCHIVED', '项目已归档，恢复后才能继续修改业务数据');
+    }
+    return { ...authorization, project };
+  }
+  async readNotificationSource(actor: Actor, source: NotificationSource, tx?: Transaction): Promise<NotificationSourceAccess> {
+    if (
+      source.resource.owner === 'work'
+      && source.resource.type === 'project'
+      && source.resource.contractVersion === 1
+      && idSchema.safeParse(source.resource.id).success
+      && source.version === null
+      && source.data
+      && typeof source.data === 'object'
+      && !Array.isArray(source.data)
+      && Object.keys(source.data).length === 0
+    ) {
+      await this.requireProject(actor, source.resource.id, false, tx);
+      return { objectPath: `/projects/${source.resource.id}` };
+    }
+    const issue = await this.notificationIssue(actor.tenantId, source, tx, false);
+    await this.requireProject(actor, issue.projectId, false, tx);
+    return { objectPath: `/tasks/${issue.id}` };
+  }
+
+  async authorizeNotificationRecipients(
+    actor: Actor,
+    source: NotificationSource,
+    personIds: readonly string[],
+    action: NotificationAction,
+    tx: Transaction,
+  ): Promise<Array<{ id: string; name: string }>> {
+    const issue = await this.notificationIssue(actor.tenantId, source, tx, true);
+    await this.requireProject(actor, issue.projectId, false, tx);
+    const requestedIds = [...new Set(personIds)];
+    if (requestedIds.length === 0) return [];
+    const candidates = await tx.select({ id: people.id, name: people.name }).from(people).where(and(
+      eq(people.tenantId, actor.tenantId),
+      eq(people.active, true),
+      inArray(people.id, requestedIds),
+    ));
+    if (candidates.length !== requestedIds.length) {
+      throw new DomainError(409, 'NOTIFICATION_RECIPIENTS_CHANGED', '有人员已停用或不再可作为当前通知的受众。');
+    }
+    for (const candidate of candidates) {
+      await this.requireProject({ tenantId: actor.tenantId, personId: candidate.id }, issue.projectId, false, tx);
+    }
+    if (
+      action === 'respond_assignment'
+      && (requestedIds.length !== 1 || issue.assigneeId !== requestedIds[0] || issue.assignmentStatus !== 'pending_ack')
+    ) {
+      throw new DomainError(409, 'ASSIGNMENT_NOTIFICATION_TARGET_INVALID', '待确认任务通知只能发送给当前唯一待确认负责人。');
+    }
+    const byId = new Map(candidates.map(candidate => [candidate.id, candidate]));
+    return requestedIds.map(id => byId.get(id)!);
+  }
+
+  async prepareNotificationPreview(
+    actor: Actor,
+    resource: ResourceRef,
+    input: Pick<ManualNotificationPreviewInput, 'action' | 'bindingIds' | 'personIds'> & { providerAppId: string },
+    tx: Transaction,
+  ): Promise<NotificationPreviewQualification> {
+    const issue = await this.notificationResourceIssue(actor.tenantId, resource, tx);
+    await this.requireWritableProject(actor, issue.projectId, true, tx);
+    const source: NotificationSource = {
+      resource: { owner: 'work', type: 'issue', contractVersion: 1, id: issue.id },
+      version: issue.rowVersion,
+      data: {},
+    };
+    const persons = await this.authorizeNotificationRecipients(actor, source, input.personIds, input.action ?? null, tx);
+    if (input.bindingIds.length === 0) {
+      return { source, objectPath: `/tasks/${issue.id}`, persons, bindings: [] };
+    }
+    if (input.action === 'respond_assignment') {
+      throw new DomainError(409, 'ASSIGNMENT_NOTIFICATION_TARGET_INVALID', '任务确认卡不能发送到项目群。');
+    }
+    const bindingIds = [...new Set(input.bindingIds)];
+    const bindings = await tx.select({ id: projectChatBindings.id, name: feishuChats.name }).from(projectChatBindings)
+      .innerJoin(feishuChats, and(
+        eq(feishuChats.tenantId, projectChatBindings.tenantId),
+        eq(feishuChats.appId, projectChatBindings.appId),
+        eq(feishuChats.chatId, projectChatBindings.chatId),
+      ))
+      .where(and(
+        eq(projectChatBindings.tenantId, actor.tenantId),
+        eq(projectChatBindings.projectId, issue.projectId),
+        eq(projectChatBindings.appId, input.providerAppId),
+        eq(projectChatBindings.enabled, true),
+        eq(feishuChats.active, true),
+        eq(feishuChats.botVisible, true),
+        eq(feishuChats.chatMode, 'group'),
+        sql`'manual' = any(${projectChatBindings.allowedEventKinds})`,
+        inArray(projectChatBindings.id, bindingIds),
+      ))
+      .orderBy(asc(projectChatBindings.id));
+    if (bindings.length !== bindingIds.length) {
+      throw new DomainError(409, 'NOTIFICATION_RECIPIENTS_CHANGED', '有项目群不再由当前飞书应用验证或无法接收手动提醒。');
+    }
+    const byId = new Map(bindings.map(binding => [binding.id, binding]));
+    return {
+      source,
+      objectPath: `/tasks/${issue.id}`,
+      persons,
+      bindings: bindingIds.map(id => byId.get(id)!),
+    };
+  }
+
+  async authorizeNotificationDispatch(
+    authority: Actor | { tenantId: string; system: string },
+    source: NotificationSource,
+    target: NotificationTarget,
+    input: { action: NotificationAction; eventKey: string; providerAppId: string },
+    tx: Transaction,
+  ): Promise<NotificationDispatchAccess> {
+    if (!('personId' in authority)) {
+      throw new DomainError(403, 'NOTIFICATION_SOURCE_FORBIDDEN', '工作通知必须保留原始发起人，不能使用系统身份重新发送。');
+    }
+    const issue = await this.notificationIssue(authority.tenantId, source, tx, true);
+    await this.requireProject(authority, issue.projectId, input.eventKey.startsWith('manual:'), tx);
+    if (target.targetType === 'person' && target.targetPersonId && target.bindingId === null) {
+      await this.authorizeNotificationRecipients(authority, source, [target.targetPersonId], input.action, tx);
+      return {
+        objectPath: `/tasks/${issue.id}`,
+        assignment: input.action === 'respond_assignment' ? { objectId: issue.id, version: issue.rowVersion } : null,
+        groupReceiveId: null,
+      };
+    }
+    if (
+      target.targetType !== 'group'
+      || !target.bindingId
+      || target.targetPersonId !== null
+      || !input.eventKey.startsWith('manual:')
+      || input.action === 'respond_assignment'
+    ) {
+      throw new DomainError(403, 'NOTIFICATION_RECIPIENTS_CHANGED', '通知目标不再符合当前工作资源和投递规则。');
+    }
+    const [binding] = await tx.select({ chatId: feishuChats.chatId }).from(projectChatBindings)
+      .innerJoin(feishuChats, and(
+        eq(feishuChats.tenantId, projectChatBindings.tenantId),
+        eq(feishuChats.appId, projectChatBindings.appId),
+        eq(feishuChats.chatId, projectChatBindings.chatId),
+      ))
+      .where(and(
+        eq(projectChatBindings.id, target.bindingId),
+        eq(projectChatBindings.tenantId, authority.tenantId),
+        eq(projectChatBindings.projectId, issue.projectId),
+        eq(projectChatBindings.appId, input.providerAppId),
+        eq(projectChatBindings.enabled, true),
+        eq(feishuChats.active, true),
+        eq(feishuChats.botVisible, true),
+        eq(feishuChats.chatMode, 'group'),
+        sql`'manual' = any(${projectChatBindings.allowedEventKinds})`,
+      )).for('share');
+    if (!binding) throw new DomainError(403, 'NOTIFICATION_RECIPIENTS_CHANGED', '项目群不再由当前飞书应用验证或无法接收手动提醒。');
+    return { objectPath: `/tasks/${issue.id}`, assignment: null, groupReceiveId: binding.chatId };
+  }
+
+
+  async context(actor: Actor): Promise<WorkContextView> {
+    const projects = await this.listProjects(actor);
+    const projectAncestors = await this.projectAncestors(actor, projects);
+    return { projects, projectAncestors };
+  }
+
+  async listProjects(actor: Actor): Promise<ProjectView[]> {
+    await this.requireActivePerson(actor, moduleReadDatabase(this.runtime));
+    const [projectRows, membershipRows, grantRows] = await Promise.all([
+      moduleReadDatabase(this.runtime).select().from(projects).where(eq(projects.tenantId, actor.tenantId)),
+      moduleReadDatabase(this.runtime).select().from(memberships).where(and(
+        eq(memberships.tenantId, actor.tenantId),
+        eq(memberships.personId, actor.personId),
+      )),
+      moduleReadDatabase(this.runtime).select().from(roleGrants).where(and(
+        eq(roleGrants.tenantId, actor.tenantId),
+        eq(roleGrants.personId, actor.personId),
+        eq(roleGrants.resourceType, workProjectResourceType),
+        eq(roleGrants.scopeVersion, workProjectScopeVersion),
+        inArray(roleGrants.roleKey, [workProjectManagerRoleKey, workProjectMemberRoleKey]),
+        or(sql`${roleGrants.validUntil} is null`, sql`${roleGrants.validUntil} > now()`),
+      )),
+    ]);
+    const membershipsByProject = new Map(membershipRows.map(membership => [membership.projectId, membership]));
+    const grantsByProject = new Map(grantRows.map(grant => [grant.resourceId, grant]));
+    const projectsById = new Map(projectRows.map(project => [project.id, project]));
+    const result: ProjectView[] = [];
+    for (const project of projectRows) {
+      let current: ProjectRecord | undefined = project;
+      let grant = grantsByProject.get(project.id);
+      let inherited = false;
+      const visited = new Set<string>();
+      while (!grant && current?.parentId && !visited.has(current.id)) {
+        visited.add(current.id);
+        current = projectsById.get(current.parentId);
+        inherited = true;
+        const candidate = current ? grantsByProject.get(current.id) : undefined;
+        if (candidate?.roleKey === workProjectManagerRoleKey && candidate.includeDescendants) grant = candidate;
+      }
+      if (!grant) continue;
+      const membership = toEffectiveProjectMembership(grant, membershipsByProject.get(grant.resourceId) ?? null);
+      if (!membership) continue;
+      if (inherited && !(membership.role === 'manager' && membership.includeDescendants)) continue;
+      result.push({
+        id: project.id,
+        teamId: project.teamId,
+        parentId: project.parentId,
+        name: project.name,
+        description: project.description,
+        archived: project.archived,
+        rowVersion: project.rowVersion,
+        role: membership.role,
+        membershipVersion: membership.rowVersion,
+        includeDescendants: membership.includeDescendants,
+        scenario: project.scenario,
+      });
+    }
+    return result.sort((left, right) => left.name.localeCompare(right.name) || left.id.localeCompare(right.id));
+  }
+
+  async listManagedProjects(actor: Actor): Promise<ProjectView[]> {
+    return (await this.listProjects(actor)).filter(project => project.role === 'manager');
+  }
+
+  async projectScopeName(tenantId: string, projectId: string): Promise<string | null> {
+    await requireRetainedHistory(this.runtime, moduleReadDatabase(this.runtime), tenantId, 'work');
+    const [project] = await moduleReadDatabase(this.runtime).select({ name: projects.name }).from(projects).where(and(
+      eq(projects.tenantId, tenantId),
+      eq(projects.id, projectId),
+    ));
+    return project?.name ?? null;
+  }
+
+  async listProjectAncestors(actor: Actor): Promise<ProjectAncestorView[]> {
+    return this.projectAncestors(actor, await this.listProjects(actor));
+  }
+
+  private async projectAncestors(actor: Actor, visible: ProjectView[]): Promise<ProjectAncestorView[]> {
+    const projectRows = await moduleReadDatabase(this.runtime).select().from(projects).where(eq(projects.tenantId, actor.tenantId));
+    const visibleIds = new Set(visible.map(project => project.id));
+    const projectsById = new Map(projectRows.map(project => [project.id, project]));
+    const ancestors = new Map<string, ProjectAncestorView>();
+    for (const project of visible) {
+      let parentId = project.parentId;
+      const visited = new Set<string>();
+      while (parentId && !visited.has(parentId)) {
+        visited.add(parentId);
+        const parent = projectsById.get(parentId);
+        if (!parent) break;
+        if (!visibleIds.has(parent.id)) {
+          ancestors.set(parent.id, { id: parent.id, parentId: parent.parentId, name: parent.name, archived: parent.archived });
+        }
+        parentId = parent.parentId;
+      }
+    }
+    return [...ancestors.values()].sort((left, right) => left.name.localeCompare(right.name) || left.id.localeCompare(right.id));
+  }
+
+  async listPeople(actor: Actor, projectId: string): Promise<PersonView[]> {
+    await this.requireProject(actor, projectId);
+    const rows = await moduleReadDatabase(this.runtime).select({ person: people }).from(people)
+      .innerJoin(memberships, and(
+        eq(memberships.tenantId, people.tenantId),
+        eq(memberships.personId, people.id),
+      ))
+      .innerJoin(roleGrants, workProjectGrantPredicate(
+        actor.tenantId,
+        memberships.projectId,
+        memberships.personId,
+        true,
+      ))
+      .where(and(
+        eq(people.tenantId, actor.tenantId),
+        eq(people.active, true),
+        eq(memberships.projectId, projectId),
+      ));
+    return rows.map(row => toPersonView(row.person));
+  }
+
+  async addPerson(actor: Actor, projectId: string, input: PersonInput): Promise<PersonView> {
+    const parsed = personInputSchema.parse(input);
+    return moduleTransaction(this.runtime, actor, 'work', 'work.add_person', async tx => {
+      const authorization = await this.requireWritableProject(actor, projectId, true, tx);
+      const appId = process.env.FEISHU_APP_ID;
+      if (!appId) throw new DomainError(503, 'FEISHU_NOT_CONFIGURED', '飞书应用尚未配置，无法预置身份');
+      const [tenant] = await tx.select().from(tenants).where(eq(tenants.id, actor.tenantId));
+      if (!tenant) throw new DomainError(403, 'TENANT_NOT_FOUND', '当前租户不可用');
+      const [identity] = await tx.select({ person: people }).from(externalIdentities)
+        .innerJoin(people, and(eq(people.tenantId, externalIdentities.tenantId), eq(people.id, externalIdentities.personId)))
+        .where(and(
+          eq(externalIdentities.tenantId, actor.tenantId),
+          eq(externalIdentities.providerTenantKey, tenant.feishuTenantKey),
+          eq(externalIdentities.appId, appId),
+          eq(externalIdentities.openId, parsed.openId),
+        ));
+      if (identity) {
+        if (!identity.person.active) throw new DomainError(409, 'PERSON_INACTIVE', '停用人员不能加入项目');
+        await tx.insert(memberships).values({
+          tenantId: actor.tenantId,
+          projectId: authorization.project.id,
+          personId: identity.person.id,
+        }).onConflictDoNothing();
+        const addedGrant = await tx.insert(roleGrants).values({
+          tenantId: actor.tenantId,
+          personId: identity.person.id,
+          roleKey: workProjectMemberRoleKey,
+          resourceType: workProjectResourceType,
+          resourceId: authorization.project.id,
+          scopeVersion: workProjectScopeVersion,
+          validUntil: authorization.membership.validUntil,
+        }).onConflictDoNothing().returning({ id: roleGrants.id });
+        if (addedGrant.length > 0) {
+          await advanceAuthorizationVersion(tx, actor.tenantId);
+          await this.audit(tx, actor, 'project.member_added', identity.person.id, {
+            projectId: authorization.project.id,
+            role: 'member',
+          });
+        }
+        return toPersonView(identity.person);
+      }
+      const personId = randomUUID();
+      const [person] = await tx.insert(people).values({
+        id: personId, tenantId: actor.tenantId, name: parsed.name, jobTitle: parsed.jobTitle,
+        skills: parsed.skills, responsibilities: parsed.responsibilities, active: true,
+      }).returning();
+      await tx.insert(externalIdentities).values({
+        id: randomUUID(), tenantId: actor.tenantId, personId, providerTenantKey: tenant.feishuTenantKey, appId, openId: parsed.openId,
+      });
+      await tx.insert(memberships).values({ tenantId: actor.tenantId, projectId: authorization.project.id, personId });
+      await tx.insert(roleGrants).values({
+        tenantId: actor.tenantId,
+        personId,
+        roleKey: workProjectMemberRoleKey,
+        resourceType: workProjectResourceType,
+        resourceId: authorization.project.id,
+        scopeVersion: workProjectScopeVersion,
+        validUntil: authorization.membership.validUntil,
+      });
+      await advanceAuthorizationVersion(tx, actor.tenantId);
+      await this.audit(tx, actor, 'person.provisioned', personId, { projectId: authorization.project.id });
+      return toPersonView(person);
+    }, { authorization: 'write' });
+  }
+
+  async listCapacity(actor: Actor, projectId: string, weekStart: string): Promise<CapacityView[]> {
+    await this.requireProject(actor, projectId);
+    const memberRows = await moduleReadDatabase(this.runtime).select({ person: people }).from(people)
+      .innerJoin(memberships, and(eq(memberships.tenantId, people.tenantId), eq(memberships.personId, people.id)))
+      .innerJoin(roleGrants, workProjectGrantPredicate(
+        actor.tenantId,
+        memberships.projectId,
+        memberships.personId,
+        true,
+      ))
+      .where(and(
+        eq(people.tenantId, actor.tenantId),
+        eq(people.active, true),
+        eq(memberships.projectId, projectId),
+      ));
+    return this.capacityViews(actor.tenantId, weekStart, memberRows.map(row => row.person));
+  }
+
+  async listProjectCandidates(
+    actor: Actor,
+    projectId: string,
+    input: ProjectCandidatesQuery = {},
+  ): Promise<ProjectCandidateView[]> {
+    const parsed = projectCandidatesQuerySchema.parse(input);
+    await this.requireProject(actor, projectId);
+    const weekStart = parsed.weekStart ?? this.currentWeekStart();
+    const rows = await moduleReadDatabase(this.runtime).select({ person: people, membership: memberships, grant: roleGrants }).from(memberships)
+      .innerJoin(people, and(
+        eq(people.tenantId, memberships.tenantId),
+        eq(people.id, memberships.personId),
+      ))
+      .innerJoin(roleGrants, workProjectGrantPredicate(
+        actor.tenantId,
+        memberships.projectId,
+        memberships.personId,
+      ))
+      .where(and(
+        eq(memberships.tenantId, actor.tenantId),
+        eq(memberships.projectId, projectId),
+      ))
+      .orderBy(asc(people.name), asc(people.id));
+    const capacityByPerson = new Map(
+      (await this.capacityViews(actor.tenantId, weekStart, rows.map(row => row.person)))
+        .map(capacity => [capacity.person.id, capacity]),
+    );
+    const now = Date.now();
+
+    return rows.map(({ person, membership, grant }) => {
+      const reasons: ProjectCandidateView['reasons'] = [];
+      if (!person.active) reasons.push('person_inactive');
+      if (!isCurrentWorkGrant(grant, now)) reasons.push('membership_expired');
+      if (!membership.acceptingWork) reasons.push('not_accepting_work');
+      if (parsed.duty && !membership.duties.includes(parsed.duty)) reasons.push('duty_not_assigned');
+      const capacity = capacityByPerson.get(person.id)!;
+
+      return {
+        person: capacity.person,
+        membership: {
+          role: grant.roleKey === workProjectManagerRoleKey ? 'manager' : 'member',
+          duties: membership.duties,
+          responsibleModules: membership.responsibleModules,
+          acceptingWork: membership.acceptingWork,
+          validUntil: grant.validUntil,
+        },
+        capacity,
+        eligible: reasons.length === 0,
+        reasons,
+      };
+    });
+  }
+
+  async setCapacity(actor: Actor, projectId: string, input: CapacityInput): Promise<CapacityView> {
+    const parsed = capacityInputSchema.parse(input);
+    await moduleTransaction(this.runtime, actor, 'work', 'work.set_capacity', async tx => {
+      await this.requireWritableProject(actor, projectId, actor.personId !== parsed.personId, tx);
+      const [member] = await tx.select({ person: people }).from(people)
+        .innerJoin(memberships, and(eq(memberships.tenantId, people.tenantId), eq(memberships.personId, people.id)))
+        .innerJoin(roleGrants, workProjectGrantPredicate(
+          actor.tenantId,
+          memberships.projectId,
+          memberships.personId,
+          true,
+        ))
+        .where(and(
+          eq(people.tenantId, actor.tenantId),
+          eq(people.id, parsed.personId),
+          eq(people.active, true),
+          eq(memberships.projectId, projectId),
+        )).for('update');
+      if (!member) throw new DomainError(404, 'PROJECT_PERSON_NOT_FOUND', '项目中不存在可用人员');
+      const [current] = await tx.select().from(capacityWindows).where(and(
+        eq(capacityWindows.tenantId, actor.tenantId), eq(capacityWindows.personId, parsed.personId), eq(capacityWindows.weekStart, parsed.weekStart),
+      )).for('update');
+      if (current) {
+        if (current.rowVersion !== parsed.expectedVersion) throw new DomainError(409, 'CAPACITY_VERSION_CONFLICT', '容量已被其他操作更新，请刷新后重试');
+        const updated = await tx.update(capacityWindows).set({
+          grossHours: parsed.grossHours, unavailableHours: parsed.unavailableHours, fixedHours: parsed.fixedHours, bufferHours: parsed.bufferHours,
+          rowVersion: sql`${capacityWindows.rowVersion} + 1`, updatedAt: new Date().toISOString(),
+        }).where(and(
+          eq(capacityWindows.tenantId, actor.tenantId), eq(capacityWindows.personId, parsed.personId), eq(capacityWindows.weekStart, parsed.weekStart),
+          eq(capacityWindows.rowVersion, parsed.expectedVersion),
+        )).returning();
+        if (updated.length === 0) throw new DomainError(409, 'CAPACITY_VERSION_CONFLICT', '容量已被其他操作更新，请刷新后重试');
+      } else {
+        if (parsed.expectedVersion !== null) throw new DomainError(409, 'CAPACITY_VERSION_CONFLICT', '容量记录不存在，请刷新后重试');
+        const inserted = await tx.insert(capacityWindows).values({
+          tenantId: actor.tenantId, personId: parsed.personId, weekStart: parsed.weekStart, grossHours: parsed.grossHours,
+          unavailableHours: parsed.unavailableHours, fixedHours: parsed.fixedHours, bufferHours: parsed.bufferHours, updatedAt: new Date().toISOString(),
+        }).onConflictDoNothing().returning();
+        if (inserted.length === 0) throw new DomainError(409, 'CAPACITY_VERSION_CONFLICT', '容量已被其他操作创建，请刷新后重试');
+      }
+      await this.audit(tx, actor, 'capacity.updated', parsed.personId, { projectId, ...parsed });
+    });
+    await this.requestManagementScan(actor, projectId, `capacity:${parsed.personId}:${parsed.weekStart}:${parsed.expectedVersion ?? 'new'}`);
+    const capacity = (await this.listCapacity(actor, projectId, parsed.weekStart)).find(view => view.person.id === parsed.personId);
+    if (!capacity) throw new DomainError(404, 'PROJECT_PERSON_NOT_FOUND', '项目中不存在可用人员');
+    return capacity;
+  }
+
+  async listIssues(actor: Actor, projectId: string): Promise<IssueView[]> {
+    const authorization = await this.requireProject(actor, projectId);
+    const result = await this.queryIssues(actor, projectId, {
+      mode: authorization.membership.role === 'manager' ? 'project' : 'personal',
+      includeDescendants: false,
+      status: [],
+      page: 1,
+      pageSize: 100,
+    });
+    return result.items;
+  }
+
+  async queryIssues(actor: Actor, projectId: string, input: Partial<IssueQuery>): Promise<WorkQueryView> {
+    const parsed = issueQuerySchema.parse(input);
+    const resolved = await this.resolveIssueScope(actor, projectId, parsed);
+    const [[count], rows] = await Promise.all([
+      moduleReadDatabase(this.runtime).select({ total: sql<number>`count(*)` }).from(issues).where(resolved.predicate),
+      moduleReadDatabase(this.runtime).select().from(issues).where(resolved.predicate).orderBy(desc(issues.createdAt), desc(issues.id))
+        .limit(parsed.pageSize).offset((parsed.page - 1) * parsed.pageSize),
+    ]);
+    const visibleProjectIds = await this.authorizedProjectIds(actor);
+    return {
+      asOf: new Date().toISOString(),
+      scope: resolved.scope,
+      filters: parsed,
+      total: Number(count?.total ?? 0),
+      items: await this.toIssueViews(actor, rows, visibleProjectIds),
+    };
+  }
+
+  async summarizeIssues(actor: Actor, projectId: string, input: Partial<WorkSummaryQuery>): Promise<WorkSummaryView> {
+    const parsed = workSummaryQuerySchema.parse(input);
+    const resolved = await this.resolveIssueScope(actor, projectId, parsed);
+    const [summary] = await moduleReadDatabase(this.runtime).select({
+      asOf: sql<string>`now()`,
+      total: sql<number>`count(*)`,
+      triage: sql<number>`count(*) filter (where ${issues.status} = 'triage')`,
+      backlog: sql<number>`count(*) filter (where ${issues.status} = 'backlog')`,
+      planned: sql<number>`count(*) filter (where ${issues.status} = 'planned')`,
+      active: sql<number>`count(*) filter (where ${issues.status} = 'active')`,
+      review: sql<number>`count(*) filter (where ${issues.status} = 'review')`,
+      done: sql<number>`count(*) filter (where ${issues.status} = 'done')`,
+      cancelled: sql<number>`count(*) filter (where ${issues.status} = 'cancelled')`,
+      pendingConfirmation: sql<number>`count(*) filter (where ${issues.assignmentStatus} = 'pending_ack')`,
+      conflicts: sql<number>`count(*) filter (where ${issues.assignmentStatus} = 'conflict')`,
+      overdue: sql<number>`count(*) filter (where ${issues.status} not in ('done', 'cancelled') and ${issues.committedDueAt} < now())`,
+      scheduled: sql<number>`count(*) filter (where ${issues.plannedStart} is not null and ${issues.plannedEnd} is not null)`,
+      unscheduled: sql<number>`count(*) filter (where ${issues.plannedStart} is null or ${issues.plannedEnd} is null)`,
+      earliestPlannedStart: sql<string | null>`min(${issues.plannedStart}) filter (where ${issues.plannedStart} is not null and ${issues.plannedEnd} is not null)`,
+    }).from(issues).where(resolved.predicate);
+    return {
+      asOf: new Date(summary!.asOf).toISOString(),
+      scope: resolved.scope,
+      total: Number(summary?.total ?? 0),
+      byStatus: {
+        triage: Number(summary?.triage ?? 0),
+        backlog: Number(summary?.backlog ?? 0),
+        planned: Number(summary?.planned ?? 0),
+        active: Number(summary?.active ?? 0),
+        review: Number(summary?.review ?? 0),
+        done: Number(summary?.done ?? 0),
+        cancelled: Number(summary?.cancelled ?? 0),
+      },
+      pendingConfirmation: Number(summary?.pendingConfirmation ?? 0),
+      conflicts: Number(summary?.conflicts ?? 0),
+      overdue: Number(summary?.overdue ?? 0),
+      scheduled: Number(summary?.scheduled ?? 0),
+      unscheduled: Number(summary?.unscheduled ?? 0),
+      earliestPlannedStart: summary?.earliestPlannedStart ?? null,
+    };
+  }
+
+  async queryPersonalWork(actor: Actor, input: Partial<PersonalWorkQuery>): Promise<PersonalWorkQueryView> {
+    const parsed = personalWorkQuerySchema.parse(input);
+    const resolved = await this.resolvePersonalWorkScope(actor, parsed);
+    const scheduleDate = sql<string | null>`coalesce(${issues.plannedStart}, ${issues.plannedEnd}, ${issues.committedDueAt}::date, ${issues.targetDate})`;
+    const order = parsed.sort === 'schedule'
+      ? [asc(sql`case when ${scheduleDate} is null then 1 else 0 end`), asc(scheduleDate), desc(issues.id)]
+      : [desc(issues.updatedAt), desc(issues.id)];
+    const [[count], rows] = await Promise.all([
+      moduleReadDatabase(this.runtime).select({ total: sql<number>`count(*)` }).from(issues).where(resolved.predicate),
+      moduleReadDatabase(this.runtime).select().from(issues).where(resolved.predicate).orderBy(...order)
+        .limit(parsed.pageSize).offset((parsed.page - 1) * parsed.pageSize),
+    ]);
+    return {
+      asOf: new Date().toISOString(),
+      filters: parsed,
+      total: Number(count?.total ?? 0),
+      items: await this.toPersonalWorkItemViews(actor, rows, resolved.visibleProjectIds),
+    };
+  }
+
+  async summarizePersonalWork(actor: Actor, input: Partial<PersonalWorkSummaryQuery>): Promise<PersonalWorkSummaryView> {
+    const parsed = personalWorkSummaryQuerySchema.parse(input);
+    const resolved = await this.resolvePersonalWorkScope(actor, parsed);
+    const [summary] = await moduleReadDatabase(this.runtime).select({
+      asOf: sql<string>`now()`,
+      total: sql<number>`count(*)`,
+      triage: sql<number>`count(*) filter (where ${issues.status} = 'triage')`,
+      backlog: sql<number>`count(*) filter (where ${issues.status} = 'backlog')`,
+      planned: sql<number>`count(*) filter (where ${issues.status} = 'planned')`,
+      active: sql<number>`count(*) filter (where ${issues.status} = 'active')`,
+      reviewStatus: sql<number>`count(*) filter (where ${issues.status} = 'review')`,
+      done: sql<number>`count(*) filter (where ${issues.status} = 'done')`,
+      cancelled: sql<number>`count(*) filter (where ${issues.status} = 'cancelled')`,
+      open: sql<number>`count(*) filter (where ${issues.status} not in ('done', 'cancelled'))`,
+      pendingConfirmation: sql<number>`count(*) filter (where ${issues.status} not in ('done', 'cancelled') and ${issues.assigneeId} = ${actor.personId} and ${issues.assignmentStatus} = 'pending_ack')`,
+      review: sql<number>`count(*) filter (where ${issues.status} = 'review' and (${issues.reviewerId} = ${actor.personId} or ${issues.acceptorId} = ${actor.personId}))`,
+      conflicts: sql<number>`count(*) filter (where ${issues.status} not in ('done', 'cancelled') and ${issues.assigneeId} = ${actor.personId} and ${issues.assignmentStatus} = 'conflict')`,
+      overdue: sql<number>`count(*) filter (where ${issues.status} not in ('done', 'cancelled') and ${issues.committedDueAt} < now())`,
+    }).from(issues).where(resolved.predicate);
+    return {
+      asOf: new Date(summary!.asOf).toISOString(),
+      total: Number(summary?.total ?? 0),
+      byStatus: {
+        triage: Number(summary?.triage ?? 0),
+        backlog: Number(summary?.backlog ?? 0),
+        planned: Number(summary?.planned ?? 0),
+        active: Number(summary?.active ?? 0),
+        review: Number(summary?.reviewStatus ?? 0),
+        done: Number(summary?.done ?? 0),
+        cancelled: Number(summary?.cancelled ?? 0),
+      },
+      counts: {
+        open: Number(summary?.open ?? 0),
+        pendingConfirmation: Number(summary?.pendingConfirmation ?? 0),
+        review: Number(summary?.review ?? 0),
+        conflicts: Number(summary?.conflicts ?? 0),
+        overdue: Number(summary?.overdue ?? 0),
+      },
+    };
+  }
+
+  async projectWorkSummaries(actor: Actor, projectIds: string[]): Promise<ProjectWorkSummariesView> {
+    const parsed = projectWorkSummariesQuerySchema.parse({ projectIds });
+    const visibleProjects = new Map<string, ProjectView>();
+    for (const project of await this.listProjects(actor)) visibleProjects.set(project.id, project);
+    const scopes: Array<{ projectId: string; scope: 'project' | 'personal' }> = [];
+    const projectScopeIds: string[] = [];
+    const personalScopeIds: string[] = [];
+    for (const projectId of parsed.projectIds) {
+      const project = visibleProjects.get(projectId);
+      if (!project) throw new DomainError(403, 'PROJECT_SCOPE_DENIED', '请求的项目范围无效或无权访问');
+      const scope = project.role === 'manager' ? 'project' : 'personal';
+      scopes.push({ projectId, scope });
+      if (scope === 'project') projectScopeIds.push(projectId);
+      else personalScopeIds.push(projectId);
+    }
+    const scopePredicate = projectScopeIds.length > 0
+      ? personalScopeIds.length > 0
+        ? or(
+          inArray(issues.projectId, projectScopeIds),
+          and(inArray(issues.projectId, personalScopeIds), eq(issues.assigneeId, actor.personId)),
+        )
+        : inArray(issues.projectId, projectScopeIds)
+      : and(inArray(issues.projectId, personalScopeIds), eq(issues.assigneeId, actor.personId));
+    const asOf = new Date().toISOString();
+    const rows = await moduleReadDatabase(this.runtime).select({
+      projectId: issues.projectId,
+      open: sql<number>`count(*) filter (where ${issues.status} not in ('done', 'cancelled'))`,
+      active: sql<number>`count(*) filter (where ${issues.status} = 'active')`,
+      overdue: sql<number>`count(*) filter (where ${issues.status} not in ('done', 'cancelled') and ${issues.committedDueAt} < ${asOf})`,
+    }).from(issues).where(and(eq(issues.tenantId, actor.tenantId), scopePredicate)).groupBy(issues.projectId);
+    const countsByProjectId = new Map<string, (typeof rows)[number]>();
+    for (const row of rows) countsByProjectId.set(row.projectId, row);
+    return {
+      asOf,
+      items: scopes.map(scope => {
+        const counts = countsByProjectId.get(scope.projectId);
+        return {
+          ...scope,
+          open: Number(counts?.open ?? 0),
+          active: Number(counts?.active ?? 0),
+          overdue: Number(counts?.overdue ?? 0),
+        };
+      }),
+    };
+  }
+
+  private async resolveIssueScope(actor: Actor, projectId: string, input: IssueScopeInput) {
+    const authorization = await this.requireProject(actor, projectId);
+    if (input.includeDescendants && !authorization.canManageDescendants) {
+      throw new DomainError(403, 'DESCENDANT_SCOPE_DENIED', '仅显式获授子项目管理范围的负责人可以汇总后代项目');
+    }
+    if (input.mode === 'project' && authorization.membership.role !== 'manager') {
+      throw new DomainError(403, 'MANAGER_ROLE_REQUIRED', '项目范围仅向项目负责人开放；请使用个人范围');
+    }
+    const projectIds = input.includeDescendants
+      ? await this.subtreeProjectIds(actor.tenantId, projectId, moduleReadDatabase(this.runtime))
+      : [projectId];
+    return {
+      scope: { projectId, includeDescendants: input.includeDescendants, mode: input.mode },
+      predicate: this.issuePredicate(actor, projectIds, input),
+    };
+  }
+
+  private async resolvePersonalWorkScope(actor: Actor, input: PersonalWorkScopeInput) {
+    const accessibleProjects = await this.listProjects(actor);
+    if (input.projectId) {
+      const project = accessibleProjects.find(candidate => candidate.id === input.projectId);
+      if (!project) throw new DomainError(403, 'PROJECT_SCOPE_DENIED', '请求的项目范围无效或无权访问');
+      if (project.archived) throw new DomainError(409, 'PROJECT_ARCHIVED', '项目已归档，无法查看个人工作');
+      return {
+        predicate: this.personalWorkPredicate(actor, [project.id], input),
+        visibleProjectIds: [project.id],
+      };
+    }
+    const visibleProjectIds = accessibleProjects.filter(project => !project.archived).map(project => project.id);
+    return {
+      predicate: this.personalWorkPredicate(actor, visibleProjectIds, input),
+      visibleProjectIds,
+    };
+  }
+
+  private personalWorkPredicate(actor: Actor, projectIds: string[], input: PersonalWorkScopeInput) {
+    if (projectIds.length === 0) return sql`false`;
+    const assigned = eq(issues.assigneeId, actor.personId);
+    const created = or(
+      eq(issues.ownerId, actor.personId),
+      sql<boolean>`exists (
+        select 1 from ${workIntakes}
+        where ${workIntakes.tenantId} = ${issues.tenantId}
+          and ${workIntakes.issueId} = ${issues.id}
+          and ${workIntakes.createdBy} = ${actor.personId}
+          and ${workIntakes.status} = 'accepted'
+      )`,
+    );
+    const reviewing = eq(issues.reviewerId, actor.personId);
+    const accepting = eq(issues.acceptorId, actor.personId);
+    const relation = input.relation === 'assigned'
+      ? assigned
+      : input.relation === 'created'
+        ? created
+        : input.relation === 'reviewing'
+          ? reviewing
+          : input.relation === 'accepting'
+            ? accepting
+            : or(assigned, created, reviewing, accepting);
+    const open = sql`${issues.status} not in ('done', 'cancelled')`;
+    const focus = input.focus === 'pending'
+      ? and(open, assigned, eq(issues.assignmentStatus, 'pending_ack'))
+      : input.focus === 'review'
+        ? and(eq(issues.status, 'review'), or(reviewing, accepting))
+        : input.focus === 'conflict'
+          ? and(open, assigned, eq(issues.assignmentStatus, 'conflict'))
+          : input.focus === 'overdue'
+            ? and(open, sql`${issues.committedDueAt} < now()`)
+            : undefined;
+    return and(
+      eq(issues.tenantId, actor.tenantId),
+      inArray(issues.projectId, projectIds),
+      relation,
+      input.status && input.status.length > 0 ? inArray(issues.status, input.status) : undefined,
+      input.search ? or(
+        ilike(issues.title, `%${this.escapeLike(input.search)}%`),
+        ilike(issues.body, `%${this.escapeLike(input.search)}%`),
+      ) : undefined,
+      focus,
+    );
+  }
+
+  private issuePredicate(actor: Actor, projectIds: string[], input: IssueScopeInput) {
+    const schedulePredicate = input.schedule === 'scheduled'
+      ? and(
+        sql`${issues.plannedStart} is not null and ${issues.plannedEnd} is not null`,
+        input.windowStart && input.windowEnd
+          ? and(sql`${issues.plannedStart} <= ${input.windowEnd}`, sql`${issues.plannedEnd} >= ${input.windowStart}`)
+          : undefined,
+      )
+      : input.schedule === 'unscheduled'
+        ? or(sql`${issues.plannedStart} is null`, sql`${issues.plannedEnd} is null`)
+        : undefined;
+    return and(
+      eq(issues.tenantId, actor.tenantId),
+      inArray(issues.projectId, projectIds),
+      input.mode === 'personal' ? eq(issues.assigneeId, actor.personId) : undefined,
+      input.status.length > 0 ? inArray(issues.status, input.status) : undefined,
+      input.assigneeId ? eq(issues.assigneeId, input.assigneeId) : undefined,
+      input.assignmentStatus ? eq(issues.assignmentStatus, input.assignmentStatus) : undefined,
+      input.overdue ? and(
+        sql`${issues.status} not in ('done', 'cancelled')`,
+        sql`${issues.committedDueAt} < now()`,
+      ) : undefined,
+      input.kind ? eq(issues.kind, input.kind) : undefined,
+      input.priority ? eq(issues.priority, input.priority) : undefined,
+      input.search ? or(ilike(issues.title, `%${this.escapeLike(input.search)}%`), ilike(issues.body, `%${this.escapeLike(input.search)}%`)) : undefined,
+      schedulePredicate,
+    );
+  }
+
+  async getIssue(actor: Actor, issueId: string): Promise<IssueView> {
+    await this.requireActivePerson(actor, moduleReadDatabase(this.runtime));
+    const [issue] = await moduleReadDatabase(this.runtime).select().from(issues).where(and(
+      eq(issues.tenantId, actor.tenantId),
+      eq(issues.id, issueId),
+    ));
+    if (!issue) throw new DomainError(404, 'ISSUE_NOT_FOUND', '任务不存在');
+    await this.requireProject(actor, issue.projectId);
+    const views = await this.toIssueViews(actor, [issue], await this.authorizedProjectIds(actor));
+    return views[0]!;
+  }
+
+  async authorizeIssueAction(
+    actor: Actor,
+    issueId: string,
+    scopeVersion: number,
+    action: WorkIssueAuthorizationAction,
+  ): Promise<boolean> {
+    if (!idSchema.safeParse(issueId).success || !Number.isInteger(scopeVersion) || scopeVersion <= 0) return false;
+    const [scopedIssue] = await moduleReadDatabase(this.runtime).select({ projectId: issues.projectId }).from(issues).where(and(
+      eq(issues.tenantId, actor.tenantId),
+      eq(issues.id, issueId),
+      eq(issues.rowVersion, scopeVersion),
+    ));
+    if (!scopedIssue) return false;
+    try {
+      if (action === 'write') {
+        await this.requireWritableProject(actor, scopedIssue.projectId, true);
+        return true;
+      }
+      if (action !== 'query' && action !== 'single' && action !== 'reference' && action !== 'history') return false;
+      const issue = await this.getIssue(actor, issueId);
+      if (issue.rowVersion !== scopeVersion) return false;
+      if (action === 'history') await this.listWorkItemVersions(actor, issueId);
+      return true;
+    } catch (error) {
+      if (error instanceof DomainError) return false;
+      throw error;
+    }
+  }
+
+  async getScenario(actor: Actor, projectId: string, tx?: Transaction): Promise<WorkScenarioView> {
+    const { project, membership } = await this.requireProject(actor, projectId, false, tx);
+    return { ...project.scenario, projectId, canEdit: membership.role === 'manager' && !project.archived };
+  }
+
+  async updateScenario(actor: Actor, projectId: string, input: WorkScenarioUpdateInput): Promise<WorkScenarioView> {
+    const parsed = workScenarioUpdateInputSchema.parse(input);
+    const result = await moduleTransaction(this.runtime, actor, 'work', 'work.update_scenario', async tx => {
+      const { project } = await this.requireWritableProject(actor, projectId, true, tx);
+      if (project.scenario.version !== parsed.expectedVersion) {
+        throw new DomainError(409, 'WORK_SCENARIO_CHANGED', '项目场景配置已变更，请重新核对当前版本');
+      }
+      const scenario = { ...parsed.settings, version: project.scenario.version + 1 };
+      await tx.update(projects).set({ scenario, rowVersion: sql`${projects.rowVersion} + 1` })
+        .where(and(eq(projects.tenantId, actor.tenantId), eq(projects.id, projectId)));
+      await this.audit(tx, actor, 'project.scenario_changed', projectId, {
+        before: project.scenario, after: scenario, reason: parsed.reason, existingItems: 'retain_pinned_workflow',
+      });
+      return { ...scenario, projectId, canEdit: true };
+    });
+    await this.requestManagementScan(actor, projectId, `scenario:${result.version}`);
+    return result;
+  }
+
+  async migrateIssueWorkflow(actor: Actor, issueId: string, input: IssueWorkflowMigrationInput): Promise<IssueView> {
+    const parsed = issueWorkflowMigrationInputSchema.parse(input);
+    const result = await moduleTransaction(this.runtime, actor, 'work', 'work.migrate_issue_workflow', async tx => {
+      const issue = await this.lockIssue(tx, actor.tenantId, issueId);
+      const { project } = await this.requireWritableProject(actor, issue.projectId, true, tx);
+      if (issue.rowVersion !== parsed.version) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '工作项已变更，请刷新后重试');
+      const workflow = this.captureIssueWorkflow(project, parsed.scenarioVersion);
+      if (!['triage', 'backlog'].includes(issue.status) || issue.assigneeId || issue.assignmentStatus
+        || issue.actualStartedAt || issue.actualCompletedAt || issue.proposedDueAt || issue.committedDueAt
+        || issue.plannedStart || issue.plannedEnd) {
+        throw new DomainError(409, 'WORKFLOW_MIGRATION_BLOCKED', '只能显式迁移未开始、未分派且没有安排历史的工作项');
+      }
+      await this.requireNoArrangementHistory(tx, actor.tenantId, issue.id);
+      const [updated] = await tx.update(issues).set({
+        workflow, status: issue.status === 'triage' && workflow.preset === 'simple' ? 'backlog' : issue.status,
+        rowVersion: sql`${issues.rowVersion} + 1`, updatedAt: new Date().toISOString(),
+      }).where(and(eq(issues.tenantId, actor.tenantId), eq(issues.id, issue.id))).returning();
+      await this.audit(tx, actor, 'issue.workflow_migrated', issue.id, {
+        before: issue.workflow, after: workflow, previousStatus: issue.status, reason: parsed.reason,
+      });
+      return (await this.toIssueViews(actor, [updated], await this.authorizedProjectIds(actor), tx))[0]!;
+    });
+    await this.requestManagementScan(actor, result.projectId, `workflow:${result.id}:${result.rowVersion}`);
+    return result;
+  }
+
+  async assignSimpleIssue(actor: Actor, issueId: string, input: SimpleIssueAssignmentInput): Promise<IssueView> {
+    const parsed = simpleIssueAssignmentInputSchema.parse(input);
+    const result = await moduleTransaction(this.runtime, actor, 'work', 'work.assign_simple_issue', async tx => {
+      const issue = await this.lockIssue(tx, actor.tenantId, issueId);
+      await this.requireWritableProject(actor, issue.projectId, true, tx);
+      if (issue.rowVersion !== parsed.version) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '工作项已变更，请刷新后重试');
+      if (issue.workflow.preset !== 'simple') throw new DomainError(409, 'STRICT_ASSIGNMENT_REQUIRED', '严格安排必须通过容量提案及批准，不能直接分派');
+      if (issue.status !== 'backlog' && issue.status !== 'planned') throw new DomainError(409, 'ISSUE_NOT_ASSIGNABLE', '仅待安排或尚未开始的简洁协作事项可以分派');
+      await this.requireNoArrangementHistory(tx, actor.tenantId, issue.id);
+      await this.eligibleMember(tx, actor.tenantId, issue.projectId, parsed.personId, 'executor');
+      const [updated] = await tx.update(issues).set({
+        status: 'planned', assigneeId: parsed.personId, assignmentStatus: 'pending_ack',
+        responseNote: null, rowVersion: sql`${issues.rowVersion} + 1`, updatedAt: new Date().toISOString(),
+      }).where(and(eq(issues.tenantId, actor.tenantId), eq(issues.id, issue.id))).returning();
+      await this.audit(tx, actor, 'issue.simple_assigned', issue.id, {
+        priorAssigneeId: issue.assigneeId, assigneeId: parsed.personId, reason: parsed.reason, workflow: issue.workflow,
+      });
+      await this.enqueueNotification(tx, {
+        actor, source: issueNotificationSource(issue.id, updated.rowVersion),
+        eventKey: `issue:${issue.id}:simple-assignment:${updated.rowVersion}`, kind: 'assignment_pending',
+        message: `您有一项待确认协作事项：${issue.title}`, personIds: [parsed.personId],
+      });
+      return (await this.toIssueViews(actor, [updated], await this.authorizedProjectIds(actor), tx))[0]!;
+    }, { participants: ['notifications'] });
+    await this.requestManagementScan(actor, result.projectId, `assignment:${result.id}:${result.rowVersion}`);
+    return result;
+  }
+
+  async createIssue(actor: Actor, projectId: string, input: IssueInput): Promise<IssueView> {
+    const parsed = issueInputSchema.parse(input);
+    const created = await moduleTransaction(this.runtime, actor, 'work', 'work.create_issue', async tx => {
+      const authorization = await this.requireWritableProject(actor, projectId, true, tx);
+      const workflow = this.captureIssueWorkflow(authorization.project, parsed.scenarioVersion);
+      await this.assertIssueRoleEligibility(tx, actor.tenantId, projectId, parsed.reviewerId, 'reviewer');
+      await this.assertIssueRoleEligibility(tx, actor.tenantId, projectId, parsed.acceptorId, 'acceptor');
+      const [issue] = await tx.insert(issues).values({
+        id: randomUUID(), tenantId: actor.tenantId, projectId: authorization.project.id, teamId: authorization.project.teamId,
+        title: parsed.title, body: parsed.body, acceptance: parsed.acceptance, ownerId: actor.personId, priority: parsed.priority, kind: parsed.kind,
+        estimateHours: parsed.estimateHours, targetDate: parsed.targetDate, reviewerId: parsed.reviewerId, acceptorId: parsed.acceptorId,
+        status: 'backlog', assigneeId: null, assignmentStatus: null,
+        workflow,
+      }).returning();
+      await this.audit(tx, actor, 'issue.created', issue.id, { projectId });
+      return (await this.toIssueViews(actor, [issue], await this.authorizedProjectIds(actor), tx))[0]!;
+    });
+    await this.requestManagementScan(actor, projectId, `issue:${created.id}:created:${created.rowVersion}`);
+    return created;
+  }
+
+  async updateIssue(actor: Actor, issueId: string, input: IssueUpdateInput): Promise<IssueView> {
+    const parsed = issueUpdateInputSchema.parse(input);
+    const updatedIssue = await moduleTransaction(this.runtime, actor, 'work', 'work.update_issue', async tx => {
+      const [issue] = await tx.select().from(issues).where(and(
+        eq(issues.tenantId, actor.tenantId), eq(issues.id, issueId),
+      )).for('update');
+      if (!issue) throw new DomainError(404, 'ISSUE_NOT_FOUND', '任务不存在');
+      await this.requireWritableProject(actor, issue.projectId, true, tx);
+      if (issue.rowVersion !== parsed.version) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
+      await this.assertIssueRoleEligibility(tx, actor.tenantId, issue.projectId, parsed.reviewerId, 'reviewer');
+      await this.assertIssueRoleEligibility(tx, actor.tenantId, issue.projectId, parsed.acceptorId, 'acceptor');
+      const [updated] = await tx.update(issues).set({
+        title: parsed.title ?? issue.title, body: parsed.body ?? issue.body, acceptance: parsed.acceptance ?? issue.acceptance,
+        priority: parsed.priority ?? issue.priority, kind: parsed.kind ?? issue.kind, estimateHours: parsed.estimateHours === undefined ? issue.estimateHours : parsed.estimateHours,
+        targetDate: parsed.targetDate === undefined ? issue.targetDate : parsed.targetDate,
+        reviewerId: parsed.reviewerId === undefined ? issue.reviewerId : parsed.reviewerId,
+        acceptorId: parsed.acceptorId === undefined ? issue.acceptorId : parsed.acceptorId,
+        rowVersion: sql`${issues.rowVersion} + 1`, updatedAt: new Date().toISOString(),
+      }).where(and(eq(issues.tenantId, actor.tenantId), eq(issues.id, issueId), eq(issues.rowVersion, parsed.version))).returning();
+      if (!updated) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
+      await this.audit(tx, actor, 'issue.updated', issueId, { version: parsed.version });
+      return (await this.toIssueViews(actor, [updated], await this.authorizedProjectIds(actor), tx))[0]!;
+    });
+    await this.requestManagementScan(actor, updatedIssue.projectId, `issue:${updatedIssue.id}:updated:${updatedIssue.rowVersion}`);
+    return updatedIssue;
+  }
+
+  async transitionIssue(actor: Actor, issueId: string, input: TransitionInput, run?: { id: string; token: string }): Promise<IssueView> {
+    const parsed = transitionInputSchema.parse(input);
+    const transition = () => moduleTransaction(this.runtime, actor, 'work', 'work.transition_issue', async tx => {
+      const issue = await this.lockIssue(tx, actor.tenantId, issueId);
+      if (run) await this.assertWritableRun(tx, actor, issue.projectId, run);
+      const authorization = await this.requireWritableProject(actor, issue.projectId, false, tx);
+      if (issue.rowVersion !== parsed.version) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
+      const now = new Date().toISOString();
+      if (issue.workflow.preset === 'simple' && parsed.status === 'review') {
+        throw new DomainError(409, 'WORKFLOW_REVIEW_NOT_SUPPORTED', '简洁协作由当前负责人直接完成，不进入审核流程');
+      }
+      if (parsed.status === 'active') {
+        if (issue.status !== 'planned' || issue.assigneeId !== actor.personId || issue.assignmentStatus !== 'accepted') {
+          throw new DomainError(409, 'INVALID_ISSUE_TRANSITION', '只有已确认负责人可以开始已计划任务');
+        }
+        if (issue.blockedReason) throw new DomainError(409, 'ISSUE_BLOCKED', '请先解除阻塞后再开始任务');
+        await this.assertHardDependenciesResolved(tx, actor.tenantId, issue.id);
+      } else if (parsed.status === 'review') {
+        if (issue.status !== 'active' || issue.assigneeId !== actor.personId || issue.assignmentStatus !== 'accepted') {
+          throw new DomainError(409, 'INVALID_ISSUE_TRANSITION', '只有当前负责人可以提交审核');
+        }
+      } else if (parsed.status === 'done') {
+        if (issue.workflow.preset === 'simple') {
+          if (issue.status !== 'active' || issue.assigneeId !== actor.personId || issue.assignmentStatus !== 'accepted') {
+            throw new DomainError(403, 'ISSUE_ASSIGNEE_COMPLETION_REQUIRED', '只有已确认的当前负责人可以完成进行中的协作事项');
+          }
+          await this.assertHardDependenciesResolved(tx, actor.tenantId, issue.id);
+        } else {
+          if (issue.status !== 'review') {
+            throw new DomainError(403, 'ISSUE_ACCEPTANCE_REQUIRED', '仅指定验收人或项目负责人可以完成审核中的任务');
+          }
+          const codeAcceptanceRequired = await enforceCodeCompletion(tx, actor, issue);
+          if (!codeAcceptanceRequired) {
+            const canAccept = issue.acceptorId === actor.personId;
+            if (!canAccept && authorization.membership.role !== 'manager') {
+              throw new DomainError(403, 'ISSUE_ACCEPTANCE_REQUIRED', '仅指定验收人或项目负责人可以完成审核中的任务');
+            }
+          }
+          await this.releaseAllocation(tx, actor.tenantId, issue.id);
+        }
+        if (issue.blockedReason) throw new DomainError(409, 'ISSUE_BLOCKED', '阻塞中的工作项不能完成');
+      } else {
+        if (authorization.membership.role !== 'manager' || issue.status === 'done' || issue.status === 'cancelled') {
+          throw new DomainError(403, 'MANAGER_ROLE_REQUIRED', '仅项目负责人可以取消未结束任务');
+        }
+        await this.releaseAllocation(tx, actor.tenantId, issue.id);
+        await tx.update(issueCommitments).set({ state: 'cancelled' }).where(and(
+          eq(issueCommitments.tenantId, actor.tenantId),
+          eq(issueCommitments.issueId, issue.id),
+          inArray(issueCommitments.state, ['pending_ack', 'committed', 'conflicted']),
+        ));
+      }
+      const [updated] = await tx.update(issues).set({
+        status: parsed.status,
+        actualStartedAt: parsed.status === 'active' ? (issue.actualStartedAt ?? now) : issue.actualStartedAt,
+        actualCompletedAt: parsed.status === 'done' ? now : issue.actualCompletedAt,
+        rowVersion: sql`${issues.rowVersion} + 1`,
+        updatedAt: now,
+      }).where(and(eq(issues.tenantId, actor.tenantId), eq(issues.id, issue.id), eq(issues.rowVersion, parsed.version))).returning();
+      if (!updated) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
+      await this.audit(tx, actor, 'issue.transitioned', issue.id, { from: issue.status, to: parsed.status, version: parsed.version });
+      if (parsed.status === 'review') {
+        await this.enqueueNotification(tx, {
+          actor,
+          source: issueNotificationSource(issue.id, updated.rowVersion),
+          eventKey: `issue:${issue.id}:review:${updated.rowVersion}`,
+          kind: 'issue_review_pending',
+          message: `${issue.title} 已提交审核`,
+          personIds: [updated.reviewerId, updated.acceptorId].filter((personId): personId is string => personId !== null),
+        });
+      }
+      return (await this.toIssueViews(actor, [updated], await this.authorizedProjectIds(actor), tx))[0]!;
+    }, { participants: ['notifications'] });
+    const transitioned = parsed.status === 'done'
+      ? await withModuleInvocation(this.runtime, actor, 'work', 'work.transition_issue.code_refresh', async () => {
+        await refreshCodeReviewForCompletion(this.runtime, this, actor, issueId, parsed.version);
+        return transition();
+      })
+      : await transition();
+    await this.requestManagementScan(actor, transitioned.projectId, `issue:${transitioned.id}:transition:${transitioned.rowVersion}`);
+    return transitioned;
+  }
+
+  async blockIssue(actor: Actor, issueId: string, input: BlockInput): Promise<IssueView> {
+    const parsed = blockInputSchema.parse(input);
+    const blocked = await moduleTransaction(this.runtime, actor, 'work', 'work.block_issue', async tx => {
+      const issue = await this.lockIssue(tx, actor.tenantId, issueId);
+      const authorization = await this.requireWritableProject(actor, issue.projectId, false, tx);
+      if (issue.rowVersion !== parsed.version) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
+      if (issue.status === 'done' || issue.status === 'cancelled') throw new DomainError(409, 'ISSUE_CLOSED', '已结束任务不能更新阻塞状态');
+      if (authorization.membership.role !== 'manager' && issue.assigneeId !== actor.personId) {
+        throw new DomainError(403, 'ISSUE_UPDATE_DENIED', '仅负责人或项目负责人可以更新阻塞状态');
+      }
+      const [updated] = await tx.update(issues).set({
+        blockedReason: parsed.reason, rowVersion: sql`${issues.rowVersion} + 1`, updatedAt: new Date().toISOString(),
+      }).where(and(eq(issues.tenantId, actor.tenantId), eq(issues.id, issue.id), eq(issues.rowVersion, parsed.version))).returning();
+      if (!updated) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
+      await this.audit(tx, actor, parsed.reason ? 'issue.blocked' : 'issue.unblocked', issue.id, { reason: parsed.reason });
+      if (parsed.reason) {
+        await this.enqueueNotification(tx, {
+          actor,
+          source: issueNotificationSource(issue.id, updated.rowVersion),
+          eventKey: `issue:${issue.id}:blocked:${updated.rowVersion}`,
+          kind: 'issue_blocked',
+          message: `${issue.title} 已标记阻塞：${parsed.reason}`,
+          personIds: await this.directManagerIds(tx, actor.tenantId, issue.projectId),
+        });
+      }
+      return (await this.toIssueViews(actor, [updated], await this.authorizedProjectIds(actor), tx))[0]!;
+    }, { participants: ['notifications'] });
+    await this.requestManagementScan(actor, blocked.projectId, `issue:${blocked.id}:block:${blocked.rowVersion}`);
+    return blocked;
+  }
+
+  async returnIssue(actor: Actor, issueId: string, input: ReturnInput): Promise<IssueView> {
+    const parsed = returnInputSchema.parse(input);
+    const returned = await moduleTransaction(this.runtime, actor, 'work', 'work.return_issue', async tx => {
+      const issue = await this.lockIssue(tx, actor.tenantId, issueId);
+      const authorization = await this.requireWritableProject(actor, issue.projectId, false, tx);
+      if (issue.status !== 'review') throw new DomainError(409, 'INVALID_ISSUE_TRANSITION', '仅审核中的任务可以退回');
+      if (issue.rowVersion !== parsed.version) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
+      if (authorization.membership.role !== 'manager' && issue.reviewerId !== actor.personId && issue.acceptorId !== actor.personId) {
+        throw new DomainError(403, 'REVIEWER_REQUIRED', '仅指定审核/验收人或项目负责人可以退回任务');
+      }
+      const [updated] = await tx.update(issues).set({
+        status: 'active', responseNote: parsed.reason, rowVersion: sql`${issues.rowVersion} + 1`, updatedAt: new Date().toISOString(),
+      }).where(and(eq(issues.tenantId, actor.tenantId), eq(issues.id, issue.id), eq(issues.rowVersion, parsed.version))).returning();
+      if (!updated) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
+      await this.audit(tx, actor, 'issue.returned', issue.id, { reason: parsed.reason });
+      if (updated.assigneeId) {
+        await this.enqueueNotification(tx, {
+          actor,
+          source: issueNotificationSource(issue.id, updated.rowVersion),
+          eventKey: `issue:${issue.id}:returned:${updated.rowVersion}`,
+          kind: 'issue_returned',
+          message: `${issue.title} 已被退回：${parsed.reason}`,
+          personIds: [updated.assigneeId],
+        });
+      }
+      return (await this.toIssueViews(actor, [updated], await this.authorizedProjectIds(actor), tx))[0]!;
+    }, { participants: ['notifications'] });
+    await this.requestManagementScan(actor, returned.projectId, `issue:${returned.id}:returned:${returned.rowVersion}`);
+    return returned;
+  }
+
+  async reopenIssue(actor: Actor, issueId: string, input: ReopenInput): Promise<IssueView> {
+    const parsed = reopenInputSchema.parse(input);
+    const reopened = await moduleTransaction(this.runtime, actor, 'work', 'work.reopen_issue', async tx => {
+      const issue = await this.lockIssue(tx, actor.tenantId, issueId);
+      await this.requireWritableProject(actor, issue.projectId, true, tx);
+      if (issue.rowVersion !== parsed.version) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
+      await tx.update(issueCommitments).set({ state: 'superseded', supersededAt: new Date().toISOString() }).where(and(
+        eq(issueCommitments.tenantId, actor.tenantId), eq(issueCommitments.issueId, issue.id), eq(issueCommitments.state, 'committed'),
+      ));
+      const [updated] = await tx.update(issues).set({
+        status: 'backlog', assigneeId: null, assignmentStatus: null, proposedDueAt: null, committedDueAt: null,
+        plannedStart: null, plannedEnd: null, actualCompletedAt: null, blockedReason: null, responseNote: parsed.reason,
+        rowVersion: sql`${issues.rowVersion} + 1`, updatedAt: new Date().toISOString(),
+      }).where(and(eq(issues.tenantId, actor.tenantId), eq(issues.id, issue.id), eq(issues.rowVersion, parsed.version))).returning();
+      if (!updated) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
+      await this.audit(tx, actor, 'issue.reopened', issue.id, { reason: parsed.reason });
+      return (await this.toIssueViews(actor, [updated], await this.authorizedProjectIds(actor), tx))[0]!;
+    });
+    await this.requestManagementScan(actor, reopened.projectId, `issue:${reopened.id}:reopened:${reopened.rowVersion}`);
+    return reopened;
+  }
+
+  async listDependencies(actor: Actor, issueId: string): Promise<IssueView['dependencySummaries']> {
+    const source = await this.getIssue(actor, issueId);
+    const [links, visibleProjectIds] = await Promise.all([
+      moduleReadDatabase(this.runtime).select({ dependency: issueDependencies, issue: issues }).from(issueDependencies)
+        .innerJoin(issues, and(eq(issues.tenantId, issueDependencies.tenantId), eq(issues.id, issueDependencies.dependsOnIssueId)))
+        .where(and(eq(issueDependencies.tenantId, actor.tenantId), eq(issueDependencies.issueId, source.id))),
+      this.authorizedProjectIds(actor),
+    ]);
+    return links.filter(link => visibleProjectIds.includes(link.issue.projectId)).map(link => ({
+      id: link.issue.id, title: link.issue.title, status: link.issue.status, kind: link.dependency.kind,
+    }));
+  }
+
+  async setDependencies(actor: Actor, issueId: string, input: DependencySetInput): Promise<IssueView> {
+    const parsed = dependencySetInputSchema.parse(input);
+    const dependencyUpdated = await moduleTransaction(this.runtime, actor, 'work', 'work.set_dependencies', async tx => {
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${actor.tenantId}))`);
+      const issue = await this.lockIssue(tx, actor.tenantId, issueId);
+      await this.requireWritableProject(actor, issue.projectId, true, tx);
+      if (issue.rowVersion !== parsed.version) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
+      const ids = parsed.dependencies.map(dependency => dependency.dependsOnIssueId);
+      if (new Set(ids).size !== ids.length || ids.includes(issue.id)) throw new DomainError(400, 'INVALID_DEPENDENCY', '依赖不能重复或指向自身');
+      if (ids.length > 0) {
+        const targets = await tx.select().from(issues).where(and(eq(issues.tenantId, actor.tenantId), inArray(issues.id, ids)));
+        if (targets.length !== ids.length) throw new DomainError(404, 'DEPENDENCY_NOT_FOUND', '存在不存在的依赖任务');
+        for (const target of targets) await this.requireWritableProject(actor, target.projectId, true, tx);
+      }
+      await this.assertNoDependencyCycle(tx, actor.tenantId, issue.id, parsed.dependencies.filter(dependency => dependency.kind === 'blocks').map(dependency => dependency.dependsOnIssueId));
+      await tx.delete(issueDependencies).where(and(eq(issueDependencies.tenantId, actor.tenantId), eq(issueDependencies.issueId, issue.id)));
+      if (parsed.dependencies.length > 0) {
+        await tx.insert(issueDependencies).values(parsed.dependencies.map(dependency => ({
+          tenantId: actor.tenantId, issueId: issue.id, dependsOnIssueId: dependency.dependsOnIssueId, kind: dependency.kind,
+        })));
+      }
+      const [updated] = await tx.update(issues).set({
+        rowVersion: sql`${issues.rowVersion} + 1`,
+        updatedAt: new Date().toISOString(),
+      }).where(and(
+        eq(issues.tenantId, actor.tenantId), eq(issues.id, issue.id), eq(issues.rowVersion, parsed.version),
+      )).returning();
+      if (!updated) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
+      await this.audit(tx, actor, 'issue.dependencies_updated', issue.id, { dependencies: parsed.dependencies });
+      return (await this.toIssueViews(actor, [updated], await this.authorizedProjectIds(actor), tx))[0]!;
+    });
+    await this.requestManagementScan(actor, dependencyUpdated.projectId, `issue:${dependencyUpdated.id}:dependencies:${dependencyUpdated.rowVersion}`);
+    return dependencyUpdated;
+  }
+
+  async createProposal(actor: Actor, projectId: string, input: ProposalInput, run?: { id: string; token: string }): Promise<ProposalView> {
+    const parsed = proposalInputSchema.parse(input);
+    return moduleTransaction(this.runtime, actor, 'work', 'work.create_proposal', async tx => {
+      await this.requireWritableProject(actor, projectId, true, tx);
+      const workEpoch = this.currentWorkEpoch(tx);
+      const writableRun = run ? await this.assertWritableRun(tx, actor, projectId, run) : null;
+      if (run && writableRun) {
+        const [prior] = await tx.select().from(proposals).where(and(
+          eq(proposals.tenantId, actor.tenantId),
+          eq(proposals.runId, run.id),
+        ));
+        if (prior) {
+          this.assertCurrentProposalEpoch(prior, workEpoch);
+          const sameInput = prior.projectId === projectId
+            && prior.content.issueId === parsed.issueId
+            && prior.content.personId === parsed.personId
+            && prior.content.weekStart === parsed.weekStart
+            && prior.content.hours === parsed.hours
+            && prior.content.dueAt === parsed.dueAt
+            && prior.content.plannedStart === parsed.plannedStart
+            && prior.content.plannedEnd === parsed.plannedEnd
+            && prior.content.rationale === parsed.rationale;
+          if (!sameInput) throw new DomainError(409, 'PROPOSAL_IDEMPOTENCY_CONFLICT', '本次运行已保存不同内容的提案');
+          await this.appendRunArtifact(
+            tx,
+            actor,
+            projectId,
+            run,
+            writableRun,
+            { owner: 'work', type: 'proposal', id: prior.id, contractVersion: 1 },
+          );
+          return toProposalView(prior);
+        }
+      }
+      const issue = await this.lockIssue(tx, actor.tenantId, parsed.issueId);
+      if (issue.projectId !== projectId) throw new DomainError(409, 'ISSUE_PROJECT_MISMATCH', '任务不属于当前项目');
+      if (issue.workflow.preset !== 'strict') throw new DomainError(409, 'SIMPLE_ASSIGNMENT_REQUIRED', '简洁协作使用明确分派和负责人确认，不创建工时安排提案');
+      if (issue.status === 'done' || issue.status === 'cancelled' || issue.status === 'triage') {
+        throw new DomainError(409, 'ISSUE_NOT_ASSIGNABLE', '当前任务尚未分诊完成或已结束，不能安排');
+      }
+      if (issue.title.length === 0 || issue.body.length === 0 || issue.acceptance.length === 0 || issue.estimateHours === null) {
+        throw new DomainError(409, 'ISSUE_INCOMPLETE', '任务必须具备范围、验收标准和工作量估计后才能安排');
+      }
+      const [pending] = await tx.select({ id: proposals.id }).from(proposals).where(and(
+        eq(proposals.tenantId, actor.tenantId),
+        eq(proposals.projectId, projectId),
+        eq(proposals.status, 'pending'),
+        eq(proposals.workEpoch, workEpoch),
+        sql`${proposals.content}->>'issueId' = ${issue.id}`,
+      ));
+      if (pending) throw new DomainError(409, 'ISSUE_REPLAN_PENDING', '任务已有待处理的安排变更提案');
+      const assignee = await this.eligibleMember(tx, actor.tenantId, projectId, parsed.personId, 'executor');
+      const [capacity] = await tx.select().from(capacityWindows).where(and(
+        eq(capacityWindows.tenantId, actor.tenantId), eq(capacityWindows.personId, parsed.personId), eq(capacityWindows.weekStart, parsed.weekStart),
+      )).for('update');
+      if (!capacity || !this.isFreshCapacity(capacity)) throw new DomainError(409, 'CAPACITY_UNKNOWN', '人员容量缺失或已过期，不能创建安排提案');
+      const [previousAllocation] = await tx.select().from(allocations).where(and(
+        eq(allocations.tenantId, actor.tenantId), eq(allocations.issueId, issue.id),
+      )).for('update');
+      const capacityUsed = await this.capacityUsed(tx, actor.tenantId, parsed.personId, parsed.weekStart, previousAllocation);
+      const capacityRemaining = this.availableHours(capacity) - capacityUsed;
+      if (capacityRemaining < parsed.hours) throw new DomainError(409, 'CAPACITY_EXCEEDED', '该人员在所选周没有足够可安排容量');
+      if (this.shanghaiDate(parsed.dueAt) < parsed.weekStart || this.shanghaiDate(parsed.dueAt) >= this.weekAfter(parsed.weekStart)) {
+        throw new DomainError(409, 'DUE_DATE_OUTSIDE_WINDOW', '承诺日期必须位于所选容量周内（亚洲/上海时区）');
+      }
+      const content: ProposalContent = {
+        ...parsed,
+        action: issue.assigneeId ? 'replan' : 'assign',
+        issueVersion: issue.rowVersion,
+        capacityVersion: capacity.rowVersion,
+        capacityUsed,
+        issueTitle: issue.title,
+        personName: assignee.name,
+        capacityRemaining,
+        priorAssigneeId: issue.assigneeId,
+        priorWeekStart: previousAllocation?.weekStart ?? null,
+        priorHours: previousAllocation?.hours ?? null,
+        priorCommittedDueAt: issue.committedDueAt,
+      };
+      const contentHash = createHash('sha256').update(JSON.stringify(content)).digest('hex');
+      const [proposal] = await tx.insert(proposals).values({
+        id: randomUUID(), tenantId: actor.tenantId, projectId, createdBy: actor.personId, runId: run?.id ?? null,
+        workEpoch, content, contentHash, version: 1, status: 'pending', expiresAt: new Date(Date.now() + proposalTtlMilliseconds).toISOString(),
+      }).returning();
+      if (run && writableRun) {
+        await this.appendRunArtifact(
+          tx,
+          actor,
+          projectId,
+          run,
+          writableRun,
+          { owner: 'work', type: 'proposal', id: proposal.id, contractVersion: 1 },
+        );
+      }
+      await this.audit(tx, actor, 'proposal.created', proposal.id, { contentHash, issueId: issue.id, action: content.action });
+      return toProposalView(proposal);
+    }, { participants: run ? ['agent'] : [] });
+  }
+
+  async listProposals(actor: Actor, projectId: string): Promise<ProposalView[]> {
+    await this.requireProject(actor, projectId, true);
+    const rows = await moduleReadDatabase(this.runtime).select().from(proposals).where(and(
+      eq(proposals.tenantId, actor.tenantId), eq(proposals.projectId, projectId),
+    ));
+    return rows.map(proposal => toProposalView(proposal));
+  }
+
+  async approveProposal(actor: Actor, proposalId: string, input: ApproveInput): Promise<ProposalView> {
+    const parsed = approveInputSchema.parse(input);
+    const approved = await moduleTransaction(this.runtime, actor, 'work', 'work.approve_proposal', async tx => {
+      const [proposal] = await tx.select().from(proposals).where(and(
+        eq(proposals.tenantId, actor.tenantId), eq(proposals.id, proposalId),
+      )).for('update');
+      if (!proposal) throw new DomainError(404, 'PROPOSAL_NOT_FOUND', '提案不存在');
+      await this.requireWritableProject(actor, proposal.projectId, true, tx);
+      const workEpoch = this.currentWorkEpoch(tx);
+      if (proposal.version !== parsed.version || proposal.contentHash !== parsed.contentHash) throw new DomainError(409, 'PROPOSAL_VERSION_CONFLICT', '提案版本或内容哈希已过期');
+      this.assertCurrentProposalEpoch(proposal, workEpoch);
+      if (proposal.status === 'applied') return toProposalView(proposal);
+      if (proposal.status !== 'pending' || Date.parse(proposal.expiresAt) <= Date.now()) throw new DomainError(409, 'PROPOSAL_NOT_PENDING', '提案当前不能批准');
+      const issue = await this.lockIssue(tx, actor.tenantId, proposal.content.issueId);
+      if (issue.workflow.preset !== 'strict') throw new DomainError(409, 'SIMPLE_ASSIGNMENT_REQUIRED', '简洁协作不能批准工时安排提案');
+      if (issue.projectId !== proposal.projectId || issue.rowVersion !== proposal.content.issueVersion || issue.status === 'done' || issue.status === 'cancelled') {
+        throw new DomainError(409, 'ISSUE_CHANGED', '任务已变更，请重新生成安排提案');
+      }
+      const assignee = await this.eligibleMember(tx, actor.tenantId, proposal.projectId, proposal.content.personId, 'executor');
+      const [previousAllocation] = await tx.select().from(allocations).where(and(
+        eq(allocations.tenantId, actor.tenantId), eq(allocations.issueId, issue.id),
+      )).for('update');
+      const [capacity] = await tx.select().from(capacityWindows).where(and(
+        eq(capacityWindows.tenantId, actor.tenantId), eq(capacityWindows.personId, proposal.content.personId), eq(capacityWindows.weekStart, proposal.content.weekStart),
+      )).for('update');
+      if (!capacity || !this.isFreshCapacity(capacity)) throw new DomainError(409, 'CAPACITY_UNKNOWN', '人员容量缺失或已过期，不能批准安排');
+      const used = await this.capacityUsed(tx, actor.tenantId, proposal.content.personId, proposal.content.weekStart, previousAllocation);
+      const remaining = this.availableHours(capacity) - used;
+      if (capacity.rowVersion !== proposal.content.capacityVersion || used !== proposal.content.capacityUsed || remaining < proposal.content.hours) {
+        throw new DomainError(409, 'CAPACITY_CHANGED', '容量已变更，请重新生成安排提案');
+      }
+      await this.releaseAllocation(tx, actor.tenantId, issue.id);
+      await tx.update(issueCommitments).set({ state: 'superseded', supersededAt: new Date().toISOString() }).where(and(
+        eq(issueCommitments.tenantId, actor.tenantId), eq(issueCommitments.issueId, issue.id),
+        inArray(issueCommitments.state, ['pending_ack', 'committed', 'conflicted']),
+      ));
+      const now = new Date().toISOString();
+      const [updatedIssue] = await tx.update(issues).set({
+        status: 'planned', assigneeId: proposal.content.personId, assignmentStatus: 'pending_ack',
+        proposedDueAt: proposal.content.dueAt, committedDueAt: null, plannedStart: proposal.content.plannedStart,
+        plannedEnd: proposal.content.plannedEnd, responseNote: null, rowVersion: sql`${issues.rowVersion} + 1`, updatedAt: now,
+      }).where(and(eq(issues.tenantId, actor.tenantId), eq(issues.id, issue.id), eq(issues.rowVersion, proposal.content.issueVersion))).returning();
+      if (!updatedIssue) throw new DomainError(409, 'ISSUE_CHANGED', '任务已变更，请重新生成安排提案');
+      await tx.insert(allocations).values({
+        id: randomUUID(), tenantId: actor.tenantId, issueId: issue.id, personId: proposal.content.personId,
+        weekStart: proposal.content.weekStart, hours: proposal.content.hours, state: 'tentative',
+      });
+      await tx.insert(issueCommitments).values({
+        id: randomUUID(), tenantId: actor.tenantId, issueId: issue.id, personId: proposal.content.personId,
+        weekStart: proposal.content.weekStart, hours: proposal.content.hours, dueAt: proposal.content.dueAt,
+        plannedStart: proposal.content.plannedStart, plannedEnd: proposal.content.plannedEnd, state: 'pending_ack',
+        reason: proposal.content.rationale, approvedBy: actor.personId,
+      });
+      const [updatedProposal] = await tx.update(proposals).set({
+        status: 'applied', approvedBy: actor.personId, approvedAt: now, executedAt: now,
+      }).where(and(eq(proposals.tenantId, actor.tenantId), eq(proposals.id, proposal.id), eq(proposals.status, 'pending'))).returning();
+      if (!updatedProposal) throw new DomainError(409, 'PROPOSAL_NOT_PENDING', '提案当前不能批准');
+      await this.audit(tx, actor, 'proposal.approved', proposal.id, {
+        issueId: issue.id, assigneeId: assignee.id, action: proposal.content.action, priorAssigneeId: proposal.content.priorAssigneeId,
+      });
+      await this.enqueueNotification(tx, {
+        actor, source: issueNotificationSource(issue.id, updatedIssue.rowVersion), eventKey: `proposal:${proposal.id}:assignment`,
+        kind: 'assignment_pending', message: `您有一项待确认任务：${issue.title}`, personIds: [proposal.content.personId],
+      });
+      return toProposalView(updatedProposal);
+    }, { participants: ['notifications'] });
+    await this.requestManagementScan(actor, approved.projectId, `proposal:${approved.id}:approved`);
+    return approved;
+  }
+
+  async rejectProposal(actor: Actor, proposalId: string, input: ApproveInput): Promise<ProposalView> {
+    const parsed = approveInputSchema.parse(input);
+    return moduleTransaction(this.runtime, actor, 'work', 'work.reject_proposal', async tx => {
+      const [proposal] = await tx.select().from(proposals).where(and(
+        eq(proposals.tenantId, actor.tenantId), eq(proposals.id, proposalId),
+      )).for('update');
+      if (!proposal) throw new DomainError(404, 'PROPOSAL_NOT_FOUND', '提案不存在');
+      await this.requireWritableProject(actor, proposal.projectId, true, tx);
+      const workEpoch = this.currentWorkEpoch(tx);
+      if (proposal.version !== parsed.version || proposal.contentHash !== parsed.contentHash) {
+        throw new DomainError(409, 'PROPOSAL_VERSION_CONFLICT', '提案版本或内容哈希已过期');
+      }
+      this.assertCurrentProposalEpoch(proposal, workEpoch);
+      if (proposal.status !== 'pending') {
+        throw new DomainError(409, 'PROPOSAL_NOT_PENDING', '提案当前不能退回');
+      }
+      const [updated] = await tx.update(proposals).set({ status: 'rejected' }).where(and(
+        eq(proposals.tenantId, actor.tenantId), eq(proposals.id, proposal.id), eq(proposals.status, 'pending'),
+      )).returning();
+      if (!updated) throw new DomainError(409, 'PROPOSAL_NOT_PENDING', '提案当前不能退回');
+      await this.audit(tx, actor, 'proposal.rejected', proposal.id, { version: proposal.version, contentHash: proposal.contentHash });
+      return toProposalView(updated);
+    });
+  }
+
+  async respondToIssue(actor: Actor, issueId: string, input: ResponseInput): Promise<IssueView> {
+    const parsed = responseInputSchema.parse(input);
+    const response = await moduleTransaction(this.runtime, actor, 'work', 'work.respond_to_issue', async tx => {
+      const issue = await this.lockIssue(tx, actor.tenantId, issueId);
+      await this.requireWritableProject(actor, issue.projectId, false, tx);
+      if (issue.assigneeId !== actor.personId) {
+        throw new DomainError(403, 'ASSIGNEE_REQUIRED', '只有当前负责人可以反馈分派结果');
+      }
+      if (issue.rowVersion !== parsed.version) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
+      if (issue.assignmentStatus !== 'pending_ack') throw new DomainError(409, 'ASSIGNMENT_NOT_PENDING', '当前安排不再等待确认，请刷新后重试');
+      const accepted = parsed.response === 'accept';
+      const now = new Date().toISOString();
+      let commitmentId: string | null = null;
+      if (issue.workflow.preset === 'strict') {
+        const commitment = await this.currentCommitment(tx, actor.tenantId, issue.id);
+        if (!commitment || commitment.personId !== actor.personId) throw new DomainError(409, 'COMMITMENT_MISSING', '任务承诺记录不存在或已变更');
+        commitmentId = commitment.id;
+        if (accepted) {
+          const confirmed = await tx.update(allocations).set({ state: 'confirmed' }).where(and(
+            eq(allocations.tenantId, actor.tenantId), eq(allocations.issueId, issue.id), eq(allocations.personId, actor.personId), eq(allocations.state, 'tentative'),
+          )).returning();
+          if (confirmed.length === 0) throw new DomainError(409, 'ALLOCATION_MISSING', '任务暂定容量记录不存在');
+        } else {
+          await this.releaseAllocation(tx, actor.tenantId, issue.id);
+        }
+        await tx.update(issueCommitments).set({
+          state: accepted ? 'committed' : 'conflicted', acceptedAt: accepted ? now : null,
+        }).where(and(eq(issueCommitments.tenantId, actor.tenantId), eq(issueCommitments.id, commitment.id), eq(issueCommitments.state, 'pending_ack')));
+      } else if (issue.status !== 'planned') {
+        throw new DomainError(409, 'ASSIGNMENT_NOT_PENDING', '协作事项已不在待确认分派阶段');
+      }
+      const [updated] = await tx.update(issues).set({
+        assignmentStatus: accepted ? 'accepted' : 'conflict', committedDueAt: accepted && issue.workflow.preset === 'strict' ? issue.proposedDueAt : null,
+        responseNote: parsed.note, rowVersion: sql`${issues.rowVersion} + 1`, updatedAt: now,
+      }).where(and(
+        eq(issues.tenantId, actor.tenantId), eq(issues.id, issue.id), eq(issues.rowVersion, parsed.version), eq(issues.assignmentStatus, 'pending_ack'),
+      )).returning();
+      if (!updated) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
+      const managers = await this.directManagerIds(tx, actor.tenantId, issue.projectId);
+      await this.enqueueNotification(tx, {
+        actor, source: issueNotificationSource(issue.id, updated.rowVersion), eventKey: `issue:${issue.id}:assignment:${updated.rowVersion}`,
+        kind: accepted ? 'assignment_accepted' : 'assignment_conflict',
+        message: accepted ? `${issue.title} 已确认安排` : `${issue.title} 反馈了安排冲突`,
+        personIds: managers,
+      });
+      await this.audit(tx, actor, 'assignment.responded', issue.id, { response: parsed.response, note: parsed.note, commitmentId, workflow: issue.workflow });
+      return (await this.toIssueViews(actor, [updated], await this.authorizedProjectIds(actor), tx))[0]!;
+    }, { participants: ['notifications'] });
+    await this.requestManagementScan(actor, response.projectId, `issue:${response.id}:assignment:${response.rowVersion}`);
+    return response;
+  }
+
+  async listCommitments(actor: Actor, issueId: string): Promise<CommitmentView[]> {
+    await this.getIssue(actor, issueId);
+    const rows = await moduleReadDatabase(this.runtime).select().from(issueCommitments).where(and(
+      eq(issueCommitments.tenantId, actor.tenantId), eq(issueCommitments.issueId, issueId),
+    )).orderBy(desc(issueCommitments.createdAt));
+    return rows.map(commitment => ({
+      id: commitment.id, issueId: commitment.issueId, personId: commitment.personId, weekStart: commitment.weekStart, hours: commitment.hours,
+      dueAt: commitment.dueAt, plannedStart: commitment.plannedStart, plannedEnd: commitment.plannedEnd, state: commitment.state,
+      reason: commitment.reason, approvedBy: commitment.approvedBy, acceptedAt: commitment.acceptedAt,
+      supersededAt: commitment.supersededAt, createdAt: commitment.createdAt,
+    }));
+  }
+
+
+  async listWorkItemVersions(actor: Actor, issueId: string): Promise<WorkItemVersionView[]> {
+    await this.getIssue(actor, issueId);
+    const [own, linked] = await Promise.all([
+      moduleReadDatabase(this.runtime).select().from(issueFeatureHistories).where(and(
+        eq(issueFeatureHistories.tenantId, actor.tenantId),
+        eq(issueFeatureHistories.issueId, issueId),
+      )),
+      moduleReadDatabase(this.runtime).select({ history: issueFeatureHistories }).from(issueFeatureHistoryLinks)
+        .innerJoin(issueFeatureHistories, and(
+          eq(issueFeatureHistories.tenantId, issueFeatureHistoryLinks.tenantId),
+          eq(issueFeatureHistories.id, issueFeatureHistoryLinks.featureHistoryId),
+        ))
+        .where(and(
+          eq(issueFeatureHistoryLinks.tenantId, actor.tenantId),
+          eq(issueFeatureHistoryLinks.issueId, issueId),
+        )),
+    ]);
+    const versions = new Map(own.map(version => [version.id, version]));
+    for (const { history } of linked) versions.set(history.id, history);
+    return [...versions.values()]
+      .sort((left, right) => right.createdAt.localeCompare(left.createdAt) || right.version - left.version || right.id.localeCompare(left.id))
+      .map(version => ({
+        id: version.id, issueId: version.issueId, version: version.version, title: version.title, body: version.body,
+        acceptance: version.acceptance, createdBy: version.createdBy, approvedBy: version.approvedBy,
+        approvedAt: version.approvedAt, createdAt: version.createdAt, wasCurrent: version.wasCurrent,
+      }));
+  }
+  async listIntakes(actor: Actor, projectId: string): Promise<IntakeView[]> {
+    await this.requireProject(actor, projectId, true);
+    const rows = await moduleReadDatabase(this.runtime).select().from(workIntakes).where(and(
+      eq(workIntakes.tenantId, actor.tenantId), eq(workIntakes.projectId, projectId),
+    )).orderBy(desc(workIntakes.createdAt));
+    return rows.map(intake => toIntakeView(intake));
+  }
+
+  async createIntake(actor: Actor, projectId: string, input: IntakeInput): Promise<IntakeView> {
+    const parsed = intakeInputSchema.parse(input);
+    const intake = await moduleTransaction(this.runtime, actor, 'work', 'work.create_intake', async tx => {
+      await this.requireWritableProject(actor, projectId, false, tx);
+      const [intake] = await tx.insert(workIntakes).values({
+        id: randomUUID(), tenantId: actor.tenantId, projectId, title: parsed.title, body: parsed.body,
+        requestedDate: parsed.requestedDate, createdBy: actor.personId, status: 'open',
+      }).returning();
+      await this.audit(tx, actor, 'intake.created', intake.id, { projectId });
+      return toIntakeView(intake);
+    });
+    await this.requestManagementScan(actor, projectId, `intake:${intake.id}:created:${intake.rowVersion}`);
+    return intake;
+  }
+  async createAgentIntake(
+    actor: Actor,
+    projectId: string,
+    input: IntakeInput,
+    run: { id: string; token: string },
+    draftKey: string,
+  ): Promise<IntakeView> {
+    const parsed = intakeInputSchema.parse(input);
+    idSchema.parse(run.id);
+    idSchema.parse(run.token);
+    draftKey = draftKey.trim();
+    if (draftKey.length === 0 || draftKey.length > 128) {
+      throw new DomainError(400, 'AGENT_INTAKE_DRAFT_KEY_INVALID', 'Agent 分诊草稿键无效');
+    }
+    const intakeId = agentIntakeId(run.id, draftKey);
+    const result = await moduleTransaction(this.runtime, actor, 'work', 'work.create_agent_intake', async tx => {
+      await this.requireWritableProject(actor, projectId, true, tx);
+      await this.assertWritableRun(tx, actor, projectId, run);
+      const [existing] = await tx.select().from(workIntakes).where(and(
+        eq(workIntakes.tenantId, actor.tenantId),
+        eq(workIntakes.id, intakeId),
+      )).for('update');
+      if (existing) {
+        const sameInput = existing.projectId === projectId
+          && existing.createdBy === actor.personId
+          && existing.title === parsed.title
+          && existing.body === parsed.body
+          && existing.requestedDate === parsed.requestedDate;
+        if (!sameInput) {
+          throw new DomainError(409, 'AGENT_INTAKE_IDEMPOTENCY_CONFLICT', '同一运行草稿键已保存不同的分诊输入');
+        }
+        return { intake: toIntakeView(existing), created: false };
+      }
+      const [created] = await tx.insert(workIntakes).values({
+        id: intakeId,
+        tenantId: actor.tenantId,
+        projectId,
+        title: parsed.title,
+        body: parsed.body,
+        requestedDate: parsed.requestedDate,
+        createdBy: actor.personId,
+        status: 'open',
+      }).returning();
+      if (!created) throw new DomainError(500, 'AGENT_INTAKE_CREATE_FAILED', '无法保存 Agent 分诊输入');
+      await this.audit(tx, actor, 'intake.agent_draft_created', created.id, {
+        projectId,
+        runId: run.id,
+        draftKeyHash: createHash('sha256').update(draftKey).digest('hex'),
+      });
+      return { intake: toIntakeView(created), created: true };
+    }, { participants: ['agent'] });
+    if (result.created) {
+      await this.requestManagementScan(actor, projectId, `intake:${result.intake.id}:agent-draft-created`);
+    }
+    return result.intake;
+  }
+
+
+  async acceptIntake(actor: Actor, intakeId: string, input: IntakeAcceptInput): Promise<IssueView> {
+    const parsed = intakeAcceptInputSchema.parse(input);
+    const accepted = await moduleTransaction(this.runtime, actor, 'work', 'work.accept_intake', async tx => {
+      const [intake] = await tx.select().from(workIntakes).where(and(
+        eq(workIntakes.tenantId, actor.tenantId), eq(workIntakes.id, intakeId),
+      )).for('update');
+      if (!intake) throw new DomainError(404, 'INTAKE_NOT_FOUND', '分诊输入不存在');
+      const { project } = await this.requireWritableProject(actor, intake.projectId, true, tx);
+      const workflow = this.captureIssueWorkflow(project, parsed.issue.scenarioVersion);
+      if (intake.status !== 'open' || intake.rowVersion !== parsed.version) throw new DomainError(409, 'INTAKE_CHANGED', '分诊输入已被处理，请刷新后重试');
+      await this.assertIssueRoleEligibility(tx, actor.tenantId, intake.projectId, parsed.issue.reviewerId, 'reviewer');
+      await this.assertIssueRoleEligibility(tx, actor.tenantId, intake.projectId, parsed.issue.acceptorId, 'acceptor');
+      const [issue] = await tx.insert(issues).values({
+        id: randomUUID(), tenantId: actor.tenantId, projectId: project.id, teamId: project.teamId,
+        title: parsed.issue.title, body: parsed.issue.body, acceptance: parsed.issue.acceptance, ownerId: actor.personId, priority: parsed.issue.priority,
+        kind: parsed.issue.kind, estimateHours: parsed.issue.estimateHours, targetDate: parsed.issue.targetDate,
+        reviewerId: parsed.issue.reviewerId, acceptorId: parsed.issue.acceptorId, status: 'backlog',
+        workflow,
+      }).returning();
+      await tx.update(workIntakes).set({ status: 'accepted', issueId: issue.id, rowVersion: sql`${workIntakes.rowVersion} + 1` }).where(and(
+        eq(workIntakes.tenantId, actor.tenantId), eq(workIntakes.id, intake.id), eq(workIntakes.rowVersion, parsed.version),
+      ));
+      await this.audit(tx, actor, 'intake.accepted', intake.id, { issueId: issue.id });
+      return (await this.toIssueViews(actor, [issue], await this.authorizedProjectIds(actor), tx))[0]!;
+    });
+    await this.requestManagementScan(actor, accepted.projectId, `intake:${intakeId}:accepted:${accepted.rowVersion}`);
+    return accepted;
+  }
+
+  async rejectIntake(actor: Actor, intakeId: string, input: IntakeRejectInput): Promise<IntakeView> {
+    const parsed = intakeRejectInputSchema.parse(input);
+    const rejected = await moduleTransaction(this.runtime, actor, 'work', 'work.reject_intake', async tx => {
+      const [intake] = await tx.select().from(workIntakes).where(and(
+        eq(workIntakes.tenantId, actor.tenantId), eq(workIntakes.id, intakeId),
+      )).for('update');
+      if (!intake) throw new DomainError(404, 'INTAKE_NOT_FOUND', '分诊输入不存在');
+      await this.requireWritableProject(actor, intake.projectId, true, tx);
+      if (intake.status !== 'open' || intake.rowVersion !== parsed.version) throw new DomainError(409, 'INTAKE_CHANGED', '分诊输入已被处理，请刷新后重试');
+      const [updated] = await tx.update(workIntakes).set({
+        status: 'rejected', responseNote: parsed.reason, rowVersion: sql`${workIntakes.rowVersion} + 1`,
+      }).where(and(eq(workIntakes.tenantId, actor.tenantId), eq(workIntakes.id, intake.id), eq(workIntakes.rowVersion, parsed.version))).returning();
+      if (!updated) throw new DomainError(409, 'INTAKE_CHANGED', '分诊输入已被处理，请刷新后重试');
+      await this.audit(tx, actor, 'intake.rejected', intake.id, { reason: parsed.reason });
+      return toIntakeView(updated);
+    });
+    await this.requestManagementScan(actor, rejected.projectId, `intake:${rejected.id}:rejected:${rejected.rowVersion}`);
+    return rejected;
+  }
+
+  async workbench(actor: Actor, projectId: string, focus: WorkbenchFocus = 'all'): Promise<WorkbenchView> {
+    const parsedFocus = workbenchFocusSchema.parse(focus);
+    const authorization = await this.requireProject(actor, projectId);
+    const mode = authorization.membership.role === 'manager' ? 'project' : 'personal';
+    const result = await this.queryIssues(actor, projectId, {
+      mode,
+      includeDescendants: false,
+      page: 1,
+      pageSize: 12,
+      status: parsedFocus === 'review' ? ['review'] : ['triage', 'backlog', 'planned', 'active', 'review'],
+      assignmentStatus: parsedFocus === 'pending'
+        ? 'pending_ack'
+        : parsedFocus === 'conflict'
+          ? 'conflict'
+          : undefined,
+      overdue: parsedFocus === 'overdue' ? true : undefined,
+    });
+    const source = result.items;
+    const [counts] = await moduleReadDatabase(this.runtime).select({
+      open: sql<number>`count(*) filter (where ${issues.status} not in ('done', 'cancelled'))`,
+      pendingConfirmation: sql<number>`count(*) filter (where ${issues.status} not in ('done', 'cancelled') and ${issues.assignmentStatus} = 'pending_ack')`,
+      conflicts: sql<number>`count(*) filter (where ${issues.status} not in ('done', 'cancelled') and ${issues.assignmentStatus} = 'conflict')`,
+      review: sql<number>`count(*) filter (where ${issues.status} = 'review')`,
+      overdue: sql<number>`count(*) filter (where ${issues.status} not in ('done', 'cancelled') and ${issues.committedDueAt} < now())`,
+    }).from(issues).where(and(
+      eq(issues.tenantId, actor.tenantId),
+      eq(issues.projectId, projectId),
+      mode === 'personal' ? eq(issues.assigneeId, actor.personId) : undefined,
+    ));
+    const workEpoch = await this.currentReadWorkEpoch(actor.tenantId);
+    const pendingProposals = authorization.membership.role === 'manager' && workEpoch !== null
+      ? Number((await moduleReadDatabase(this.runtime).select({ total: sql<number>`count(*)` }).from(proposals).where(and(
+        eq(proposals.tenantId, actor.tenantId),
+        eq(proposals.projectId, projectId),
+        eq(proposals.status, 'pending'),
+        eq(proposals.workEpoch, workEpoch),
+      )))[0]?.total ?? 0)
+      : 0;
+    return {
+      asOf: result.asOf,
+      scope: mode,
+      issues: source,
+      counts: {
+        open: Number(counts?.open ?? 0),
+        pendingConfirmation: Number(counts?.pendingConfirmation ?? 0),
+        conflicts: Number(counts?.conflicts ?? 0),
+        review: Number(counts?.review ?? 0),
+        overdue: Number(counts?.overdue ?? 0),
+      },
+      pendingProposals,
+    };
+  }
+
+  async listNotifications(actor: Actor): Promise<NotificationView[]> {
+    if (!this.notifications) throw new DomainError(503, 'NOTIFICATION_SERVICE_UNAVAILABLE', '通知服务尚未注册');
+    return this.notifications.listNotifications(actor);
+  }
+
+  private async toIssueViews(actor: Actor, records: IssueRecord[], visibleProjectIds: string[], tx?: Transaction): Promise<IssueView[]> {
+    if (records.length === 0) return [];
+    const db: Executor = tx ?? moduleReadDatabase(this.runtime);
+    const issueIds = records.map(issue => issue.id);
+    const assigneeIds = [...new Set(records.map(issue => issue.assigneeId).filter((id): id is string => id !== null))];
+    const [assignees, dependencies] = await Promise.all([
+      assigneeIds.length > 0
+        ? db.select().from(people).where(and(eq(people.tenantId, actor.tenantId), inArray(people.id, assigneeIds)))
+        : Promise.resolve([]),
+      db.select({ dependency: issueDependencies, target: issues }).from(issueDependencies)
+        .innerJoin(issues, and(eq(issues.tenantId, issueDependencies.tenantId), eq(issues.id, issueDependencies.dependsOnIssueId)))
+        .where(and(eq(issueDependencies.tenantId, actor.tenantId), inArray(issueDependencies.issueId, issueIds))),
+    ]);
+    const assigneeMap = new Map(assignees.map(person => [person.id, person]));
+    const dependenciesByIssue = new Map<string, IssueView['dependencySummaries']>();
+    for (const row of dependencies) {
+      if (!visibleProjectIds.includes(row.target.projectId)) continue;
+      const current = dependenciesByIssue.get(row.dependency.issueId) ?? [];
+      current.push({ id: row.target.id, title: row.target.title, status: row.target.status, kind: row.dependency.kind });
+      dependenciesByIssue.set(row.dependency.issueId, current);
+    }
+    return records.map(issue => {
+      const dependencySummaries = dependenciesByIssue.get(issue.id) ?? [];
+      const assignee = issue.assigneeId ? assigneeMap.get(issue.assigneeId) ?? null : null;
+      return {
+        id: issue.id, projectId: issue.projectId, teamId: issue.teamId, title: issue.title, body: issue.body, acceptance: issue.acceptance,
+        ownerId: issue.ownerId, priority: issue.priority, kind: issue.kind, estimateHours: issue.estimateHours, targetDate: issue.targetDate,
+        reviewerId: issue.reviewerId, acceptorId: issue.acceptorId, status: issue.status, assigneeId: issue.assigneeId,
+        assignee: assignee ? toPersonView(assignee) : null, assignmentStatus: issue.assignmentStatus, proposedDueAt: issue.proposedDueAt,
+        committedDueAt: issue.committedDueAt, responseNote: issue.responseNote, plannedStart: issue.plannedStart, plannedEnd: issue.plannedEnd,
+        blockedReason: issue.blockedReason, actualStartedAt: issue.actualStartedAt, actualCompletedAt: issue.actualCompletedAt,
+        dependencyIds: dependencySummaries.map(dependency => dependency.id), dependencySummaries,
+        rowVersion: issue.rowVersion, createdAt: issue.createdAt, updatedAt: issue.updatedAt,
+        workflow: issue.workflow,
+      };
+    });
+  }
+
+  private async toPersonalWorkItemViews(
+    actor: Actor,
+    records: IssueRecord[],
+    visibleProjectIds: string[],
+  ): Promise<PersonalWorkItemView[]> {
+    if (records.length === 0) return [];
+    const issueIds = records.map(issue => issue.id);
+    const [views, requesterRows] = await Promise.all([
+      this.toIssueViews(actor, records, visibleProjectIds),
+      moduleReadDatabase(this.runtime).select({ issueId: workIntakes.issueId }).from(workIntakes).where(and(
+        eq(workIntakes.tenantId, actor.tenantId),
+        inArray(workIntakes.issueId, issueIds),
+        eq(workIntakes.createdBy, actor.personId),
+        eq(workIntakes.status, 'accepted'),
+      )),
+    ]);
+    const requesterIssueIds = new Set(requesterRows.map(row => row.issueId));
+    return records.map((issue, index) => {
+      const relations: PersonalWorkItemView['relations'] = [];
+      if (issue.assigneeId === actor.personId) relations.push('assigned');
+      if (issue.ownerId === actor.personId || requesterIssueIds.has(issue.id)) relations.push('created');
+      if (issue.reviewerId === actor.personId) relations.push('reviewing');
+      if (issue.acceptorId === actor.personId) relations.push('accepting');
+      return { ...views[index]!, relations };
+    });
+  }
+
+
+  private async authorizedProjectIds(actor: Actor): Promise<string[]> {
+    const projectsForActor = await this.listProjects(actor);
+    return projectsForActor.map(project => project.id);
+  }
+
+  private async subtreeProjectIds(tenantId: string, rootId: string, db: Executor): Promise<string[]> {
+    const rows = await db.select({ id: projects.id, parentId: projects.parentId }).from(projects).where(eq(projects.tenantId, tenantId));
+    const children = new Map<string | null, string[]>();
+    for (const row of rows) {
+      const current = children.get(row.parentId) ?? [];
+      current.push(row.id);
+      children.set(row.parentId, current);
+    }
+    const result = [rootId];
+    for (let index = 0; index < result.length; index += 1) {
+      for (const child of children.get(result[index]!) ?? []) result.push(child);
+    }
+    return result;
+  }
+
+
+  private async assertIssueRoleEligibility(
+    tx: Transaction,
+    tenantId: string,
+    projectId: string,
+    personId: string | null | undefined,
+    duty: 'reviewer' | 'acceptor',
+  ): Promise<void> {
+    if (!personId) return;
+    await this.eligibleMember(tx, tenantId, projectId, personId, duty);
+  }
+
+  private async eligibleMember(
+    tx: Transaction,
+    tenantId: string,
+    projectId: string,
+    personId: string,
+    duty: 'executor' | 'reviewer' | 'acceptor',
+  ): Promise<typeof people.$inferSelect> {
+    const [row] = await tx.select({ person: people, membership: memberships }).from(people)
+      .innerJoin(memberships, and(eq(memberships.tenantId, people.tenantId), eq(memberships.personId, people.id)))
+      .innerJoin(roleGrants, workProjectGrantPredicate(
+        tenantId,
+        memberships.projectId,
+        memberships.personId,
+        true,
+      ))
+      .where(and(
+        eq(people.tenantId, tenantId),
+        eq(people.id, personId),
+        eq(people.active, true),
+        eq(memberships.projectId, projectId),
+        eq(memberships.acceptingWork, true),
+        sql`${duty} = any(${memberships.duties})`,
+      )).for('update');
+    if (!row) throw new DomainError(409, 'ASSIGNEE_NOT_ELIGIBLE', '人员不具备当前项目有效职责或接单资格');
+    return row.person;
+  }
+
+
+  private async assertHardDependenciesResolved(tx: Transaction, tenantId: string, issueId: string): Promise<void> {
+    const blockers = await tx.select({ status: issues.status }).from(issueDependencies)
+      .innerJoin(issues, and(eq(issues.tenantId, issueDependencies.tenantId), eq(issues.id, issueDependencies.dependsOnIssueId)))
+      .where(and(
+        eq(issueDependencies.tenantId, tenantId), eq(issueDependencies.issueId, issueId), eq(issueDependencies.kind, 'blocks'),
+      ));
+    if (blockers.some(blocker => blocker.status !== 'done')) {
+      throw new DomainError(409, 'HARD_DEPENDENCY_UNRESOLVED', '存在尚未完成的硬前置任务');
+    }
+  }
+
+  private async assertNoDependencyCycle(tx: Transaction, tenantId: string, issueId: string, proposedBlockers: string[]): Promise<void> {
+    const existing = await tx.select().from(issueDependencies).where(and(
+      eq(issueDependencies.tenantId, tenantId), eq(issueDependencies.kind, 'blocks'), sql`${issueDependencies.issueId} <> ${issueId}`,
+    ));
+    const graph = new Map<string, string[]>();
+    for (const edge of existing) {
+      const next = graph.get(edge.issueId) ?? [];
+      next.push(edge.dependsOnIssueId);
+      graph.set(edge.issueId, next);
+    }
+    for (const blocker of proposedBlockers) {
+      const stack = [blocker];
+      const visited = new Set<string>();
+      while (stack.length > 0) {
+        const current = stack.pop()!;
+        if (current === issueId) throw new DomainError(409, 'DEPENDENCY_CYCLE', '硬前置依赖不能形成循环');
+        if (visited.has(current)) continue;
+        visited.add(current);
+        stack.push(...(graph.get(current) ?? []));
+      }
+    }
+  }
+
+  private async enqueueNotification(tx: Transaction, input: NotificationEventInput): Promise<void> {
+    if (!this.notifications) {
+      throw new DomainError(503, 'NOTIFICATION_SERVICE_UNAVAILABLE', '工作模块尚未连接通知投递服务。');
+    }
+    await this.notifications.enqueueEvent(tx, input);
+  }
+
+  private async notificationIssue(
+    tenantId: string,
+    source: NotificationSource,
+    tx: Transaction | undefined,
+    requireCurrentVersion: boolean,
+  ): Promise<IssueRecord> {
+    const resource = source?.resource;
+    if (
+      !resource
+      || resource.owner !== 'work'
+      || resource.type !== 'issue'
+      || resource.contractVersion !== 1
+      || !idSchema.safeParse(resource.id).success
+      || source.version === null
+      || !Number.isInteger(source.version)
+      || source.version < 1
+      || !source.data
+      || typeof source.data !== 'object'
+      || Array.isArray(source.data)
+      || Object.keys(source.data).length !== 0
+    ) {
+      throw new DomainError(403, 'NOTIFICATION_SOURCE_FORBIDDEN', '通知来源不是当前可读取的工作任务。');
+    }
+    const db: Executor = tx ?? moduleReadDatabase(this.runtime);
+    const query = db.select().from(issues).where(and(
+      eq(issues.tenantId, tenantId),
+      eq(issues.id, resource.id),
+    ));
+    const [issue] = tx ? await query.for('share') : await query;
+    if (!issue || requireCurrentVersion && issue.rowVersion !== source.version) {
+      throw new DomainError(403, 'NOTIFICATION_SOURCE_FORBIDDEN', '通知来源任务已更新、删除或不再可读取。');
+    }
+    return issue;
+  }
+
+  private async notificationResourceIssue(tenantId: string, resource: ResourceRef, tx: Transaction): Promise<IssueRecord> {
+    if (
+      resource.owner !== 'work'
+      || resource.type !== 'issue'
+      || resource.contractVersion !== 1
+      || !idSchema.safeParse(resource.id).success
+    ) {
+      throw new DomainError(403, 'NOTIFICATION_SOURCE_FORBIDDEN', '通知预览只支持当前可读取的工作任务。');
+    }
+    const [issue] = await tx.select().from(issues).where(and(
+      eq(issues.tenantId, tenantId),
+      eq(issues.id, resource.id),
+    )).for('share');
+    if (!issue) throw new DomainError(404, 'NOTIFICATION_SOURCE_NOT_FOUND', '通知预览关联的任务不存在。');
+    return issue;
+  }
+
+  private captureIssueWorkflow(project: ProjectRecord, scenarioVersion: number): IssueWorkflow {
+    if (project.scenario.version !== scenarioVersion) {
+      throw new DomainError(409, 'WORK_SCENARIO_CHANGED', '项目场景配置已变更，请核对新规则后重新提交；原草稿未自动迁移');
+    }
+    return { preset: project.scenario.preset, contractVersion: 1, scenarioVersion };
+  }
+
+  private async requireNoArrangementHistory(tx: Transaction, tenantId: string, issueId: string): Promise<void> {
+    const result = await tx.execute<{ retained: boolean }>(sql`select exists(
+      select 1 from ${allocations} where ${allocations.tenantId} = ${tenantId} and ${allocations.issueId} = ${issueId}
+      union all select 1 from ${issueCommitments} where ${issueCommitments.tenantId} = ${tenantId} and ${issueCommitments.issueId} = ${issueId}
+      union all select 1 from ${proposals} where ${proposals.tenantId} = ${tenantId} and ${proposals.content}->>'issueId' = ${issueId}
+      union all select 1 from ${issueFeatureHistories} where ${issueFeatureHistories.tenantId} = ${tenantId} and ${issueFeatureHistories.issueId} = ${issueId}
+      union all select 1 from ${issueFeatureHistoryLinks} where ${issueFeatureHistoryLinks.tenantId} = ${tenantId}
+        and (${issueFeatureHistoryLinks.issueId} = ${issueId} or ${issueFeatureHistoryLinks.featureIssueId} = ${issueId})
+    ) as retained`);
+    if (result.rows[0]?.retained) {
+      throw new DomainError(409, 'WORKFLOW_MIGRATION_BLOCKED', '工作项已有容量、承诺、批准或版本引用历史，必须保留原流程和解释责任');
+    }
+  }
+
+  private async lockIssue(tx: Transaction, tenantId: string, issueId: string): Promise<IssueRecord> {
+    const [issue] = await tx.select().from(issues).where(and(eq(issues.tenantId, tenantId), eq(issues.id, issueId))).for('update');
+    if (!issue) throw new DomainError(404, 'ISSUE_NOT_FOUND', '任务不存在');
+    return issue;
+  }
+
+  private async releaseAllocation(tx: Transaction, tenantId: string, issueId: string): Promise<void> {
+    await tx.delete(allocations).where(and(eq(allocations.tenantId, tenantId), eq(allocations.issueId, issueId)));
+  }
+
+  private async currentCommitment(tx: Transaction, tenantId: string, issueId: string) {
+    const [commitment] = await tx.select().from(issueCommitments).where(and(
+      eq(issueCommitments.tenantId, tenantId), eq(issueCommitments.issueId, issueId), eq(issueCommitments.state, 'pending_ack'),
+    )).orderBy(desc(issueCommitments.createdAt)).limit(1).for('update');
+    return commitment;
+  }
+
+  private currentWorkEpoch(tx: Transaction): number {
+    const binding = captureModuleInvocationSource(this.runtime, tx, 'work').bindings.get('work');
+    if (!binding || !Number.isSafeInteger(binding.epoch) || binding.epoch <= 0) {
+      throw new DomainError(409, 'MODULE_EPOCH_CHANGED', '工作模块当前执行版本不可用；请重新核对后再操作');
+    }
+    return binding.epoch;
+  }
+
+  private assertCurrentProposalEpoch(proposal: typeof proposals.$inferSelect, workEpoch: number): void {
+    if (proposal.workEpoch !== workEpoch) {
+      throw new DomainError(409, 'PROPOSAL_EPOCH_CHANGED', '派工提案属于此前的工作模块版本，不能作为当前安排依据');
+    }
+  }
+
+  private async currentReadWorkEpoch(tenantId: string): Promise<number | null> {
+    const availability = await readModuleAvailability(this.runtime, tenantId);
+    return availability.items.find(item => item.id === 'work')?.epoch ?? null;
+  }
+
+  private async capacityUsed(
+    tx: Transaction,
+    tenantId: string,
+    personId: string,
+    weekStart: string,
+    excluded: typeof allocations.$inferSelect | undefined,
+  ): Promise<number> {
+    const [total] = await tx.select({ hours: sql<number>`coalesce(sum(${allocations.hours}), 0)` }).from(allocations).where(and(
+      eq(allocations.tenantId, tenantId), eq(allocations.personId, personId), eq(allocations.weekStart, weekStart),
+    ));
+    const all = Number(total?.hours ?? 0);
+    const excludedHours = excluded && excluded.personId === personId && excluded.weekStart === weekStart ? excluded.hours : 0;
+    return all - excludedHours;
+  }
+
+  private async directManagerIds(tx: Transaction, tenantId: string, projectId: string): Promise<string[]> {
+    const rows = await tx.select({ personId: roleGrants.personId }).from(roleGrants)
+      .innerJoin(people, and(eq(people.tenantId, roleGrants.tenantId), eq(people.id, roleGrants.personId)))
+      .where(and(
+        eq(roleGrants.tenantId, tenantId),
+        eq(roleGrants.resourceType, workProjectResourceType),
+        eq(roleGrants.resourceId, projectId),
+        eq(roleGrants.scopeVersion, workProjectScopeVersion),
+        eq(roleGrants.roleKey, workProjectManagerRoleKey),
+        eq(people.active, true),
+        or(sql`${roleGrants.validUntil} is null`, sql`${roleGrants.validUntil} > now()`),
+      ));
+    return rows.map(row => row.personId);
+  }
+
+  private async assertWritableRun(
+    tx: Transaction,
+    actor: Actor,
+    projectId: string,
+    run: { id: string; token: string },
+  ): Promise<WritableRun> {
+    const execution = requireModuleJob(this.runtime, 'agent-run');
+    const payloadRunId = idSchema.safeParse(execution.payload.runId);
+    if (
+      !payloadRunId.success
+      || payloadRunId.data !== run.id
+      || execution.token !== run.token
+      || execution.tenantId !== actor.tenantId
+      || !('personId' in execution.authority)
+      || execution.authority.personId !== actor.personId
+      || execution.authority.tenantId !== actor.tenantId
+    ) {
+      throw new DomainError(409, 'RUN_NOT_WRITABLE', '该运行未绑定当前有效作业，不能保存结果');
+    }
+    const [authorized] = await tx.select({ id: runs.id, jobId: runs.jobId, artifacts: runs.artifacts }).from(runs).where(and(
+      eq(runs.tenantId, actor.tenantId),
+      eq(runs.id, run.id),
+      eq(runs.jobId, execution.id),
+      eq(runs.actorId, actor.personId),
+      eq(runs.status, 'running'),
+      eq(runs.executionToken, execution.token),
+      sql`${runs.target} @> ${
+        JSON.stringify({ owner: 'work', type: 'project', id: projectId, contractVersion: 1 })
+      }::jsonb`,
+    )).for('update');
+    if (!authorized || !authorized.jobId) throw new DomainError(409, 'RUN_NOT_WRITABLE', '该运行已失效，不能保存提案');
+    return { ...authorized, jobId: authorized.jobId };
+  }
+
+  private async appendRunArtifact(
+    tx: Transaction,
+    actor: Actor,
+    projectId: string,
+    run: { id: string; token: string },
+    writableRun: WritableRun,
+    artifact: ResourceRef,
+  ): Promise<void> {
+    for (const existing of writableRun.artifacts) {
+      if (existing.owner === artifact.owner
+        && existing.type === artifact.type
+        && existing.id === artifact.id
+        && existing.contractVersion === artifact.contractVersion) return;
+    }
+    const [updated] = await tx.update(runs).set({
+      artifacts: [...writableRun.artifacts, artifact],
+      updatedAt: new Date().toISOString(),
+    }).where(and(
+      eq(runs.tenantId, actor.tenantId),
+      eq(runs.id, run.id),
+      eq(runs.jobId, writableRun.jobId),
+      eq(runs.actorId, actor.personId),
+      eq(runs.status, 'running'),
+      eq(runs.executionToken, run.token),
+      sql`${runs.target} @> ${
+        JSON.stringify({ owner: 'work', type: 'project', id: projectId, contractVersion: 1 })
+      }::jsonb`,
+    )).returning({ id: runs.id });
+    if (!updated) throw new DomainError(409, 'RUN_NOT_WRITABLE', '该运行已失效，不能保存提案');
+  }
+
+  private async capacityViews(
+    tenantId: string,
+    weekStart: string,
+    personRows: Array<typeof people.$inferSelect>,
+  ): Promise<CapacityView[]> {
+    if (personRows.length === 0) return [];
+    const personIds = personRows.map(person => person.id);
+    const [windows, allocated] = await Promise.all([
+      moduleReadDatabase(this.runtime).select().from(capacityWindows).where(and(
+        eq(capacityWindows.tenantId, tenantId),
+        eq(capacityWindows.weekStart, weekStart),
+        inArray(capacityWindows.personId, personIds),
+      )),
+      moduleReadDatabase(this.runtime).select({ personId: allocations.personId, hours: sql<number>`coalesce(sum(${allocations.hours}), 0)` })
+        .from(allocations).where(and(
+          eq(allocations.tenantId, tenantId),
+          eq(allocations.weekStart, weekStart),
+          inArray(allocations.personId, personIds),
+        )).groupBy(allocations.personId),
+    ]);
+    const windowsByPerson = new Map(windows.map(window => [window.personId, window]));
+    const allocationsByPerson = new Map(allocated.map(row => [row.personId, Number(row.hours)]));
+
+    return personRows.map(person => {
+      const window = windowsByPerson.get(person.id);
+      const allocatedHours = allocationsByPerson.get(person.id) ?? 0;
+      if (!window) {
+        return {
+          person: toPersonView(person), weekStart, grossHours: null, unavailableHours: null, fixedHours: null, bufferHours: null,
+          availableHours: null, allocatedHours, remainingHours: null, version: null, updatedAt: null, known: false,
+        };
+      }
+      const availableHours = this.availableHours(window);
+      const known = this.isFreshCapacity(window);
+      return {
+        person: toPersonView(person), weekStart, grossHours: window.grossHours, unavailableHours: window.unavailableHours,
+        fixedHours: window.fixedHours, bufferHours: window.bufferHours, availableHours, allocatedHours,
+        remainingHours: known ? availableHours - allocatedHours : null, version: window.rowVersion, updatedAt: window.updatedAt, known,
+      };
+    });
+  }
+
+  private currentWeekStart(): string {
+    const current = new Date(`${this.shanghaiDate(new Date().toISOString())}T00:00:00.000Z`);
+    current.setUTCDate(current.getUTCDate() - ((current.getUTCDay() + 6) % 7));
+    return current.toISOString().slice(0, 10);
+  }
+
+  private async requireActivePerson(actor: Actor, db: Executor): Promise<void> {
+    await requireRetainedHistory(this.runtime, db, actor.tenantId, 'work');
+    const [person] = await db.select({ id: people.id }).from(people).where(and(
+      eq(people.tenantId, actor.tenantId), eq(people.id, actor.personId), eq(people.active, true),
+    ));
+    if (!person) throw new DomainError(403, 'ACTOR_INACTIVE', '当前身份无效或已停用');
+  }
+
+
+  private async audit(tx: Transaction, actor: Actor, action: string, entityId: string, details: Record<string, unknown>): Promise<void> {
+    const [event] = await tx.insert(auditEvents).values({ tenantId: actor.tenantId, actorId: actor.personId, action, entityId, details }).returning({ id: auditEvents.id });
+    await recordPlanChange(tx, actor, action, entityId, details, event!.id);
+  }
+  private async requestManagementScan(actor: Actor, projectId: string, eventKey: string): Promise<void> {
+    if (!this.managementScanScheduler) return;
+    await this.managementScanScheduler.requestEventScan({ tenantId: actor.tenantId, projectId, eventKey, sourceOwner: 'work' });
+  }
+
+
+  private availableHours(capacity: CapacityRecord): number {
+    return capacity.grossHours - capacity.unavailableHours - capacity.fixedHours - capacity.bufferHours;
+  }
+
+  private isFreshCapacity(capacity: CapacityRecord): boolean {
+    const updatedAt = Date.parse(capacity.updatedAt);
+    return Number.isFinite(updatedAt) && Date.now() - updatedAt <= capacityFreshnessMilliseconds;
+  }
+
+  private weekAfter(weekStart: string): string {
+    const end = new Date(`${weekStart}T00:00:00.000Z`);
+    end.setUTCDate(end.getUTCDate() + 7);
+    return end.toISOString().slice(0, 10);
+  }
+
+  private shanghaiDate(timestamp: string): string {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
+    }).formatToParts(new Date(timestamp));
+    const year = parts.find(part => part.type === 'year')?.value;
+    const month = parts.find(part => part.type === 'month')?.value;
+    const day = parts.find(part => part.type === 'day')?.value;
+    if (!year || !month || !day) throw new DomainError(400, 'INVALID_DUE_DATE', '承诺日期无效');
+    return `${year}-${month}-${day}`;
+  }
+
+  private escapeLike(value: string): string {
+    return value.replace(/[\\%_]/g, '\\$&');
+  }
+
+}

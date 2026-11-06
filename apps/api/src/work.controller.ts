@@ -1,0 +1,552 @@
+import type { Actor } from '@yfp/contracts';
+import {
+  BadRequestException,
+  Body,
+  Controller,
+  Get,
+  HttpCode,
+  Param,
+  Post,
+  Put,
+  Query,
+  Req,
+} from '@nestjs/common';
+import {
+  approveInputSchema,
+  blockInputSchema,
+  capacityInputSchema,
+  dependencySetInputSchema,
+  idSchema,
+  intakeAcceptInputSchema,
+  intakeInputSchema,
+  intakeRejectInputSchema,
+  issueInputSchema,
+  issueQuerySchema,
+  issueUpdateInputSchema,
+  personalWorkQuerySchema,
+  personalWorkSummaryQuerySchema,
+  projectWorkSummariesQuerySchema,
+  personInputSchema,
+  proposalInputSchema,
+  reopenInputSchema,
+  responseInputSchema,
+  returnInputSchema,
+  transitionInputSchema,
+  weekSchema,
+  workbenchFocusSchema,
+  workSummaryQuerySchema,
+  workScenarioUpdateInputSchema,
+  issueWorkflowMigrationInputSchema,
+  simpleIssueAssignmentInputSchema,
+  workAnalysisQuerySchema,
+  planBaselineScopeSchema,
+  planBaselinePreviewInputSchema,
+  planBaselineApproveInputSchema,
+  planBaselineCompareQuerySchema,
+  codeVersionSchema,
+  createCodeConnectionSchema,
+  decideCodeReviewSchema,
+  linkCodePullSchema,
+  unlinkCodePullSchema,
+  updateCodeConnectionSchema,
+} from '@yfp/contracts';
+import { AuthService } from '@yfp/backend/auth';
+import { WorkService } from '@yfp/backend/work';
+import type { Request } from 'express';
+
+const ISSUE_QUERY_KEYS: Record<string, true> = {
+  mode: true,
+  includeDescendants: true,
+  status: true,
+  assigneeId: true,
+  assignmentStatus: true,
+  overdue: true,
+  kind: true,
+  priority: true,
+  search: true,
+  schedule: true,
+  windowStart: true,
+  windowEnd: true,
+  page: true,
+  pageSize: true,
+};
+const WORK_SUMMARY_QUERY_KEYS: Record<string, true> = {
+  mode: true,
+  includeDescendants: true,
+  status: true,
+  assigneeId: true,
+  assignmentStatus: true,
+  overdue: true,
+  kind: true,
+  priority: true,
+  search: true,
+};
+const PROJECT_WORK_SUMMARIES_QUERY_KEYS: Record<string, true> = { projectIds: true };
+
+const PERSONAL_WORK_QUERY_KEYS: Record<string, true> = {
+  projectId: true,
+  relation: true,
+  focus: true,
+  search: true,
+  status: true,
+  sort: true,
+  page: true,
+  pageSize: true,
+};
+const PERSONAL_WORK_SUMMARY_QUERY_KEYS: Record<string, true> = {
+  projectId: true,
+  relation: true,
+  focus: true,
+  search: true,
+};
+
+function requireAllowedQueryKeys(query: Record<string, unknown>, allowed: Record<string, true>): void {
+  const unsupportedKey = Object.keys(query).find(key => !allowed[key]);
+  if (unsupportedKey) throw new BadRequestException(`不支持查询参数：${unsupportedKey}`);
+}
+
+function baseIssueQueryInput(query: Record<string, unknown>) {
+  return {
+    mode: query.mode,
+    includeDescendants: query.includeDescendants === undefined ? undefined : query.includeDescendants === 'true',
+    status: typeof query.status === 'string' && query.status.length > 0 ? query.status.split(',') : undefined,
+    assigneeId: query.assigneeId,
+    assignmentStatus: query.assignmentStatus,
+    overdue: query.overdue === undefined ? undefined : query.overdue === 'true',
+    kind: query.kind,
+    priority: query.priority,
+    search: query.search,
+  };
+}
+
+function parseIssueQuery(query: Record<string, unknown>) {
+  requireAllowedQueryKeys(query, ISSUE_QUERY_KEYS);
+  return issueQuerySchema.parse({
+    ...baseIssueQueryInput(query),
+    schedule: query.schedule,
+    windowStart: query.windowStart,
+    windowEnd: query.windowEnd,
+    page: query.page === undefined ? undefined : Number(query.page),
+    pageSize: query.pageSize === undefined ? undefined : Number(query.pageSize),
+  });
+}
+
+function parseWorkSummaryQuery(query: Record<string, unknown>) {
+  requireAllowedQueryKeys(query, WORK_SUMMARY_QUERY_KEYS);
+  return workSummaryQuerySchema.parse(baseIssueQueryInput(query));
+}
+
+function parseProjectWorkSummariesQuery(query: Record<string, unknown>): string[] {
+  try {
+    requireAllowedQueryKeys(query, PROJECT_WORK_SUMMARIES_QUERY_KEYS);
+    return projectWorkSummariesQuerySchema.parse({
+      projectIds: typeof query.projectIds === 'string' ? query.projectIds.split(',') : [],
+    }).projectIds;
+  } catch {
+    throw new BadRequestException('项目范围无效');
+  }
+}
+
+function scalarQueryValue(query: Record<string, unknown>, key: string): string | undefined {
+  const value = query[key];
+  if (value === undefined) return undefined;
+  if (typeof value !== 'string') throw new BadRequestException(`查询参数必须为单个文本值：${key}`);
+  return value;
+}
+
+function parsePersonalWorkQuery(query: Record<string, unknown>) {
+  requireAllowedQueryKeys(query, PERSONAL_WORK_QUERY_KEYS);
+  const status = scalarQueryValue(query, 'status');
+  const page = scalarQueryValue(query, 'page');
+  const pageSize = scalarQueryValue(query, 'pageSize');
+  return personalWorkQuerySchema.parse({
+    projectId: scalarQueryValue(query, 'projectId'),
+    relation: scalarQueryValue(query, 'relation'),
+    focus: scalarQueryValue(query, 'focus'),
+    search: scalarQueryValue(query, 'search'),
+    status: status && status.length > 0 ? status.split(',') : undefined,
+    sort: scalarQueryValue(query, 'sort'),
+    page: page === undefined ? undefined : Number(page),
+    pageSize: pageSize === undefined ? undefined : Number(pageSize),
+  });
+}
+
+function parsePersonalWorkSummaryQuery(query: Record<string, unknown>) {
+  requireAllowedQueryKeys(query, PERSONAL_WORK_SUMMARY_QUERY_KEYS);
+  return personalWorkSummaryQuerySchema.parse({
+    projectId: scalarQueryValue(query, 'projectId'),
+    relation: scalarQueryValue(query, 'relation'),
+    focus: scalarQueryValue(query, 'focus'),
+    search: scalarQueryValue(query, 'search'),
+  });
+}
+
+function parseWorkAnalysisQuery(query: Record<string, unknown>) {
+  requireAllowedQueryKeys(query, {
+    scope: true, projectId: true, teamId: true, includeDescendants: true, weekStart: true,
+    personId: true, kind: true, priority: true, status: true, search: true, metric: true, page: true, pageSize: true,
+  });
+  const descendants = scalarQueryValue(query, 'includeDescendants');
+  if (descendants !== undefined && descendants !== 'true' && descendants !== 'false') {
+    throw new BadRequestException('includeDescendants 必须为 true 或 false');
+  }
+  const page = scalarQueryValue(query, 'page');
+  const pageSize = scalarQueryValue(query, 'pageSize');
+  return workAnalysisQuerySchema.parse({
+    scope: scalarQueryValue(query, 'scope'),
+    projectId: scalarQueryValue(query, 'projectId'),
+    teamId: scalarQueryValue(query, 'teamId'),
+    includeDescendants: descendants === undefined ? undefined : descendants === 'true',
+    weekStart: scalarQueryValue(query, 'weekStart'),
+    personId: scalarQueryValue(query, 'personId'),
+    kind: scalarQueryValue(query, 'kind'),
+    priority: scalarQueryValue(query, 'priority'),
+    status: scalarQueryValue(query, 'status'),
+    search: scalarQueryValue(query, 'search'),
+    metric: scalarQueryValue(query, 'metric'),
+    page: page === undefined ? undefined : Number(page),
+    pageSize: pageSize === undefined ? undefined : Number(pageSize),
+  });
+}
+
+function booleanQueryValue(query: Record<string, unknown>, key: string): boolean | undefined {
+  const value = scalarQueryValue(query, key);
+  if (value === undefined) return undefined;
+  if (value !== 'true' && value !== 'false') throw new BadRequestException(`${key} 必须为 true 或 false`);
+  return value === 'true';
+}
+
+function parsePlanBaselineScope(query: Record<string, unknown>) {
+  requireAllowedQueryKeys(query, { scope: true, projectId: true, teamId: true, includeDescendants: true, weekStart: true });
+  return planBaselineScopeSchema.parse({
+    scope: scalarQueryValue(query, 'scope'),
+    projectId: scalarQueryValue(query, 'projectId'),
+    teamId: scalarQueryValue(query, 'teamId'),
+    includeDescendants: booleanQueryValue(query, 'includeDescendants'),
+    weekStart: scalarQueryValue(query, 'weekStart'),
+  });
+}
+
+function parsePlanBaselineComparison(query: Record<string, unknown>) {
+  requireAllowedQueryKeys(query, { page: true, pageSize: true, changedOnly: true });
+  const page = scalarQueryValue(query, 'page');
+  const pageSize = scalarQueryValue(query, 'pageSize');
+  return planBaselineCompareQuerySchema.parse({
+    page: page === undefined ? undefined : Number(page),
+    pageSize: pageSize === undefined ? undefined : Number(pageSize),
+    changedOnly: booleanQueryValue(query, 'changedOnly'),
+  });
+}
+
+@Controller()
+export class WorkController {
+  constructor(
+    private readonly auth: AuthService,
+    private readonly work: WorkService,
+  ) {}
+
+  private command<T>(request: Request, action: string, command: (actor: Actor) => Promise<T>): Promise<T> {
+    const actor = this.auth.requireActor(request);
+    return this.work.withCommandEpoch(actor, request.headers['x-yfp-work-epoch'], action, () => command(actor));
+  }
+
+  @Get('work/context')
+  context(@Req() request: Request) {
+    return this.work.context(this.auth.requireActor(request));
+  }
+
+  @Get('work/analysis')
+  analysis(@Req() request: Request, @Query() query: Record<string, unknown>) {
+    return this.work.queryAnalysis(this.auth.requireActor(request), parseWorkAnalysisQuery(query));
+  }
+
+  @Get('work/plan-baselines')
+  planBaselines(@Req() request: Request, @Query() query: Record<string, unknown>) {
+    return this.work.listPlanBaselines(this.auth.requireActor(request), parsePlanBaselineScope(query));
+  }
+
+  @Get('work/plan-baselines/:baselineId')
+  planBaselineComparison(@Req() request: Request, @Param('baselineId') baselineId: unknown, @Query() query: Record<string, unknown>) {
+    return this.work.comparePlanBaseline(this.auth.requireActor(request), idSchema.parse(baselineId), parsePlanBaselineComparison(query));
+  }
+
+  @Post('work/plan-baselines/preview')
+  @HttpCode(200)
+  previewPlanBaseline(@Req() request: Request, @Body() body: unknown) {
+    return this.work.previewPlanBaseline(this.auth.requireActor(request), planBaselinePreviewInputSchema.parse(body));
+  }
+
+  @Post('work/plan-baselines/approve')
+  approvePlanBaseline(@Req() request: Request, @Body() body: unknown) {
+    return this.command(request, 'work.approvePlanBaseline', actor => this.work.approvePlanBaseline(actor, planBaselineApproveInputSchema.parse(body)));
+  }
+
+  @Get('projects/:projectId/scenario')
+  scenario(@Req() request: Request, @Param('projectId') projectId: unknown) {
+    return this.work.getScenario(this.auth.requireActor(request), idSchema.parse(projectId));
+  }
+
+  @Put('projects/:projectId/scenario')
+  updateScenario(@Req() request: Request, @Param('projectId') projectId: unknown, @Body() body: unknown) {
+    return this.command(request, 'work.updateScenario', actor => this.work.updateScenario(actor, idSchema.parse(projectId), workScenarioUpdateInputSchema.parse(body)));
+  }
+
+  @Get('projects/:projectId/people')
+  listPeople(@Req() request: Request, @Param('projectId') projectId: unknown) {
+    return this.work.listPeople(this.auth.requireActor(request), idSchema.parse(projectId));
+  }
+
+  @Post('projects/:projectId/people')
+  addPerson(@Req() request: Request, @Param('projectId') projectId: unknown, @Body() body: unknown) {
+    return this.command(request, 'work.addPerson', actor => this.work.addPerson(actor, idSchema.parse(projectId), personInputSchema.parse(body)));
+  }
+
+  @Get('projects/:projectId/workbench')
+  workbench(@Req() request: Request, @Param('projectId') projectId: unknown, @Query('focus') focus: unknown) {
+    return this.work.workbench(
+      this.auth.requireActor(request),
+      idSchema.parse(projectId),
+      workbenchFocusSchema.parse(focus ?? 'all'),
+    );
+  }
+
+  @Get('projects/:projectId/capacity')
+  listCapacity(@Req() request: Request, @Param('projectId') projectId: unknown, @Query('weekStart') weekStart: unknown) {
+    return this.work.listCapacity(this.auth.requireActor(request), idSchema.parse(projectId), weekSchema.parse(weekStart));
+  }
+
+  @Put('projects/:projectId/capacity')
+  setCapacity(@Req() request: Request, @Param('projectId') projectId: unknown, @Body() body: unknown) {
+    return this.command(request, 'work.setCapacity', actor => this.work.setCapacity(actor, idSchema.parse(projectId), capacityInputSchema.parse(body)));
+  }
+
+  @Get('me/work')
+  queryPersonalWork(@Req() request: Request, @Query() query: Record<string, unknown>) {
+    return this.work.queryPersonalWork(this.auth.requireActor(request), parsePersonalWorkQuery(query));
+  }
+
+  @Get('me/work/summary')
+  summarizePersonalWork(@Req() request: Request, @Query() query: Record<string, unknown>) {
+    return this.work.summarizePersonalWork(this.auth.requireActor(request), parsePersonalWorkSummaryQuery(query));
+  }
+
+  @Get('projects/work-summaries')
+  projectWorkSummaries(@Req() request: Request, @Query() query: Record<string, unknown>) {
+    return this.work.projectWorkSummaries(
+      this.auth.requireActor(request),
+      parseProjectWorkSummariesQuery(query),
+    );
+  }
+
+  @Get('projects/:projectId/issues/summary')
+  summarizeIssues(
+    @Req() request: Request,
+    @Param('projectId') projectId: unknown,
+    @Query() query: Record<string, unknown>,
+  ) {
+    return this.work.summarizeIssues(
+      this.auth.requireActor(request),
+      idSchema.parse(projectId),
+      parseWorkSummaryQuery(query),
+    );
+  }
+
+  @Get('projects/:projectId/code-connections')
+  listCodeConnections(@Req() request: Request, @Param('projectId') projectId: unknown) {
+    return this.work.listCodeConnections(this.auth.requireActor(request), idSchema.parse(projectId));
+  }
+
+  @Post('projects/:projectId/code-connections')
+  createCodeConnection(@Req() request: Request, @Param('projectId') projectId: unknown, @Body() body: unknown) {
+    return this.command(request, 'work.createCodeConnection', actor => this.work.createCodeConnection(
+      actor, idSchema.parse(projectId), createCodeConnectionSchema.parse(body),
+    ));
+  }
+
+  @Put('code-connections/:connectionId')
+  updateCodeConnection(@Req() request: Request, @Param('connectionId') connectionId: unknown, @Body() body: unknown) {
+    return this.command(request, 'work.updateCodeConnection', actor => this.work.updateCodeConnection(
+      actor, idSchema.parse(connectionId), updateCodeConnectionSchema.parse(body),
+    ));
+  }
+
+  @Post('code-connections/:connectionId/check')
+  @HttpCode(200)
+  checkCodeConnection(@Req() request: Request, @Param('connectionId') connectionId: unknown, @Body() body: unknown) {
+    return this.command(request, 'work.checkCodeConnection', actor => this.work.checkCodeConnection(
+      actor, idSchema.parse(connectionId), codeVersionSchema.parse(body),
+    ));
+  }
+
+  @Get('projects/:projectId/issues')
+  queryIssues(
+    @Req() request: Request,
+    @Param('projectId') projectId: unknown,
+    @Query() query: Record<string, unknown>,
+  ) {
+    return this.work.queryIssues(this.auth.requireActor(request), idSchema.parse(projectId), parseIssueQuery(query));
+  }
+
+  @Post('projects/:projectId/issues')
+  createIssue(@Req() request: Request, @Param('projectId') projectId: unknown, @Body() body: unknown) {
+    return this.command(request, 'work.createIssue', actor => this.work.createIssue(actor, idSchema.parse(projectId), issueInputSchema.parse(body)));
+  }
+
+
+  @Get('issues/:issueId/code-review')
+  getCodeReview(@Req() request: Request, @Param('issueId') issueId: unknown) {
+    return this.work.getCodeReview(this.auth.requireActor(request), idSchema.parse(issueId));
+  }
+
+  @Get('issues/:issueId/code-review/decisions/:decisionId/evidence')
+  getCodeDecisionEvidence(
+    @Req() request: Request,
+    @Param('issueId') issueId: unknown,
+    @Param('decisionId') decisionId: unknown,
+  ) {
+    return this.work.getCodeDecisionEvidence(
+      this.auth.requireActor(request), idSchema.parse(issueId), idSchema.parse(decisionId),
+    );
+  }
+
+  @Post('issues/:issueId/code-review/links')
+  linkCodePull(@Req() request: Request, @Param('issueId') issueId: unknown, @Body() body: unknown) {
+    return this.command(request, 'work.linkCodePull', actor => this.work.linkCodePull(
+      actor, idSchema.parse(issueId), linkCodePullSchema.parse(body),
+    ));
+  }
+
+  @Post('issues/:issueId/code-review/links/:linkId/remove')
+  unlinkCodePull(
+    @Req() request: Request,
+    @Param('issueId') issueId: unknown,
+    @Param('linkId') linkId: unknown,
+    @Body() body: unknown,
+  ) {
+    return this.command(request, 'work.unlinkCodePull', actor => this.work.unlinkCodePull(
+      actor, idSchema.parse(issueId), idSchema.parse(linkId), unlinkCodePullSchema.parse(body),
+    ));
+  }
+
+  @Post('issues/:issueId/code-review/refresh')
+  @HttpCode(200)
+  refreshCodeReview(@Req() request: Request, @Param('issueId') issueId: unknown, @Body() body: unknown) {
+    return this.command(request, 'work.refreshCodeReview', actor => this.work.refreshCodeReview(
+      actor, idSchema.parse(issueId), codeVersionSchema.parse(body),
+    ));
+  }
+
+  @Post('issues/:issueId/code-review/decisions')
+  decideCodeReview(@Req() request: Request, @Param('issueId') issueId: unknown, @Body() body: unknown) {
+    return this.command(request, 'work.decideCodeReview', actor => this.work.decideCodeReview(
+      actor, idSchema.parse(issueId), decideCodeReviewSchema.parse(body),
+    ));
+  }
+  @Get('issues/:issueId')
+  getIssue(@Req() request: Request, @Param('issueId') issueId: unknown) {
+    return this.work.getIssue(this.auth.requireActor(request), idSchema.parse(issueId));
+  }
+
+  @Get('issues/:issueId/versions')
+  listWorkItemVersions(@Req() request: Request, @Param('issueId') issueId: unknown) {
+    return this.work.listWorkItemVersions(this.auth.requireActor(request), idSchema.parse(issueId));
+  }
+
+  @Put('issues/:issueId')
+  updateIssue(@Req() request: Request, @Param('issueId') issueId: unknown, @Body() body: unknown) {
+    return this.command(request, 'work.updateIssue', actor => this.work.updateIssue(actor, idSchema.parse(issueId), issueUpdateInputSchema.parse(body)));
+  }
+
+  @Post('issues/:issueId/workflow')
+  @HttpCode(200)
+  migrateIssueWorkflow(@Req() request: Request, @Param('issueId') issueId: unknown, @Body() body: unknown) {
+    return this.command(request, 'work.migrateIssueWorkflow', actor => this.work.migrateIssueWorkflow(actor, idSchema.parse(issueId), issueWorkflowMigrationInputSchema.parse(body)));
+  }
+
+  @Post('issues/:issueId/simple-assignment')
+  @HttpCode(200)
+  assignSimpleIssue(@Req() request: Request, @Param('issueId') issueId: unknown, @Body() body: unknown) {
+    return this.command(request, 'work.assignSimpleIssue', actor => this.work.assignSimpleIssue(actor, idSchema.parse(issueId), simpleIssueAssignmentInputSchema.parse(body)));
+  }
+
+  @Post('issues/:issueId/transition')
+  transitionIssue(@Req() request: Request, @Param('issueId') issueId: unknown, @Body() body: unknown) {
+    return this.command(request, 'work.transitionIssue', actor => this.work.transitionIssue(actor, idSchema.parse(issueId), transitionInputSchema.parse(body)));
+  }
+
+  @Post('issues/:issueId/respond')
+  respondToIssue(@Req() request: Request, @Param('issueId') issueId: unknown, @Body() body: unknown) {
+    return this.command(request, 'work.respondToIssue', actor => this.work.respondToIssue(actor, idSchema.parse(issueId), responseInputSchema.parse(body)));
+  }
+
+  @Post('issues/:issueId/block')
+  blockIssue(@Req() request: Request, @Param('issueId') issueId: unknown, @Body() body: unknown) {
+    return this.command(request, 'work.blockIssue', actor => this.work.blockIssue(actor, idSchema.parse(issueId), blockInputSchema.parse(body)));
+  }
+
+  @Post('issues/:issueId/return')
+  returnIssue(@Req() request: Request, @Param('issueId') issueId: unknown, @Body() body: unknown) {
+    return this.command(request, 'work.returnIssue', actor => this.work.returnIssue(actor, idSchema.parse(issueId), returnInputSchema.parse(body)));
+  }
+
+  @Post('issues/:issueId/reopen')
+  reopenIssue(@Req() request: Request, @Param('issueId') issueId: unknown, @Body() body: unknown) {
+    return this.command(request, 'work.reopenIssue', actor => this.work.reopenIssue(actor, idSchema.parse(issueId), reopenInputSchema.parse(body)));
+  }
+
+  @Get('issues/:issueId/commitments')
+  listCommitments(@Req() request: Request, @Param('issueId') issueId: unknown) {
+    return this.work.listCommitments(this.auth.requireActor(request), idSchema.parse(issueId));
+  }
+
+  @Get('issues/:issueId/dependencies')
+  listDependencies(@Req() request: Request, @Param('issueId') issueId: unknown) {
+    return this.work.listDependencies(this.auth.requireActor(request), idSchema.parse(issueId));
+  }
+
+  @Put('issues/:issueId/dependencies')
+  setDependencies(@Req() request: Request, @Param('issueId') issueId: unknown, @Body() body: unknown) {
+    return this.command(request, 'work.setDependencies', actor => this.work.setDependencies(actor, idSchema.parse(issueId), dependencySetInputSchema.parse(body)));
+  }
+
+  @Get('projects/:projectId/intakes')
+  listIntakes(@Req() request: Request, @Param('projectId') projectId: unknown) {
+    return this.work.listIntakes(this.auth.requireActor(request), idSchema.parse(projectId));
+  }
+
+  @Post('projects/:projectId/intakes')
+  createIntake(@Req() request: Request, @Param('projectId') projectId: unknown, @Body() body: unknown) {
+    return this.command(request, 'work.createIntake', actor => this.work.createIntake(actor, idSchema.parse(projectId), intakeInputSchema.parse(body)));
+  }
+
+  @Post('intakes/:intakeId/accept')
+  acceptIntake(@Req() request: Request, @Param('intakeId') intakeId: unknown, @Body() body: unknown) {
+    return this.command(request, 'work.acceptIntake', actor => this.work.acceptIntake(actor, idSchema.parse(intakeId), intakeAcceptInputSchema.parse(body)));
+  }
+
+  @Post('intakes/:intakeId/reject')
+  rejectIntake(@Req() request: Request, @Param('intakeId') intakeId: unknown, @Body() body: unknown) {
+    return this.command(request, 'work.rejectIntake', actor => this.work.rejectIntake(actor, idSchema.parse(intakeId), intakeRejectInputSchema.parse(body)));
+  }
+
+  @Get('projects/:projectId/proposals')
+  listProposals(@Req() request: Request, @Param('projectId') projectId: unknown) {
+    return this.work.listProposals(this.auth.requireActor(request), idSchema.parse(projectId));
+  }
+
+  @Post('projects/:projectId/proposals')
+  createProposal(@Req() request: Request, @Param('projectId') projectId: unknown, @Body() body: unknown) {
+    return this.command(request, 'work.createProposal', actor => this.work.createProposal(actor, idSchema.parse(projectId), proposalInputSchema.parse(body)));
+  }
+
+  @Post('proposals/:proposalId/approve')
+  approveProposal(@Req() request: Request, @Param('proposalId') proposalId: unknown, @Body() body: unknown) {
+    return this.command(request, 'work.approveProposal', actor => this.work.approveProposal(actor, idSchema.parse(proposalId), approveInputSchema.parse(body)));
+  }
+
+  @Post('proposals/:proposalId/reject')
+  rejectProposal(@Req() request: Request, @Param('proposalId') proposalId: unknown, @Body() body: unknown) {
+    return this.command(request, 'work.rejectProposal', actor => this.work.rejectProposal(actor, idSchema.parse(proposalId), approveInputSchema.parse(body)));
+  }
+
+}

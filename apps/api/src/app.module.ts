@@ -1,0 +1,107 @@
+import { Module, Controller, Get, Inject, type Type } from '@nestjs/common';
+import { RuntimeToken, type Runtime } from '@yfp/database';
+import { WorkService } from '@yfp/backend/work';
+import { AuthService } from '@yfp/backend/auth';
+import { ExternalOperationControlService } from '@yfp/backend/external-operation-control';
+import { AuthorizationService } from '@yfp/backend/authorization';
+import { TenantModuleService } from '@yfp/backend/tenant-modules';
+import { ModuleRetentionService } from '@yfp/backend/module-retention';
+import { DeploymentGovernanceService } from '@yfp/backend/deployment-governance';
+import { AgentService } from '@yfp/backend/agent';
+import { AgentManagementService } from '@yfp/backend/agent-management';
+import { ModelRegistryService } from '@yfp/backend/model-registry';
+import { AdministrationService } from '@yfp/backend/administration';
+import { CollaborationService } from '@yfp/backend/collaboration';
+import { DirectoryService } from '@yfp/backend/directory';
+import { IntegrationService } from '@yfp/backend/integrations';
+import { NotificationService } from '@yfp/backend/notifications';
+import { FeishuCapabilityService } from '@yfp/backend/feishu-capabilities';
+import { ReportNotificationService } from '@yfp/backend/report-notifications';
+import { ReportService } from '@yfp/backend/reports';
+import {
+  deployedBackendModuleDefinitions,
+  createBackend,
+  type BackendHttpContribution,
+  type BackendModuleDefinition,
+  type BackendServiceKey,
+  type BackendServices,
+} from '@yfp/backend/modules';
+import { WorkController } from './work.controller.js';
+import { AuthController } from './auth.controller.js';
+import { AgentController } from './agent.controller.js';
+import { AssistantModelsController } from './assistant-models.controller.js';
+import { AdministrationController } from './administration.controller.js';
+import { CollaborationController } from './collaboration.controller.js';
+import { IntegrationsController } from './integrations.controller.js';
+import { ReportsController } from './reports.controller.js';
+import { ReportNotificationsController } from './report-notifications.controller.js';
+import { AgentManagementController } from './agent-management.controller.js';
+import { AuthorizationController } from './authorization.controller.js';
+import { TenantModulesController } from './tenant-modules.controller.js';
+import { ResourceOwnerRegistry } from '@yfp/backend/resource-owners';
+import { ResourcesController } from './resources.controller.js';
+import { NotificationsController } from './notifications.controller.js';
+
+const controllers: Record<BackendHttpContribution, Type> = {
+  auth: AuthController,
+  authorization: AuthorizationController,
+  tenantModules: TenantModulesController,
+  resources: ResourcesController,
+  notifications: NotificationsController,
+  models: AssistantModelsController,
+  work: WorkController,
+  administration: AdministrationController,
+  collaboration: CollaborationController,
+  integrations: IntegrationsController,
+  reports: ReportsController,
+  reportNotifications: ReportNotificationsController,
+  agent: AgentController,
+  management: AgentManagementController,
+};
+
+const serviceTokens: { [K in BackendServiceKey]: Type<BackendServices[K]> } = {
+  auth: AuthService,
+  authorization: AuthorizationService,
+  tenantModules: TenantModuleService,
+  externalOperations: ExternalOperationControlService,
+  moduleRetention: ModuleRetentionService,
+  deploymentGovernance: DeploymentGovernanceService,
+  modelRegistry: ModelRegistryService,
+  notifications: NotificationService,
+  work: WorkService,
+  administration: AdministrationService,
+  collaboration: CollaborationService,
+  directory: DirectoryService,
+  integrations: IntegrationService,
+  feishuCapabilities: FeishuCapabilityService,
+  reports: ReportService,
+  reportNotifications: ReportNotificationService,
+  agent: AgentService,
+  management: AgentManagementService,
+};
+
+@Controller()
+class HealthController {
+  constructor(@Inject(RuntimeToken) private readonly runtime: Runtime) {}
+  @Get('health')
+  async health() {
+    await this.runtime.pool.query('select 1');
+    return { status: 'ok' };
+  }
+}
+
+@Module({})
+export class AppModule {
+  static register(runtime: Runtime, definitions: readonly BackendModuleDefinition[] = deployedBackendModuleDefinitions()) {
+    const backend = createBackend(runtime, definitions);
+    return {
+      module: AppModule,
+      controllers: [HealthController, ...backend.http.map(name => controllers[name])],
+      providers: [
+        { provide: RuntimeToken, useValue: backend.runtime },
+        { provide: ResourceOwnerRegistry, useValue: backend.resources },
+        ...backend.serviceKeys.map(key => ({ provide: serviceTokens[key], useValue: backend.get(key) })),
+      ],
+    };
+  }
+}

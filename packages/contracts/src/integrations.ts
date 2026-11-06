@@ -1,0 +1,151 @@
+import { z } from 'zod';
+import { resourceRefSchema, type NotificationSource } from './resources.js';
+
+const id = z.uuid();
+const shortText = (max: number) => z.string().trim().min(1).max(max);
+
+export const notificationActionSchema = z.enum(['open', 'respond_assignment', 'review']).nullable();
+export const notificationDeliveryStatusSchema = z.enum([
+  'queued',
+  'accepted',
+  'not_configured',
+  'failed',
+  'unknown_external',
+  'cancelled',
+  'expired',
+]);
+export const notificationTargetTypeSchema = z.enum(['person', 'group']);
+export const chatPurposeSchema = z.enum(['coordination', 'milestone', 'review']);
+export const allowedGroupEventSchema = z.enum(['milestone', 'review_requested', 'blocked', 'manual']);
+export const directorySyncStatusSchema = z.enum(['never', 'queued', 'running', 'succeeded', 'incomplete', 'failed', 'not_configured']);
+
+export const projectChatBindingInputSchema = z.object({
+  allowedEventKinds: z.array(allowedGroupEventSchema).min(1).max(4),
+  chatId: shortText(200),
+  purpose: chatPurposeSchema,
+}).strict();
+
+export const manualNotificationPreviewInputSchema = z.object({
+  action: notificationActionSchema.optional(),
+  attachmentIds: z.array(id).max(10).default([]),
+  bindingIds: z.array(id).max(20).default([]),
+  content: shortText(2_000),
+  personIds: z.array(id).max(100).default([]),
+  resource: resourceRefSchema,
+}).strict().refine(value => value.personIds.length + value.bindingIds.length > 0, '至少选择一个已授权的人员或项目群');
+
+export const notificationPreviewConfirmInputSchema = z.object({
+  confirmationHash: z.string().regex(/^[a-f0-9]{64}$/),
+}).strict();
+
+export const cardActionInputSchema = z.object({
+  action: z.literal('accept_assignment'),
+  idempotencyKey: id,
+  objectId: id,
+  version: z.number().int().positive(),
+}).strict();
+
+export type ProjectChatBindingInput = z.infer<typeof projectChatBindingInputSchema>;
+export type ManualNotificationPreviewInput = z.infer<typeof manualNotificationPreviewInputSchema>;
+export type NotificationPreviewConfirmInput = z.infer<typeof notificationPreviewConfirmInputSchema>;
+export type NotificationAction = z.infer<typeof notificationActionSchema>;
+export type NotificationDeliveryStatus = z.infer<typeof notificationDeliveryStatusSchema>;
+export type NotificationTargetType = z.infer<typeof notificationTargetTypeSchema>;
+export type ChatPurpose = z.infer<typeof chatPurposeSchema>;
+export type AllowedGroupEvent = z.infer<typeof allowedGroupEventSchema>;
+export type DirectorySyncStatus = z.infer<typeof directorySyncStatusSchema>;
+export type CardActionInput = z.infer<typeof cardActionInputSchema>;
+
+export type DirectorySyncView = {
+  configured: boolean;
+  coverageComplete: boolean;
+  error: string | null;
+  lastAttemptAt: string | null;
+  lastSuccessAt: string | null;
+  observedDepartments: number;
+  observedUsers: number;
+  status: DirectorySyncStatus;
+};
+
+export type VisibleChatView = {
+  chatId: string;
+  lastVerifiedAt: string;
+  name: string;
+};
+
+export type ProjectChatBindingView = {
+  allowedEventKinds: AllowedGroupEvent[];
+  chat: VisibleChatView;
+  createdAt: string;
+  id: string;
+  purpose: ChatPurpose;
+};
+
+export type ProjectDeliveryView = {
+  createdAt: string;
+  error: string | null;
+  eventKey: string;
+  deliveryPart: 'message' | 'attachment';
+  id: string;
+  kind: string | null;
+  status: NotificationDeliveryStatus;
+  targetLabel: string;
+  targetType: NotificationTargetType;
+  updatedAt: string;
+};
+
+export type ProjectIntegrationView = {
+  bindings: ProjectChatBindingView[];
+  canManage: boolean;
+  chatSync: {
+    configured: boolean;
+    error: string | null;
+    lastAttemptAt: string | null;
+    lastSuccessAt: string | null;
+    status: 'never' | 'queued' | 'running' | 'succeeded' | 'failed' | 'not_configured';
+  };
+  directory: DirectorySyncView;
+  recentDeliveries: ProjectDeliveryView[];
+};
+
+export type NotificationDeliveryView = {
+  error: string | null;
+  deliveryPart: 'message' | 'attachment';
+  status: NotificationDeliveryStatus;
+  targetType: NotificationTargetType;
+  updatedAt: string;
+};
+
+export type NotificationView = {
+  createdAt: string;
+  deliveries: NotificationDeliveryView[];
+  id: string;
+  kind: string;
+  message: string;
+  objectPath: string | null;
+  readAt: string | null;
+  source: NotificationSource;
+};
+
+export type NotificationPreviewTargetView = {
+  id: string;
+  label: string;
+  targetType: NotificationTargetType;
+};
+
+export type NotificationPreviewAttachmentView = {
+  id: string;
+  label: string;
+};
+
+export type NotificationPreviewView = {
+  action: NotificationAction;
+  attachments: NotificationPreviewAttachmentView[];
+  confirmationHash: string;
+  content: string;
+  expiresAt: string;
+  groupContent: string | null;
+  id: string;
+  source: NotificationSource;
+  targets: NotificationPreviewTargetView[];
+};

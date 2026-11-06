@@ -1,0 +1,318 @@
+import { lazy, type ReactNode } from "react";
+import { Navigate, useLocation, useParams } from "react-router-dom";
+import type { BuiltinModuleId, SessionView } from "@yfp/contracts";
+
+export type UiContributionOwner = BuiltinModuleId;
+export type UiRouteGuard = "admin" | "manager";
+
+export type UiRouteContribution = Readonly<{
+  id: string;
+  owner: UiContributionOwner;
+  order: number;
+  path?: string;
+  index?: true;
+  guard?: UiRouteGuard;
+  workspaceContent?: true;
+  render: () => ReactNode;
+}>;
+
+export type WorkspaceNavigationContribution = Readonly<{
+  id: string;
+  owner: UiContributionOwner;
+  order: number;
+  to: string;
+  label: string;
+  activePaths: readonly string[];
+  projectScoped?: true;
+  available: (session: SessionView) => boolean;
+}>;
+
+export type AdminSettingsGroup = "organization" | "applications" | "operations";
+export type AdminSettingsContribution = Readonly<{
+  id: string;
+  owner: UiContributionOwner;
+  order: number;
+  title: string;
+  description: string;
+  group: AdminSettingsGroup;
+  href: string;
+  render: () => ReactNode;
+}>;
+
+export type AdminSettingsEntry = Readonly<Pick<AdminSettingsContribution, "id" | "title" | "description" | "group" | "render">>;
+
+export type TaskDetailSlotContext = Readonly<{
+  issueId: string;
+  projectId: string;
+  readOnly: boolean;
+  workflow: Readonly<{
+    codeReviewEligible: boolean;
+    preset: "simple" | "strict";
+  }>;
+}>;
+
+export type TaskDetailSlotContribution = Readonly<{
+  id: string;
+  owner: UiContributionOwner;
+  order: number;
+  slot: "task-detail";
+  tab: string;
+  tabKey: string;
+  eligible: (context: TaskDetailSlotContext) => boolean;
+  render: (context: TaskDetailSlotContext) => ReactNode;
+}>;
+
+export type ProjectIntegrationSlotContext = Readonly<{
+  projectId: string;
+  canManage: boolean;
+}>;
+
+export type ProjectIntegrationSlotContribution = Readonly<{
+  id: string;
+  owner: UiContributionOwner;
+  order: number;
+  slot: "project-integrations";
+  render: (context: ProjectIntegrationSlotContext) => ReactNode;
+}>;
+
+export type ModuleUiSummary = Readonly<{
+  pages: number;
+  navigation: number;
+  settings: number;
+  slots: number;
+  settingsHref?: string;
+}>;
+
+const WorkbenchPage = lazy(() => import("@/pages/workbench-page").then(module => ({ default: module.WorkbenchPage })));
+const ReviewPage = lazy(() => import("@/pages/workbench-page").then(module => ({ default: module.ReviewPage })));
+const ProjectsPage = lazy(() => import("@/pages/projects-page").then(module => ({ default: module.ProjectsPage })));
+const ProjectPage = lazy(() => import("@/pages/projects-page").then(module => ({ default: module.ProjectPage })));
+const ProjectManagePage = lazy(() => import("@/pages/projects-page").then(module => ({ default: module.ProjectManagePage })));
+const TasksPage = lazy(() => import("@/pages/tasks-page").then(module => ({ default: module.TasksPage })));
+const TaskDetailPage = lazy(() => import("@/pages/tasks-page").then(module => ({ default: module.TaskDetailPage })));
+const PeoplePage = lazy(() => import("@/pages/people-page").then(module => ({ default: module.PeoplePage })));
+const ProposalsPage = lazy(() => import("@/pages/proposals-page").then(module => ({ default: module.ProposalsPage })));
+const AdministrationPage = lazy(() => import("@/pages/administration-page").then(module => ({ default: module.AdministrationPage })));
+const GovernancePage = lazy(() => import("@/pages/governance-page").then(module => ({ default: module.GovernancePage })));
+const ReportsPage = lazy(() => import("@/pages/reports-page").then(module => ({ default: module.ReportsPage })));
+const SettingsPage = lazy(() => import("@/pages/settings-page").then(module => ({ default: module.SettingsPage })));
+const AgentPage = lazy(() => import("@/pages/agent-page").then(module => ({ default: module.AgentPage })));
+const NotificationsPage = lazy(() => import("@/pages/notifications-page").then(module => ({ default: module.NotificationsPage })));
+const WorkspaceIndex = lazy(() => import("@/components/workspace").then(module => ({ default: module.WorkspaceIndex })));
+
+const OrganizationPeopleSettings = lazy(() => import("@/components/organization-settings").then(module => ({ default: module.OrganizationPeopleSettings })));
+const OrganizationTeamSettings = lazy(() => import("@/components/organization-settings").then(module => ({ default: module.OrganizationTeamSettings })));
+const AuthorizationSettings = lazy(() => import("@/components/authorization-settings").then(module => ({ default: module.AuthorizationSettings })));
+const AssistantModelSettings = lazy(() => import("@/components/assistant-model-settings").then(module => ({ default: module.AssistantModelSettings })));
+const FeishuCapabilitySettings = lazy(() => import("@/components/feishu-capability-settings").then(module => ({ default: module.FeishuCapabilitySettings })));
+const ModuleControlPanel = lazy(() => import("@/components/module-control").then(module => ({ default: module.ModuleControlPanel })));
+
+const CodeReviewSurface = lazy(() => import("@/components/code-review").then(module => ({ default: module.CodeReviewSurface })));
+const CodeConnections = lazy(() => import("@/components/code-connections").then(module => ({ default: module.CodeConnections })));
+const FeishuProjectIntegrations = lazy(() => import("@/components/project-integrations").then(module => ({ default: module.FeishuProjectIntegrations })));
+
+function RequirementLinkRedirect() {
+  const { requirementId } = useParams<{ requirementId: string }>();
+  const { hash, search } = useLocation();
+  return <Navigate replace to={`${requirementId ? `/tasks/${encodeURIComponent(requirementId)}` : "/tasks"}${search}${hash}`} />;
+}
+
+function isModuleAvailable(session: SessionView, moduleId: UiContributionOwner): boolean {
+  return session.modules.items.some(item => item.id === moduleId && item.available);
+}
+
+const routes = [
+  { id: "work.index", owner: "work", order: 10, index: true, workspaceContent: true, render: () => <WorkspaceIndex /> },
+  { id: "work.workbench", owner: "work", order: 20, path: "/workbench", workspaceContent: true, render: () => <WorkbenchPage /> },
+  { id: "work.projects", owner: "work", order: 30, path: "/projects", workspaceContent: true, render: () => <ProjectsPage /> },
+  { id: "work.project", owner: "work", order: 40, path: "/projects/:projectId", workspaceContent: true, render: () => <ProjectPage /> },
+  { id: "work.project-manage", owner: "work", order: 50, path: "/projects/:projectId/manage", workspaceContent: true, render: () => <ProjectManagePage /> },
+  { id: "work.requirements", owner: "work", order: 60, path: "/requirements", render: () => <RequirementLinkRedirect /> },
+  { id: "work.requirement", owner: "work", order: 70, path: "/requirements/:requirementId", render: () => <RequirementLinkRedirect /> },
+  { id: "work.review", owner: "work", order: 80, path: "/review", guard: "manager", workspaceContent: true, render: () => <ReviewPage /> },
+  { id: "identity.administration", owner: "identity", order: 90, path: "/admin", guard: "admin", render: () => <AdministrationPage /> },
+  { id: "identity.governance", owner: "identity", order: 100, path: "/governance", render: () => <GovernancePage /> },
+  { id: "identity.settings", owner: "identity", order: 110, path: "/settings", render: () => <SettingsPage /> },
+  { id: "reports.home", owner: "reports", order: 120, path: "/reports", render: () => <ReportsPage /> },
+  { id: "work.tasks", owner: "work", order: 130, path: "/tasks", workspaceContent: true, render: () => <TasksPage /> },
+  { id: "work.task", owner: "work", order: 140, path: "/tasks/:taskId", workspaceContent: true, render: () => <TaskDetailPage /> },
+  { id: "work.people", owner: "work", order: 150, path: "/people", workspaceContent: true, render: () => <PeoplePage /> },
+  { id: "work.proposals", owner: "work", order: 160, path: "/proposals", guard: "manager", workspaceContent: true, render: () => <ProposalsPage /> },
+  { id: "agent.home", owner: "agent", order: 170, path: "/agent", render: () => <AgentPage /> },
+  { id: "notifications.home", owner: "notifications", order: 180, path: "/notifications", render: () => <NotificationsPage /> },
+] as const satisfies readonly UiRouteContribution[];
+
+const navigation = [
+  { id: "work.workbench-nav", owner: "work", order: 10, to: "/workbench", label: "我的工作", activePaths: ["/workbench"], available: session => isModuleAvailable(session, "work") },
+  { id: "work.projects-nav", owner: "work", order: 20, to: "/projects", label: "项目", projectScoped: true, activePaths: ["/projects", "/tasks", "/proposals", "/review"], available: session => isModuleAvailable(session, "work") },
+  { id: "reports.home-nav", owner: "reports", order: 30, to: "/reports", label: "工作报告", activePaths: ["/reports"], available: session => isModuleAvailable(session, "reports") },
+  { id: "work.people-nav", owner: "work", order: 40, to: "/people", label: "团队", activePaths: ["/people"], available: session => isModuleAvailable(session, "work") },
+] as const satisfies readonly WorkspaceNavigationContribution[];
+
+const adminSettings = [
+  { id: "people", owner: "identity", order: 10, title: "成员", description: "同步飞书成员，维护资料与账号状态。", group: "organization", href: "/admin?tab=people", render: () => <OrganizationPeopleSettings /> },
+  { id: "teams", owner: "identity", order: 20, title: "团队", description: "维护项目归属与报告使用的团队。", group: "organization", href: "/admin?tab=teams", render: () => <OrganizationTeamSettings /> },
+  { id: "roles", owner: "identity", order: 30, title: "访问授权", description: "查看谁能在什么范围内执行哪些操作。", group: "organization", href: "/admin?tab=roles", render: () => <AuthorizationSettings /> },
+  { id: "modules", owner: "identity", order: 40, title: "应用中心", description: "管理业务应用，查看设置入口与启停状态。", group: "applications", href: "/admin?tab=modules", render: () => <ModuleControlPanel view="applications" /> },
+  { id: "feishu", owner: "feishu", order: 50, title: "飞书连接", description: "查看连接状态，按需配置通讯录、消息与文档权限。", group: "applications", href: "/admin?tab=feishu", render: () => <FeishuCapabilitySettings /> },
+  { id: "models", owner: "models", order: 60, title: "AI 模型", description: "配置模型连接，测试后供成员使用。", group: "applications", href: "/admin?tab=models", render: () => <AssistantModelSettings /> },
+  { id: "operations", owner: "identity", order: 70, title: "后台任务", description: "查看后台任务、外部请求结果和应用变更记录。", group: "operations", href: "/admin?tab=operations", render: () => <ModuleControlPanel view="operations" /> },
+] as const satisfies readonly AdminSettingsContribution[];
+
+const taskDetailSlots = [
+  {
+    id: "work.code-review",
+    owner: "work",
+    order: 10,
+    slot: "task-detail",
+    tab: "代码评审",
+    tabKey: "code",
+    eligible: (context: TaskDetailSlotContext) => context.workflow.codeReviewEligible,
+    render: (context: TaskDetailSlotContext) => <CodeReviewSurface issueId={context.issueId} projectId={context.projectId} readOnly={context.readOnly} />,
+  },
+] as const satisfies readonly TaskDetailSlotContribution[];
+
+const projectIntegrationSlots = [
+  {
+    id: "work.code-connections",
+    owner: "work",
+    order: 10,
+    slot: "project-integrations",
+    render: (context: ProjectIntegrationSlotContext) => <CodeConnections canManage={context.canManage} projectId={context.projectId} />,
+  },
+  {
+    id: "feishu.project-integrations",
+    owner: "feishu",
+    order: 20,
+    slot: "project-integrations",
+    render: (context: ProjectIntegrationSlotContext) => <FeishuProjectIntegrations canManage={context.canManage} projectId={context.projectId} />,
+  },
+] as const satisfies readonly ProjectIntegrationSlotContribution[];
+
+type UiContributions = Readonly<{
+  routes: readonly UiRouteContribution[];
+  navigation: readonly WorkspaceNavigationContribution[];
+  adminSettings: readonly AdminSettingsContribution[];
+  taskDetailSlots: readonly TaskDetailSlotContribution[];
+  projectIntegrationSlots: readonly ProjectIntegrationSlotContribution[];
+}>;
+
+function validateContributions(contributions: UiContributions): UiContributions {
+  const ids = new Set<string>();
+  const paths = new Set<string>();
+  const navigationTargets = new Set<string>();
+  const slotOrders = new Set<string>();
+  const taskDetailTabKeys = new Set(["info", "summary", "discussion"]);
+  let indexCount = 0;
+  const all = [
+    ...contributions.routes,
+    ...contributions.navigation,
+    ...contributions.adminSettings,
+    ...contributions.taskDetailSlots,
+    ...contributions.projectIntegrationSlots,
+  ];
+  for (const contribution of all) {
+    if (!contribution.id || !contribution.owner || !Number.isInteger(contribution.order)) {
+      throw new Error("UI contribution requires a stable id, owner, and integer order.");
+    }
+    if (ids.has(contribution.id)) throw new Error(`Duplicate UI contribution id: ${contribution.id}`);
+    ids.add(contribution.id);
+  }
+  for (const route of contributions.routes) {
+    if (route.index) indexCount += 1;
+    if (Boolean(route.index) === Boolean(route.path)) throw new Error(`Route "${route.id}" must declare exactly one of index or path.`);
+    if (route.path) {
+      if (paths.has(route.path)) throw new Error(`Duplicate UI route path: ${route.path}`);
+      paths.add(route.path);
+    }
+  }
+  if (indexCount !== 1) throw new Error("UI contributions require exactly one workspace index route.");
+  for (const entry of contributions.navigation) {
+    if (navigationTargets.has(entry.to)) throw new Error(`Duplicate UI navigation target: ${entry.to}`);
+    navigationTargets.add(entry.to);
+    if (!entry.activePaths.length) throw new Error(`Navigation contribution "${entry.id}" requires active paths.`);
+  }
+  for (const slot of [...contributions.taskDetailSlots, ...contributions.projectIntegrationSlots]) {
+    const key = `${slot.slot}:${slot.order}`;
+    if (slotOrders.has(key)) throw new Error(`Conflicting UI slot order: ${key}`);
+    slotOrders.add(key);
+  }
+  for (const slot of contributions.taskDetailSlots) {
+    if (taskDetailTabKeys.has(slot.tabKey)) throw new Error(`Conflicting task detail tab key: ${slot.tabKey}`);
+    taskDetailTabKeys.add(slot.tabKey);
+  }
+  return Object.freeze({
+    routes: Object.freeze([...contributions.routes].sort((left, right) => left.order - right.order || left.id.localeCompare(right.id)).map(route => Object.freeze({ ...route }))),
+    navigation: Object.freeze([...contributions.navigation].sort((left, right) => left.order - right.order || left.id.localeCompare(right.id)).map(entry => Object.freeze({ ...entry, activePaths: Object.freeze([...entry.activePaths]) }))),
+    adminSettings: Object.freeze([...contributions.adminSettings].sort((left, right) => left.order - right.order || left.id.localeCompare(right.id)).map(setting => Object.freeze({ ...setting }))),
+    taskDetailSlots: Object.freeze([...contributions.taskDetailSlots].sort((left, right) => left.order - right.order || left.id.localeCompare(right.id)).map(slot => Object.freeze({ ...slot }))),
+    projectIntegrationSlots: Object.freeze([...contributions.projectIntegrationSlots].sort((left, right) => left.order - right.order || left.id.localeCompare(right.id)).map(slot => Object.freeze({ ...slot }))),
+  });
+}
+
+const uiContributions = validateContributions({ routes, navigation, adminSettings, taskDetailSlots, projectIntegrationSlots });
+
+const adminSettingsEntries: readonly AdminSettingsEntry[] = Object.freeze(uiContributions.adminSettings.map(({ id, title, description, group, render }) => Object.freeze({ id, title, description, group, render })));
+
+function buildModuleUiSummaries(contributions: UiContributions): ReadonlyMap<string, ModuleUiSummary> {
+  const mutable = new Map<string, { pages: number; navigation: number; settings: number; slots: number; settingsHref?: string }>();
+  const summaryFor = (owner: string) => {
+    const current = mutable.get(owner);
+    if (current) return current;
+    const next: { pages: number; navigation: number; settings: number; slots: number; settingsHref?: string } = { pages: 0, navigation: 0, settings: 0, slots: 0 };
+    mutable.set(owner, next);
+    return next;
+  };
+  for (const route of contributions.routes) summaryFor(route.owner).pages += 1;
+  for (const entry of contributions.navigation) summaryFor(entry.owner).navigation += 1;
+  for (const setting of contributions.adminSettings) {
+    const summary = summaryFor(setting.owner);
+    summary.settings += 1;
+    summary.settingsHref ??= setting.href;
+  }
+  for (const slot of [...contributions.taskDetailSlots, ...contributions.projectIntegrationSlots]) summaryFor(slot.owner).slots += 1;
+  return new Map([...mutable.entries()].map(([owner, summary]) => [owner, Object.freeze(summary)]));
+}
+
+const moduleUiSummaries = buildModuleUiSummaries(uiContributions);
+const emptyModuleUiSummary = Object.freeze({ pages: 0, navigation: 0, settings: 0, slots: 0 });
+
+export function getUiRoutes(): readonly UiRouteContribution[] {
+  return uiContributions.routes;
+}
+
+export function getWorkspaceNavigation(session: SessionView): readonly WorkspaceNavigationContribution[] {
+  return uiContributions.navigation.filter(entry => entry.available(session));
+}
+
+export function getAdminSettings(session: SessionView): readonly AdminSettingsEntry[] {
+  return session.isAdmin ? adminSettingsEntries : [];
+}
+
+export function getTaskDetailSlots(context: TaskDetailSlotContext): readonly TaskDetailSlotContribution[] {
+  return uiContributions.taskDetailSlots.filter(slot => slot.eligible(context));
+}
+
+export function isTaskDetailSlotKey(value: string | null): value is string {
+  return value !== null && uiContributions.taskDetailSlots.some(slot => slot.tabKey === value);
+}
+
+export function getProjectIntegrationSlots(context: ProjectIntegrationSlotContext): readonly ProjectIntegrationSlotContribution[] {
+  return uiContributions.projectIntegrationSlots;
+}
+
+export function isWorkspaceContentRouteOwnedBy(owner: UiContributionOwner, pathname: string): boolean {
+  return uiContributions.routes.some(route => route.owner === owner && route.workspaceContent === true
+    && (route.index ? pathname === "/" : route.path !== undefined && routeMatches(route.path, pathname)));
+}
+
+export function getModuleUiSummary(owner: string): ModuleUiSummary {
+  return moduleUiSummaries.get(owner) ?? emptyModuleUiSummary;
+}
+
+function routeMatches(pattern: string, pathname: string): boolean {
+  const routeParts = pattern.split("/").filter(Boolean);
+  const pathParts = pathname.split("/").filter(Boolean);
+  if (routeParts.length !== pathParts.length) return false;
+  return routeParts.every((part, index) => part.startsWith(":") || part === pathParts[index]);
+}

@@ -1,0 +1,28 @@
+.administration-models__advanced {
+  display: grid;
+  min-width: 0;
+  gap: 16px;
+  padding-top: 20px;
+  border-top: 1px solid var(--semi-color-border);
+}
+
+.administration-models__advanced > summary {
+  cursor: pointer;
+  color: var(--semi-color-text-1);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 20px;
+}
+
+.administration-models__advanced > p {
+  margin: 0;
+  color: var(--semi-color-text-2);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.administration-models__advanced .semi-form-field {
+  min-width: 0;
+  margin-bottom: 0;
+  padding-block: 0;
+}

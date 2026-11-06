@@ -1,0 +1,90 @@
+@layer theme, base, utilities;
+@import "tailwindcss/theme.css" layer(theme);
+@import "tailwindcss/utilities.css" layer(utilities);
+
+/* Tailwind only lays out application content; Semi owns component styles.
+   No Preflight or full-library CSS import: Vite includes component CSS on demand. */
+@theme inline {
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --color-background: var(--semi-color-bg-0);
+  --color-foreground: var(--semi-color-text-0);
+  --color-card: var(--semi-color-bg-1);
+  --color-muted: var(--semi-color-fill-0);
+  --color-muted-foreground: var(--semi-color-text-2);
+  --color-primary: var(--semi-color-primary);
+  --color-primary-foreground: var(--semi-color-white);
+  --color-destructive: var(--semi-color-danger);
+  --color-border: var(--semi-color-border);
+}
+
+@layer base {
+  :root {
+    --yfp-modal-body-padding: 24px;
+    --yfp-table-body-max-height: min(560px, 60vh);
+  }
+
+  *, *::before, *::after {
+    box-sizing: border-box;
+    border: 0 solid var(--semi-color-border);
+  }
+  html {
+    font-family: var(--font-sans);
+    font-size: 16px;
+    line-height: 1.5;
+    -webkit-text-size-adjust: 100%;
+  }
+  body {
+    margin: 0;
+    min-width: 320px;
+    color: var(--semi-color-text-0);
+    font-size: 14px;
+    background: var(--semi-color-bg-0);
+  }
+  h1, h2, h3, h4, p, dl, dd {
+    margin: 0;
+  }
+  a {
+    color: inherit;
+    text-decoration: none;
+  }
+  button, input, textarea, select {
+    font: inherit;
+  }
+  :focus-visible {
+    outline: 2px solid var(--semi-color-focus-border);
+    outline-offset: 2px;
+  }
+}
+
+.page-layout { display: flex; width: 100%; max-width: 1280px; min-width: 0; margin-inline: auto; flex-direction: column; gap: 24px; padding-bottom: 32px; }
+.page-layout--narrow { max-width: 1040px; }
+
+.page-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px 24px;
+}
+.page-header__copy { flex: 1 1 240px; min-width: 0; }
+.page-header__title.semi-typography { font-size: 22px; line-height: 30px; font-weight: 600; letter-spacing: -.02em; }
+.page-header__description.semi-typography { margin-top: 6px; color: var(--semi-color-text-2); font-size: 13px; line-height: 20px; }
+.page-header__actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.workspace-shell .semi-button, .workspace-panel .semi-button { border-radius: 6px; }
+.workspace-shell .semi-card, .workspace-panel .semi-card { border-radius: 10px; }
+.workspace-shell .semi-input-wrapper, .workspace-shell .semi-select,
+.workspace-panel .semi-input-wrapper, .workspace-panel .semi-select,
+.workspace-panel .semi-input-textarea-wrapper { border-radius: 6px; }
+.workspace-panel .semi-form { display: flex; flex-direction: column; gap: 16px; }
+.workspace-panel .semi-form-field { min-width: 0; padding-block: 0; }
+.workspace-panel .semi-form-field .semi-select, .workspace-panel .semi-form-field .semi-datepicker { width: 100%; }
+.workspace-panel .semi-form-label { color: var(--semi-color-text-1); font-weight: 500; }
+.workspace-panel .semi-form > .semi-button { align-self: flex-start; }
+
+@media (max-width: 767px) {
+  :root { --yfp-modal-body-padding: 16px; }
+  .page-header { gap: 16px; }
+  .page-header__copy { flex-basis: 100%; }
+  .page-header__title.semi-typography { font-size: 22px; line-height: 30px; }
+  .page-header__actions { max-width: 100%; }
+}

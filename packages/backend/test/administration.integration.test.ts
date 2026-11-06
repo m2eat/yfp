@@ -1,0 +1,680 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { clearTestModuleState, provisionTestModules } from './module-fixtures.js';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { and, eq } from 'drizzle-orm';
+import {
+  allocations,
+  auditEvents,
+  capacityWindows,
+  closeRuntime,
+  createRuntime,
+  externalIdentities,
+  issueCommitments,
+  issueDependencies,
+  issueFeatureHistories,
+  issueFeatureHistoryLinks,
+  issues,
+  memberships,
+  notificationDeliveries,
+  notifications,
+  people,
+  roleGrants,
+  projects,
+  proposals,
+  runEvents,
+  runs,
+  sessions,
+  teams,
+  tenants,
+  tenantModuleBindings,
+  workIntakes,
+  type Runtime,
+} from '@yfp/database';
+import type { Actor } from '@yfp/contracts';
+import { AdministrationService } from '../src/administration.js';
+import { AuthService } from '../src/auth.js';
+import { WorkService } from '../src/work.js';
+import { organizationAdminGrant, projectGrant } from '../../../test/authorization-fixtures.js';
+import { createBackend } from '../src/modules.js';
+
+let runtime: Runtime;
+let administration: AdministrationService;
+let auth: AuthService;
+let work: WorkService;
+const fixtureTenants = new Set<string>();
+const fixturePeople = new Set<string>();
+
+const monday = new Date();
+monday.setUTCHours(0, 0, 0, 0);
+monday.setUTCDate(monday.getUTCDate() + ((8 - monday.getUTCDay()) % 7 || 7));
+const weekStart = monday.toISOString().slice(0, 10);
+const dueAt = new Date(monday.getTime() + 4 * 86400000 + 9 * 3600000).toISOString();
+const issueInput = {
+  title: '可移交的项目任务',
+  body: '需要在项目管理闭环中持续可见',
+  acceptance: '管理者可以安全维护人员和项目状态',
+  priority: 'normal' as const,
+  estimateHours: 8,
+  targetDate: null,
+};
+
+beforeAll(async () => {
+  if (!process.env.TEST_DATABASE_URL || new URL(process.env.TEST_DATABASE_URL).pathname !== '/yfp_test') {
+    throw new Error('Run migrations against isolated /yfp_test and set TEST_DATABASE_URL');
+  }
+  runtime = await createRuntime(process.env.TEST_DATABASE_URL);
+  const backend = createBackend(runtime);
+  work = backend.get('work');
+  administration = backend.get('administration');
+  auth = backend.get('auth');
+}, 30000);
+
+afterEach(async () => {
+  await cleanupFixtures();
+});
+
+afterAll(async () => {
+  await cleanupFixtures();
+  if (runtime) await closeRuntime(runtime);
+});
+
+type Fixture = {
+  tenantId: string;
+  teamId: string;
+  projectId: string;
+  admin: Actor;
+  coAdmin: Actor;
+  manager: Actor;
+  coManager: Actor;
+  member: Actor;
+  roleCandidate: Actor;
+  otherAdmin: Actor;
+};
+
+async function fixture(): Promise<Fixture> {
+  const tenantId = randomUUID();
+  const otherTenantId = randomUUID();
+  const teamId = randomUUID();
+  const projectId = randomUUID();
+  const admin: Actor = { tenantId, personId: randomUUID() };
+  const coAdmin: Actor = { tenantId, personId: randomUUID() };
+  const manager: Actor = { tenantId, personId: randomUUID() };
+  const coManager: Actor = { tenantId, personId: randomUUID() };
+  const member: Actor = { tenantId, personId: randomUUID() };
+  const roleCandidate: Actor = { tenantId, personId: randomUUID() };
+  const otherAdmin: Actor = { tenantId: otherTenantId, personId: randomUUID() };
+  fixtureTenants.add(tenantId);
+  fixtureTenants.add(otherTenantId);
+  for (const actor of [admin, coAdmin, manager, coManager, member, roleCandidate, otherAdmin]) {
+    fixturePeople.add(actor.personId);
+  }
+
+  await runtime.db.insert(tenants).values([
+    { id: tenantId, name: '管理回归租户', feishuTenantKey: `test_admin_${tenantId}` },
+    { id: otherTenantId, name: '隔离租户', feishuTenantKey: `test_admin_${otherTenantId}` },
+  ]);
+  await provisionTestModules(runtime, tenantId);
+  await provisionTestModules(runtime, otherTenantId);
+  await runtime.db.insert(teams).values({ id: teamId, tenantId, name: '交付团队' });
+  await runtime.db.insert(projects).values({ id: projectId, tenantId, teamId, name: '受限项目' });
+  await runtime.db.insert(people).values([
+    { id: admin.personId, tenantId, name: '组织管理员' },
+    { id: coAdmin.personId, tenantId, name: '备用管理员' },
+    { id: manager.personId, tenantId, name: '项目经理' },
+    { id: coManager.personId, tenantId, name: '联合经理' },
+    { id: member.personId, tenantId, name: '项目成员', skills: ['TypeScript'] },
+    { id: roleCandidate.personId, tenantId, name: '待调整成员' },
+    { id: otherAdmin.personId, tenantId: otherTenantId, name: '隔离管理员' },
+  ]);
+  await runtime.db.insert(memberships).values([
+    { tenantId, projectId, personId: manager.personId },
+    { tenantId, projectId, personId: coManager.personId },
+    { tenantId, projectId, personId: member.personId },
+    { tenantId, projectId, personId: roleCandidate.personId },
+  ]);
+  await runtime.db.insert(roleGrants).values([
+    organizationAdminGrant(tenantId, admin.personId),
+    organizationAdminGrant(tenantId, coAdmin.personId),
+    organizationAdminGrant(otherTenantId, otherAdmin.personId),
+    projectGrant(tenantId, manager.personId, projectId, 'manager'),
+    projectGrant(tenantId, coManager.personId, projectId, 'manager'),
+    projectGrant(tenantId, member.personId, projectId, 'member'),
+    projectGrant(tenantId, roleCandidate.personId, projectId, 'member'),
+  ]);
+
+  return { tenantId, teamId, projectId, admin, coAdmin, manager, coManager, member, roleCandidate, otherAdmin };
+}
+
+function personUpdate(
+  person: { rowVersion: number; name: string; jobTitle: string; skills: string[]; responsibilities: string; isAdmin: boolean; active: boolean },
+  changes: Partial<{ name: string; jobTitle: string; skills: string[]; responsibilities: string; isAdmin: boolean; active: boolean; acknowledgeOutstanding: boolean }> = {},
+) {
+  return {
+    version: person.rowVersion,
+    name: person.name,
+    jobTitle: person.jobTitle,
+    skills: person.skills,
+    responsibilities: person.responsibilities,
+    isAdmin: person.isAdmin,
+    active: person.active,
+    acknowledgeOutstanding: false,
+    ...changes,
+  };
+}
+function errorStatus(error: unknown): number | null {
+  if (!error || typeof error !== 'object' || !('status' in error) || typeof error.status !== 'number') return null;
+  return error.status;
+}
+
+async function expectCrossTenantRejection(command: Promise<unknown>): Promise<void> {
+  try {
+    await command;
+    throw new Error('Expected cross-tenant request to be rejected');
+  } catch (error) {
+    const status = errorStatus(error);
+    if (status === null) throw error;
+    expect([403, 404]).toContain(status);
+  }
+}
+
+
+async function cleanupFixtures(): Promise<void> {
+  const tenantIds = [...fixtureTenants];
+  const personIds = [...fixturePeople];
+  fixtureTenants.clear();
+  fixturePeople.clear();
+  for (const tenantId of tenantIds) await cleanupTenant(tenantId, personIds);
+}
+
+async function cleanupTenant(tenantId: string, personIds: string[]): Promise<void> {
+  await clearTestModuleState(runtime.db, tenantId);
+  const knownTables: Record<string, true> = {
+    allocations: true,
+    audit_events: true,
+    capacity_windows: true,
+    external_identities: true,
+    issue_commitments: true,
+    issue_dependencies: true,
+    issue_feature_histories: true,
+    issue_feature_history_links: true,
+    issues: true,
+    memberships: true,
+    role_grants: true,
+    notification_deliveries: true,
+    notifications: true,
+    people: true,
+    projects: true,
+    proposals: true,
+    run_events: true,
+    runs: true,
+    sessions: true,
+    teams: true,
+    tenants: true,
+    work_intakes: true,
+  };
+  const { rows } = await runtime.pool.query<{ table_name: string; has_tenant_id: boolean; has_person_id: boolean }>(`
+    select
+      table_name,
+      bool_or(column_name = 'tenant_id') as has_tenant_id,
+      bool_or(column_name = 'person_id') as has_person_id
+    from information_schema.columns
+    where table_schema = 'public' and column_name in ('tenant_id', 'person_id')
+    group by table_name
+  `);
+  for (const { table_name: tableName, has_tenant_id: hasTenantId, has_person_id: hasPersonId } of rows) {
+    if (knownTables[tableName] || !/^[a-z_]+$/.test(tableName)) continue;
+    if (hasTenantId) {
+      await runtime.pool.query(`delete from "${tableName}" where tenant_id = $1`, [tenantId]);
+    } else if (hasPersonId && personIds.length > 0) {
+      await runtime.pool.query(`delete from "${tableName}" where person_id = any($1::uuid[])`, [personIds]);
+    }
+  }
+  await runtime.db.transaction(async tx => {
+    await tx.delete(notificationDeliveries).where(eq(notificationDeliveries.tenantId, tenantId));
+    await tx.delete(notifications).where(eq(notifications.tenantId, tenantId));
+    await tx.delete(auditEvents).where(eq(auditEvents.tenantId, tenantId));
+    await tx.delete(runEvents).where(eq(runEvents.tenantId, tenantId));
+    await tx.delete(proposals).where(eq(proposals.tenantId, tenantId));
+    await tx.delete(workIntakes).where(eq(workIntakes.tenantId, tenantId));
+    await tx.delete(issueDependencies).where(eq(issueDependencies.tenantId, tenantId));
+    await tx.delete(issueFeatureHistoryLinks).where(eq(issueFeatureHistoryLinks.tenantId, tenantId));
+    await tx.delete(issueFeatureHistories).where(eq(issueFeatureHistories.tenantId, tenantId));
+    await tx.delete(issueCommitments).where(eq(issueCommitments.tenantId, tenantId));
+    await tx.delete(allocations).where(eq(allocations.tenantId, tenantId));
+    await tx.delete(issues).where(eq(issues.tenantId, tenantId));
+    await tx.delete(runs).where(eq(runs.tenantId, tenantId));
+    await tx.delete(capacityWindows).where(eq(capacityWindows.tenantId, tenantId));
+    await tx.delete(sessions).where(eq(sessions.tenantId, tenantId));
+    await tx.delete(externalIdentities).where(eq(externalIdentities.tenantId, tenantId));
+    await tx.delete(roleGrants).where(eq(roleGrants.tenantId, tenantId));
+    await tx.delete(memberships).where(eq(memberships.tenantId, tenantId));
+    await tx.delete(projects).where(eq(projects.tenantId, tenantId));
+    await tx.delete(people).where(eq(people.tenantId, tenantId));
+    await tx.delete(teams).where(eq(teams.tenantId, tenantId));
+    await tx.delete(tenants).where(eq(tenants.id, tenantId));
+  });
+}
+
+describe('真实隔离数据库中的管理闭环', () => {
+  it('项目负责人不能委派更广的后代范围或超过自己有效期的授权', async () => {
+    const f = await fixture();
+    const expiry = new Date(Date.now() + 3600000).toISOString();
+    await administration.setMember(f.admin, f.projectId, {
+      personId: f.manager.personId, role: 'manager', expectedVersion: 1,
+      includeDescendants: false, validUntil: expiry,
+    });
+
+    await expect(administration.setMember(f.manager, f.projectId, {
+      personId: f.roleCandidate.personId, role: 'manager', expectedVersion: 1,
+      includeDescendants: true, validUntil: expiry,
+    })).rejects.toMatchObject({ status: 403 });
+    await expect(administration.setMember(f.manager, f.projectId, {
+      personId: f.roleCandidate.personId, role: 'manager', expectedVersion: 1,
+      includeDescendants: false, validUntil: null,
+    })).rejects.toMatchObject({ status: 403 });
+    await expect(administration.setMember(f.manager, f.projectId, {
+      personId: f.manager.personId, role: 'manager', expectedVersion: 2,
+      includeDescendants: true, validUntil: expiry,
+    })).rejects.toMatchObject({ status: 403 });
+    expect((await administration.listMembers(f.admin, f.projectId))
+      .find(person => person.id === f.roleCandidate.personId)?.role).toBe('member');
+  });
+
+  it('组织管理员只能查看未加入项目的管理元数据，不能读取项目内容', async () => {
+    const f = await fixture();
+
+    const listed = await administration.listProjects(f.admin);
+    expect(listed).toContainEqual(expect.objectContaining({ id: f.projectId, name: '受限项目', role: null }));
+    expect(await administration.getProject(f.admin, f.projectId)).toMatchObject({ id: f.projectId, role: null });
+    await expect(work.listIssues(f.admin, f.projectId)).rejects.toMatchObject({ status: 403 });
+  });
+
+  it('仅向子项目成员公开祖先导航元数据，不授予祖先角色或业务访问', async () => {
+    const f = await fixture();
+    const parentId = randomUUID();
+    await runtime.db.insert(projects).values({
+      id: parentId,
+      tenantId: f.tenantId,
+      teamId: f.teamId,
+      name: '只读祖先项目',
+      description: '用于返回导航链，不授予项目成员资格',
+      archived: true,
+    });
+    await runtime.db.update(projects).set({ parentId }).where(and(
+      eq(projects.tenantId, f.tenantId),
+      eq(projects.id, f.projectId),
+    ));
+
+    const context = await work.context(f.member);
+    expect(context.projects).toEqual([
+      expect.objectContaining({ id: f.projectId, role: 'member' }),
+    ]);
+    expect(context.projectAncestors).toEqual([
+      { id: parentId, parentId: null, name: '只读祖先项目', archived: true },
+    ]);
+    expect(await administration.getProject(f.member, parentId)).toMatchObject({ id: parentId, role: null });
+    expect(await administration.listProjects(f.member)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: f.projectId, role: 'member' }),
+      expect.objectContaining({ id: parentId, role: null }),
+    ]));
+    expect(await administration.listProjectTree(f.member)).toEqual([
+      expect.objectContaining({
+        id: parentId,
+        role: null,
+        children: [expect.objectContaining({ id: f.projectId, role: 'member' })],
+      }),
+    ]);
+    await expect(work.listIssues(f.member, parentId)).rejects.toMatchObject({ status: 403 });
+  });
+
+  it('普通成员不能创建或维护项目、团队和项目成员', async () => {
+    const f = await fixture();
+    const project = await administration.getProject(f.manager, f.projectId);
+    const candidate = (await administration.listMembers(f.manager, f.projectId))
+      .find(person => person.id === f.roleCandidate.personId)!;
+
+    await expect(administration.createProject(f.member, {
+      teamId: f.teamId,
+      name: '未经授权的项目',
+      description: '普通成员不应能创建项目',
+    })).rejects.toMatchObject({ status: 403 });
+    await expect(administration.updateProject(f.member, f.projectId, {
+      version: project.rowVersion,
+      name: '越权修改',
+      description: project.description,
+      archived: false,
+    })).rejects.toMatchObject({ status: 403 });
+    await expect(administration.setMember(f.member, f.projectId, {
+      personId: candidate.id,
+      role: 'manager',
+      expectedVersion: candidate.membershipVersion,
+    })).rejects.toMatchObject({ status: 403 });
+    await expect(administration.createTeam(f.member, { name: '越权团队' })).rejects.toMatchObject({ status: 403 });
+  });
+
+  it('跨租户身份不能读取或改变另一租户的管理数据', async () => {
+    const f = await fixture();
+
+    await expectCrossTenantRejection(administration.getProject(f.otherAdmin, f.projectId));
+    await expectCrossTenantRejection(administration.listMembers(f.otherAdmin, f.projectId));
+    await expectCrossTenantRejection(work.listIssues(f.otherAdmin, f.projectId));
+  });
+
+  it('项目、个人资料和默认页面会持久化，旧版本不能覆盖新状态', async () => {
+    const f = await fixture();
+    const team = await administration.createTeam(f.admin, { name: '新建团队' });
+    const created = await administration.createProject(f.admin, {
+      teamId: team.id,
+      name: '新建项目',
+      description: '创建后由管理员负责管理',
+    });
+    expect(created).toMatchObject({ teamId: team.id, name: '新建项目', description: '创建后由管理员负责管理', archived: false, role: 'manager' });
+
+    const updated = await administration.updateProject(f.admin, created.id, {
+      version: created.rowVersion,
+      name: '已更新项目',
+      description: '描述已通过真实服务持久化',
+      archived: false,
+    });
+    expect(await administration.getProject(f.admin, created.id)).toMatchObject({
+      id: created.id,
+      name: '已更新项目',
+      description: '描述已通过真实服务持久化',
+      rowVersion: updated.rowVersion,
+    });
+    await expect(administration.updateProject(f.admin, created.id, {
+      version: created.rowVersion,
+      name: '陈旧项目修改',
+      description: '不应覆盖新描述',
+      archived: false,
+    })).rejects.toMatchObject({ status: 409 });
+
+    const profile = await administration.getProfile(f.member);
+    const savedProfile = await administration.updateProfile(f.member, {
+      version: profile.rowVersion,
+      name: '已保存的成员资料',
+      jobTitle: '后端工程师',
+      skills: ['PostgreSQL', 'TypeScript'],
+      responsibilities: '维护项目交付闭环',
+      defaultPage: 'projects',
+    });
+    expect(await administration.getProfile(f.member)).toMatchObject({
+      person: { id: f.member.personId, name: '已保存的成员资料', jobTitle: '后端工程师' },
+      defaultPage: 'projects',
+      rowVersion: savedProfile.rowVersion,
+    });
+    expect(await auth.session(f.member, 'csrf-for-profile-check')).toMatchObject({
+      person: { id: f.member.personId, name: '已保存的成员资料' },
+      preferences: { defaultPage: 'projects' },
+    });
+    await expect(administration.updateProfile(f.member, {
+      version: profile.rowVersion,
+      name: '陈旧资料修改',
+      jobTitle: profile.person.jobTitle,
+      skills: profile.person.skills,
+      responsibilities: profile.person.responsibilities,
+      defaultPage: 'home',
+    })).rejects.toMatchObject({ status: 409 });
+  });
+
+  it('子项目仅继承显式的负责人范围，层级移动拒绝形成环且不授予无关项目内容', async () => {
+    const f = await fixture();
+    const parent = await administration.createProject(f.admin, {
+      teamId: f.teamId,
+      name: '分解父项目',
+      description: '管理者可明确授权子项目范围',
+    });
+    const child = await administration.createProject(f.admin, {
+      teamId: f.teamId,
+      parentId: parent.id,
+      name: '分解子项目',
+      description: '实际执行范围',
+    });
+    const unrelated = await administration.createProject(f.admin, {
+      teamId: f.teamId,
+      name: '无关项目',
+      description: '不应因层级管理得到访问权',
+    });
+    const granted = await administration.setMember(f.admin, parent.id, {
+      personId: f.manager.personId,
+      role: 'manager',
+      includeDescendants: true,
+      expectedVersion: null,
+    });
+    expect(granted.includeDescendants).toBe(true);
+    expect(await work.createIssue(f.manager, child.id, issueInput)).toMatchObject({ projectId: child.id });
+    await expect(work.listIssues(f.manager, unrelated.id)).rejects.toMatchObject({ status: 403 });
+    await expect(administration.updateProject(f.admin, parent.id, {
+      version: parent.rowVersion,
+      name: parent.name,
+      description: parent.description,
+      archived: false,
+      parentId: child.id,
+    })).rejects.toMatchObject({ status: 409 });
+    const node = (await administration.listProjectTree(f.manager)).find(project => project.id === parent.id);
+    expect(node?.children.map(project => project.id)).toEqual([child.id]);
+  });
+
+  it('并发降级两个项目负责人后仍保留一名负责人', async () => {
+    const f = await fixture();
+    const members = await administration.listMembers(f.admin, f.projectId);
+    const firstManager = members.find(person => person.id === f.manager.personId)!;
+    const secondManager = members.find(person => person.id === f.coManager.personId)!;
+
+    const results = await Promise.allSettled([
+      administration.setMember(f.manager, f.projectId, {
+        personId: f.manager.personId,
+        role: 'member',
+        expectedVersion: firstManager.membershipVersion,
+      }),
+      administration.setMember(f.coManager, f.projectId, {
+        personId: f.coManager.personId,
+        role: 'member',
+        expectedVersion: secondManager.membershipVersion,
+      }),
+    ]);
+
+    expect(results.filter(result => result.status === 'fulfilled')).toHaveLength(1);
+    expect(results.filter(result => result.status === 'rejected')).toHaveLength(1);
+    expect((await administration.listMembers(f.admin, f.projectId)).filter(person => person.role === 'manager')).toHaveLength(1);
+  });
+
+  it('并发取消两个组织管理员后仍保留一名在职管理员', async () => {
+    const f = await fixture();
+    const page = await administration.listPeople(f.admin, 1, '');
+    const firstAdmin = page.items.find(person => person.id === f.admin.personId)!;
+    const secondAdmin = page.items.find(person => person.id === f.coAdmin.personId)!;
+
+    const results = await Promise.allSettled([
+      administration.updatePerson(f.admin, f.admin.personId, personUpdate(firstAdmin, { isAdmin: false })),
+      administration.updatePerson(f.coAdmin, f.coAdmin.personId, personUpdate(secondAdmin, { isAdmin: false })),
+    ]);
+
+    expect(results.filter(result => result.status === 'fulfilled')).toHaveLength(1);
+    expect(results.filter(result => result.status === 'rejected')).toHaveLength(1);
+    const directory = await administration.listPeople(f.admin, 1, '').catch(() => administration.listPeople(f.coAdmin, 1, ''));
+    expect(directory.items.filter(person => person.active && person.isAdmin)).toHaveLength(1);
+  });
+
+  it('停用立即注销会话，旧身份不能继续写入，并且恢复后旧会话仍无效', async () => {
+    const f = await fixture();
+    const sessionToken = randomUUID();
+    await runtime.db.insert(sessions).values({
+      tokenHash: createHash('sha256').update(sessionToken).digest('hex'),
+      tenantId: f.tenantId,
+      personId: f.member.personId,
+      csrfToken: 'csrf-before-deactivation',
+      expiresAt: new Date(Date.now() + 60000).toISOString(),
+    });
+    expect(await auth.authenticate({ headers: { cookie: `yfp_session=${sessionToken}` } })).toMatchObject({ actor: f.member });
+
+    const member = (await administration.listPeople(f.admin, 1, '')).items.find(person => person.id === f.member.personId)!;
+    const deactivated = await administration.updatePerson(
+      f.admin,
+      f.member.personId,
+      personUpdate(member, { active: false }),
+    );
+    expect(await auth.authenticate({ headers: { cookie: `yfp_session=${sessionToken}` } })).toBeNull();
+    await expect(work.setCapacity(f.member, f.projectId, {
+      personId: f.member.personId,
+      weekStart,
+      grossHours: 32,
+      unavailableHours: 0,
+      fixedHours: 4,
+      bufferHours: 4,
+      expectedVersion: null,
+    })).rejects.toMatchObject({ status: 403 });
+
+    await administration.updatePerson(
+      f.admin,
+      f.member.personId,
+      personUpdate(deactivated, { active: true }),
+    );
+    expect(await auth.authenticate({ headers: { cookie: `yfp_session=${sessionToken}` } })).toBeNull();
+  });
+
+  it('有未完成任务的项目不能归档，归档后读取保留而业务写入被拒绝', async () => {
+    const f = await fixture();
+    const project = await administration.getProject(f.manager, f.projectId);
+    const unfinished = await work.createIssue(f.manager, f.projectId, issueInput);
+
+    await expect(administration.updateProject(f.manager, f.projectId, {
+      version: project.rowVersion,
+      name: project.name,
+      description: project.description,
+      archived: true,
+    })).rejects.toMatchObject({ status: 409 });
+
+    await work.transitionIssue(f.manager, unfinished.id, { version: unfinished.rowVersion, status: 'cancelled' });
+    const archived = await administration.updateProject(f.manager, f.projectId, {
+      version: project.rowVersion,
+      name: project.name,
+      description: project.description,
+      archived: true,
+    });
+    expect(archived.archived).toBe(true);
+    expect(await work.listIssues(f.manager, f.projectId)).toContainEqual(expect.objectContaining({ id: unfinished.id, status: 'cancelled' }));
+    await expect(work.createIssue(f.manager, f.projectId, issueInput)).rejects.toMatchObject({ status: 409 });
+    await expect(work.setCapacity(f.manager, f.projectId, {
+      personId: f.member.personId,
+      weekStart,
+      grossHours: 32,
+      unavailableHours: 0,
+      fixedHours: 4,
+      bufferHours: 4,
+      expectedVersion: null,
+    })).rejects.toMatchObject({ status: 409 });
+  });
+
+  it('停用期保留项目成员读取，重新启用后旧 Epoch 待审提案不会阻塞成员移除', async () => {
+    const f = await fixture();
+    await work.setCapacity(f.manager, f.projectId, {
+      personId: f.member.personId, weekStart, grossHours: 24, unavailableHours: 0, fixedHours: 4, bufferHours: 4, expectedVersion: null,
+    });
+    const issue = await work.createIssue(f.manager, f.projectId, issueInput);
+    const stale = await work.createProposal(f.manager, f.projectId, {
+      issueId: issue.id,
+      personId: f.member.personId,
+      weekStart,
+      hours: 8,
+      dueAt,
+      rationale: '停用前保留的待审安排不得永久锁定成员关系',
+    });
+    const member = (await administration.listMembers(f.admin, f.projectId)).find(person => person.id === f.member.personId)!;
+
+    await runtime.db.update(tenantModuleBindings).set({ state: 'disabled', epoch: 2, rowVersion: 2 }).where(and(
+      eq(tenantModuleBindings.tenantId, f.tenantId),
+      eq(tenantModuleBindings.moduleId, 'work'),
+    ));
+    await expect(administration.listMembers(f.admin, f.projectId)).resolves.toContainEqual(expect.objectContaining({ id: f.member.personId }));
+    await expect(administration.removeMember(f.admin, f.projectId, f.member.personId, member.membershipVersion))
+      .rejects.toMatchObject({ code: 'MODULE_NOT_ENABLED' });
+
+    await runtime.db.update(tenantModuleBindings).set({ state: 'enabled', epoch: 3, rowVersion: 3 }).where(and(
+      eq(tenantModuleBindings.tenantId, f.tenantId),
+      eq(tenantModuleBindings.moduleId, 'work'),
+    ));
+    await expect(administration.removeMember(f.admin, f.projectId, f.member.personId, member.membershipVersion)).resolves.toBeUndefined();
+    expect((await administration.listMembers(f.admin, f.projectId)).some(person => person.id === f.member.personId)).toBe(false);
+    await expect(work.listProposals(f.manager, f.projectId)).resolves.toContainEqual(
+      expect.objectContaining({ id: stale.id, status: 'pending', contentHash: stale.contentHash }),
+    );
+  });
+
+  it('维护成员角色时拒绝陈旧版本，并在存在待确认工作时拒绝移除成员', async () => {
+    const f = await fixture();
+    const before = await administration.listMembers(f.admin, f.projectId);
+    const roleCandidate = before.find(person => person.id === f.roleCandidate.personId)!;
+    const promoted = await administration.setMember(f.admin, f.projectId, {
+      personId: f.roleCandidate.personId,
+      role: 'manager',
+      expectedVersion: roleCandidate.membershipVersion,
+    });
+    expect(promoted).toMatchObject({ id: f.roleCandidate.personId, role: 'manager' });
+    await expect(administration.setMember(f.admin, f.projectId, {
+      personId: f.roleCandidate.personId,
+      role: 'member',
+      expectedVersion: roleCandidate.membershipVersion,
+    })).rejects.toMatchObject({ status: 409 });
+    expect(await administration.setMember(f.admin, f.projectId, {
+      personId: f.roleCandidate.personId,
+      role: 'member',
+      expectedVersion: promoted.membershipVersion,
+    })).toMatchObject({ id: f.roleCandidate.personId, role: 'member' });
+
+    await work.setCapacity(f.manager, f.projectId, {
+      personId: f.member.personId,
+      weekStart,
+      grossHours: 32,
+      unavailableHours: 0,
+      fixedHours: 4,
+      bufferHours: 4,
+      expectedVersion: null,
+    });
+    const issue = await work.createIssue(f.manager, f.projectId, issueInput);
+    const proposal = await work.createProposal(f.manager, f.projectId, {
+      issueId: issue.id,
+      personId: f.member.personId,
+      weekStart,
+      hours: 8,
+      dueAt,
+      rationale: '人员有足够容量，等待本人确认安排',
+    });
+    await work.approveProposal(f.manager, proposal.id, { version: proposal.version, contentHash: proposal.contentHash });
+
+    const assignedMember = (await administration.listMembers(f.admin, f.projectId))
+      .find(person => person.id === f.member.personId)!;
+    await expect(administration.removeMember(f.admin, f.projectId, f.member.personId, assignedMember.membershipVersion))
+      .rejects.toMatchObject({ status: 409 });
+  });
+  it('工作台按权限计数且在截断前筛选，目标或拟定日期不冒充承诺逾期', async () => {
+    const f = await fixture();
+    const overdueId = randomUUID();
+    const pendingId = randomUUID();
+    const conflictId = randomUUID();
+    const reviewId = randomUUID();
+    const base = { tenantId: f.tenantId, teamId: f.teamId, projectId: f.projectId, title: '工作台边界任务' };
+    const past = new Date(Date.now() - 86400000).toISOString();
+    const future = new Date(Date.now() + 86400000).toISOString();
+    await runtime.db.insert(issues).values([
+      ...Array.from({ length: 13 }, () => ({ ...base, targetDate: past.slice(0, 10) })),
+      { ...base, id: overdueId, assigneeId: f.member.personId, status: 'active', assignmentStatus: 'accepted', committedDueAt: past },
+      { ...base, id: pendingId, assigneeId: f.member.personId, status: 'planned', assignmentStatus: 'pending_ack', proposedDueAt: past },
+      { ...base, id: conflictId, assigneeId: f.member.personId, status: 'planned', assignmentStatus: 'conflict', proposedDueAt: past },
+      { ...base, id: reviewId, assigneeId: f.coManager.personId, status: 'review', assignmentStatus: 'accepted', committedDueAt: future },
+      { ...base, assigneeId: f.member.personId, status: 'done', assignmentStatus: 'accepted', committedDueAt: past },
+    ]);
+    const projectQueue = await work.workbench(f.manager, f.projectId);
+    expect(projectQueue.counts).toEqual({ open: 17, pendingConfirmation: 1, conflicts: 1, review: 1, overdue: 1 });
+    expect(projectQueue.issues).toHaveLength(12);
+    const filtered = await work.workbench(f.manager, f.projectId, 'review');
+    expect(filtered.issues.map(issue => issue.id)).toEqual([reviewId]);
+    expect(filtered.counts).toEqual(projectQueue.counts);
+    const personalQueue = await work.workbench(f.member, f.projectId);
+    expect(personalQueue.scope).toBe('personal');
+    expect(personalQueue.counts).toEqual({ open: 3, pendingConfirmation: 1, conflicts: 1, review: 0, overdue: 1 });
+    expect(personalQueue.issues.map(issue => issue.id).sort()).toEqual([overdueId, pendingId, conflictId].sort());
+    expect((await work.workbench(f.member, f.projectId, 'overdue')).issues.map(issue => issue.id)).toEqual([overdueId]);
+    await expect(work.workbench(f.admin, f.projectId)).rejects.toMatchObject({ status: 403 });
+  });
+});

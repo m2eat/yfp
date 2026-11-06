@@ -1,0 +1,108 @@
+import type {
+  AssistantCapabilitiesView,
+  AssistantCompactionView,
+  AssistantMessageInput,
+  AssistantMessageSubmission,
+  AssistantModelAdminView,
+  AssistantModelCheckView,
+  AssistantModelInput,
+  AssistantModelView,
+  AssistantRunInput,
+  AssistantRunInputView,
+  AssistantSettingsInput,
+  AssistantSettingsView,
+  AssistantSessionDetailView,
+  AssistantSessionInput,
+  AssistantSessionView,
+  DecisionCreateInput,
+  DecisionDispositionInput,
+  DecisionItemDetailView,
+  DecisionItemView,
+  ManagementOverviewView,
+  ManagementPolicyUpdateInput,
+  ManagementPolicyView,
+  RunView,
+} from '@yfp/contracts';
+import { endpoint, request } from '@/lib/api';
+import { workEpochHeader } from '@/lib/work-epoch';
+
+export const assistantApi = {
+  capabilities: () => request<AssistantCapabilitiesView>('/assistant/capabilities'),
+  models: () => request<AssistantModelView[]>('/assistant/models'),
+  adminModels: () => request<AssistantModelAdminView[]>('/admin/assistant-models'),
+  createAdminModel: (csrfToken: string, input: AssistantModelInput) => request<AssistantModelAdminView>('/admin/assistant-models', {
+    method: 'POST',
+    csrfToken,
+    body: input,
+  }),
+  updateAdminModel: (modelId: string, csrfToken: string, input: AssistantModelInput) => request<AssistantModelAdminView>(`/admin/assistant-models/${modelId}`, {
+    method: 'PATCH',
+    csrfToken,
+    body: input,
+  }),
+  checkAdminModel: (modelId: string, csrfToken: string) => request<AssistantModelCheckView>(`/admin/assistant-models/${modelId}/check`, {
+    method: 'POST',
+    csrfToken,
+  }),
+  sessions: () => request<AssistantSessionView[]>('/assistant/sessions'),
+  createSession: (csrfToken: string, input: AssistantSessionInput) => request<AssistantSessionView>('/assistant/sessions', {
+    method: 'POST',
+    csrfToken,
+    body: input,
+  }),
+  session: (sessionId: string) => request<AssistantSessionDetailView>(`/assistant/sessions/${sessionId}`),
+  sendMessage: (sessionId: string, csrfToken: string, input: AssistantMessageInput) => request<AssistantMessageSubmission>(`/assistant/sessions/${sessionId}/messages`, {
+    method: 'POST',
+    csrfToken,
+    body: input,
+  }),
+  runs: () => request<RunView[]>('/assistant/runs'),
+  run: (runId: string) => request<RunView>(`/assistant/runs/${runId}`),
+  cancelRun: (runId: string, csrfToken: string) => request<RunView>(`/assistant/runs/${runId}/cancel`, {
+    method: 'POST',
+    csrfToken,
+  }),
+  settings: () => request<AssistantSettingsView>('/assistant/settings'),
+  updateSettings: (csrfToken: string, input: AssistantSettingsInput) => request<AssistantSettingsView>('/assistant/settings', {
+    method: 'PATCH',
+    csrfToken,
+    body: input,
+  }),
+  addRunInput: (runId: string, csrfToken: string, input: AssistantRunInput) => request<AssistantRunInputView>(`/assistant/runs/${runId}/inputs`, {
+    method: 'POST',
+    csrfToken,
+    body: input,
+  }),
+  compactSession: (sessionId: string, csrfToken: string) => request<AssistantCompactionView>(`/assistant/sessions/${sessionId}/compact`, {
+    method: 'POST',
+    csrfToken,
+  }),
+  runEventsUrl: (runId: string) => endpoint(`/assistant/runs/${runId}/events`),
+  managementOverview: (projectId: string) => request<ManagementOverviewView>(`/assistant/management?${new URLSearchParams({ projectId }).toString()}`),
+  managementActions: (projectId: string) => request<DecisionItemView[]>(`/assistant/management/${projectId}/actions`),
+  managementAction: (actionId: string) => request<DecisionItemDetailView>(`/assistant/actions/${actionId}`),
+  scanManagement: (projectId: string, csrfToken: string, workEpoch: number) => request<ManagementOverviewView>(`/assistant/management/${projectId}/scan`, {
+    method: 'POST',
+    csrfToken,
+    headers: workEpochHeader(workEpoch),
+  }),
+  createManagementAction: (projectId: string, csrfToken: string, input: DecisionCreateInput, workEpoch: number) => request<DecisionItemView>(`/assistant/management/${projectId}/actions`, {
+    method: 'POST',
+    csrfToken,
+    headers: workEpochHeader(workEpoch),
+    body: input,
+  }),
+  disposeManagementAction: (actionId: string, csrfToken: string, input: DecisionDispositionInput, workEpoch: number) => request<DecisionItemView>(`/assistant/actions/${actionId}/dispositions`, {
+    method: 'POST',
+    csrfToken,
+    headers: workEpochHeader(workEpoch),
+    body: input,
+  }),
+  managementPolicy: (projectId: string) => request<ManagementPolicyView>(`/assistant/management/${projectId}/policy`),
+  updateManagementPolicy: (projectId: string, csrfToken: string, input: ManagementPolicyUpdateInput, workEpoch: number) => request<ManagementPolicyView>(`/assistant/management/${projectId}/policy`, {
+    method: 'PATCH',
+    csrfToken,
+    headers: workEpochHeader(workEpoch),
+    body: input,
+  }),
+};

@@ -1,0 +1,446 @@
+.work-analysis {
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+}
+
+.work-analysis__header,
+.work-analysis__section-heading,
+.work-analysis__load-grid > article > header,
+.work-analysis__issue-list > article > header,
+.work-analysis__issue-list > article > footer {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.work-analysis__header-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 4px;
+}
+
+.work-analysis__header h1,
+.work-analysis__section-heading h2,
+.work-analysis__distribution h2,
+.work-analysis__load-grid h3,
+.work-analysis__load-unknown h4 {
+  margin: 0;
+  color: var(--semi-color-text-0);
+}
+
+.work-analysis__header h1 {
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 28px;
+}
+
+.work-analysis__header p,
+.work-analysis__section-heading p,
+.work-analysis__load-grid header p,
+.work-analysis__issue-list header p,
+.work-analysis__load-unknown p,
+.work-analysis__completeness > p,
+.work-analysis__empty {
+  margin: 0;
+  color: var(--semi-color-text-2);
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.work-analysis__filters {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(150px, 1fr));
+  align-items: end;
+  gap: 12px;
+  padding: 16px;
+  border: 1px solid var(--semi-color-border);
+  border-radius: 10px;
+  background: var(--semi-color-bg-1);
+}
+
+.work-analysis__filter-field {
+  display: grid;
+  min-width: 0;
+  gap: 5px;
+}
+
+.work-analysis__filter-field label {
+  color: var(--semi-color-text-2);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 18px;
+}
+
+.work-analysis__filter-field--search {
+  grid-column: span 2;
+}
+
+.work-analysis__scope {
+  display: grid;
+  gap: 12px;
+}
+
+.work-analysis__scope-facts {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 1px;
+  overflow: hidden;
+  border: 1px solid var(--semi-color-border);
+  border-radius: 10px;
+  background: var(--semi-color-border);
+}
+
+.work-analysis__scope-facts > div {
+  display: grid;
+  min-width: 0;
+  gap: 4px;
+  padding: 12px;
+  background: var(--semi-color-bg-1);
+}
+
+.work-analysis__scope-facts span,
+.work-analysis__duration-grid dt,
+.work-analysis__completeness dt,
+.work-analysis__load-grid dt,
+.work-analysis__issue-list dt {
+  color: var(--semi-color-text-2);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.work-analysis__scope-facts strong {
+  overflow-wrap: anywhere;
+  color: var(--semi-color-text-0);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 20px;
+}
+
+.work-analysis__section {
+  display: grid;
+  min-width: 0;
+  gap: 12px;
+  padding: 16px;
+  border: 1px solid var(--semi-color-border);
+  border-radius: 10px;
+  background: var(--semi-color-bg-1);
+}
+
+.work-analysis__section-heading h2,
+.work-analysis__distribution h2 {
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 22px;
+}
+
+.work-analysis__metric-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  gap: 8px;
+}
+
+.work-analysis .work-analysis__metric {
+  display: block;
+  min-width: 0;
+  width: 100%;
+  height: auto;
+  min-height: 106px;
+  padding: 12px;
+  white-space: normal;
+  border: 1px solid var(--semi-color-border);
+  border-radius: 8px;
+  text-align: left;
+}
+
+.work-analysis__metric > .semi-button-content {
+  display: grid;
+  width: 100%;
+  justify-items: start;
+  gap: 4px;
+  white-space: normal;
+}
+
+.work-analysis__metric:hover,
+.work-analysis__metric[data-active] {
+  border-color: var(--semi-color-primary);
+  background: var(--semi-color-primary-light-default);
+}
+
+.work-analysis .semi-button:focus-visible,
+.work-analysis .semi-select:focus-within,
+.work-analysis .semi-input-wrapper:focus-within {
+  outline: 2px solid var(--semi-color-primary);
+  outline-offset: 2px;
+}
+
+.work-analysis__metric > span {
+  color: var(--semi-color-text-1);
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.work-analysis__metric strong {
+  color: var(--semi-color-text-0);
+  font-size: 24px;
+  font-weight: 600;
+  line-height: 30px;
+}
+
+.work-analysis__metric small,
+.work-analysis__duration-grid small {
+  color: var(--semi-color-text-2);
+  font-size: 11px;
+  line-height: 16px;
+}
+
+.work-analysis__distribution {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.work-analysis__distribution > article {
+  display: grid;
+  gap: 8px;
+  padding: 16px;
+  border: 1px solid var(--semi-color-border);
+  border-radius: 10px;
+  background: var(--semi-color-bg-1);
+}
+
+.work-analysis__distribution > article > div {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px 8px;
+}
+
+.work-analysis__distribution .semi-button-content {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding-inline: 0;
+}
+
+.work-analysis__duration-grid,
+.work-analysis__completeness dl,
+.work-analysis__load-grid dl,
+.work-analysis__issue-list dl {
+  display: grid;
+  margin: 0;
+}
+
+.work-analysis__duration-grid {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 1px;
+  overflow: hidden;
+  border: 1px solid var(--semi-color-border);
+  border-radius: 8px;
+  background: var(--semi-color-border);
+}
+
+.work-analysis__duration-grid > div {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  padding: 12px;
+  background: var(--semi-color-bg-1);
+}
+
+.work-analysis__duration-grid dd,
+.work-analysis__completeness dd,
+.work-analysis__load-grid dd,
+.work-analysis__issue-list dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+  color: var(--semi-color-text-0);
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.work-analysis__completeness {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(240px, 1fr);
+  gap: 16px;
+}
+
+.work-analysis__completeness dl {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1px;
+  overflow: hidden;
+  border: 1px solid var(--semi-color-border);
+  border-radius: 8px;
+  background: var(--semi-color-border);
+}
+
+.work-analysis__completeness dl > div {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+  padding: 10px 12px;
+  background: var(--semi-color-bg-1);
+}
+
+.work-analysis__completeness ul,
+.work-analysis__load-unknown ul {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding-left: 18px;
+  color: var(--semi-color-text-2);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.work-analysis__load-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+  gap: 12px;
+}
+
+.work-analysis__load-grid > article,
+.work-analysis__issue-list > article {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  padding: 14px;
+  border: 1px solid var(--semi-color-border);
+  border-radius: 8px;
+  background: var(--semi-color-fill-0);
+}
+
+.work-analysis__load-grid h3 {
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 20px;
+}
+
+.work-analysis__load-grid dl {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 12px;
+}
+
+.work-analysis__load-grid dl > div,
+.work-analysis__issue-list dl > div {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.work-analysis__load-unknown {
+  display: grid;
+  gap: 6px;
+  padding-top: 10px;
+  border-top: 1px solid var(--semi-color-border);
+}
+
+.work-analysis__load-unknown h4 {
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 18px;
+}
+
+.work-analysis__issue-list {
+  display: grid;
+  gap: 10px;
+}
+
+.work-analysis__issue-list > article > header > div {
+  min-width: 0;
+}
+
+.work-analysis__issue-list > article > header .semi-button {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  padding: 0;
+  overflow: hidden;
+  color: var(--semi-color-text-0);
+  font-weight: 600;
+  line-height: 20px;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.work-analysis__issue-list header p {
+  margin-top: 4px;
+}
+
+.work-analysis__priority--low { color: var(--semi-color-text-2); }
+.work-analysis__priority--normal { color: var(--semi-color-primary); }
+.work-analysis__priority--high { color: var(--semi-color-warning); }
+
+.work-analysis__issue-list dl {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px 16px;
+}
+
+.work-analysis__issue-list footer {
+  align-items: center;
+  padding-top: 10px;
+  border-top: 1px solid var(--semi-color-border);
+  color: var(--semi-color-text-2);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.work-analysis__issue-list details {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+#work-analysis-source-title {
+  scroll-margin-top: 140px;
+}
+
+.work-analysis__pagination {
+  display: flex;
+  justify-content: flex-end;
+  overflow-x: auto;
+}
+
+.work-analysis__empty {
+  display: grid;
+  min-height: 100px;
+  place-items: center;
+  padding: 16px;
+  border: 1px dashed var(--semi-color-border);
+  border-radius: 8px;
+  text-align: center;
+}
+
+@media (max-width: 960px) {
+  .work-analysis__filters { grid-template-columns: repeat(3, minmax(150px, 1fr)); }
+  .work-analysis__scope-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .work-analysis__duration-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .work-analysis__issue-list dl { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@media (max-width: 640px) {
+  .work-analysis__header,
+  .work-analysis__section-heading,
+  .work-analysis__issue-list > article > header,
+  .work-analysis__issue-list > article > footer { gap: 10px; }
+  .work-analysis__header { flex-wrap: wrap; align-items: center; }
+  .work-analysis__header-actions { width: 100%; justify-content: flex-start; }
+  .work-analysis__filters,
+  .work-analysis__scope-facts,
+  .work-analysis__distribution,
+  .work-analysis__duration-grid,
+  .work-analysis__completeness,
+  .work-analysis__completeness dl,
+  .work-analysis__issue-list dl { grid-template-columns: 1fr; }
+  .work-analysis__filter-field--search { grid-column: auto; }
+  .work-analysis__distribution > article > div { grid-template-columns: 1fr; }
+  .work-analysis__load-grid { grid-template-columns: 1fr; }
+  .work-analysis__load-grid dl { grid-template-columns: 1fr; }
+  .work-analysis__issue-list > article > header,
+  .work-analysis__issue-list > article > footer { flex-direction: column; align-items: stretch; }
+  .work-analysis__issue-list > article > header > .semi-tag { align-self: flex-start; }
+  .work-analysis__issue-list footer .semi-button { align-self: flex-start; }
+  .work-analysis__pagination { justify-content: flex-start; }
+}

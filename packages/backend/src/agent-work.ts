@@ -11,12 +11,15 @@ import {
   type ResourceRef,
   type AssistantScope,
   type AssistantSourceRef,
+  type IssueView,
+  type ThreadCommentView,
 } from '@yfp/contracts';
 import { proposals, workIntakes, type Runtime } from '@yfp/database';
 import { and, eq } from 'drizzle-orm';
 import type { AgentContribution, AgentToolContext } from './agent-contributions.js';
 import { DomainError } from './errors.js';
 import { moduleReadDatabase } from './tenant-transaction.js';
+import type { CommandBus } from './commands.js';
 import type { WorkService } from './work.js';
 
 const CONTRACT_VERSION = 1;
@@ -41,6 +44,24 @@ const ownIssueUpdateInputSchema = z.object({
   issueId: idSchema,
   version: z.number().int().positive(),
   status: z.enum(['active', 'review', 'done']),
+}).strict();
+const agentIssueFieldsSchema = z.object({
+  title: z.string().trim().min(1).max(200),
+  body: z.string().max(12_000).optional(),
+  acceptance: z.string().max(6_000).optional(),
+  priority: z.enum(['low', 'normal', 'high']).optional(),
+  kind: z.enum(['feature', 'issue']).optional(),
+  estimateHours: z.number().positive().max(168).nullable().optional(),
+  targetDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
+}).strict();
+const createIssueToolInputSchema = agentIssueFieldsSchema;
+const updateIssueToolInputSchema = agentIssueFieldsSchema.partial().extend({
+  issueId: idSchema,
+  version: z.number().int().positive(),
+}).strict();
+const commentIssueToolInputSchema = z.object({
+  issueId: idSchema,
+  markdown: z.string().trim().min(1).max(20_000),
 }).strict();
 const scopedIssueQueryInputSchema = z.object({
   page: z.number().int().positive().default(1),
@@ -237,7 +258,21 @@ async function resolveProjectScope(work: WorkService, actor: Actor, inputData: u
   };
 }
 
-export function createWorkAgentContribution(runtime: Runtime, work: WorkService): AgentContribution {
+/** Executes a shared command on the user's behalf and surfaces the activity to the conversation. */
+async function runAgentCommand<T>(commands: CommandBus, context: AgentToolContext, name: string, input: unknown) {
+  await context.checkpoint();
+  const { result, activity } = await commands.execute<T>(context.actor, name, input, { kind: 'agent', run: context.run });
+  await context.emit('command', { activityId: activity.id, command: activity.command, summary: activity.summary, undoable: activity.undoable });
+  return { result, activity: { id: activity.id, summary: activity.summary, undoable: activity.undoable } };
+}
+
+async function requireScopedIssue(work: WorkService, context: AgentToolContext, projectId: string, issueId: string) {
+  const issue = await work.getIssue(context.actor, issueId);
+  if (issue.projectId !== projectId) throw new DomainError(409, 'assistant_scope_mismatch', '任务不属于本次固定会话范围');
+  return issue;
+}
+
+export function createWorkAgentContribution(runtime: Runtime, work: WorkService, commands: CommandBus): AgentContribution {
   return {
     owner: 'work',
     scopes: [{
@@ -426,10 +461,71 @@ export function createWorkAgentContribution(runtime: Runtime, work: WorkService)
             throw new DomainError(409, 'assistant_scope_mismatch', '任务不属于本次固定会话范围');
           }
           await context.bindTarget(workResourceRef('project', data.projectId));
-          await context.checkpoint();
-          const updated = await work.transitionIssue(context.actor, parsed.issueId, { version: parsed.version, status: parsed.status }, context.run);
+          const { result: updated, activity } = await runAgentCommand<IssueView>(commands, context, 'work.transition_issue', {
+            issueId: parsed.issueId, transition: { version: parsed.version, status: parsed.status },
+          });
           await recordIssueResults(context, work, [updated], {});
-          return updated;
+          return { ...updated, activity };
+        },
+      },
+      {
+        name: 'work_create_issue',
+        contractVersion: CONTRACT_VERSION,
+        action: 'create_issue',
+        scopes: [PROJECT_SCOPE],
+        description: '在当前固定项目中直接创建一个工作项（仅项目负责人）。创建后立即生效并记入活动流，用户可撤销最近一次 Agent 操作；不要用它分派负责人。',
+        inputSchema: createIssueToolInputSchema,
+        available: (actor, scope) => projectAvailable(work, actor, scope, true),
+        execute: async (context, input) => {
+          const { data } = await requireToolProject(work, context, true);
+          const parsed = input as z.infer<typeof createIssueToolInputSchema>;
+          const scenario = await work.getScenario(context.actor, data.projectId);
+          await context.bindTarget(workResourceRef('project', data.projectId));
+          const { result: issue, activity } = await runAgentCommand<IssueView>(commands, context, 'work.create_issue', {
+            projectId: data.projectId, issue: { ...parsed, scenarioVersion: scenario.version },
+          });
+          await recordIssueResults(context, work, [issue], { manager: true });
+          return { ...issue, activity };
+        },
+      },
+      {
+        name: 'work_update_issue',
+        contractVersion: CONTRACT_VERSION,
+        action: 'update_issue',
+        scopes: [PROJECT_SCOPE],
+        description: '直接修改当前项目中一个工作项的标题、描述、验收标准、优先级、类型、估算或目标日期（仅项目负责人）；必须提供最近读取到的 version。不改负责人和承诺日期。',
+        inputSchema: updateIssueToolInputSchema,
+        available: (actor, scope) => projectAvailable(work, actor, scope, true),
+        execute: async (context, input) => {
+          const { data } = await requireToolProject(work, context, true);
+          const { issueId, version, ...changes } = input as z.infer<typeof updateIssueToolInputSchema>;
+          await requireScopedIssue(work, context, data.projectId, issueId);
+          await context.bindTarget(workResourceRef('project', data.projectId));
+          const { result: issue, activity } = await runAgentCommand<IssueView>(commands, context, 'work.update_issue', {
+            issueId, changes: { version, ...changes },
+          });
+          await recordIssueResults(context, work, [issue], { manager: true });
+          return { ...issue, activity };
+        },
+      },
+      {
+        name: 'work_comment_issue',
+        contractVersion: CONTRACT_VERSION,
+        action: 'comment_issue',
+        scopes: [PROJECT_SCOPE],
+        description: '以当前用户身份在当前项目的一个工作项下发表 Markdown 评论；发表后立即可见，用户可撤销最近一次 Agent 操作。',
+        inputSchema: commentIssueToolInputSchema,
+        available: (actor, scope) => projectAvailable(work, actor, scope, false),
+        execute: async (context, input) => {
+          const { data } = await requireToolProject(work, context, false);
+          const parsed = input as z.infer<typeof commentIssueToolInputSchema>;
+          await requireScopedIssue(work, context, data.projectId, parsed.issueId);
+          await context.bindTarget(workResourceRef('project', data.projectId));
+          const { result: comment, activity } = await runAgentCommand<ThreadCommentView>(commands, context, 'collaboration.publish_comment', {
+            resource: { owner: 'work', type: 'issue', id: parsed.issueId, contractVersion: CONTRACT_VERSION },
+            content: { version: 2, markdown: parsed.markdown },
+          });
+          return { commentId: comment.id, activity };
         },
       },
       {

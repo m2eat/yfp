@@ -16,6 +16,7 @@ import { NotificationService } from '@yfp/backend/notifications';
 import { FeishuCapabilityService } from '@yfp/backend/feishu-capabilities';
 import { ReportNotificationService } from '@yfp/backend/report-notifications';
 import { ReportService } from '@yfp/backend/reports';
+import { CommandBus } from '@yfp/backend/commands';
 import {
   createBackend,
   type BackendOptions,
@@ -38,6 +39,7 @@ import { TenantModulesController } from './tenant-modules.controller.js';
 import { ResourceOwnerRegistry } from '@yfp/backend/resource-owners';
 import { ResourcesController } from './resources.controller.js';
 import { NotificationsController } from './notifications.controller.js';
+import { CommandsController } from './commands.controller.js';
 
 const controllers: Record<BackendHttpContribution, Type> = {
   auth: AuthController,
@@ -54,6 +56,7 @@ const controllers: Record<BackendHttpContribution, Type> = {
   reportNotifications: ReportNotificationsController,
   agent: AgentController,
   management: AgentManagementController,
+  commands: CommandsController,
 };
 
 const serviceTokens: { [K in BackendServiceKey]: Type<BackendServices[K]> } = {
@@ -73,6 +76,7 @@ const serviceTokens: { [K in BackendServiceKey]: Type<BackendServices[K]> } = {
   reportNotifications: ReportNotificationService,
   agent: AgentService,
   management: AgentManagementService,
+  commands: CommandBus,
 };
 
 @Controller()

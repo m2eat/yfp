@@ -119,6 +119,7 @@ async function cleanupTenant(tenantId: string): Promise<void> {
     'runs',
     'agent_sessions',
     'sessions',
+    'plan_changes',
     'audit_events',
     'role_grants',
     'memberships',
@@ -133,6 +134,34 @@ async function cleanupTenant(tenantId: string): Promise<void> {
 }
 
 describe('module-composed HTTP boundary', () => {
+
+  it('routes a UI issue create through the command bus and records it as a non-undoable manual activity', async () => {
+    const { origin, close } = await startApp();
+    try {
+      const fixture = await workFixture();
+      const headers = { cookie: fixture.cookie, 'content-type': 'application/json' };
+      const created = await fetch(`${origin}/api/v1/projects/${fixture.projectId}/issues`, {
+        method: 'POST', headers, body: JSON.stringify({ title: '界面创建的工作项' }),
+      });
+      expect(created.status).toBe(201);
+      const issue = await created.json() as { id: string; title: string };
+      expect(issue.title).toBe('界面创建的工作项');
+
+      const listed = await fetch(`${origin}/api/v1/activities`, { headers });
+      expect(listed.status).toBe(200);
+      const [activity] = await listed.json() as Array<{ id: string }>;
+      expect(activity).toMatchObject({
+        command: 'work.create_issue', via: 'ui', runId: null, undoable: false,
+        subject: { owner: 'work', type: 'issue', id: issue.id },
+      });
+
+      const undo = await fetch(`${origin}/api/v1/activities/${activity!.id}/undo`, { method: 'POST', headers });
+      expect(undo.status).toBe(409);
+      await expect(undo.json()).resolves.toMatchObject({ error: { code: 'COMMAND_NOT_UNDOABLE' } });
+    } finally {
+      await close();
+    }
+  });
 
   it('keeps authorized Work queries available and denies an ungranted project in the default composition', async () => {
     const { origin, close } = await startApp();

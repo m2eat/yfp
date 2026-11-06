@@ -13,6 +13,7 @@ import {
   StreamableFile,
 } from '@nestjs/common';
 import {
+  createThreadCommentInputSchema,
   documentReferencePreviewQuerySchema,
   idSchema,
   paginationInputSchema,
@@ -22,6 +23,7 @@ import {
 } from '@yfp/contracts';
 import { AuthService } from '@yfp/backend/auth';
 import { CollaborationService } from '@yfp/backend/collaboration';
+import { CommandBus } from '@yfp/backend/commands';
 import type { Request, Response } from 'express';
 
 @Controller()
@@ -29,6 +31,7 @@ export class CollaborationController {
   constructor(
     private readonly auth: AuthService,
     private readonly collaboration: CollaborationService,
+    private readonly commands: CommandBus,
   ) {}
 
   private command<T>(request: Request, action: string, command: (actor: Actor) => Promise<T>): Promise<T> {
@@ -83,7 +86,10 @@ export class CollaborationController {
 
   @Post('collaboration/resources/:owner/:type/:contractVersion/:id/comments')
   publishComment(@Req() request: Request, @Param() params: Record<string, unknown>, @Body() body: unknown) {
-    return this.command(request, 'collaboration.publishComment', actor => this.collaboration.publishComment(actor, resourceFromParams(params), body));
+    const input = createThreadCommentInputSchema.parse(body);
+    return this.command(request, 'collaboration.publishComment', async actor => (await this.commands.execute(actor, 'collaboration.publish_comment', {
+      resource: resourceFromParams(params), content: input.content, parentId: input.parentId, idempotencyKey: input.idempotencyKey,
+    }, { kind: 'ui' })).result);
   }
 
   @Put('comments/:commentId')

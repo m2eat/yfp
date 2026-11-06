@@ -20,6 +20,8 @@ import { AgentManagementService } from './agent-management.js';
 import { createWorkManagementCheckingContribution } from './agent-management-work.js';
 import { createManagementAgentContribution } from './agent-management-contribution.js';
 import { AuthService } from './auth.js';
+import { CommandBus } from './commands.js';
+import { createWorkCommands } from './work-commands.js';
 import { CollaborationService } from './collaboration.js';
 import { DirectoryService } from './directory.js';
 import { DomainError } from './errors.js';
@@ -59,11 +61,12 @@ export type BackendServices = {
   reportNotifications: ReportNotificationService;
   agent: AgentService;
   management: AgentManagementService;
+  commands: CommandBus;
 };
 export type BackendServiceKey = keyof BackendServices;
 export type BackendHttpContribution =
   | 'auth' | 'authorization' | 'tenantModules' | 'resources' | 'models' | 'work' | 'administration' | 'collaboration'
-  | 'integrations' | 'notifications' | 'reports' | 'reportNotifications' | 'agent' | 'management';
+  | 'integrations' | 'notifications' | 'reports' | 'reportNotifications' | 'agent' | 'management' | 'commands';
 export type BackendServiceResolver = <K extends BackendServiceKey>(key: K) => BackendServices[K];
 type BackendWorker = ModuleJobWorkerDefinition & { schedule?: { cron: string; tz: string } };
 type ModuleMetadata = Pick<ModuleDeploymentManifest['modules'][number], 'id' | 'version' | 'contractVersion' | 'protected'>;
@@ -85,7 +88,7 @@ export type BackendOptions = {
 
 const httpContributions = [
   'auth', 'authorization', 'tenantModules', 'resources', 'models', 'work', 'administration', 'collaboration', 'integrations',
-  'notifications', 'reports', 'reportNotifications', 'agent', 'management',
+  'notifications', 'reports', 'reportNotifications', 'agent', 'management', 'commands',
 ] as const satisfies readonly BackendHttpContribution[];
 
 const roles: readonly AuthorizationRoleDeclaration[] = [
@@ -273,6 +276,8 @@ export function createBackend(runtime: Runtime, options: BackendOptions = {}): B
   work.setManagementScanScheduler(management);
   reports.setManagementScanScheduler(management);
   management.setNotificationPreviewer(notifications);
+  const commands = new CommandBus(runtime);
+  commands.register(createWorkCommands(work, collaboration));
   Object.assign(services, {
     auth: new AuthService(runtime),
     authorization: new AuthorizationService(runtime, createAuthorizationRegistry(get), get),
@@ -282,7 +287,7 @@ export function createBackend(runtime: Runtime, options: BackendOptions = {}): B
     collaboration, feishuCapabilities,
     directory: new DirectoryService(runtime, work),
     integrations: new IntegrationService(runtime, work),
-    reports, reportNotifications, agent, management,
+    reports, reportNotifications, agent, management, commands,
   } satisfies BackendServices);
 
   externalOperations.setOutcomeProjector('notification_delivery', notifications.settleExternalOperation);
@@ -300,7 +305,7 @@ export function createBackend(runtime: Runtime, options: BackendOptions = {}): B
 
   const agentContributions = [
     createIdentityAgentContribution(runtime),
-    createWorkAgentContribution(runtime, work),
+    createWorkAgentContribution(runtime, work, commands),
     createReportsAgentContribution(reports),
     createManagementAgentContribution(management),
   ];

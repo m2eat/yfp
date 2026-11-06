@@ -452,6 +452,48 @@ describe('Pi-backed persistent agent runtime', () => {
     expect((await work.getIssue(f.manager, issue.id)).assigneeId).toBeNull();
   });
 
+  it('creates a work item through the shared command, attributes it to the run, and lets the user undo it', async () => {
+    const f = await fixture();
+    const backend = createBackend(runtime);
+    const agent = backend.get('agent');
+    const work = backend.get('work');
+    const commands = backend.get('commands');
+    provider.queueToolCall('work_create_issue', { title: '整理发布检查清单', priority: 'high' });
+    provider.queueText('已创建工作项，如需撤销可在活动记录中撤销。');
+
+    const session = await agent.createSession(f.manager, { scope: workScope(f.projectId), title: '直接建任务' });
+    const submitted = await agent.sendMessage(f.manager, session.id, {
+      content: '帮我建一个发布检查清单任务，高优先级。', clientMessageId: randomUUID(), expectedScopeVersion: session.scopeVersion,
+    });
+    await runAgentJob(agent, submitted.run.id);
+
+    expect(exposedToolNames(provider.requests[0]!)).toEqual(expect.arrayContaining(['work_create_issue', 'work_update_issue', 'work_comment_issue']));
+    const [activity] = await commands.listActivities(f.manager);
+    expect(activity).toMatchObject({ command: 'work.create_issue', via: 'agent', runId: submitted.run.id, undoable: true });
+    const issue = await work.getIssue(f.manager, activity!.subject.id);
+    expect(issue).toMatchObject({ projectId: f.projectId, title: '整理发布检查清单', priority: 'high', status: 'backlog' });
+    expect(JSON.stringify(provider.requests[1])).toContain(activity!.id);
+    await expect(agent.getRun(f.manager, submitted.run.id)).resolves.toMatchObject({ status: 'succeeded' });
+
+    await commands.undo(f.manager, activity!.id);
+    expect(await work.getIssue(f.manager, issue.id)).toMatchObject({ status: 'cancelled' });
+  });
+
+  it('does not offer manager-only command tools to a project member', async () => {
+    const f = await fixture();
+    const agent = createBackend(runtime).get('agent');
+    provider.queueText('我可以帮你更新自己负责的任务状态或发表评论。');
+    const session = await agent.createSession(f.employee, { scope: workScope(f.projectId), title: '成员会话' });
+    const submitted = await agent.sendMessage(f.employee, session.id, {
+      content: '你能做什么？', clientMessageId: randomUUID(), expectedScopeVersion: session.scopeVersion,
+    });
+    await runAgentJob(agent, submitted.run.id);
+    const tools = exposedToolNames(provider.requests[0]!);
+    expect(tools).toContain('work_comment_issue');
+    expect(tools).not.toContain('work_create_issue');
+    expect(tools).not.toContain('work_update_issue');
+  });
+
   it('exposes the current scenario and lets an Agent finish only a pinned simple item', async () => {
     const f = await fixture();
     const backend = createBackend(runtime);

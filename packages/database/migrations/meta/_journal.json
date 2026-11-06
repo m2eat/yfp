@@ -246,6 +246,13 @@
       "when": 1793943598750,
       "tag": "0034_p1_6_drop_platform_governance",
       "breakpoints": true
+    },
+    {
+      "idx": 35,
+      "version": "7",
+      "when": 1793945811801,
+      "tag": "0035_p2_command_activities",
+      "breakpoints": true
     }
   ]
 }

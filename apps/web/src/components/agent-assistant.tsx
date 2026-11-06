@@ -49,6 +49,8 @@ import { api, isApiClientError } from '@/lib/api';
 import { assistantApi } from '@/lib/assistant-api';
 import { formatDateTime, runStatusLabel } from '@/lib/format';
 import { modalBodyStyle } from '@/lib/form';
+import { AgentActivityList, LatestAgentAction } from '@/components/agent-activity';
+import { activityQueryKey } from '@/lib/activity-api';
 import { moduleAvailable, moduleEpoch, useWorkCommandEpoch, useWorkspace } from '@/components/workspace';
 import { usePanelDraft } from '@/components/workspace-panel';
 import { invalidateWorkData } from '@/components/work-view';
@@ -373,7 +375,10 @@ export function AgentAssistant({ open, suggestedScope, presentation = 'panel', i
       const source = new EventSource(assistantApi.runEventsUrl(runId), { withCredentials: true });
       source.addEventListener('snapshot', event => {
         const run = parseStreamRun((event as MessageEvent<string>).data);
-        if (run && !isPendingRun(run)) source.close();
+        if (run && !isPendingRun(run)) {
+          source.close();
+          void queryClient.invalidateQueries({ queryKey: activityQueryKey });
+        }
         void queryClient.invalidateQueries({ queryKey: ['assistant', 'session', selectedSessionId] });
         void queryClient.invalidateQueries({ queryKey: ['assistant', 'runs'] });
       });
@@ -382,6 +387,7 @@ export function AgentAssistant({ open, suggestedScope, presentation = 'panel', i
         if (!runEvent) return;
         setRunEvents(previous => ({ ...previous, [runId]: runEvent }));
         if (isTerminalEvent(runEvent)) source.close();
+        if (runEvent.type === 'command' || isTerminalEvent(runEvent)) void queryClient.invalidateQueries({ queryKey: activityQueryKey });
         void queryClient.invalidateQueries({ queryKey: ['assistant', 'session', selectedSessionId] });
         void queryClient.invalidateQueries({ queryKey: ['assistant', 'runs'] });
       });
@@ -1000,6 +1006,7 @@ function AssistantPanel({
       {workspace && !detail?.messages.length && !detailLoading && !detailError ? <p className="agent-workspace-guidance">Agent 只读取当前固定范围内的真实工作；任何派单建议均须人工确认。</p> : null}
     </div>
     <section className="agent-assistant-composer" aria-label="向 Agent 发送消息">
+      <LatestAgentAction csrfToken={workspaceCsrfToken} />
       <div className="agent-assistant-composer-drop-target" onDragOver={event => event.preventDefault()} onDrop={captureDrop}>
         <AIChatInput
           canSend={canSend}
@@ -1074,8 +1081,9 @@ function AssistantPanel({
         sessions={sessions}
       />
     </Modal>
-    <Modal bodyStyle={{ ...modalBodyStyle, maxHeight: 'min(72svh, 760px)' }} centered footer={null} onCancel={() => setActivityOpen(false)} title="运行与提案" visible={activityOpen} width="min(760px, calc(100vw - 32px))">
+    <Modal bodyStyle={{ ...modalBodyStyle, maxHeight: 'min(72svh, 760px)' }} centered footer={null} onCancel={() => setActivityOpen(false)} title="操作、运行与提案" visible={activityOpen} width="min(760px, calc(100vw - 32px))">
       <div className="agent-assistant-activity">
+        <AgentActivityList csrfToken={workspaceCsrfToken} />
         <RunHistory cancelPending={cancelPending} error={runsError} loading={runsLoading} onCancelRun={onCancelRun} reportsAvailable={reportsAvailable} runEvents={runEvents} runs={runs} />
         <ProposalConfirmation
           csrfToken={workspaceCsrfToken}
@@ -1694,6 +1702,7 @@ function runEventLabel(event: RunEventView): string {
     case 'read_capacity': return '正在读取项目容量。';
     case 'read_project_candidates': return '正在读取候选人的职责、技能和容量依据。';
     case 'proposal_saved': return '已创建待确认提案。';
+    case 'command': return typeof event.payload.summary === 'string' ? `已执行：${event.payload.summary}。` : '已执行操作。';
     default: return '正在执行已授权操作。';
   }
 }

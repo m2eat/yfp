@@ -301,3 +301,4 @@ export * from './work-analysis.js';
 export * from './plan-baseline.js';
 export * from './code-review.js';
 export * from './deployment.js';
+export * from './commands.js';

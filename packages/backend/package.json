@@ -111,6 +111,10 @@
     "./agent-management": {
       "types": "./dist/agent-management.d.ts",
       "default": "./dist/agent-management.js"
+    },
+    "./commands": {
+      "types": "./dist/commands.d.ts",
+      "default": "./dist/commands.js"
     }
   },
   "scripts": {

@@ -1,4 +1,5 @@
 import {
+  commandActivities,
   externalOperations,
   externalOperationReceipts,
   moduleInvocations,
@@ -24,4 +25,5 @@ export async function clearTestModuleState(db: Executor, tenantId: string): Prom
   `);
   await db.delete(moduleJobs).where(eq(moduleJobs.tenantId, tenantId));
   await db.delete(moduleInvocations).where(eq(moduleInvocations.tenantId, tenantId));
+  await db.delete(commandActivities).where(eq(commandActivities.tenantId, tenantId));
 }

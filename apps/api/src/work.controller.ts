@@ -52,6 +52,7 @@ import {
 } from '@yfp/contracts';
 import { AuthService } from '@yfp/backend/auth';
 import { WorkService } from '@yfp/backend/work';
+import { CommandBus } from '@yfp/backend/commands';
 import type { Request } from 'express';
 
 const ISSUE_QUERY_KEYS: Record<string, true> = {
@@ -243,7 +244,12 @@ export class WorkController {
   constructor(
     private readonly auth: AuthService,
     private readonly work: WorkService,
+    private readonly commands: CommandBus,
   ) {}
+
+  private async uiCommand<T>(request: Request, name: string, input: unknown): Promise<T> {
+    return this.command(request, name, async actor => (await this.commands.execute<T>(actor, name, input, { kind: 'ui' })).result);
+  }
 
   private command<T>(request: Request, action: string, command: (actor: Actor) => Promise<T>): Promise<T> {
     const actor = this.auth.requireActor(request);
@@ -389,7 +395,7 @@ export class WorkController {
 
   @Post('projects/:projectId/issues')
   createIssue(@Req() request: Request, @Param('projectId') projectId: unknown, @Body() body: unknown) {
-    return this.command(request, 'work.createIssue', actor => this.work.createIssue(actor, idSchema.parse(projectId), issueInputSchema.parse(body)));
+    return this.uiCommand(request, 'work.create_issue', { projectId: idSchema.parse(projectId), issue: issueInputSchema.parse(body) });
   }
 
 
@@ -454,7 +460,7 @@ export class WorkController {
 
   @Put('issues/:issueId')
   updateIssue(@Req() request: Request, @Param('issueId') issueId: unknown, @Body() body: unknown) {
-    return this.command(request, 'work.updateIssue', actor => this.work.updateIssue(actor, idSchema.parse(issueId), issueUpdateInputSchema.parse(body)));
+    return this.uiCommand(request, 'work.update_issue', { issueId: idSchema.parse(issueId), changes: issueUpdateInputSchema.parse(body) });
   }
 
   @Post('issues/:issueId/workflow')
@@ -471,7 +477,7 @@ export class WorkController {
 
   @Post('issues/:issueId/transition')
   transitionIssue(@Req() request: Request, @Param('issueId') issueId: unknown, @Body() body: unknown) {
-    return this.command(request, 'work.transitionIssue', actor => this.work.transitionIssue(actor, idSchema.parse(issueId), transitionInputSchema.parse(body)));
+    return this.uiCommand(request, 'work.transition_issue', { issueId: idSchema.parse(issueId), transition: transitionInputSchema.parse(body) });
   }
 
   @Post('issues/:issueId/respond')

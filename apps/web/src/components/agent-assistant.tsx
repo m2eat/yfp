@@ -28,10 +28,12 @@ import {
   IconAt,
   IconBolt,
   IconBulb,
+  IconChevronDown,
   IconCommand,
   IconHash,
   IconListView,
   IconMinimize,
+  IconSend,
   IconSidebar,
   IconHistory,
   IconImage,
@@ -178,7 +180,28 @@ function reasoningChoices(model: AssistantModelView): Array<{ label: string; val
 
 function reasoningShortLabel(value: AssistantReasoning | undefined, model: AssistantModelView): string {
   const effective = !value || value === 'default' ? model.reasoning : value;
-  return `思考 ${effective === 'default' ? '默认' : reasoningNames[effective]}`;
+  return `思考 · ${effective === 'default' ? '默认' : reasoningNames[effective]}`;
+}
+
+const reasoningHints: Record<AssistantReasoning, string> = {
+  default: '跟随模型配置', off: '直接回答', minimal: '最快', low: '简单问题', medium: '日常分析',
+  high: '复杂规划', xhigh: '疑难问题', max: '不计成本',
+};
+
+/** The look shared by the composer's model, thinking and speed controls. */
+function ComposerChip({ active = false, arrow = true, disabled = false, icon, label, tone }: {
+  active?: boolean;
+  arrow?: boolean;
+  disabled?: boolean;
+  icon: ReactNode;
+  label: string;
+  tone: 'ai' | 'reasoning' | 'fast';
+}) {
+  return <span className={`agent-chip is-${tone}${active ? ' is-active' : ''}${disabled ? ' is-disabled' : ''}`}>
+    <span className="agent-chip__icon">{icon}</span>
+    <span className="agent-chip__label">{label}</span>
+    {arrow ? <IconChevronDown className="agent-chip__arrow" /> : null}
+  </span>;
 }
 
 /** Models grouped by provider, providers and models in name order. */
@@ -1154,15 +1177,13 @@ function AssistantPanel({
             <span className="sr-only" id="agent-assistant-model-label">选择模型</span>
             <Select
               aria-labelledby="agent-assistant-model-label"
-              borderless
-              className="agent-chat__model"
               disabled={draftStale || modelsLoading || Boolean(modelsError) || models.length === 0 || running}
-              dropdownMatchSelectWidth={false}
+              dropdownClassName="agent-chat__menu"
+              dropdownStyle={{ width: 300 }}
               filter={models.length > 8}
-              prefix={<IconAIStrokedLevel3 />}
-              renderSelectedItem={(option: { selectedLabel?: string }) => option.selectedLabel}
-              placeholder={modelsLoading ? '正在加载模型' : '选择模型'}
-              size="small"
+              maxHeight={360}
+              position="topLeft"
+              triggerRender={() => <ComposerChip disabled={running} icon={<IconAIStrokedLevel3 />} label={selectedModel?.name ?? (modelsLoading ? '正在加载模型' : '选择模型')} tone="ai" />}
               value={selectedModelId ?? undefined}
               onChange={value => onModelChange(typeof value === 'string' ? value : null)}
             >
@@ -1170,66 +1191,61 @@ function AssistantPanel({
                 {providerModels.map(model => <Select.Option
                   disabled={hasImageHistory && !model.supportsImages}
                   key={model.id}
-                  selectedLabel={model.name}
+                  label={<span className="agent-chat__model-option">
+                    <span className="agent-chat__model-name">{model.name}{model.isDefault ? <em>默认</em> : null}</span>
+                    <small>{model.modelId}{hasImageHistory && !model.supportsImages ? ' · 不支持此会话的图片' : model.supportsImages ? '' : ' · 仅文字'}</small>
+                  </span>}
                   value={model.id}
-                >
-                  <span className="agent-assistant-model-option">
-                    <strong>{model.name}{model.isDefault ? ' · 默认' : ''}</strong>
-                    <small>{model.modelId}{hasImageHistory && !model.supportsImages ? ' · 不支持此会话的图片' : model.supportsImages ? ' · 支持图片' : ' · 仅文字'}</small>
-                  </span>
-                </Select.Option>)}
+                />)}
               </Select.OptGroup>)}
             </Select>
-            {selectedModel && !running && reasoningChoices(selectedModel).length > 0 ? <Tooltip content="思考等级：越高越深入，也越慢、越贵">
-              <Select
-                aria-label="思考等级"
-                borderless
-                className="agent-chat__reasoning"
-                dropdownMatchSelectWidth={false}
-                optionList={reasoningChoices(selectedModel)}
-                prefix={<IconBulb />}
-                renderSelectedItem={(option: { value?: string }) => reasoningShortLabel(option.value as AssistantReasoning, selectedModel)}
-                size="small"
-                value={reasoningChoice ?? selectedModel.reasoning}
-                onChange={value => onReasoningChange(value === selectedModel.reasoning ? null : value as AssistantReasoning)}
-              />
-            </Tooltip> : null}
+            {selectedModel && !running && reasoningChoices(selectedModel).length > 0 ? <Select
+              aria-label="思考等级"
+              dropdownClassName="agent-chat__menu"
+              dropdownStyle={{ width: 248 }}
+              maxHeight={360}
+              innerTopSlot={<div className="agent-chat__menu-hint">思考越深入，回答越慢、费用越高</div>}
+              optionList={reasoningChoices(selectedModel).map(choice => ({
+                value: choice.value,
+                label: <span className="agent-chat__reasoning-option"><span>{choice.label}</span><small>{reasoningHints[choice.value]}</small></span>,
+              }))}
+              position="topLeft"
+              triggerRender={() => <ComposerChip icon={<IconBulb />} label={reasoningShortLabel(reasoningChoice ?? selectedModel.reasoning, selectedModel)} tone="reasoning" />}
+              value={reasoningChoice ?? selectedModel.reasoning}
+              onChange={value => onReasoningChange(value === selectedModel.reasoning ? null : value as AssistantReasoning)}
+            /> : null}
             {selectedModel && !running && selectedModel.modes.length === 1 ? (() => {
               const mode = selectedModel.modes[0]!;
               const active = (modeChoice === undefined ? selectedModel.mode : modeChoice) === mode.name;
               return <Tooltip content={`${modeLabel(mode.name)}${mode.costInputPerMtok === null ? '' : `：$${mode.costInputPerMtok} / $${mode.costOutputPerMtok ?? '—'} 每百万 tokens`}`}>
-                <Button
-                  aria-label={modeLabel(mode.name)}
-                  aria-pressed={active}
-                  className={`agent-chat__fast${active ? ' is-on' : ''}`}
-                  icon={<IconBolt />}
-                  onClick={() => onModeChange(active ? null : mode.name)}
-                  size="small"
-                  theme={active ? 'light' : 'borderless'}
-                  type={active ? 'warning' : 'tertiary'}
-                >{modeLabel(mode.name).replace(/（.*）/, '')}</Button>
+                <button aria-label={modeLabel(mode.name)} aria-pressed={active} className="agent-chip-button" onClick={() => onModeChange(active ? null : mode.name)} type="button">
+                  <ComposerChip active={active} arrow={false} icon={<IconBolt />} label={modeLabel(mode.name).replace(/（.*）/, '')} tone="fast" />
+                </button>
               </Tooltip>;
             })() : null}
             {selectedModel && !running && selectedModel.modes.length > 1 ? <Select
               aria-label="速度模式"
-              borderless
-              className="agent-chat__reasoning"
-              dropdownMatchSelectWidth={false}
+              dropdownClassName="agent-chat__menu"
+              dropdownStyle={{ width: 220 }}
               optionList={[{ label: '标准', value: '' }, ...selectedModel.modes.map(mode => ({ label: modeLabel(mode.name), value: mode.name }))]}
-              prefix={<IconBolt />}
-              size="small"
+              position="topLeft"
+              triggerRender={() => {
+                const current = (modeChoice === undefined ? selectedModel.mode : modeChoice) ?? '';
+                return <ComposerChip active={Boolean(current)} icon={<IconBolt />} label={current ? modeLabel(current).replace(/（.*）/, '') : '标准速度'} tone="fast" />;
+              }}
               value={(modeChoice === undefined ? selectedModel.mode : modeChoice) ?? ''}
               onChange={value => onModeChange(value ? String(value) : null)}
             /> : null}
             {running ? <Select
               aria-label="补充方式"
-              borderless
-              className="agent-chat__steer"
+              dropdownClassName="agent-chat__menu"
+              dropdownStyle={{ width: 220 }}
               optionList={[
                 { label: '插话：下一步读取', value: 'steer' },
                 { label: '排队：回答后处理', value: 'follow_up' },
               ]}
-              size="small"
+              position="topLeft"
+              triggerRender={() => <ComposerChip active icon={<IconSend />} label={steerKind === 'steer' ? '插话' : '排队'} tone="ai" />}
               value={steerKind}
               onChange={value => { if (value === 'steer' || value === 'follow_up') onSteerKindChange(value); }}
             /> : null}

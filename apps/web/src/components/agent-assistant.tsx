@@ -266,6 +266,8 @@ export type AgentAssistantProps = {
   initialSessionId?: string | null;
   onSessionChange?: (sessionId: string | null) => void;
   workspaceToolbar?: ReactNode;
+  /** A reference placed in the empty composer once, e.g. the task the person came from. `id` is `type/uuid`. */
+  initialMention?: { id: string; label: string } | null;
 };
 
 type DraftImage = AssistantImageInput & {
@@ -297,7 +299,7 @@ type PendingRunInput = {
 };
 
 
-export function AgentAssistant({ open, suggestedScope, presentation = 'panel', initialSessionId = null, onSessionChange, workspaceToolbar }: AgentAssistantProps) {
+export function AgentAssistant({ open, suggestedScope, presentation = 'panel', initialSessionId = null, onSessionChange, workspaceToolbar, initialMention = null }: AgentAssistantProps) {
   const { refreshSession, session: workspaceSession, workAuthorizationEpoch } = useWorkspace();
   const queryClient = useQueryClient();
   const [selectedSessionId, setSelectedSessionId] = useState<string | null>(initialSessionId);
@@ -786,6 +788,7 @@ export function AgentAssistant({ open, suggestedScope, presentation = 'panel', i
 
 
   return <AssistantPanel
+    initialMention={initialMention}
     cancelPending={cancelRun.isPending}
     commands={commandsQuery.data ?? []}
     createPending={createSession.isPending}
@@ -863,6 +866,7 @@ export function AgentAssistant({ open, suggestedScope, presentation = 'panel', i
 }
 
 type AssistantPanelProps = {
+  initialMention: { id: string; label: string } | null;
   cancelPending: boolean;
   capabilitiesError: unknown;
   capabilitiesLoading: boolean;
@@ -936,6 +940,7 @@ function readContextPanelOpen(): boolean {
 }
 
 function AssistantPanel({
+  initialMention,
   cancelPending,
   capabilitiesError,
   capabilitiesLoading,
@@ -1017,6 +1022,17 @@ function AssistantPanel({
   useEffect(() => {
     inputRef.current?.getEditor().setEditable(!draftStale);
   }, [draftStale]);
+  const insertedMention = useRef<string | null>(null);
+  useEffect(() => {
+    if (!initialMention || insertedMention.current === initialMention.id || draftStale) return;
+    const editor = inputRef.current?.getEditor();
+    if (!editor || !editor.isEmpty) return;
+    insertedMention.current = initialMention.id;
+    editor.chain().focus('end').insertContent([
+      { type: 'mention', attrs: { id: initialMention.id, label: initialMention.label } },
+      { type: 'text', text: ' ' },
+    ]).run();
+  });
   const sessionScope = detail?.scope ?? null;
   const activeRuns = detail?.runs.filter(isPendingRun) ?? [];
   const running = activeRuns.length > 0;

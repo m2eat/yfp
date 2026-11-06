@@ -3,21 +3,18 @@ import type { CSSProperties, ReactNode } from 'react';
 import { Link, useBlocker, useLocation, useNavigate } from 'react-router-dom';
 import type { BlockerFunction, Location } from 'react-router-dom';
 import { Button, Modal, Resizable, SideSheet } from '@douyinfe/semi-ui';
-import { IconAIStrokedLevel3, IconExpand } from '@douyinfe/semi-icons';
 import { useQuery } from '@tanstack/react-query';
-import type { AssistantScopeInput, SessionView } from '@yfp/contracts';
+import type { SessionView } from '@yfp/contracts';
 import { useWorkspace } from '@/components/workspace';
 import { LoadingPanel } from '@/components/states';
 import { workApi } from '@/lib/work-api';
-import { personalAssistantScope, workProjectAssistantScope, workProjectScopeData } from '@/lib/assistant-scope';
 import './workspace-panel.css';
 
 const TaskDetailSurface = lazy(() => import('@/pages/tasks-page').then(module => ({ default: module.TaskDetailSurface })));
 const CreateWorkSurface = lazy(() => import('@/pages/tasks-page').then(module => ({ default: module.CreateWorkSurface })));
-const AgentAssistant = lazy(() => import('@/components/agent-assistant').then(module => ({ default: module.AgentAssistant })));
 
 export type DetailIntent = { kind: 'schedule'; dates?: { start: string; end: string } };
-type PanelMode = 'closed' | 'detail' | 'create' | 'agent';
+type PanelMode = 'closed' | 'detail' | 'create';
 type DraftKind = 'business' | 'agent';
 type PanelValue = {
   mode: PanelMode;
@@ -42,7 +39,7 @@ const PANEL_MIN_WIDTH = 420;
 const PANEL_MAX_WIDTH = 720;
 const PANEL_MAIN_MIN_WIDTH = 560;
 const PANEL_WIDTH_STEP = 24;
-const defaultPanelWidths: PanelWidths = { detail: 560, create: 560, agent: 480 };
+const defaultPanelWidths: PanelWidths = { detail: 560, create: 560 };
 
 function clampStoredPanelWidth(value: unknown, fallback: number): number {
   return typeof value === 'number' && Number.isFinite(value)
@@ -70,7 +67,6 @@ function readPanelWidths(session: SessionView): PanelWidths {
     return {
       detail: clampStoredPanelWidth(widths.detail, defaultPanelWidths.detail),
       create: clampStoredPanelWidth(widths.create, defaultPanelWidths.create),
-      agent: clampStoredPanelWidth(widths.agent, defaultPanelWidths.agent),
     };
   } catch {
     return { ...defaultPanelWidths };
@@ -115,7 +111,6 @@ function preservesBusinessDraft(current: Location, next: Location): boolean {
 }
 
 function panelMode(params: URLSearchParams): PanelMode {
-  if (params.get('panel') === 'agent') return 'agent';
   if (params.get('panel') === 'create') return 'create';
   return params.has('detail') ? 'detail' : 'closed';
 }
@@ -144,27 +139,25 @@ export function WorkspacePanelProvider({ children }: { children: ReactNode }) {
   const { project, projectId, session, workAvailable, workContext, workContextState } = useWorkspace();
   const location = useLocation();
   const navigate = useNavigate();
-  // Pages that embed the assistant themselves; the side Agent panel stays closed there.
+  // Pages that embed the assistant; the Agent lives only there.
   const isAgentWorkspace = location.pathname === '/agent' || location.pathname === '/home';
   const workReady = workContextState === 'ready' || (!workAvailable && workContext !== null);
   const params = useMemo(() => new URLSearchParams(location.search), [location.search]);
   const requestedMode = panelMode(params);
-  const mode: PanelMode = !workReady || (isAgentWorkspace && requestedMode === 'agent') ? 'closed' : requestedMode;
+  const mode: PanelMode = !workReady ? 'closed' : requestedMode;
   const detailId = workReady ? params.get('detail') : null;
   const createMode = params.get('createMode') === 'intake' ? 'intake' : 'issue';
-  const hasCreate = mode === 'create' || (mode === 'agent' && params.has('createMode'));
+  const hasCreate = mode === 'create';
   const [detailIntent, setDetailIntent] = useState<{ id: string; intent: DetailIntent } | null>(null);
   const [detailGeneration, setDetailGeneration] = useState(0);
   const [loadedItems, setLoadedItems] = useState<{ id: string }[]>([]);
-  const [assistantLoaded, setAssistantLoaded] = useState(mode === 'agent');
-  const [agentSessionId, setAgentSessionId] = useState<string | null>(null);
   const drafts = useRef(new Map<string, DraftKind>());
   const previousFocus = useRef<HTMLElement | null>(null);
   const previousMode = useRef<PanelMode>('closed');
   const contentRef = useRef<HTMLDivElement | null>(null);
   const width = useViewportWidth();
   const phone = width < 768;
-  const modal = mode === 'agent' || width < 1280;
+  const modal = width < 1280;
   const [panelWidths, setPanelWidths] = useState<PanelWidths>(() => readPanelWidths(session));
   const panelWidthsRef = useRef(panelWidths);
   const panelKind: ResizablePanelKind = mode === 'closed' ? 'detail' : mode;
@@ -210,17 +203,9 @@ export function WorkspacePanelProvider({ children }: { children: ReactNode }) {
       window.removeEventListener('yfp:session-expired', sessionExpired);
     };
   }, []);
-  useEffect(() => {
-    if (!isAgentWorkspace || requestedMode !== 'agent') return;
-    const next = new URLSearchParams(location.search);
-    next.delete('panel');
-    next.delete('createMode');
-    navigate({ pathname: location.pathname, search: next.toString(), hash: location.hash }, { replace: true, state: location.state });
-  }, [isAgentWorkspace, location, navigate, requestedMode]);
 
 
   useEffect(() => {
-    if (mode === 'agent') setAssistantLoaded(true);
     if (previousMode.current === 'closed' && visible && !previousFocus.current) {
       previousFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     }
@@ -232,8 +217,6 @@ export function WorkspacePanelProvider({ children }: { children: ReactNode }) {
     drafts.current.clear();
     setLoadedItems([]);
     setDetailIntent(null);
-    setAgentSessionId(null);
-    setAssistantLoaded(false);
   }, [workReady]);
 
   const navigatePanel = useCallback((next: URLSearchParams, replace: boolean, hash = location.hash) => {
@@ -273,17 +256,30 @@ export function WorkspacePanelProvider({ children }: { children: ReactNode }) {
     navigatePanel(next, mode !== 'closed', '');
   }, [location.search, project?.role, navigatePanel, mode]);
 
-  const openAgent = useCallback(() => {
-    if (isAgentWorkspace) {
-      const next = new URLSearchParams(location.search);
-      for (const key of panelKeys) next.delete(key);
-      navigate({ pathname: location.pathname, search: next.toString(), hash: location.hash }, { replace: true, state: location.state });
-      return;
+  const activeIssueId = detailId ?? /^\/tasks\/([^/]+)$/.exec(location.pathname)?.[1] ?? null;
+  const activeIssue = useQuery({
+    queryKey: ['issue', activeIssueId], queryFn: () => workApi.issue(activeIssueId as string),
+    enabled: workReady && Boolean(activeIssueId),
+  });
+  /** Opens the Agent workspace on the current project, with the open task referenced in the composer. */
+  const agentLocation = useCallback((replace: boolean) => {
+    const next = new URLSearchParams();
+    const issue = activeIssueId && activeIssue.data?.id === activeIssueId ? activeIssue.data : null;
+    const targetProject = issue?.projectId ?? projectId;
+    if (targetProject) next.set('project', targetProject);
+    if (issue) {
+      next.set('issue', issue.id);
+      next.set('mention', 'issue');
     }
-    const next = new URLSearchParams(location.search);
-    next.set('panel', 'agent');
-    navigatePanel(next, mode !== 'closed');
-  }, [isAgentWorkspace, location, mode, navigate, navigatePanel]);
+    const origin: PanelOrigin = { pathname: location.pathname, search: collectionSearch(location.search, location.pathname), hash: location.hash };
+    navigate({ pathname: '/agent', search: next.toString() }, { replace, state: { workspaceAgentOrigin: origin } });
+  }, [activeIssue.data, activeIssueId, location, navigate, projectId]);
+  const openAgent = useCallback(() => agentLocation(false), [agentLocation]);
+  // Older links opened the Agent in a side panel; it now has its own page.
+  useEffect(() => {
+    if (params.get('panel') !== 'agent' || isAgentWorkspace || (activeIssueId && activeIssue.isPending)) return;
+    agentLocation(true);
+  }, [activeIssue.isPending, activeIssueId, agentLocation, isAgentWorkspace, params]);
 
   const closePanel = useCallback(() => {
     const origin = originFrom(location);
@@ -311,18 +307,6 @@ export function WorkspacePanelProvider({ children }: { children: ReactNode }) {
     navigatePanel(next, true);
   }, [location.search, hasCreate, navigatePanel]);
 
-  const activeIssueId = detailId ?? /^\/tasks\/([^/]+)$/.exec(location.pathname)?.[1];
-  const activeIssue = useQuery({
-    queryKey: ['issue', activeIssueId], queryFn: () => workApi.issue(activeIssueId as string),
-    enabled: workReady && mode === 'agent' && Boolean(activeIssueId),
-  });
-  const suggestedScope = useMemo<{ label: string; scope: AssistantScopeInput } | null>(() => {
-    if (activeIssueId) return activeIssue.data ? {
-      label: `任务：${activeIssue.data.title}`, scope: workProjectAssistantScope(activeIssue.data.projectId, activeIssue.data.id),
-    } : null;
-    return projectId && project ? { label: `项目：${project.name}`, scope: workProjectAssistantScope(projectId) }
-      : { label: '我的工作', scope: personalAssistantScope() };
-  }, [activeIssueId, activeIssue.data, projectId, project]);
 
   const value = useMemo<PanelValue>(() => ({
     mode, detailId, openDetail, openCreate, openAgent, closePanel, returnToContent, returnToCollection, returnFromAgent, loadedItems, setLoadedItems, setDraft,
@@ -338,16 +322,6 @@ export function WorkspacePanelProvider({ children }: { children: ReactNode }) {
   if (detailIntent?.id === detailId) detailPageParams.set('intent', detailIntent.intent.kind);
   const detailPageOrigin = originFrom(location, 'workspaceDetailOrigin') ?? originFrom(location) ?? {
     pathname: location.pathname, search: collectionSearch(location.search, location.pathname), hash: '',
-  };
-  const agentProjectScope = workProjectScopeData(suggestedScope?.scope);
-  const agentPageParams = new URLSearchParams();
-  if (agentProjectScope) {
-    agentPageParams.set('project', agentProjectScope.projectId);
-    if (agentProjectScope.issueId) agentPageParams.set('issue', agentProjectScope.issueId);
-  }
-  if (agentSessionId) agentPageParams.set('session', agentSessionId);
-  const agentPageOrigin: PanelOrigin = {
-    pathname: location.pathname, search: collectionSearch(location.search, location.pathname), hash: location.hash,
   };
 
   useEffect(() => {
@@ -373,19 +347,10 @@ export function WorkspacePanelProvider({ children }: { children: ReactNode }) {
   return <PanelContext.Provider value={value}>
     <div className={`workspace-shell${isAgentWorkspace ? ' workspace-shell--agent' : ''}${visible && !modal ? ' workspace-shell--panel' : ''}${/^\/tasks\/[^/]+$/.test(location.pathname) ? ' workspace-shell--focused' : ''}`} style={{ '--workspace-panel-width': `${panelWidth}px` } as CSSProperties} inert={visible && modal ? true : undefined}>
       {children}
-      {workReady && !isAgentWorkspace && !visible ? <Button
-        aria-label="打开 Agent 助手" title="Agent 助手" aria-haspopup="dialog" className="workspace-agent-launcher"
-        colorful icon={<IconAIStrokedLevel3 size="large" />} size="large" theme="solid" onClick={openAgent}
-      /> : null}
     </div>
     <SideSheet
       title={<div className="workspace-panel-heading">
-        <span>{mode === 'agent' ? 'Agent 工作台' : mode === 'create' ? (createMode === 'intake' ? '提交需求' : '新建需求') : '需求详情'}</span>
-        {mode === 'agent' && (detailId || hasCreate) ? <Button size="small" theme="borderless" onClick={returnToContent}>{hasCreate ? '返回创建' : '返回需求'}</Button> : null}
-        {mode === 'agent' ? <Link className="workspace-agent-expand" aria-label="全屏打开 Agent 工作台"
-          to={{ pathname: '/agent', search: agentPageParams.toString() }} state={{ workspaceAgentOrigin: agentPageOrigin }}>
-          <IconExpand /><span>全屏</span>
-        </Link> : null}
+        <span>{mode === 'create' ? (createMode === 'intake' ? '提交需求' : '新建需求') : '需求详情'}</span>
         {mode === 'detail' && detailId ? <div className="workspace-panel-navigation">
           <Button size="small" theme="borderless" disabled={!previousItem} aria-label="上一条已加载需求" onClick={() => previousItem && openDetail(previousItem.id)}>上一条</Button>
           <Button size="small" theme="borderless" disabled={!nextItem} aria-label="下一条已加载需求" onClick={() => nextItem && openDetail(nextItem.id)}>下一条</Button>
@@ -398,7 +363,7 @@ export function WorkspacePanelProvider({ children }: { children: ReactNode }) {
       afterVisibleChange={open => {
         if (open) contentRef.current?.focus({ preventScroll: true });
         else {
-          const target = previousFocus.current?.isConnected && previousFocus.current.getClientRects().length ? previousFocus.current : document.querySelector<HTMLElement>('.workspace-agent-launcher') ?? document.querySelector<HTMLElement>('[data-workspace-main]');
+          const target = previousFocus.current?.isConnected && previousFocus.current.getClientRects().length ? previousFocus.current : document.querySelector<HTMLElement>('[data-workspace-main]');
           target?.focus({ preventScroll: true });
           previousFocus.current = null;
         }
@@ -440,7 +405,6 @@ export function WorkspacePanelProvider({ children }: { children: ReactNode }) {
         {workReady && detailId ? <div className="workspace-panel-detail" hidden={mode !== 'detail'}><Suspense fallback={<LoadingPanel rows={5} />}><TaskDetailSurface key={`${detailId}:${detailGeneration}`} taskId={detailId} initialIntent={detailIntent?.id === detailId ? detailIntent.intent : undefined} embedded /></Suspense></div> : null}
         {workReady && hasCreate && projectId ? <div hidden={mode !== 'create'}><Suspense fallback={<LoadingPanel rows={3} />}><CreateWorkSurface key={`${projectId}:${createMode}`} projectId={projectId} mode={createMode} /></Suspense></div> : null}
         {workReady && mode === 'create' && !projectId ? <p className="workspace-panel-notice">请先选择有权操作的项目。</p> : null}
-        {workReady && !isAgentWorkspace && assistantLoaded ? <div hidden={mode !== 'agent'} className="workspace-panel-agent"><Suspense fallback={<LoadingPanel rows={4} />}><AgentAssistant open={mode === 'agent'} suggestedScope={suggestedScope} initialSessionId={agentSessionId} onSessionChange={setAgentSessionId} /></Suspense></div> : null}
       </div>
       </Resizable>
     </SideSheet>

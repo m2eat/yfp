@@ -102,6 +102,6 @@ export function AgentPage() {
     {workAvailable && !projectUnavailable && requestedIssueId && !selectedProject ? <div className="agent-page__notice"><Banner closeIcon={null} description="任务上下文只能与获授权项目一起使用。当前会话会保持在“我的工作”范围内。" fullMode={false} title="未使用任务范围" type="warning" /></div> : null}
     {workAvailable && !projectUnavailable && issueId && issueQuery.isPending ? <div className="agent-page__notice"><Banner closeIcon={null} description="确认任务存在且仍属于当前获授权项目后，才会将它带入新对话。" fullMode={false} title="正在验证任务范围" type="info" /></div> : null}
     {workAvailable && !projectUnavailable && issueUnavailable ? <div className="agent-page__notice"><Banner closeIcon={null} description={<span>该任务不存在、无权访问，或不属于当前项目；新对话将使用当前项目范围。<Button onClick={() => void issueQuery.refetch()} size="small" theme="borderless" type="tertiary">重试</Button></span>} fullMode={false} title="任务范围不可用" type="warning" /></div> : null}
-    <div className="agent-page__assistant"><AgentAssistant open presentation="workspace" workspaceToolbar={toolbar} suggestedScope={suggestedScope} initialSessionId={searchParams.get("session")} /></div>
+    <div className="agent-page__assistant"><AgentAssistant open presentation="workspace" workspaceToolbar={toolbar} suggestedScope={suggestedScope} initialSessionId={searchParams.get("session")} initialMention={searchParams.get("mention") === "issue" && issueMatchesProject && issueQuery.data ? { id: `work.issue/${issueQuery.data.id}`, label: issueQuery.data.title } : null} /></div>
   </section>;
 }

@@ -92,6 +92,10 @@
       "types": "./dist/outbound-webhooks.d.ts",
       "default": "./dist/outbound-webhooks.js"
     },
+    "./code-platform-instances": {
+      "types": "./dist/code-platform-instances.d.ts",
+      "default": "./dist/code-platform-instances.js"
+    },
     "./code-webhooks": {
       "types": "./dist/code-webhooks.d.ts",
       "default": "./dist/code-webhooks.js"

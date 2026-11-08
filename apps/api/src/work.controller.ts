@@ -444,6 +444,13 @@ export class WorkController {
     return this.codeWebhooks.receive(idSchema.parse(connectionId), request.rawBody, request.headers);
   }
 
+  /** Public: one webhook per code platform instance, routed to connections by the repository the event names. */
+  @Post('hooks/code/instances/:instanceId')
+  @HttpCode(200)
+  receiveInstanceCodeWebhook(@Req() request: Request & { rawBody?: Buffer }, @Param('instanceId') instanceId: unknown) {
+    return this.codeWebhooks.receiveForInstance(idSchema.parse(instanceId), request.rawBody, request.headers);
+  }
+
   @Get('code-connections/:connectionId/webhook')
   codeWebhook(@Req() request: Request, @Param('connectionId') connectionId: unknown) {
     return this.codeWebhooks.view(this.auth.requireActor(request), idSchema.parse(connectionId));

@@ -1,4 +1,12 @@
 import type {
+  CodeInstanceRepositoryList,
+  CodePlatformInstanceView,
+  CodeRepositoryAssignmentInput,
+  CodeRepositoryAssignmentView,
+  CodePlatformSettingsView,
+  CodeWebhookDeliveryView,
+  CreateCodePlatformInstanceInput,
+  UpdateCodePlatformInstanceInput,
   AdminPersonUpdateInput,
   AdminPersonView,
   ApiError,
@@ -225,6 +233,19 @@ export const api = {
   updateOutboundWebhook: (id: string, csrfToken: string, input: OutboundWebhookInput) =>
     write<OutboundWebhookView>("PUT", `/admin/outbound-webhooks/${id}`, csrfToken, input),
   removeOutboundWebhook: (id: string, csrfToken: string) => request<void>(`/admin/outbound-webhooks/${id}`, { method: "DELETE", csrfToken }),
+  codePlatforms: () => request<CodePlatformSettingsView>("/admin/code-platforms"),
+  createCodePlatformInstance: (csrfToken: string, input: CreateCodePlatformInstanceInput) =>
+    write<CodePlatformInstanceView>("POST", "/admin/code-platforms", csrfToken, input),
+  updateCodePlatformInstance: (id: string, csrfToken: string, input: UpdateCodePlatformInstanceInput) =>
+    write<CodePlatformInstanceView>("PUT", `/admin/code-platforms/${id}`, csrfToken, input),
+  checkCodePlatformInstance: (id: string, csrfToken: string) => write<CodePlatformInstanceView>("POST", `/admin/code-platforms/${id}/check`, csrfToken),
+  rotateCodePlatformWebhookSecret: (id: string, csrfToken: string) =>
+    write<{ secret: string; instance: CodePlatformInstanceView }>("POST", `/admin/code-platforms/${id}/webhook-secret`, csrfToken),
+  codePlatformRepositories: (id: string, search: string) =>
+    request<CodeInstanceRepositoryList>(`/admin/code-platforms/${id}/repositories?q=${encodeURIComponent(search)}`),
+  setCodeRepositoryAssignments: (id: string, csrfToken: string, input: CodeRepositoryAssignmentInput) =>
+    write<CodeRepositoryAssignmentView[]>("PUT", `/admin/code-platforms/${id}/assignments`, csrfToken, input),
+  codePlatformDeliveries: (id: string) => request<CodeWebhookDeliveryView[]>(`/admin/code-platforms/${id}/deliveries`),
   agentPolicies: () => request<AgentPolicyView[]>("/admin/agent-policies"),
   setAgentPolicy: (subjectType: "role" | "person", subjectKey: string, csrfToken: string, input: AgentPolicyInput) =>
     write<AgentPolicyView>("PUT", `/admin/agent-policies/${subjectType}/${encodeURIComponent(subjectKey)}`, csrfToken, input),

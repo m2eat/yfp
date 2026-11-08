@@ -1,4 +1,4 @@
-import type { CodeEvidenceSnapshot, CodePlatformDescriptor, CodePlatformId, CodeRepository } from '@yfp/contracts';
+import type { CodeEvidenceSnapshot, CodePlatformDescriptor, CodePlatformId, CodePullSummary, CodeRepository, CodeRepositoryPage } from '@yfp/contracts';
 import { DomainError } from './errors.js';
 import { githubCodePlatform } from './code-platform-github.js';
 import { gitlabCodePlatform } from './code-platform-gitlab.js';
@@ -8,7 +8,13 @@ export type CodePlatformAccess = { instanceUrl: string; repository: string; toke
 export type CodePlatformPlugin = {
   descriptor: CodePlatformDescriptor;
   inspectRepository(access: CodePlatformAccess): Promise<CodeRepository>;
+  /** The repository with this platform id under its current name; `access.repository` is ignored. */
+  readRepositoryById(access: CodePlatformAccess, id: string): Promise<CodeRepository>;
   readPullRequest(access: CodePlatformAccess, number: number): Promise<CodeEvidenceSnapshot>;
+  /** One read of the PR's own facts, for PRs no work item links. */
+  readPullSummary(access: CodePlatformAccess, number: number): Promise<CodePullSummary>;
+  /** Repositories the token can read, filtered by name; `access.repository` is ignored. */
+  listRepositories(access: CodePlatformAccess, search: string): Promise<CodeRepositoryPage>;
 };
 
 const plugins = new Map<CodePlatformId, CodePlatformPlugin>();

@@ -1,4 +1,4 @@
-import type { CodePlatformId } from '@yfp/contracts';
+import type { CodePlatformId, CodeRepository, CodeRepositoryPage } from '@yfp/contracts';
 import type { CodePlatformAccess } from './code-platform.js';
 import { DomainError } from './errors.js';
 
@@ -7,17 +7,25 @@ const MAX_TOTAL_BYTES = 32 * 1024 * 1024;
 const READ_DEADLINE_MS = 30_000;
 const defaultOrigins = ['https://github.com', 'https://gitlab.com'];
 
+/** Instance origins the deployment allows: GitHub.com, GitLab.com and `CODE_PLATFORM_ALLOWED_ORIGINS`. */
+export function codePlatformAllowedOrigins(): string[] {
+  const configured = (process.env.CODE_PLATFORM_ALLOWED_ORIGINS ?? '').split(',').map(origin => origin.trim()).filter(Boolean);
+  return [...new Set([...defaultOrigins, ...configured])];
+}
+
+export function codePlatformLoopbackAllowed(): boolean {
+  return process.env.CODE_PLATFORM_ALLOW_LOOPBACK === 'true';
+}
+
 export function normalizeCodeInstanceUrl(value: string): string {
   let url: URL;
   try { url = new URL(value); } catch { throw new DomainError(400, 'CODE_INSTANCE_URL_INVALID', '代码平台实例地址无效'); }
   const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
-  const localAllowed = process.env.CODE_PLATFORM_ALLOW_LOOPBACK === 'true' && loopback;
+  const localAllowed = codePlatformLoopbackAllowed() && loopback;
   if (url.username || url.password || url.search || url.hash || (url.protocol !== 'https:' && !(localAllowed && url.protocol === 'http:'))) {
     throw new DomainError(400, 'CODE_INSTANCE_URL_INVALID', '实例地址须使用 HTTPS，且不能包含凭据、查询或片段');
   }
-  const configured = (process.env.CODE_PLATFORM_ALLOWED_ORIGINS ?? '').split(',').map(origin => origin.trim()).filter(Boolean);
-  const allowed = new Set([...defaultOrigins, ...configured]);
-  if (!allowed.has(url.origin) && !localAllowed) {
+  if (!codePlatformAllowedOrigins().includes(url.origin) && !localAllowed) {
     throw new DomainError(403, 'CODE_INSTANCE_NOT_ALLOWED', '该实例未加入部署管理员的代码平台允许名单');
   }
   return url.href.replace(/\/+$/, '');
@@ -104,4 +112,40 @@ export function createCodeHttp(access: CodePlatformAccess, provider: CodePlatfor
     },
     text: request,
   };
+}
+
+const REPOSITORY_PAGES = 10;
+
+/**
+ * Reads repository list pages until one comes back short, at most `REPOSITORY_PAGES` of them, and keeps those whose
+ * name contains `search`. Items the platform returns without a usable identity are skipped.
+ */
+export async function readRepositoryPages(
+  http: CodePlatformHttp,
+  pageSize: number,
+  path: (page: number) => string,
+  items: (data: unknown) => unknown[],
+  repository: (item: Record<string, unknown>) => CodeRepository | null,
+  search: string,
+): Promise<CodeRepositoryPage> {
+  const needle = search.trim().toLowerCase();
+  const repositories: CodeRepository[] = [];
+  for (let page = 1; page <= REPOSITORY_PAGES; page += 1) {
+    const batch = items((await http.json<unknown>(path(page))).data);
+    for (const item of batch) {
+      const parsed = item && typeof item === 'object' ? repository(item as Record<string, unknown>) : null;
+      if (parsed && (!needle || parsed.name.toLowerCase().includes(needle))) repositories.push(parsed);
+    }
+    if (batch.length < pageSize) return { repositories, complete: true };
+  }
+  return { repositories, complete: false };
+}
+
+/** The repository fields the three platforms share in their list responses, under their own names. */
+export function listedRepository(item: Record<string, unknown>, nameField: string, urlField: string): CodeRepository | null {
+  const id = typeof item.id === 'number' || typeof item.id === 'string' ? String(item.id) : '';
+  const name = typeof item[nameField] === 'string' ? item[nameField] as string : '';
+  const url = typeof item[urlField] === 'string' && /^https?:\/\//.test(item[urlField] as string) ? item[urlField] as string : '';
+  if (!id || !name || !url) return null;
+  return { id, name, url, defaultBranch: typeof item.default_branch === 'string' ? item.default_branch : null };
 }

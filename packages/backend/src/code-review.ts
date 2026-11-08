@@ -10,9 +10,11 @@ import {
   updateCodeConnectionSchema,
   type Actor,
   type CodeConnectionList,
+  type CodeCommitRefView,
   type CodeConnectionView,
   type CodeEvidenceSnapshot,
   type CodeObservationView,
+  type CodePullEventView,
   type CodePullLinkView,
   type CodeDecisionEvidenceView,
   type CodeRequiredCheck,
@@ -26,10 +28,15 @@ import {
 } from '@yfp/contracts';
 import {
   auditEvents,
+  codeCommitRefs,
   codeConnections,
   codeObservations,
   codePlatformEncryptionAvailable,
+  codePlatformInstances,
+  codePullEvents,
   codePullLinks,
+  codeRepositories,
+  codeRepositoryAssignments,
   codeReviewDecisions,
   decryptCodePlatformCredential,
   encryptCodePlatformCredential,
@@ -46,11 +53,16 @@ import { moduleReadDatabase, tenantTransaction, withTenantInvocation, type Modul
 import { recordPlanChange } from './plan-baseline.js';
 import { getCodePlatform, listCodePlatforms } from './code-platform.js';
 import { normalizeCodeInstanceUrl } from './code-platform-http.js';
+import {
+  adoptRepositoryIdentity, pullRequestFor, pullSummaryOf, recordPullRequest, repositoryById, repositoryNamed, type PullEventSource,
+} from './code-repositories.js';
+import type { CodePlatformAccess } from './code-platform.js';
 import type { WorkService } from './work.js';
 import { workProjectGrantPredicate } from './work-memberships.js';
 
 type Database = Runtime['db'] | ModuleTransaction;
 type Connection = typeof codeConnections.$inferSelect;
+type Instance = typeof codePlatformInstances.$inferSelect;
 type Link = typeof codePullLinks.$inferSelect;
 type Observation = typeof codeObservations.$inferSelect;
 type Decision = typeof codeReviewDecisions.$inferSelect;
@@ -69,6 +81,8 @@ type PreparedRefresh = {
 const now = () => new Date().toISOString();
 const maxLinks = 100;
 const maxDecisions = 500;
+const maxTimelineEvents = 200;
+const maxCommitRefs = 200;
 const maxRefreshSnapshotBytes = 32 * 1024 * 1024;
 
 const maxConcurrentProviderReads = 4;
@@ -134,12 +148,49 @@ function assertCheckPolicy(requiredChecks: readonly CodeRequiredCheck[], checksE
   }
 }
 
-function credentialFor(connection: Connection): string {
+/** The connection's own token, or its instance's organization token when the connection has none and it is shared. */
+async function credentialFor(db: Database, connection: Connection): Promise<string> {
+  const [instance] = await db.select().from(codePlatformInstances).where(and(
+    eq(codePlatformInstances.tenantId, connection.tenantId),
+    eq(codePlatformInstances.id, connection.instanceId),
+  ));
+  if (!instance?.enabled) throw new DomainError(409, 'CODE_PLATFORM_INSTANCE_DISABLED', '代码平台实例已被组织管理员停用');
+  const encrypted = connection.credentialEncrypted || (instance.shareCredential ? instance.credentialEncrypted : null);
+  if (!encrypted) {
+    throw new DomainError(409, 'CODE_PLATFORM_CREDENTIALS_MISSING', '该连接没有自己的访问令牌，且代码平台实例未共享组织令牌');
+  }
+  if (!connection.credentialEncrypted) await assertRepositoryAssigned(db, connection.tenantId, connection.projectId, connection.repositoryId);
   try {
-    return decryptCodePlatformCredential(connection.credentialEncrypted);
+    return decryptCodePlatformCredential(encrypted);
   } catch {
     throw new DomainError(503, 'CODE_PLATFORM_CREDENTIALS_UNAVAILABLE', '代码平台凭据当前不可用，请由项目负责人重新配置');
   }
+}
+
+/** Platform access for the connection: its repository under the current name, read with the token it may use. */
+export async function connectionAccess(db: Database, connection: Connection): Promise<CodePlatformAccess> {
+  const repository = await repositoryById(db, connection.tenantId, connection.repositoryId);
+  return { instanceUrl: connection.instanceUrl, repository: repository.name, token: await credentialFor(db, connection) };
+}
+
+/** The organization token reads only repositories the organization admin assigned to the project. */
+async function assertRepositoryAssigned(db: Database, tenantId: string, projectId: string, repositoryId: string): Promise<void> {
+  const [assignment] = await db.select({ id: codeRepositoryAssignments.id }).from(codeRepositoryAssignments).where(and(
+    eq(codeRepositoryAssignments.tenantId, tenantId),
+    eq(codeRepositoryAssignments.repositoryId, repositoryId),
+    eq(codeRepositoryAssignments.projectId, projectId),
+  ));
+  if (!assignment) {
+    throw new DomainError(403, 'CODE_REPOSITORY_NOT_ASSIGNED', '组织管理员未把该仓库分配给本项目，不能使用组织令牌读取；请提供项目自己的访问令牌');
+  }
+}
+
+function instanceOption(instance: Instance, assignedRepositories: string[]) {
+  return {
+    id: instance.id, provider: instance.provider, name: instance.name, instanceUrl: instance.instanceUrl,
+    sharedCredential: instance.shareCredential && Boolean(instance.credentialEncrypted), webhookConfigured: Boolean(instance.webhookSecretEncrypted),
+    assignedRepositories,
+  };
 }
 
 function externalFailure(): DomainError {
@@ -150,6 +201,7 @@ function connectionView(connection: Connection, canManage: boolean): CodeConnect
   return {
     id: connection.id,
     projectId: connection.projectId,
+    instanceId: connection.instanceId,
     provider: connection.provider,
     name: connection.name,
     instanceUrl: connection.instanceUrl,
@@ -162,6 +214,7 @@ function connectionView(connection: Connection, canManage: boolean): CodeConnect
     requiredChecks: sortedChecks(connection.requiredChecks),
     checksExemptionReason: connection.checksExemptionReason,
     credentialConfigured: connection.credentialEncrypted.length > 0,
+    usesSharedCredential: connection.credentialEncrypted.length === 0,
     checkedAt: connection.checkedAt,
     checkError: connection.checkError,
     canManage,
@@ -281,15 +334,22 @@ async function readIssue(runtime: Runtime, work: WorkService, actor: Actor, issu
   return issue;
 }
 
+/**
+ * Joins a link to its current observation, the latest one. A refresh that sees unchanged evidence confirms that
+ * observation (advancing the link's generation and lastObservedAt) instead of storing another copy.
+ */
+export const currentObservation = and(
+  eq(codeObservations.tenantId, codePullLinks.tenantId),
+  eq(codeObservations.linkId, codePullLinks.id),
+  sql`${codeObservations.generation} = (select max(latest.generation) from code_observations latest
+    where latest.tenant_id = ${codePullLinks.tenantId} and latest.link_id = ${codePullLinks.id})`,
+);
+
 async function reviewState(db: Database, tenantId: string, issueId: string): Promise<ReviewState> {
   const [links, decisions] = await Promise.all([
     db.select({ link: codePullLinks, connection: codeConnections, observation: codeObservations }).from(codePullLinks)
       .innerJoin(codeConnections, and(eq(codeConnections.tenantId, codePullLinks.tenantId), eq(codeConnections.id, codePullLinks.connectionId)))
-      .leftJoin(codeObservations, and(
-        eq(codeObservations.tenantId, codePullLinks.tenantId),
-        eq(codeObservations.linkId, codePullLinks.id),
-        eq(codeObservations.generation, codePullLinks.observationGeneration),
-      ))
+      .leftJoin(codeObservations, currentObservation)
       .where(and(eq(codePullLinks.tenantId, tenantId), eq(codePullLinks.issueId, issueId)))
       .orderBy(asc(codePullLinks.linkedAt), asc(codePullLinks.id)),
     db.select().from(codeReviewDecisions).where(and(
@@ -402,6 +462,8 @@ async function issueReviewView(runtime: Runtime, work: WorkService, actor: Actor
       current: isCurrentDecision(issue, current.decisions, decision, contentHash),
     }))
     : [];
+  const commits = await commitRefs(db, actor, issue);
+  const events = await pullTimelines(db, actor.tenantId, current.links.filter(row => readable.get(row.connection.id) === true).map(row => row.link.pullRequestId));
   const acceptanceRecorded = current.decisions.some(decision => isCurrentDecision(issue, current.decisions, decision, contentHash) && decision.kind === 'accepted');
   return {
     issueId: issue.id,
@@ -416,9 +478,13 @@ async function issueReviewView(runtime: Runtime, work: WorkService, actor: Actor
         id: link.id, connectionId: connection.id, connectionName: connection.name, provider: connection.provider, number: link.number,
         active: link.active, linkedAt: link.linkedAt, removedAt: link.removedAt, removalReason: link.removalReason,
         observation: observationView, error: restricted ? null : link.lastError, restricted,
+        confirmedAt: restricted ? null : link.lastObservedAt,
+        events: restricted ? [] : events.get(link.pullRequestId) ?? [],
       } as CodePullLinkView;
     }),
     decisions,
+    commits: commits.visible,
+    restrictedCommits: commits.restricted,
     blockers: canReadAllActive ? await reviewBlockers(db, issue, current, contentHash, approvalCurrent) : ['CODE_REPOSITORY_READER_REQUIRED'],
     canManage: authorization.membership.role === 'manager',
     canReview: reviewerQualified && canReadAllActive,
@@ -426,6 +492,52 @@ async function issueReviewView(runtime: Runtime, work: WorkService, actor: Actor
     acceptanceRecorded: canReadAllHistory && acceptanceRecorded,
     asOf: now(),
   };
+}
+
+/**
+ * Commits naming the item, newest first. Only repositories the viewer reads through an enabled connection of the
+ * item's project show theirs; PR merge commits are left out, since the PR already stands for them.
+ */
+async function commitRefs(db: Database, actor: Actor, issue: Issue): Promise<{ visible: CodeCommitRefView[]; restricted: number }> {
+  const rows = await db.select({ ref: codeCommitRefs, repository: codeRepositories.name }).from(codeCommitRefs)
+    .innerJoin(codeRepositories, and(eq(codeRepositories.tenantId, codeCommitRefs.tenantId), eq(codeRepositories.id, codeCommitRefs.repositoryId)))
+    .where(and(
+      eq(codeCommitRefs.tenantId, issue.tenantId),
+      eq(codeCommitRefs.issueId, issue.id),
+      sql`not exists (select 1 from code_pull_requests pull where pull.tenant_id = ${codeCommitRefs.tenantId}
+        and pull.repository_id = ${codeCommitRefs.repositoryId} and pull.merge_commit_sha = ${codeCommitRefs.sha})`,
+    ))
+    .orderBy(sql`${codeCommitRefs.committedAt} desc nulls last`, desc(codeCommitRefs.createdAt))
+    .limit(maxCommitRefs);
+  if (rows.length === 0) return { visible: [], restricted: 0 };
+  const connections = await db.select({ repositoryId: codeConnections.repositoryId, readerIds: codeConnections.readerIds }).from(codeConnections)
+    .where(and(eq(codeConnections.tenantId, issue.tenantId), eq(codeConnections.projectId, issue.projectId), eq(codeConnections.enabled, true)));
+  const member = await currentProjectMember(db, actor, issue.projectId);
+  const readable = new Set(member ? connections.filter(row => row.readerIds.includes(actor.personId)).map(row => row.repositoryId) : []);
+  const visible = rows.filter(row => readable.has(row.ref.repositoryId)).map(({ ref, repository }) => ({
+    id: ref.id, repository, sha: ref.sha, branch: ref.branch, summary: ref.summary, url: ref.url,
+    author: ref.authorLogin ?? ref.authorName, authorPersonId: ref.authorPersonId, committedAt: ref.committedAt,
+  }));
+  return { visible, restricted: rows.length - visible.length };
+}
+
+/** Each PR's timeline, oldest first, keeping its latest `maxTimelineEvents` steps. */
+async function pullTimelines(db: Database, tenantId: string, pullRequestIds: readonly string[]): Promise<Map<string, CodePullEventView[]>> {
+  const timelines = new Map<string, CodePullEventView[]>();
+  if (pullRequestIds.length === 0) return timelines;
+  const rows = await db.select().from(codePullEvents)
+    .where(and(eq(codePullEvents.tenantId, tenantId), inArray(codePullEvents.pullRequestId, [...new Set(pullRequestIds)])))
+    .orderBy(asc(codePullEvents.occurredAt), asc(codePullEvents.createdAt), asc(codePullEvents.id));
+  for (const row of rows) {
+    const timeline = timelines.get(row.pullRequestId) ?? [];
+    timeline.push({
+      id: row.id, kind: row.kind, occurredAt: row.occurredAt, actor: row.actorLogin, actorPersonId: row.actorPersonId,
+      sha: row.sha, detail: row.detail, source: row.source,
+    });
+    timelines.set(row.pullRequestId, timeline);
+  }
+  for (const [id, timeline] of timelines) timelines.set(id, timeline.slice(-maxTimelineEvents));
+  return timelines;
 }
 
 async function reviewBlockers(db: Database, issue: Issue, state: ReviewState, contentHash: string | null, approvalCurrent?: boolean): Promise<string[]> {
@@ -533,7 +645,7 @@ async function prepareRefresh(
         connectionVersion: connection.rowVersion,
         provider: connection.provider,
         number: link.number,
-        access: { instanceUrl: connection.instanceUrl, repository: connection.repository, token: credentialFor(connection) },
+        access: await connectionAccess(tx, connection),
       });
     }
     return { issue, prepared };
@@ -548,6 +660,7 @@ async function applyRefresh(
   version: number,
   prepared: readonly PreparedRefresh[],
   results: readonly PromiseSettledResult<CodeEvidenceSnapshot>[],
+  source: PullEventSource,
 ): Promise<void> {
   const outcome = await tenantTransaction(runtime, actor, 'work', 'work.code_review.refresh.record', async tx => {
     const issue = await lockIssue(tx, actor.tenantId, issueId);
@@ -583,18 +696,45 @@ async function applyRefresh(
           ));
           continue;
         }
+        let repository = await repositoryById(tx, actor.tenantId, connection.repositoryId);
+        try {
+          // GitLab evidence names the project, not its path, so only its id is taken from there.
+          repository = await adoptRepositoryIdentity(tx, repository, {
+            externalId: result.value.repository.id,
+            name: connection.provider === 'gitlab' ? null : result.value.repository.name,
+            url: result.value.repository.url,
+            defaultBranch: result.value.repository.defaultBranch,
+          });
+        } catch (error) {
+          if (!(error instanceof DomainError)) throw error;
+          failed = true;
+          await tx.update(codePullLinks).set({ lastError: error.message }).where(and(
+            eq(codePullLinks.tenantId, actor.tenantId),
+            eq(codePullLinks.id, link.id),
+          ));
+          continue;
+        }
+        await recordPullRequest(tx, repository, connection, pullSummaryOf(result.value), source, result.value);
         const observedAt = now();
-        await tx.insert(codeObservations).values({
-          id: randomUUID(),
-          tenantId: actor.tenantId,
-          linkId: link.id,
-          generation: capture.generation,
-          connectionVersion: connection.rowVersion,
-          snapshot: result.value,
-          contentHash: digest(result.value),
-          observedAt,
-          observedBy: actor.personId,
-        });
+        const contentHash = digest(result.value);
+        const [latest] = await tx.select({ contentHash: codeObservations.contentHash, connectionVersion: codeObservations.connectionVersion })
+          .from(codeObservations)
+          .where(and(eq(codeObservations.tenantId, actor.tenantId), eq(codeObservations.linkId, link.id)))
+          .orderBy(desc(codeObservations.generation))
+          .limit(1);
+        if (latest?.contentHash !== contentHash || latest.connectionVersion !== connection.rowVersion) {
+          await tx.insert(codeObservations).values({
+            id: randomUUID(),
+            tenantId: actor.tenantId,
+            linkId: link.id,
+            generation: capture.generation,
+            connectionVersion: connection.rowVersion,
+            snapshot: result.value,
+            contentHash,
+            observedAt,
+            observedBy: actor.personId,
+          });
+        }
         await tx.update(codePullLinks).set({
           observationGeneration: capture.generation,
           lastError: null,
@@ -656,8 +796,20 @@ export async function listCodeConnections(runtime: Runtime, work: WorkService, a
   const visible = authorization.membership.role === 'manager'
     ? connections
     : member ? connections.filter(connection => connection.readerIds.includes(actor.personId)) : [];
+  const instances = authorization.membership.role === 'manager'
+    ? await db.select().from(codePlatformInstances).where(and(
+      eq(codePlatformInstances.tenantId, actor.tenantId),
+      eq(codePlatformInstances.enabled, true),
+    )).orderBy(asc(codePlatformInstances.name), asc(codePlatformInstances.id))
+    : [];
+  const assignments = instances.length === 0 ? [] : await db.select({ instanceId: codeRepositoryAssignments.instanceId, repository: codeRepositories.name })
+    .from(codeRepositoryAssignments)
+    .innerJoin(codeRepositories, and(eq(codeRepositories.tenantId, codeRepositoryAssignments.tenantId), eq(codeRepositories.id, codeRepositoryAssignments.repositoryId)))
+    .where(and(eq(codeRepositoryAssignments.tenantId, actor.tenantId), eq(codeRepositoryAssignments.projectId, projectId)))
+    .orderBy(asc(codeRepositories.name));
   return {
     providers: listCodePlatforms(),
+    instances: instances.map(instance => instanceOption(instance, assignments.filter(row => row.instanceId === instance.id).map(row => row.repository))),
     connections: visible.map(connection => connectionView(connection, authorization.membership.role === 'manager')),
     credentialsReady: codePlatformEncryptionAvailable(),
   };
@@ -678,16 +830,28 @@ export async function createCodeConnection(
   return tenantTransaction(runtime, actor, 'work', 'work.code_connection.create', async tx => {
     await work.requireWritableProject(actor, projectId, true, tx);
     const readerIds = await validateReaderIds(tx, actor, projectId, parsed.readerIds, true);
-    getCodePlatform(parsed.provider);
+    const [instance] = await tx.select().from(codePlatformInstances).where(and(
+      eq(codePlatformInstances.tenantId, actor.tenantId),
+      eq(codePlatformInstances.id, parsed.instanceId),
+    )).for('share');
+    if (!instance?.enabled) throw new DomainError(409, 'CODE_PLATFORM_INSTANCE_DISABLED', '代码平台实例不存在或已被组织管理员停用');
+    if (!parsed.token && !(instance.shareCredential && instance.credentialEncrypted)) {
+      throw new DomainError(400, 'CODE_CONNECTION_TOKEN_REQUIRED', '该代码平台实例未共享组织令牌，请提供访问令牌');
+    }
+    getCodePlatform(instance.provider);
+    const repository = await repositoryNamed(tx, actor.tenantId, instance.id, parsed.repository);
+    if (!parsed.token) await assertRepositoryAssigned(tx, actor.tenantId, projectId, repository.id);
     const [connection] = await tx.insert(codeConnections).values({
       id: randomUUID(),
       tenantId: actor.tenantId,
       projectId,
-      provider: parsed.provider,
+      instanceId: instance.id,
+      repositoryId: repository.id,
+      provider: instance.provider,
       name: parsed.name,
-      instanceUrl: normalizeCodeInstanceUrl(parsed.instanceUrl),
+      instanceUrl: normalizeCodeInstanceUrl(instance.instanceUrl),
       repository: parsed.repository,
-      credentialEncrypted: encryptCodePlatformCredential(parsed.token),
+      credentialEncrypted: parsed.token ? encryptCodePlatformCredential(parsed.token) : '',
       readerIds,
       targetBranch: parsed.targetBranch,
       requiredChecks: sortedChecks(parsed.requiredChecks),
@@ -698,7 +862,7 @@ export async function createCodeConnection(
     if (!connection) throw new DomainError(500, 'CODE_CONNECTION_CREATE_FAILED', '无法保存代码连接');
     await tx.insert(auditEvents).values({
       tenantId: actor.tenantId, actorId: actor.personId, action: 'code_connection.created', entityId: connection.id,
-      details: { projectId, provider: connection.provider, repository: connection.repository, readerIds },
+      details: { projectId, instanceId: instance.id, provider: connection.provider, repository: connection.repository, readerIds, sharedCredential: !parsed.token },
     });
     return connectionView(connection, true);
   });
@@ -770,7 +934,7 @@ export async function checkCodeConnection(runtime: Runtime, work: WorkService, a
       if (!connection.enabled) throw new DomainError(409, 'CODE_CONNECTION_DISABLED', '代码连接已停用，不能检查');
       return {
         provider: connection.provider,
-        access: { instanceUrl: connection.instanceUrl, repository: connection.repository, token: credentialFor(connection) },
+        access: await connectionAccess(tx, connection),
       };
     });
     let repositoryInfo: Connection['repositoryInfo'];
@@ -798,6 +962,14 @@ export async function checkCodeConnection(runtime: Runtime, work: WorkService, a
       await assertConnectionReader(tx, actor, connection);
       if (connection.rowVersion !== version || !connection.enabled) {
         throw new DomainError(409, 'CODE_CONNECTION_CHANGED', '代码连接已变化，不能保存旧配置的检查结果');
+      }
+      if (repositoryInfo) {
+        await adoptRepositoryIdentity(tx, await repositoryById(tx, actor.tenantId, connection.repositoryId), {
+          externalId: repositoryInfo.id,
+          name: connection.provider === 'gitlab' ? null : repositoryInfo.name,
+          url: repositoryInfo.url,
+          defaultBranch: repositoryInfo.defaultBranch,
+        });
       }
       const [updated] = await tx.update(codeConnections).set({ repositoryInfo, checkedAt: now(), checkError: null }).where(and(
         eq(codeConnections.tenantId, actor.tenantId), eq(codeConnections.id, connection.id), eq(codeConnections.rowVersion, version),
@@ -935,8 +1107,9 @@ export async function linkCodePull(
       eq(codePullLinks.active, true),
     )).for('update');
     if (existing) throw new DomainError(409, 'CODE_PULL_ALREADY_LINKED', '该拉取请求已经关联到当前工作项');
+    const pull = await pullRequestFor(tx, actor.tenantId, connection.repositoryId, parsed.number);
     await tx.insert(codePullLinks).values({
-      id: randomUUID(), tenantId: actor.tenantId, issueId: issue.id, connectionId: connection.id,
+      id: randomUUID(), tenantId: actor.tenantId, issueId: issue.id, connectionId: connection.id, pullRequestId: pull.id,
       number: parsed.number, linkedBy: actor.personId,
     });
     const [updated] = await tx.update(issues).set({ rowVersion: sql`${issues.rowVersion} + 1`, updatedAt: now() }).where(and(
@@ -991,12 +1164,20 @@ export async function unlinkCodePull(
   return issueReviewView(runtime, work, actor, result);
 }
 
-export async function refreshCodeReview(runtime: Runtime, work: WorkService, actor: Actor, issueId: string, raw: unknown): Promise<IssueCodeReviewView> {
+/** `source` records whether a webhook prompted the read, for the PR timeline. */
+export async function refreshCodeReview(
+  runtime: Runtime,
+  work: WorkService,
+  actor: Actor,
+  issueId: string,
+  raw: unknown,
+  source: PullEventSource = 'refresh',
+): Promise<IssueCodeReviewView> {
   const { version } = codeVersionSchema.parse(raw);
   return withTenantInvocation(runtime, actor, 'work', 'work.code_review.refresh', async () => {
     const { issue, prepared } = await prepareRefresh(runtime, work, actor, issueId, version);
     const results = await readPreparedPulls(prepared);
-    await applyRefresh(runtime, work, actor, issueId, version, prepared, results);
+    await applyRefresh(runtime, work, actor, issueId, version, prepared, results, source);
     return issueReviewView(runtime, work, actor, issue);
   });
 }

@@ -1,25 +1,28 @@
 import {
-  automationRuns, codeWebhookDeliveries, domainEventCursors, domainEventFailures, domainEvents, outboundWebhookDeliveries, type Runtime,
+  automationRuns, codeObservations, codeReviewDecisions, codeWebhookDeliveries, domainEventCursors, domainEventFailures, domainEvents, outboundWebhookDeliveries, type Runtime,
 } from '@yfp/database';
 import { and, inArray, lt, notExists, sql } from 'drizzle-orm';
 import type { DomainEventDispatcher } from './domain-events.js';
 
-/** How long operational records are kept, in days. Business data, audit entries and command history are never purged. */
-export const retentionDays = { domainEvents: 30, webhookDeliveries: 30, automationRuns: 90, eventFailures: 90 } as const;
+/**
+ * How long operational records are kept, in days. Business data, audit entries and command history are never purged;
+ * of code evidence only superseded observations no review decision froze go.
+ */
+export const retentionDays = { domainEvents: 30, webhookDeliveries: 30, automationRuns: 90, eventFailures: 90, codeObservations: 30 } as const;
 
 const BATCH = 5000;
 const DAY_MS = 86_400_000;
 
-export type RetentionResult = Record<'domainEvents' | 'outboundDeliveries' | 'codeDeliveries' | 'automationRuns' | 'eventFailures', number>;
+export type RetentionResult = Record<'domainEvents' | 'outboundDeliveries' | 'codeDeliveries' | 'automationRuns' | 'eventFailures' | 'codeObservations', number>;
 
-/** Daily cleanup of the event outbox, webhook delivery logs, automation run logs and given-up event failures. */
+/** Daily cleanup of the event outbox, webhook delivery logs, automation run logs, given-up event failures and superseded code evidence. */
 export class RetentionService {
   constructor(private readonly runtime: Runtime, private readonly dispatcher: DomainEventDispatcher) {}
 
   async purge(now = new Date()): Promise<RetentionResult> {
     const before = (days: number) => new Date(now.getTime() - days * DAY_MS).toISOString();
     const db = this.runtime.db;
-    const result: RetentionResult = { domainEvents: 0, outboundDeliveries: 0, codeDeliveries: 0, automationRuns: 0, eventFailures: 0 };
+    const result: RetentionResult = { domainEvents: 0, outboundDeliveries: 0, codeDeliveries: 0, automationRuns: 0, eventFailures: 0, codeObservations: 0 };
 
     // Events go only once every registered subscriber has moved past them; a subscriber without a cursor holds everything.
     const names = this.dispatcher.subscriberNames();
@@ -50,6 +53,22 @@ export class RetentionService {
       .returning({ id: automationRuns.id })).length;
     result.eventFailures = (await db.delete(domainEventFailures).where(lt(domainEventFailures.failedAt, before(retentionDays.eventFailures)))
       .returning({ eventId: domainEventFailures.eventId })).length;
+
+    // The latest observation of a link is its current evidence, and one a decision references is that decision's frozen evidence.
+    const observationsBefore = before(retentionDays.codeObservations);
+    for (;;) {
+      const deleted = await db.delete(codeObservations).where(inArray(codeObservations.id, db.select({ id: codeObservations.id }).from(codeObservations).where(and(
+        lt(codeObservations.observedAt, observationsBefore),
+        sql`${codeObservations.generation} < (select max(latest.generation) from code_observations latest
+          where latest.tenant_id = ${codeObservations.tenantId} and latest.link_id = ${codeObservations.linkId})`,
+        notExists(db.select({ id: codeReviewDecisions.id }).from(codeReviewDecisions).where(and(
+          sql`${codeReviewDecisions.tenantId} = ${codeObservations.tenantId}`,
+          sql`${codeReviewDecisions.evidence} @> jsonb_build_array(jsonb_build_object('observationId', ${codeObservations.id}::text))`,
+        ))),
+      )).limit(BATCH))).returning({ id: codeObservations.id });
+      result.codeObservations += deleted.length;
+      if (deleted.length < BATCH) break;
+    }
     return result;
   }
 }

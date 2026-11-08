@@ -15,9 +15,9 @@ const statusTags: Record<string, { label: string; color: "green" | "grey" | "red
   received: { label: "待处理", color: "blue" },
 };
 const providerHints: Record<string, string> = {
-  github: "在仓库 Settings → Webhooks 中添加：Content type 选 application/json，事件选 Pull requests 与 Check suites。",
-  gitlab: "在项目 Settings → Webhooks 中添加：Secret token 填下方密钥，触发事件选 Merge request events 与 Pipeline events。",
-  gitea: "在仓库 设置 → Web 钩子 中添加 Gitea 类型：内容类型 application/json，密钥填下方密钥，事件选合并请求。",
+  github: "在仓库 Settings → Webhooks 中添加：Content type 选 application/json，事件选 Pull requests、Check suites 与 Pushes。",
+  gitlab: "在项目 Settings → Webhooks 中添加：Secret token 填下方密钥，触发事件选 Merge request events、Pipeline events 与 Push events。",
+  gitea: "在仓库 设置 → Web 钩子 中添加 Gitea 类型：内容类型 application/json，密钥填下方密钥，事件选合并请求与推送。",
 };
 
 /** Webhook URL, secret and recent deliveries of one code connection, for project managers. */
@@ -44,8 +44,10 @@ export function CodeWebhookDialog({ connectionId, provider }: { connectionId: st
     <Button icon={<IconLink />} onClick={() => { setSecret(null); setOpen(true); }} size="small" theme="borderless">Webhook</Button>
     <Modal bodyStyle={modalBodyStyle} centered footer={null} onCancel={() => setOpen(false)} title="Webhook 自动同步" visible={open} width="min(720px, calc(100vw - 32px))">
       <div className="grid gap-4">
-        <p className="text-sm text-muted-foreground">代码平台推送拉取请求事件后：标题、描述或分支名中写有工作项编号（如 PAY-12）的 PR 会自动关联，并刷新已关联工作项的代码证据。内网平台可直接回调；公网平台无法访问内网部署时，可继续使用手动刷新。</p>
-        <Banner bordered closeIcon={null} description={providerHints[provider] ?? ""} fullMode={false} type="info" />
+        <p className="text-sm text-muted-foreground">代码平台推送拉取请求事件后：标题、描述或分支名中写有工作项编号（如 PAY-12）的 PR 会自动关联，并刷新已关联工作项的代码证据；推送的提交信息里写有工作项编号的，会记到该工作项下。内网平台可直接回调；公网平台无法访问内网部署时，可继续使用手动刷新。</p>
+        {view?.instanceWebhookConfigured
+          ? <Banner bordered closeIcon={null} description="组织管理员已在该代码平台实例上配置统一 Webhook，此仓库的事件会自动送达，无需再单独配置。下方开关和投递记录仍按此连接生效。" fullMode={false} type="success" />
+          : <Banner bordered closeIcon={null} description={providerHints[provider] ?? ""} fullMode={false} type="info" />}
         {view ? <>
           <div className="grid gap-1">
             <Typography.Text strong>回调地址</Typography.Text>

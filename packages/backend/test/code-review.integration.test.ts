@@ -1,13 +1,19 @@
 import { createHmac, randomUUID } from 'node:crypto';
 import { createServer, type Server, type ServerResponse } from 'node:http';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import {
   auditEvents,
   closeRuntime,
+  codeCommitRefs,
   codeConnections,
   codeObservations,
+  codePlatformInstances,
+  codePullEvents,
   codePullLinks,
+  codePullRequests,
+  codeRepositories,
+  codeRepositoryAssignments,
   codeReviewDecisions,
   codeWebhookDeliveries,
   createRuntime,
@@ -26,11 +32,15 @@ import {
 } from '@yfp/database';
 import type { Actor } from '@yfp/contracts';
 import { WorkService } from '../src/work.js';
-import { CodeWebhookService, mentionedIssueKeys, normalizeCodeEvent, verifyCodeWebhook } from '../src/code-webhooks.js';
+import { CodeWebhookService, eventRepository, mentionedIssueKeys, normalizeCodeEvent, pushedCommits, verifyCodeWebhook } from '../src/code-webhooks.js';
+import { CodeRepositorySync, pullEvents } from '../src/code-repositories.js';
+import { CodePlatformInstanceService } from '../src/code-platform-instances.js';
 import { NotificationService } from '../src/notifications.js';
+import { DomainEventDispatcher } from '../src/domain-events.js';
+import { RetentionService } from '../src/retention.js';
 import { createWorkNotificationSourceOwner } from '../src/notification-source-owners.js';
 import { clearTestModuleState } from './module-fixtures.js';
-import { projectGrant } from '../../../test/authorization-fixtures.js';
+import { organizationAdminGrant, projectGrant } from '../../../test/authorization-fixtures.js';
 
 const shaA = 'a'.repeat(40);
 const shaB = 'b'.repeat(40);
@@ -48,10 +58,16 @@ class GitHubReviewProtocol {
   headSha = shaA;
   merged = false;
   checkConclusion: 'success' | 'failure' = 'success';
+  lastAuthorization: string | null = null;
+  /** The repository's current name; requests under any other name get 404, as after a rename without redirects. */
+  repositoryName = 'acme/repo';
+  title = 'Provider-backed review fixture';
+  reviews: unknown[] = [];
   url = '';
 
   constructor() {
     this.server = createServer((request, response) => {
+      this.lastAuthorization = request.headers.authorization ?? null;
       void this.handle(request.url ?? '/', response).catch(() => {
         response.statusCode = 500;
         response.end(JSON.stringify({ error: 'fixture failure' }));
@@ -116,8 +132,26 @@ class GitHubReviewProtocol {
 
   private async handle(rawUrl: string, response: ServerResponse): Promise<void> {
     const url = new URL(rawUrl, this.url);
+    const current = `/api/v3/repos/${this.repositoryName}`;
+    if (url.pathname === '/api/v3/repositories/1') return this.json(response, {
+      id: 1, full_name: this.repositoryName, html_url: `${this.url}/${this.repositoryName}`, default_branch: 'main',
+    });
+    if (url.pathname.startsWith('/api/v3/repos/')) {
+      if (url.pathname !== current && !url.pathname.startsWith(`${current}/`)) {
+        response.statusCode = 404;
+        response.end(JSON.stringify({ message: 'Not Found' }));
+        return;
+      }
+      url.pathname = `/api/v3/repos/acme/repo${url.pathname.slice(current.length)}`;
+    }
+    if (url.pathname === '/api/v3/user') return this.json(response, { login: 'org-bot' });
+    if (url.pathname === '/api/v3/user/repos') return this.json(response, url.searchParams.get('page') === '1' ? [
+      { id: 1, full_name: 'acme/repo', html_url: `${this.url}/acme/repo`, default_branch: 'main' },
+      { id: 2, full_name: 'acme/other', html_url: `${this.url}/acme/other`, default_branch: 'main' },
+      { id: 3, full_name: 'broken' },
+    ] : []);
     if (url.pathname === '/api/v3/repos/acme/repo') return this.json(response, {
-      id: 1, full_name: 'acme/repo', html_url: `${this.url}/acme/repo`, default_branch: 'main',
+      id: 1, full_name: this.repositoryName, html_url: `${this.url}/${this.repositoryName}`, default_branch: 'main',
     });
     if (url.pathname === '/api/v3/repos/acme/repo/pulls/7') {
       this.pullRequestCount += 1;
@@ -133,16 +167,17 @@ class GitHubReviewProtocol {
         await gate;
       }
       return this.json(response, {
-        number: 7, html_url: `${this.url}/acme/repo/pull/7`, title: 'Provider-backed review fixture', changed_files: 1,
+        number: 7, html_url: `${this.url}/acme/repo/pull/7`, title: this.title, changed_files: 1,
         state: this.merged ? 'closed' : 'open', merged: this.merged, merged_at: this.merged ? '2026-11-02T00:00:00.000Z' : null,
-        merge_commit_sha: this.merged ? this.headSha : null,
+        merge_commit_sha: this.merged ? this.headSha : null, user: { login: 'octo' }, draft: false,
+        created_at: '2026-11-01T00:00:00.000Z', closed_at: this.merged ? '2026-11-02T00:00:00.000Z' : null,
         head: { sha: this.headSha, ref: 'feature/review' }, base: { sha: baseSha, ref: 'main' },
       });
     }
     if (url.pathname === '/api/v3/repos/acme/repo/pulls/7/files') {
       return this.json(response, [{ filename: 'src/review.ts', status: 'modified', additions: 1, deletions: 0, patch: '@@ -1 +1 @@\n+review' }]);
     }
-    if (url.pathname === '/api/v3/repos/acme/repo/pulls/7/reviews') return this.json(response, []);
+    if (url.pathname === '/api/v3/repos/acme/repo/pulls/7/reviews') return this.json(response, this.reviews);
     if (url.pathname === `/api/v3/repos/acme/repo/commits/${this.headSha}/status`) return this.json(response, { sha: this.headSha });
     if (url.pathname === `/api/v3/repos/acme/repo/commits/${this.headSha}/statuses`) return this.json(response, []);
     if (url.pathname === `/api/v3/repos/acme/repo/commits/${this.headSha}/check-runs`) {
@@ -167,6 +202,7 @@ class GitHubReviewProtocol {
 type Fixture = {
   tenantId: string;
   projectId: string;
+  instanceId: string;
   manager: Actor;
   reviewer: Actor;
   acceptor: Actor;
@@ -198,18 +234,27 @@ beforeAll(async () => {
 afterEach(async () => {
   protocol.release();
   protocol.headSha = shaA;
+  protocol.repositoryName = 'acme/repo';
+  protocol.title = 'Provider-backed review fixture';
+  protocol.reviews = [];
   protocol.merged = false;
   protocol.checkConclusion = 'success';
+  protocol.lastAuthorization = null;
   for (const tenantId of tenantIds) await runtime.db.transaction(async tx => {
     await clearTestModuleState(tx, tenantId);
     await tx.delete(codeReviewDecisions).where(eq(codeReviewDecisions.tenantId, tenantId));
     await tx.delete(codeObservations).where(eq(codeObservations.tenantId, tenantId));
     await tx.delete(codePullLinks).where(eq(codePullLinks.tenantId, tenantId));
+    await tx.delete(codeCommitRefs).where(eq(codeCommitRefs.tenantId, tenantId));
+    await tx.delete(codePullRequests).where(eq(codePullRequests.tenantId, tenantId));
     await tx.delete(codeWebhookDeliveries).where(eq(codeWebhookDeliveries.tenantId, tenantId));
     await tx.delete(personCodeAccounts).where(eq(personCodeAccounts.tenantId, tenantId));
     await tx.delete(notificationDeliveries).where(eq(notificationDeliveries.tenantId, tenantId));
     await tx.delete(notifications).where(eq(notifications.tenantId, tenantId));
     await tx.delete(codeConnections).where(eq(codeConnections.tenantId, tenantId));
+    await tx.delete(codeRepositoryAssignments).where(eq(codeRepositoryAssignments.tenantId, tenantId));
+    await tx.delete(codeRepositories).where(eq(codeRepositories.tenantId, tenantId));
+    await tx.delete(codePlatformInstances).where(eq(codePlatformInstances.tenantId, tenantId));
     await tx.delete(auditEvents).where(eq(auditEvents.tenantId, tenantId));
     await tx.delete(issues).where(eq(issues.tenantId, tenantId));
     await tx.delete(roleGrants).where(eq(roleGrants.tenantId, tenantId));
@@ -265,12 +310,15 @@ async function fixture(): Promise<Fixture> {
     projectGrant(tenantId, readerWithoutDuty.personId, projectId, 'member'),
     projectGrant(tenantId, nonReader.personId, projectId, 'member'),
   ]);
-  return { tenantId, projectId, manager, reviewer, acceptor, readerWithoutDuty, nonReader };
+  const [instance] = await runtime.db.insert(codePlatformInstances).values({
+    tenantId, provider: 'github', name: 'Loopback GitHub', instanceUrl: protocol.url, createdBy: manager.personId,
+  }).returning();
+  return { tenantId, projectId, instanceId: instance!.id, manager, reviewer, acceptor, readerWithoutDuty, nonReader };
 }
 
 async function linkedIssue(f: Fixture) {
   const connection = await work.createCodeConnection(f.manager, f.projectId, {
-    provider: 'github', name: 'Loopback GitHub', instanceUrl: protocol.url, repository: 'acme/repo', token: 'private-token',
+    instanceId: f.instanceId, name: 'Loopback GitHub', repository: 'acme/repo', token: 'private-token',
     readerIds: [f.manager.personId, f.reviewer.personId, f.acceptor.personId, f.readerWithoutDuty.personId], targetBranch: 'main',
     requiredChecks: [{ name: 'verify', publisher: 'app:9' }], checksExemptionReason: '', enabled: true, authorized: true,
   });
@@ -296,6 +344,43 @@ describe('Code Review Work seam through the real code-platform HTTP adapter', ()
     const after = await work.getCodeReview(f.reviewer, issue.id);
     expect(after.contentHash).toBe(preview.contentHash);
     expect(after.links[0]?.observation?.id).toBe(preview.links[0]?.observation?.id);
+  });
+
+  it('confirms unchanged evidence instead of copying it, and purges only superseded observations no decision froze', async () => {
+    const f = await fixture();
+    const { issue } = await linkedIssue(f);
+    const observations = () => runtime.db.select().from(codeObservations).where(eq(codeObservations.tenantId, f.tenantId));
+    const first = await work.refreshCodeReview(f.reviewer, issue.id, { version: issue.rowVersion });
+    const again = await work.refreshCodeReview(f.reviewer, issue.id, { version: issue.rowVersion });
+    expect(again.links[0]?.observation?.id).toBe(first.links[0]?.observation?.id);
+    expect(again.contentHash).toBe(first.contentHash);
+    expect(again.links[0]?.confirmedAt! >= first.links[0]?.confirmedAt!).toBe(true);
+    expect(again.blockers).not.toContain('CODE_EVIDENCE_REFRESH_REQUIRED');
+    expect(await observations()).toHaveLength(1);
+
+    const approved = await work.decideCodeReview(f.reviewer, issue.id, {
+      version: issue.rowVersion, contentHash: again.contentHash!, decision: 'approved', reason: '冻结第一份证据', acknowledgedLimitations: true,
+    });
+    protocol.headSha = shaB;
+    const second = await work.refreshCodeReview(f.reviewer, issue.id, { version: issue.rowVersion });
+    protocol.checkConclusion = 'failure';
+    const third = await work.refreshCodeReview(f.reviewer, issue.id, { version: issue.rowVersion });
+    expect(new Set([first, second, third].map(view => view.links[0]?.observation?.id)).size).toBe(3);
+
+    const old = new Date(Date.now() - 40 * 86_400_000).toISOString();
+    await runtime.db.execute(sql`alter table code_observations disable trigger code_observations_immutable_update_guard`);
+    try {
+      await runtime.db.update(codeObservations).set({ observedAt: old }).where(eq(codeObservations.tenantId, f.tenantId));
+    } finally {
+      await runtime.db.execute(sql`alter table code_observations enable trigger code_observations_immutable_update_guard`);
+    }
+    expect((await new RetentionService(runtime, new DomainEventDispatcher(runtime)).purge()).codeObservations).toBeGreaterThanOrEqual(1);
+    const left = (await observations()).map(row => row.id).sort();
+    expect(left).toEqual([first.links[0]!.observation!.id, third.links[0]!.observation!.id].sort());
+    expect(approved.decisions[0]?.kind).toBe('approved');
+    const frozen = await work.getCodeDecisionEvidence(f.reviewer, issue.id, approved.decisions[0]!.id);
+    expect(frozen.links[0]?.observation?.snapshot.headSha).toBe(shaA);
+    expect((await work.getCodeReview(f.reviewer, issue.id)).links[0]?.observation?.id).toBe(third.links[0]?.observation?.id);
   });
 
   it('fences an older overlapping refresh and rejects stale SHA/check previews without exposing repository evidence to non-readers', async () => {
@@ -437,7 +522,7 @@ describe('code-platform webhooks', () => {
     notificationService.sealSourceOwners();
     const webhooks = new CodeWebhookService(runtime, notifyingWork);
     const connection = await work.createCodeConnection(f.manager, f.projectId, {
-      provider: 'github', name: 'Loopback GitHub', instanceUrl: protocol.url, repository: 'acme/repo', token: 'private-token',
+      instanceId: f.instanceId, name: 'Loopback GitHub', repository: 'acme/repo', token: 'private-token',
       readerIds: [f.manager.personId, f.reviewer.personId, f.acceptor.personId], targetBranch: 'main',
       requiredChecks: [{ name: 'verify', publisher: 'app:9' }], checksExemptionReason: '', enabled: true, authorized: true,
     });
@@ -474,6 +559,7 @@ describe('code-platform webhooks', () => {
     const [processed] = await runtime.db.select().from(codeWebhookDeliveries).where(eq(codeWebhookDeliveries.id, delivery!.id));
     expect(processed?.status).toBe('processed');
     expect(processed?.result).toContain(`${issue.key} 已关联 #7`);
+    expect(processed?.result).toContain(`${issue.key} 已刷新代码证据`);
     expect(processed?.result).toContain(`${issue.key} 已自动提交审核`);
     const [after] = await runtime.db.select({ status: issues.status }).from(issues).where(eq(issues.id, issue.id));
     expect(after?.status).toBe('review');
@@ -503,5 +589,329 @@ describe('code-platform webhooks', () => {
     await runtime.db.update(codePullLinks).set({ lastObservedAt: new Date(Date.now() - 60 * 60_000).toISOString() }).where(eq(codePullLinks.issueId, issue.id));
     await webhooks.poll(new Date(), 500);
     expect(await runtime.db.select().from(notifications).where(and(eq(notifications.tenantId, f.tenantId), eq(notifications.kind, 'code_checks_failed')))).toHaveLength(1);
+  });
+
+  it('routes an instance webhook to the connections of the repository it names and keeps unrouted deliveries once', async () => {
+    const f = await fixture();
+    await runtime.db.insert(roleGrants).values(organizationAdminGrant(f.tenantId, f.manager.personId));
+    const admins = new CodePlatformInstanceService(runtime);
+    const webhooks = new CodeWebhookService(runtime, work);
+    const connection = await work.createCodeConnection(f.manager, f.projectId, {
+      instanceId: f.instanceId, name: 'Loopback GitHub', repository: 'acme/repo', token: 'private-token',
+      readerIds: [f.manager.personId], targetBranch: 'main', requiredChecks: [], checksExemptionReason: '仅测试路由', enabled: true, authorized: true,
+    });
+    const issue = await work.createIssue(f.manager, f.projectId, {
+      title: '统一回调', body: '', acceptance: '自动关联', priority: 'normal', estimateHours: 1, targetDate: null,
+      reviewerId: f.reviewer.personId, acceptorId: f.acceptor.personId,
+    });
+    await expect(webhooks.receiveForInstance(f.instanceId, Buffer.from('{}'), {})).rejects.toMatchObject({ code: 'WEBHOOK_NOT_CONFIGURED' });
+    const { secret, instance } = await admins.rotateWebhookSecret(f.manager, f.instanceId);
+    expect(instance.webhookPath).toBe(`/api/v1/hooks/code/instances/${f.instanceId}`);
+    expect((await webhooks.view(f.manager, connection.id)).instanceWebhookConfigured).toBe(true);
+
+    const send = (repository: string, deliveryId: string) => {
+      const body = Buffer.from(JSON.stringify({
+        action: 'opened', number: 7, repository: { full_name: repository },
+        pull_request: { number: 7, title: `实现 ${issue.key}`, body: '', head: { ref: 'feature/hook' }, user: { login: 'octo' }, draft: false },
+      }));
+      return webhooks.receiveForInstance(f.instanceId, body, {
+        'x-github-event': 'pull_request', 'x-github-delivery': deliveryId,
+        'x-hub-signature-256': `sha256=${createHmac('sha256', secret).update(body).digest('hex')}`,
+      });
+    };
+    expect(await send('Acme/Repo', 'routed-1')).toEqual({ accepted: true, duplicate: false, connections: 1 });
+    expect(await send('Acme/Repo', 'routed-1')).toEqual({ accepted: true, duplicate: true, connections: 1 });
+    expect(await send('other/repo', 'unrouted-1')).toEqual({ accepted: true, duplicate: false, connections: 0 });
+    expect(await send('other/repo', 'unrouted-1')).toEqual({ accepted: true, duplicate: true, connections: 0 });
+
+    const [event] = await runtime.db.select().from(domainEvents).where(and(eq(domainEvents.type, 'code.webhook_received'), eq(domainEvents.tenantId, f.tenantId)));
+    await webhooks.subscriber().handle(event as never);
+    const [link] = await runtime.db.select().from(codePullLinks).where(and(eq(codePullLinks.issueId, issue.id), eq(codePullLinks.active, true)));
+    expect(link).toMatchObject({ connectionId: connection.id, number: 7 });
+    const deliveries = await admins.deliveries(f.manager, f.instanceId);
+    expect(deliveries.map(row => ({ connectionId: row.connectionId, status: row.status, unrouted: row.result === '没有项目连接该仓库' }))).toEqual(expect.arrayContaining([
+      { connectionId: connection.id, status: 'processed', unrouted: false },
+      { connectionId: null, status: 'ignored', unrouted: true },
+    ]));
+    expect(deliveries).toHaveLength(2);
+    expect(eventRepository('gitlab', { project: { id: 42, path_with_namespace: 'Group/App' } })).toEqual({ id: '42', name: 'Group/App' });
+    expect(eventRepository('github', { repository: { id: 1, full_name: 'acme/repo' } })).toEqual({ id: '1', name: 'acme/repo' });
+  });
+});
+
+describe('organization code platform instances', () => {
+  it('lets organization admins share a token that project connections read with, and guards the connections relying on it', async () => {
+    const f = await fixture();
+    const admins = new CodePlatformInstanceService(runtime);
+    await expect(admins.settings(f.manager)).rejects.toMatchObject({ code: 'ORG_ADMIN_REQUIRED' });
+    await runtime.db.insert(roleGrants).values(organizationAdminGrant(f.tenantId, f.manager.personId));
+    await admins.create(f.manager, { provider: 'gitea', name: '自建 Gitea', instanceUrl: 'http://localhost:3999/', shareCredential: false, enabled: true });
+    await expect(admins.create(f.manager, { provider: 'gitea', name: '重复', instanceUrl: 'http://localhost:3999', shareCredential: false, enabled: true }))
+      .rejects.toMatchObject({ code: 'CODE_PLATFORM_INSTANCE_EXISTS' });
+    await expect(admins.create(f.manager, { provider: 'gitlab', name: '未获批准', instanceUrl: 'https://code.example.com', shareCredential: false, enabled: true }))
+      .rejects.toMatchObject({ code: 'CODE_INSTANCE_NOT_ALLOWED' });
+
+    const input = {
+      instanceId: f.instanceId, name: '共享令牌连接', repository: 'acme/repo', readerIds: [f.manager.personId, f.reviewer.personId],
+      targetBranch: 'main', requiredChecks: [{ name: 'verify', publisher: 'app:9' }], checksExemptionReason: '', enabled: true, authorized: true as const,
+    };
+    await expect(work.createCodeConnection(f.manager, f.projectId, input)).rejects.toMatchObject({ code: 'CODE_CONNECTION_TOKEN_REQUIRED' });
+    const shared = await admins.update(f.manager, f.instanceId, { name: 'Loopback GitHub', token: 'org-token', shareCredential: true, enabled: true, version: 1 });
+    expect(shared).toMatchObject({ credentialConfigured: true, shareCredential: true, version: 2 });
+    expect(await admins.check(f.manager, f.instanceId)).toMatchObject({ checkedAccount: 'org-bot', checkError: null });
+    expect(protocol.lastAuthorization).toBe('Bearer org-token');
+
+    await expect(work.createCodeConnection(f.manager, f.projectId, input)).rejects.toMatchObject({ code: 'CODE_REPOSITORY_NOT_ASSIGNED' });
+    const listed = await admins.repositories(f.manager, f.instanceId, '');
+    expect(listed).toEqual({ complete: true, repositories: [
+      expect.objectContaining({ name: 'acme/repo', defaultBranch: 'main', projectIds: [] }),
+      expect.objectContaining({ name: 'acme/other', projectIds: [] }),
+    ] });
+    expect((await admins.repositories(f.manager, f.instanceId, 'OTHER')).repositories.map(repository => repository.name)).toEqual(['acme/other']);
+    expect(await admins.setAssignments(f.manager, f.instanceId, { repository: 'acme/repo', projectIds: [f.projectId] }))
+      .toEqual([{ instanceId: f.instanceId, repository: 'acme/repo', projectId: f.projectId, projectName: '代码评审项目' }]);
+    expect((await admins.repositories(f.manager, f.instanceId, 'repo')).repositories[0]?.projectIds).toEqual([f.projectId]);
+    expect((await work.listCodeConnections(f.manager, f.projectId)).instances.find(option => option.id === f.instanceId)?.assignedRepositories).toEqual(['acme/repo']);
+
+    const connection = await work.createCodeConnection(f.manager, f.projectId, input);
+    expect(connection).toMatchObject({ usesSharedCredential: true, credentialConfigured: false, instanceUrl: protocol.url });
+    const issue = await work.createIssue(f.manager, f.projectId, {
+      title: '共享令牌读取', body: '', acceptance: '读取成功', priority: 'normal', estimateHours: 1, targetDate: null,
+      reviewerId: f.reviewer.personId, acceptorId: f.acceptor.personId,
+    });
+    protocol.lastAuthorization = null;
+    const linked = await work.linkCodePull(f.manager, issue.id, { version: issue.rowVersion, connectionId: connection.id, number: 7 });
+    await work.refreshCodeReview(f.reviewer, issue.id, { version: linked.issueVersion });
+    expect(protocol.lastAuthorization).toBe('Bearer org-token');
+
+    await expect(admins.update(f.manager, f.instanceId, { name: 'Loopback GitHub', shareCredential: false, enabled: true, version: 2 }))
+      .rejects.toMatchObject({ code: 'CODE_PLATFORM_SHARED_TOKEN_IN_USE' });
+    await expect(admins.setAssignments(f.manager, f.instanceId, { repository: 'acme/repo', projectIds: [] }))
+      .rejects.toMatchObject({ code: 'CODE_REPOSITORY_ASSIGNMENT_IN_USE' });
+    const settings = await admins.settings(f.manager);
+    expect(settings.instances.find(instance => instance.id === f.instanceId)).toMatchObject({ connectionCount: 1 });
+    expect(settings.connections).toEqual([expect.objectContaining({ id: connection.id, projectName: '代码评审项目', usesSharedCredential: true })]);
+    expect(settings.allowedOrigins).toContain('https://github.com');
+    expect(settings.assignments).toHaveLength(1);
+    expect(settings.projects).toEqual([expect.objectContaining({ id: f.projectId })]);
+    expect(JSON.stringify(settings)).not.toContain('org-token');
+
+    await admins.update(f.manager, f.instanceId, { name: 'Loopback GitHub', shareCredential: true, enabled: false, version: 2 });
+    const current = await work.getCodeReview(f.reviewer, issue.id);
+    await expect(work.refreshCodeReview(f.reviewer, issue.id, { version: current.issueVersion })).rejects.toMatchObject({ code: 'CODE_PLATFORM_INSTANCE_DISABLED' });
+    expect((await work.listCodeConnections(f.manager, f.projectId)).instances.map(option => option.name)).toEqual(['自建 Gitea']);
+  });
+});
+
+describe('repository identity and PR records', () => {
+  const repositories = (tenantId: string) => runtime.db.select().from(codeRepositories).where(eq(codeRepositories.tenantId, tenantId));
+  const pulls = (tenantId: string) => runtime.db.select().from(codePullRequests).where(eq(codePullRequests.tenantId, tenantId));
+
+  it('records the PR and the platform repository id on refresh, and follows a rename by id', async () => {
+    const f = await fixture();
+    await runtime.db.insert(personCodeAccounts).values({ tenantId: f.tenantId, personId: f.manager.personId, platform: 'github', host: new URL(protocol.url).host, username: 'octo' });
+    const { connection, issue } = await linkedIssue(f);
+    const [created] = await pulls(f.tenantId);
+    expect(created).toMatchObject({ number: 7, syncedAt: null, title: null });
+    await work.refreshCodeReview(f.reviewer, issue.id, { version: issue.rowVersion });
+    expect(await repositories(f.tenantId)).toEqual([expect.objectContaining({ externalId: '1', name: 'acme/repo', defaultBranch: 'main' })]);
+    expect(await pulls(f.tenantId)).toEqual([expect.objectContaining({
+      id: created!.id, number: 7, title: 'Provider-backed review fixture', authorLogin: 'octo', authorPersonId: f.manager.personId,
+      state: 'open', headSha: shaA, headBranch: 'feature/review', baseBranch: 'main', openedAt: expect.stringMatching(/^2026-11-01/),
+    })]);
+
+    protocol.repositoryName = 'acme/renamed';
+    await expect(work.refreshCodeReview(f.reviewer, issue.id, { version: issue.rowVersion })).rejects.toMatchObject({ code: 'CODE_PLATFORM_REQUEST_FAILED' });
+    expect(await new CodeRepositorySync(runtime).sync(new Date(Date.now() + 25 * 3_600_000))).toBeGreaterThanOrEqual(1);
+    expect((await repositories(f.tenantId))[0]).toMatchObject({ externalId: '1', name: 'acme/renamed', syncError: null });
+    const renamed = await work.refreshCodeReview(f.reviewer, issue.id, { version: issue.rowVersion });
+    expect(renamed.links[0]).toMatchObject({ error: null, observation: expect.objectContaining({ snapshot: expect.objectContaining({ repository: expect.objectContaining({ name: 'acme/renamed' }) }) }) });
+    expect((await work.listCodeConnections(f.manager, f.projectId)).connections[0]?.repository).toBe(connection.repository);
+  });
+
+  it('merges a repository recorded under an earlier name into the row holding its id, and refuses a name now naming another repository', async () => {
+    const f = await fixture();
+    const [legacy] = await runtime.db.insert(codeRepositories).values({ tenantId: f.tenantId, instanceId: f.instanceId, externalId: '1', name: 'acme/legacy' }).returning();
+    const [legacyPull] = await runtime.db.insert(codePullRequests).values({ tenantId: f.tenantId, repositoryId: legacy!.id, number: 7, title: 'old' }).returning();
+    const { connection, issue } = await linkedIssue(f);
+    expect(await repositories(f.tenantId)).toHaveLength(2);
+    const fresh = (await repositories(f.tenantId)).find(row => row.id !== legacy!.id)!;
+    const commit = { tenantId: f.tenantId, issueId: issue.id, branch: 'main', summary: 'fix' };
+    await runtime.db.insert(codeCommitRefs).values([
+      { ...commit, repositoryId: legacy!.id, sha: shaA }, { ...commit, repositoryId: fresh.id, sha: shaA }, { ...commit, repositoryId: fresh.id, sha: shaB },
+    ]);
+    await work.refreshCodeReview(f.reviewer, issue.id, { version: issue.rowVersion });
+    expect((await runtime.db.select().from(codeCommitRefs).where(eq(codeCommitRefs.tenantId, f.tenantId))).map(ref => [ref.repositoryId, ref.sha]).sort())
+      .toEqual([[legacy!.id, shaA], [legacy!.id, shaB]].sort());
+    expect(await repositories(f.tenantId)).toEqual([expect.objectContaining({ id: legacy!.id, externalId: '1', name: 'acme/repo' })]);
+    expect(await pulls(f.tenantId)).toEqual([expect.objectContaining({ id: legacyPull!.id, title: 'Provider-backed review fixture' })]);
+    const [link] = await runtime.db.select().from(codePullLinks).where(eq(codePullLinks.tenantId, f.tenantId));
+    expect(link?.pullRequestId).toBe(legacyPull!.id);
+    const [moved] = await runtime.db.select().from(codeConnections).where(eq(codeConnections.id, connection.id));
+    expect(moved?.repositoryId).toBe(legacy!.id);
+
+    await runtime.db.update(codeRepositories).set({ externalId: '99' }).where(eq(codeRepositories.id, legacy!.id));
+    await expect(work.refreshCodeReview(f.reviewer, issue.id, { version: issue.rowVersion })).rejects.toMatchObject({ code: 'CODE_PLATFORM_REQUEST_FAILED' });
+    expect((await work.getCodeReview(f.reviewer, issue.id)).links[0]?.error).toContain('指向另一个仓库');
+  });
+
+  it('records PRs no work item links from webhooks, routing by repository id after a rename', async () => {
+    const f = await fixture();
+    await runtime.db.insert(roleGrants).values(organizationAdminGrant(f.tenantId, f.manager.personId));
+    const admins = new CodePlatformInstanceService(runtime);
+    const webhooks = new CodeWebhookService(runtime, work);
+    await work.createCodeConnection(f.manager, f.projectId, {
+      instanceId: f.instanceId, name: 'Loopback GitHub', repository: 'acme/repo', token: 'private-token',
+      readerIds: [f.manager.personId], targetBranch: 'main', requiredChecks: [], checksExemptionReason: '仅测试记录', enabled: true, authorized: true,
+    });
+    await runtime.db.update(codeRepositories).set({ externalId: '1' }).where(eq(codeRepositories.tenantId, f.tenantId));
+    const { secret } = await admins.rotateWebhookSecret(f.manager, f.instanceId);
+    protocol.repositoryName = 'acme/renamed';
+    const body = Buffer.from(JSON.stringify({
+      action: 'opened', number: 7, repository: { id: 1, full_name: 'acme/renamed' },
+      pull_request: { number: 7, title: '没有工作项编号', body: '', head: { ref: 'feature/x' }, user: { login: 'octo' }, draft: false },
+    }));
+    expect(await webhooks.receiveForInstance(f.instanceId, body, {
+      'x-github-event': 'pull_request', 'x-github-delivery': 'unlinked-1',
+      'x-hub-signature-256': `sha256=${createHmac('sha256', secret).update(body).digest('hex')}`,
+    })).toEqual({ accepted: true, duplicate: false, connections: 1 });
+    expect((await repositories(f.tenantId))[0]?.name).toBe('acme/renamed');
+    const [event] = await runtime.db.select().from(domainEvents).where(and(eq(domainEvents.type, 'code.webhook_received'), eq(domainEvents.tenantId, f.tenantId)));
+    await webhooks.subscriber().handle(event as never);
+    expect(await pulls(f.tenantId)).toEqual([expect.objectContaining({ number: 7, title: 'Provider-backed review fixture', authorLogin: 'octo', state: 'open' })]);
+    expect(await runtime.db.select({ kind: codePullEvents.kind, source: codePullEvents.source }).from(codePullEvents).where(eq(codePullEvents.tenantId, f.tenantId)))
+      .toEqual([{ kind: 'opened', source: 'webhook' }]);
+    const [delivery] = await admins.deliveries(f.manager, f.instanceId);
+    expect(delivery).toMatchObject({ status: 'processed', result: expect.stringContaining('#7 已记录') });
+  });
+});
+
+describe('PR timeline', () => {
+  const timeline = (tenantId: string) => runtime.db.select().from(codePullEvents).where(eq(codePullEvents.tenantId, tenantId));
+
+  it('records each change between reads once, with reviews and checks from evidence, and shows it only to repository readers', async () => {
+    const f = await fixture();
+    await runtime.db.insert(personCodeAccounts).values({ tenantId: f.tenantId, personId: f.manager.personId, platform: 'github', host: new URL(protocol.url).host, username: 'octo' });
+    const { issue } = await linkedIssue(f);
+    await work.refreshCodeReview(f.reviewer, issue.id, { version: issue.rowVersion });
+    expect(await timeline(f.tenantId)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ kind: 'opened', occurredAt: expect.stringMatching(/^2026-11-01/), actorLogin: 'octo', actorPersonId: f.manager.personId, source: 'refresh' }),
+      expect.objectContaining({ kind: 'checks_changed', sha: shaA, detail: { state: 'success', failing: null }, occurredAt: expect.stringMatching(/^2026-11-02/) }),
+    ]));
+    expect(await timeline(f.tenantId)).toHaveLength(2);
+
+    protocol.headSha = shaB;
+    protocol.title = 'Renamed fixture';
+    protocol.checkConclusion = 'failure';
+    protocol.reviews = [{ id: 5, user: { login: 'rev' }, state: 'CHANGES_REQUESTED', commit_id: shaA, submitted_at: '2026-11-01T06:00:00Z', html_url: null }];
+    await work.refreshCodeReview(f.reviewer, issue.id, { version: issue.rowVersion });
+    await work.refreshCodeReview(f.reviewer, issue.id, { version: issue.rowVersion });
+    const kinds = (await timeline(f.tenantId)).map(event => event.kind).sort();
+    expect(kinds).toEqual(['checks_changed', 'checks_changed', 'opened', 'pushed', 'retitled', 'review_submitted']);
+    expect(await timeline(f.tenantId)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ kind: 'pushed', sha: shaB, detail: { from: shaA } }),
+      expect.objectContaining({ kind: 'retitled', detail: { from: 'Provider-backed review fixture', to: 'Renamed fixture' } }),
+      expect.objectContaining({ kind: 'review_submitted', actorLogin: 'rev', sha: shaA, detail: { state: 'changes_requested' } }),
+      expect.objectContaining({ kind: 'checks_changed', sha: shaB, detail: { state: 'failure', failing: 'verify' } }),
+    ]));
+
+    protocol.merged = true;
+    const merged = await work.refreshCodeReview(f.reviewer, issue.id, { version: issue.rowVersion });
+    const steps = merged.links[0]!.events;
+    // Ordered by when each step happened: the merge keeps its platform time, earlier than the steps this test saw today.
+    expect(steps.find(step => step.kind === 'merged')).toMatchObject({ kind: 'merged', occurredAt: expect.stringMatching(/^2026-11-02/), sha: shaB });
+    expect(steps.map(step => step.kind)).not.toContain('closed');
+    expect(steps[0]).toMatchObject({ kind: 'opened' });
+    expect((await work.getCodeReview(f.nonReader, issue.id)).links[0]).toMatchObject({ restricted: true, events: [] });
+  });
+
+  it('dates changes seen only between reads and keys platform-dated facts by themselves', () => {
+    const base = {
+      id: 'p', tenantId: 't', repositoryId: 'r', number: 1, url: null, title: 'T', authorLogin: 'dev', authorPersonId: null,
+      headBranch: 'b', baseBranch: 'main', headSha: shaA, draft: false, state: 'open' as const, openedAt: null, mergedAt: null,
+      closedAt: null, mergeCommitSha: null, syncedAt: null, createdAt: '', updatedAt: '',
+    };
+    const at = '2026-11-08T00:00:00.000Z';
+    expect(pullEvents({ ...base, state: 'closed', closedAt: '2026-11-03T00:00:00.000Z' }, base, at))
+      .toEqual([expect.objectContaining({ kind: 'reopened', occurredAt: at, dedupeKey: 'reopened:2026-11-03T00:00:00.000Z' })]);
+    expect(pullEvents({ ...base, draft: true }, base, at)).toEqual([expect.objectContaining({ kind: 'ready', actorLogin: 'dev' })]);
+    expect(pullEvents(base, { ...base, state: 'closed', closedAt: '2026-11-04T00:00:00.000Z' }, at))
+      .toEqual([expect.objectContaining({ kind: 'closed', occurredAt: '2026-11-04T00:00:00.000Z' })]);
+    // The first read has nothing to compare against: only dated facts, no push or retitle.
+    expect(pullEvents({ ...base, state: null, headSha: null, title: null }, { ...base, headSha: shaB, title: 'X', openedAt: '2026-11-01T00:00:00.000Z' }, at))
+      .toEqual([expect.objectContaining({ kind: 'opened', dedupeKey: 'opened' })]);
+  });
+});
+
+describe('commit references', () => {
+  it('reads branch pushes of each platform, leaving tags out and noting what the platform held back', () => {
+    expect(normalizeCodeEvent('github', 'push', { ref: 'refs/heads/feature/x' })).toMatchObject({ kind: 'push', branch: 'feature/x' });
+    expect(normalizeCodeEvent('gitea', 'push', { ref: 'refs/tags/v1' })).toMatchObject({ kind: 'other' });
+    expect(normalizeCodeEvent('gitlab', 'Push Hook', { ref: 'refs/heads/main' })).toMatchObject({ kind: 'push', branch: 'main' });
+    expect(normalizeCodeEvent('gitlab', 'Tag Push Hook', { ref: 'refs/tags/v1' })).toMatchObject({ kind: 'other' });
+    expect(pushedCommits('gitlab', {
+      user_username: 'dev', user_email: 'dev@example.com', total_commits_count: 25,
+      commits: [
+        { id: 'D'.repeat(40), message: 'PAY-1 fix', timestamp: '2026-11-08T01:00:00+08:00', url: 'https://gitlab.example/c/1', author: { name: 'Dev', email: 'dev@example.com' } },
+        { id: 'e'.repeat(40), message: 'other', timestamp: 'not a time', author: { name: 'Someone', email: 'x@example.com' } },
+        { id: 'not-a-sha', message: 'skipped' },
+      ],
+    })).toEqual({
+      total: 25,
+      commits: [
+        { sha: 'd'.repeat(40), message: 'PAY-1 fix', url: 'https://gitlab.example/c/1', login: 'dev', name: 'Dev', committedAt: '2026-11-08T01:00:00+08:00' },
+        { sha: 'e'.repeat(40), message: 'other', url: null, login: null, name: 'Someone', committedAt: null },
+      ],
+    });
+  });
+
+  it('records pushed commits naming work items once, leaves PR merge commits to the PR, and shows them only to repository readers', async () => {
+    const f = await fixture();
+    await runtime.db.insert(personCodeAccounts).values({ tenantId: f.tenantId, personId: f.manager.personId, platform: 'github', host: new URL(protocol.url).host, username: 'octo' });
+    const { connection, issue } = await linkedIssue(f);
+    protocol.merged = true;
+    await work.refreshCodeReview(f.reviewer, issue.id, { version: issue.rowVersion });
+    const webhooks = new CodeWebhookService(runtime, work);
+    const { secret } = await webhooks.rotateSecret(f.manager, connection.id);
+    const commitSha = 'd'.repeat(40);
+    const push = (deliveryId: string, ref: string) => {
+      const body = Buffer.from(JSON.stringify({
+        ref, repository: { id: 1, full_name: 'acme/repo' },
+        commits: [
+          { id: commitSha, message: `修复 ${issue.key} 的边界\n\n细节`, timestamp: '2026-11-03T08:00:00Z', url: `${protocol.url}/acme/repo/commit/${commitSha}`, author: { name: 'Octo', username: 'octo' } },
+          { id: shaA, message: `Merge pull request #7 (${issue.key})`, timestamp: '2026-11-02T00:00:00Z', author: { name: 'Octo', username: 'octo' } },
+          { id: 'e'.repeat(40), message: '与工作项无关', timestamp: '2026-11-03T09:00:00Z', author: { name: 'Octo', username: 'octo' } },
+        ],
+      }));
+      return webhooks.receive(connection.id, body, {
+        'x-github-event': 'push', 'x-github-delivery': deliveryId, 'x-hub-signature-256': `sha256=${createHmac('sha256', secret).update(body).digest('hex')}`,
+      });
+    };
+    const handleAll = async () => {
+      for (const event of await runtime.db.select().from(domainEvents).where(and(eq(domainEvents.type, 'code.webhook_received'), eq(domainEvents.tenantId, f.tenantId)))) {
+        await webhooks.subscriber().handle(event as never);
+      }
+    };
+    await push('push-1', 'refs/heads/feature/review');
+    await push('push-2', 'refs/heads/main');
+    await push('tag-1', 'refs/tags/v1');
+    await handleAll();
+
+    const refs = await runtime.db.select().from(codeCommitRefs).where(eq(codeCommitRefs.tenantId, f.tenantId));
+    expect(refs.map(ref => ref.sha).sort()).toEqual([shaA, commitSha]);
+    expect(refs.find(ref => ref.sha === commitSha)).toMatchObject({
+      issueId: issue.id, branch: 'feature/review', summary: `修复 ${issue.key} 的边界`, authorLogin: 'octo', authorPersonId: f.manager.personId,
+    });
+    const deliveries = await runtime.db.select().from(codeWebhookDeliveries).where(eq(codeWebhookDeliveries.connectionId, connection.id));
+    expect(deliveries.find(row => row.deliveryId === 'push-1')).toMatchObject({ status: 'processed', result: expect.stringContaining(`提交 dddddddd → ${issue.key}`) });
+    expect(deliveries.find(row => row.deliveryId === 'push-2')).toMatchObject({ status: 'processed', result: '无需处理' });
+    expect(deliveries.find(row => row.deliveryId === 'tag-1')).toMatchObject({ status: 'ignored' });
+
+    const view = await work.getCodeReview(f.reviewer, issue.id);
+    expect(view.commits).toEqual([expect.objectContaining({
+      sha: commitSha, repository: 'acme/repo', author: 'octo', committedAt: expect.stringMatching(/^2026-11-03/), url: expect.stringContaining(commitSha),
+    })]);
+    expect(view.restrictedCommits).toBe(0);
+    expect(await work.getCodeReview(f.nonReader, issue.id)).toMatchObject({ commits: [], restrictedCommits: 1 });
   });
 });

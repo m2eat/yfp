@@ -3,10 +3,11 @@ import type {
   CodeEvidenceSnapshot,
   CodeExternalReview,
   CodeFileEvidence,
+  CodePullSummary,
   CodeRepository,
 } from '@yfp/contracts';
 import type { CodePlatformAccess, CodePlatformPlugin } from './code-platform.js';
-import { createCodeHttp, type CodePlatformHttp } from './code-platform-http.js';
+import { createCodeHttp, listedRepository, readRepositoryPages, type CodePlatformHttp } from './code-platform-http.js';
 import { DomainError } from './errors.js';
 
 const PAGE_LIMIT = 100;
@@ -27,6 +28,10 @@ type PullFacts = {
   merged: boolean;
   mergedAt: string | null;
   mergeCommitSha: string | null;
+  author: string | null;
+  draft: boolean;
+  createdAt: string | null;
+  closedAt: string | null;
   limitations: string[];
 };
 type Pages = { records: ApiObject[]; complete: boolean; limitations: string[] };
@@ -163,7 +168,19 @@ function pullFacts(value: unknown, expectedNumber: number): PullFacts {
     merged: record.merged,
     mergedAt: optionalString(record.merged_at),
     mergeCommitSha,
+    author: record.user && typeof record.user === 'object' ? optionalString((record.user as Record<string, unknown>).login) : null,
+    draft: record.draft === true,
+    createdAt: optionalString(record.created_at),
+    closedAt: optionalString(record.closed_at),
     limitations,
+  };
+}
+
+function pullSummary(pull: PullFacts): CodePullSummary {
+  return {
+    number: pull.number, url: pull.url, title: pull.title, author: pull.author, draft: pull.draft,
+    headSha: pull.headSha, headBranch: pull.headBranch, targetBranch: pull.targetBranch, state: pull.state,
+    openedAt: pull.createdAt, mergedAt: pull.mergedAt, closedAt: pull.closedAt, mergeCommitSha: pull.mergeCommitSha,
   };
 }
 
@@ -507,11 +524,35 @@ export const giteaCodePlatform = {
     capabilities: { pullRequests: true, diffs: true, checks: ['commit-statuses'], externalReviews: true },
   },
 
+  listRepositories(access: CodePlatformAccess, search: string) {
+    const query = search.trim() ? `&q=${encodeURIComponent(search.trim())}` : '';
+    return readRepositoryPages(
+      createCodeHttp(access, 'gitea'), 50,
+      page => `repos/search?limit=50&page=${page}&sort=alpha&order=asc${query}`,
+      data => data && typeof data === 'object' && Array.isArray((data as { data?: unknown }).data) ? (data as { data: unknown[] }).data : [],
+      item => listedRepository(item, 'full_name', 'html_url'),
+      search,
+    );
+  },
+
   async inspectRepository(access: CodePlatformAccess): Promise<CodeRepository> {
     const http = createCodeHttp(access, 'gitea');
     const path = repositoryPath(access);
     const response = await http.json(`/${path}`);
     return repositoryFromResponse(response.data);
+  },
+
+  async readRepositoryById(access: CodePlatformAccess, id: string): Promise<CodeRepository> {
+    if (!/^\d{1,20}$/.test(id)) throw new DomainError(400, 'CODE_PLATFORM_REPOSITORY_INVALID', 'Gitea 仓库 id 无效');
+    const repository = repositoryFromResponse((await createCodeHttp(access, 'gitea').json(`/repositories/${id}`)).data);
+    if (repository.id !== id) throw platformError('CODE_PLATFORM_REPOSITORY_MISMATCH', 'Gitea 返回的仓库 id 与请求不一致。');
+    return repository;
+  },
+
+  async readPullSummary(access: CodePlatformAccess, number: number): Promise<CodePullSummary> {
+    assertPullNumber(number);
+    const http = createCodeHttp(access, 'gitea');
+    return pullSummary(pullFacts((await http.json(`/${repositoryPath(access)}/pulls/${number}`)).data, number));
   },
 
   async readPullRequest(access: CodePlatformAccess, number: number): Promise<CodeEvidenceSnapshot> {
@@ -548,6 +589,10 @@ export const giteaCodePlatform = {
       state: firstPull.state,
       mergedAt: firstPull.mergedAt,
       mergeCommitSha: firstPull.mergeCommitSha,
+      author: firstPull.author,
+      draft: firstPull.draft,
+      openedAt: firstPull.createdAt,
+      closedAt: firstPull.closedAt,
       files: files.files,
       filesComplete: files.complete,
       rawDiff: rawDiff.rawDiff,

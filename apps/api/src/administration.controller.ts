@@ -21,6 +21,8 @@ import {
   automationInputSchema,
   adminPersonUpdateInputSchema,
   codeAccountInputSchema,
+  codeRepositoryAssignmentSchema,
+  createCodePlatformInstanceSchema,
   directoryPeopleQuerySchema,
   gradeInputSchema,
   gradeUpdateInputSchema,
@@ -33,6 +35,7 @@ import {
   projectUpdateInputSchema,
   teamInputSchema,
   teamUpdateInputSchema,
+  updateCodePlatformInstanceSchema,
   workCalendarInputSchema,
 } from '@yfp/contracts';
 import type { Actor } from '@yfp/contracts';
@@ -41,6 +44,7 @@ import { AdministrationService } from '@yfp/backend/administration';
 import { AccessService } from '@yfp/backend/access';
 import { AgentPolicyService } from '@yfp/backend/agent-policy';
 import { OutboundWebhookService, outboundWebhookInputSchema } from '@yfp/backend/outbound-webhooks';
+import { CodePlatformInstanceService } from '@yfp/backend/code-platform-instances';
 import { AutomationService } from '@yfp/backend/automations';
 import { DataExportService, IssueImportService, issueImportInputSchema } from '@yfp/backend/data-export';
 import { AuditSearchService, auditQuerySchema } from '@yfp/backend/audit-search';
@@ -65,6 +69,7 @@ export class AdministrationController {
     private readonly access: AccessService,
     private readonly agentPolicy: AgentPolicyService,
     private readonly outboundWebhooks: OutboundWebhookService,
+    private readonly codePlatformInstances: CodePlatformInstanceService,
     private readonly automations: AutomationService,
     private readonly auditSearch: AuditSearchService,
     private readonly agentCustomCommands: AgentCustomCommandService,
@@ -254,6 +259,46 @@ export class AdministrationController {
   @HttpCode(204)
   async removeOutboundWebhook(@Req() request: Request, @Param('id') id: unknown): Promise<void> {
     await this.outboundWebhooks.remove(this.auth.requireActor(request), idSchema.parse(id));
+  }
+
+  @Get('admin/code-platforms')
+  codePlatformSettings(@Req() request: Request) {
+    return this.codePlatformInstances.settings(this.auth.requireActor(request));
+  }
+
+  @Post('admin/code-platforms')
+  createCodePlatformInstance(@Req() request: Request, @Body() body: unknown) {
+    return this.codePlatformInstances.create(this.auth.requireActor(request), createCodePlatformInstanceSchema.parse(body));
+  }
+
+  @Put('admin/code-platforms/:id')
+  updateCodePlatformInstance(@Req() request: Request, @Param('id') id: unknown, @Body() body: unknown) {
+    return this.codePlatformInstances.update(this.auth.requireActor(request), idSchema.parse(id), updateCodePlatformInstanceSchema.parse(body));
+  }
+
+  @Post('admin/code-platforms/:id/check')
+  checkCodePlatformInstance(@Req() request: Request, @Param('id') id: unknown) {
+    return this.codePlatformInstances.check(this.auth.requireActor(request), idSchema.parse(id));
+  }
+
+  @Post('admin/code-platforms/:id/webhook-secret')
+  rotateCodePlatformWebhookSecret(@Req() request: Request, @Param('id') id: unknown) {
+    return this.codePlatformInstances.rotateWebhookSecret(this.auth.requireActor(request), idSchema.parse(id));
+  }
+
+  @Get('admin/code-platforms/:id/repositories')
+  codePlatformRepositories(@Req() request: Request, @Param('id') id: unknown, @Query('q') search: unknown) {
+    return this.codePlatformInstances.repositories(this.auth.requireActor(request), idSchema.parse(id), searchSchema.parse(search) ?? '');
+  }
+
+  @Put('admin/code-platforms/:id/assignments')
+  setCodeRepositoryAssignments(@Req() request: Request, @Param('id') id: unknown, @Body() body: unknown) {
+    return this.codePlatformInstances.setAssignments(this.auth.requireActor(request), idSchema.parse(id), codeRepositoryAssignmentSchema.parse(body));
+  }
+
+  @Get('admin/code-platforms/:id/deliveries')
+  codePlatformDeliveries(@Req() request: Request, @Param('id') id: unknown) {
+    return this.codePlatformInstances.deliveries(this.auth.requireActor(request), idSchema.parse(id));
   }
 
   @Get('agent/usage')

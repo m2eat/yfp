@@ -38,6 +38,8 @@ import { OrganizationDirectoryService } from './org-directory.js';
 import { AccessService } from './access.js';
 import { DomainEventDispatcher } from './domain-events.js';
 import { CodeWebhookService } from './code-webhooks.js';
+import { CodeRepositorySync } from './code-repositories.js';
+import { CodePlatformInstanceService } from './code-platform-instances.js';
 import { createReportCommands } from './report-commands.js';
 import { OutboundWebhookService } from './outbound-webhooks.js';
 import { AutomationService } from './automations.js';
@@ -72,6 +74,7 @@ export type BackendServices = {
   agentPolicy: AgentPolicyService;
   domainEvents: DomainEventDispatcher;
   codeWebhooks: CodeWebhookService;
+  codePlatformInstances: CodePlatformInstanceService;
   outboundWebhooks: OutboundWebhookService;
   automations: AutomationService;
   auditSearch: AuditSearchService;
@@ -285,6 +288,7 @@ export function createBackend(runtime: Runtime, options: BackendOptions = {}): B
   const access = new AccessService(runtime, () => reports);
   const domainEvents = new DomainEventDispatcher(runtime);
   const codeWebhooks = new CodeWebhookService(runtime, work);
+  const codeRepositorySync = new CodeRepositorySync(runtime);
   domainEvents.register(codeWebhooks.subscriber());
   const outboundWebhooks = new OutboundWebhookService(runtime);
   domainEvents.register(outboundWebhooks.subscriber());
@@ -343,6 +347,7 @@ export function createBackend(runtime: Runtime, options: BackendOptions = {}): B
     agentPolicy,
     domainEvents,
     codeWebhooks,
+    codePlatformInstances: new CodePlatformInstanceService(runtime),
     outboundWebhooks,
     automations,
     auditSearch: new AuditSearchService(runtime, access),
@@ -386,7 +391,7 @@ export function createBackend(runtime: Runtime, options: BackendOptions = {}): B
       enqueueScheduled: async () => { await automations.runDue(); },
     }),
     jobWorker('code-poll', async () => {}, {
-      enqueueScheduled: async () => { await codeWebhooks.poll(); },
+      enqueueScheduled: async () => { await codeWebhooks.poll(); await codeRepositorySync.sync(); },
     }),
     jobWorker('retention', async () => {}, {
       enqueueScheduled: async () => { await new RetentionService(runtime, domainEvents).purge(); },

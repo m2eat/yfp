@@ -1,9 +1,12 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import type { Actor } from '@yfp/contracts';
 import {
+  codeCommitRefs,
   codeConnections,
   codeObservations,
+  codePlatformInstances,
   codePullLinks,
+  codeRepositories,
   codeWebhookDeliveries,
   issues,
   projectKeyAliases,
@@ -12,10 +15,12 @@ import {
   encryptCodePlatformCredential,
   type Runtime,
 } from '@yfp/database';
-import { and, desc, eq, inArray, isNull, lt, notInArray, or, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNull, lt, ne, notInArray, or, sql } from 'drizzle-orm';
 import { DomainError } from './errors.js';
 import { recordDomainEvent, type DomainEvent, type DomainEventSubscriber } from './domain-events.js';
-import { linkCodePull, refreshCodeReview } from './code-review.js';
+import { connectionAccess, currentObservation, linkCodePull, refreshCodeReview } from './code-review.js';
+import { getCodePlatform } from './code-platform.js';
+import { personForAccount, recordPullRequest, repositoryById, type PullEventSource } from './code-repositories.js';
 import { CodeAccountStore } from './people-profile.js';
 import type { WorkService } from './work.js';
 
@@ -30,7 +35,7 @@ const POLL_BATCH = 50;
 
 /** A provider event reduced to what the work-item side needs. */
 export type NormalizedCodeEvent = {
-  kind: 'pull_request' | 'checks' | 'ping' | 'other';
+  kind: 'pull_request' | 'checks' | 'push' | 'ping' | 'other';
   action: 'opened' | 'updated' | 'merged' | 'closed' | 'reopened' | 'ready' | null;
   numbers: number[];
   title: string;
@@ -44,6 +49,8 @@ export type CodeWebhookView = {
   configured: boolean;
   path: string;
   autoAdvance: boolean;
+  /** The organization already receives this repository's events through the instance webhook. */
+  instanceWebhookConfigured: boolean;
   deliveries: Array<{ id: string; event: string; action: string | null; pullNumber: number | null; status: string; result: string | null; receivedAt: string }>;
 };
 
@@ -104,6 +111,7 @@ export function normalizeCodeEvent(provider: Provider, event: string, payload: R
         author: text(record(payload.user).username) || null, draft: attributes.draft === true || attributes.work_in_progress === true,
       };
     }
+    if (event === 'Push Hook') return pushEvent(empty, payload);
     if (event === 'Pipeline Hook') {
       const number = positive(record(payload.merge_request).iid);
       return { ...empty, kind: 'checks', numbers: number ? [number] : [] };
@@ -111,6 +119,7 @@ export function normalizeCodeEvent(provider: Provider, event: string, payload: R
     return empty;
   }
   if (event === 'ping') return { ...empty, kind: 'ping' };
+  if (event === 'push') return pushEvent(empty, payload);
   if (event === 'pull_request') {
     const pull = record(payload.pull_request);
     const number = positive(pull.number) ?? positive(payload.number);
@@ -133,6 +142,48 @@ export function normalizeCodeEvent(provider: Provider, event: string, payload: R
     return { ...empty, kind: 'checks', numbers: pulls.map(pull => positive(record(pull).number)).filter((number): number is number => number !== null) };
   }
   return empty;
+}
+
+/** Pushes to branches; tag pushes and anything else are not tracked. */
+function pushEvent(empty: NormalizedCodeEvent, payload: Record<string, unknown>): NormalizedCodeEvent {
+  const ref = text(payload.ref);
+  return ref.startsWith('refs/heads/') ? { ...empty, kind: 'push', branch: ref.slice('refs/heads/'.length) } : empty;
+}
+
+export type PushedCommit = { sha: string; message: string; url: string | null; login: string | null; name: string | null; committedAt: string | null };
+/** At most this many commits of one push are looked at. */
+const PUSH_COMMIT_LIMIT = 100;
+
+/**
+ * The commits a branch push carries and, where the platform says, how many the push had in all: GitLab and Gitea
+ * send only some of them (GitLab 20) and report the total; GitHub sends them without a total.
+ */
+export function pushedCommits(provider: Provider, payload: Record<string, unknown>): { commits: PushedCommit[]; total: number | null } {
+  const listed = Array.isArray(payload.commits) ? payload.commits : [];
+  const commits = listed.slice(0, PUSH_COMMIT_LIMIT).flatMap(raw => {
+    const commit = record(raw);
+    const sha = text(commit.id);
+    if (!/^[0-9a-f]{7,64}$/i.test(sha)) return [];
+    const author = record(commit.author);
+    // GitLab commits name their author without a username; the pusher's username stands in for their own commits.
+    const login = text(author.username) || (provider === 'gitlab' && text(author.email) && text(author.email) === text(payload.user_email)
+      ? text(payload.user_username) : '');
+    const timestamp = text(commit.timestamp);
+    return [{
+      sha: sha.toLowerCase(), message: text(commit.message), url: text(commit.url) || null,
+      login: login || null, name: text(author.name) || null, committedAt: timestamp && !Number.isNaN(Date.parse(timestamp)) ? timestamp : null,
+    }];
+  });
+  const total = positive(provider === 'gitlab' ? payload.total_commits_count : payload.total_commits);
+  return { commits, total: total ?? (listed.length > PUSH_COMMIT_LIMIT ? listed.length : null) };
+}
+
+/** The repository an event names: the platform's repository (GitLab project) id and its current `owner/repo`. */
+export function eventRepository(provider: Provider, payload: Record<string, unknown>): { id: string | null; name: string | null } {
+  const source = provider === 'gitlab' ? record(payload.project) : record(payload.repository);
+  const id = positive(source.id) ?? (provider === 'gitlab' ? positive(payload.project_id) : null);
+  const name = text(provider === 'gitlab' ? source.path_with_namespace : source.full_name);
+  return { id: id ? String(id) : null, name: name || null };
 }
 
 /** Work-item keys such as `PAY-12` mentioned in a PR's title, description or branch (`feature/pay-12-refund`). */
@@ -160,7 +211,52 @@ export class CodeWebhookService {
     const [connection] = await this.runtime.db.select().from(codeConnections).where(eq(codeConnections.id, connectionId));
     if (!connection || !connection.enabled) throw new DomainError(404, 'CODE_CONNECTION_NOT_FOUND', '代码连接不存在或已停用');
     if (!connection.webhookSecretEncrypted) throw new DomainError(403, 'WEBHOOK_NOT_CONFIGURED', '该代码连接尚未启用 Webhook');
-    if (!verifyCodeWebhook(connection.provider, decryptCodePlatformCredential(connection.webhookSecretEncrypted), rawBody, headers)) {
+    const delivery = this.verified(connection.provider, connection.webhookSecretEncrypted, rawBody, headers);
+    return this.runtime.db.transaction(async tx => {
+      await noteRename(tx, connection.tenantId, connection.repositoryId, eventRepository(connection.provider, delivery.payload));
+      return { accepted: true, duplicate: !await this.store(tx, connection.tenantId, connection.provider, delivery, { connectionId, instanceId: null }) };
+    });
+  }
+
+  /**
+   * Receives a webhook configured once on the platform for every repository of an instance (an organization,
+   * group or user hook) and stores one delivery per enabled connection of that repository.
+   */
+  async receiveForInstance(instanceId: string, rawBody: Buffer | undefined, headers: Headers): Promise<{ accepted: boolean; duplicate: boolean; connections: number }> {
+    if (!rawBody || rawBody.length === 0) throw new DomainError(400, 'WEBHOOK_BODY_REQUIRED', '缺少 Webhook 内容');
+    const [instance] = await this.runtime.db.select().from(codePlatformInstances).where(eq(codePlatformInstances.id, instanceId));
+    if (!instance || !instance.enabled) throw new DomainError(404, 'CODE_PLATFORM_INSTANCE_NOT_FOUND', '代码平台实例不存在或已停用');
+    if (!instance.webhookSecretEncrypted) throw new DomainError(403, 'WEBHOOK_NOT_CONFIGURED', '该代码平台实例尚未启用 Webhook');
+    const delivery = this.verified(instance.provider, instance.webhookSecretEncrypted, rawBody, headers);
+    const named = eventRepository(instance.provider, delivery.payload);
+    // The platform id decides once a repository has one; the name only routes to repositories still without it.
+    const matches = named.id || named.name ? await this.runtime.db.select({ id: codeRepositories.id }).from(codeRepositories).where(and(
+      eq(codeRepositories.tenantId, instance.tenantId), eq(codeRepositories.instanceId, instance.id),
+      or(
+        ...(named.id ? [eq(codeRepositories.externalId, named.id)] : []),
+        ...(named.name ? [and(isNull(codeRepositories.externalId), sql`lower(${codeRepositories.name}) = lower(${named.name})`)] : []),
+      ),
+    )) : [];
+    const connections = matches.length === 0 ? [] : await this.runtime.db.select({ id: codeConnections.id }).from(codeConnections).where(and(
+      eq(codeConnections.tenantId, instance.tenantId), eq(codeConnections.instanceId, instance.id), eq(codeConnections.enabled, true),
+      inArray(codeConnections.repositoryId, matches.map(row => row.id)),
+    ));
+    return this.runtime.db.transaction(async tx => {
+      for (const match of matches) await noteRename(tx, instance.tenantId, match.id, named);
+      if (connections.length === 0) {
+        const stored = await this.store(tx, instance.tenantId, instance.provider, delivery, { connectionId: null, instanceId: instance.id });
+        return { accepted: true, duplicate: !stored, connections: 0 };
+      }
+      let fresh = 0;
+      for (const connection of connections) {
+        if (await this.store(tx, instance.tenantId, instance.provider, delivery, { connectionId: connection.id, instanceId: instance.id })) fresh += 1;
+      }
+      return { accepted: true, duplicate: fresh === 0, connections: connections.length };
+    });
+  }
+
+  private verified(provider: Provider, secretEncrypted: string, rawBody: Buffer, headers: Headers) {
+    if (!verifyCodeWebhook(provider, decryptCodePlatformCredential(secretEncrypted), rawBody, headers)) {
       throw new DomainError(401, 'WEBHOOK_SIGNATURE_INVALID', 'Webhook 签名无效');
     }
     let payload: Record<string, unknown>;
@@ -169,27 +265,48 @@ export class CodeWebhookService {
     } catch {
       throw new DomainError(400, 'WEBHOOK_BODY_INVALID', 'Webhook 内容须为 JSON');
     }
-    const event = codeWebhookEvent(connection.provider, headers);
-    const normalized = normalizeCodeEvent(connection.provider, event, payload);
+    const event = codeWebhookEvent(provider, headers);
     const deliveryId = header(headers, 'x-github-delivery') ?? header(headers, 'x-gitlab-event-uuid') ?? header(headers, 'x-gitea-delivery')
       ?? createHash('sha256').update(rawBody).digest('hex');
-    return this.runtime.db.transaction(async tx => {
-      const [row] = await tx.insert(codeWebhookDeliveries).values({
-        tenantId: connection.tenantId, connectionId, deliveryId: deliveryId.slice(0, 200), event: event.slice(0, 100),
-        action: normalized.action, pullNumber: normalized.numbers[0] ?? null, payload,
-        status: normalized.kind === 'pull_request' || normalized.kind === 'checks' ? 'received' : 'ignored',
-        ...(normalized.kind === 'pull_request' || normalized.kind === 'checks' ? {} : { result: normalized.kind === 'ping' ? '连通性测试' : '不处理的事件类型', processedAt: new Date().toISOString() }),
-      }).onConflictDoNothing({ target: [codeWebhookDeliveries.connectionId, codeWebhookDeliveries.deliveryId] }).returning({ id: codeWebhookDeliveries.id, status: codeWebhookDeliveries.status });
-      if (!row) return { accepted: true, duplicate: true };
-      if (row.status === 'received') {
-        await recordDomainEvent(tx, {
-          tenantId: connection.tenantId, type: 'code.webhook_received', actorId: null, via: 'webhook',
-          subject: { owner: 'work', type: 'code_connection', id: connectionId },
-          payload: { deliveryId: row.id, provider: connection.provider, ...normalized },
-        });
-      }
-      return { accepted: true, duplicate: false };
-    });
+    return { payload, event, deliveryId, normalized: normalizeCodeEvent(provider, event, payload) };
+  }
+
+  /** Stores the delivery once per target; false when it was already stored. A delivery naming no connection is only kept. */
+  private async store(
+    tx: Parameters<Parameters<Runtime['db']['transaction']>[0]>[0],
+    tenantId: string,
+    provider: Provider,
+    delivery: ReturnType<CodeWebhookService['verified']>,
+    target: { connectionId: string | null; instanceId: string | null },
+  ): Promise<boolean> {
+    const { normalized } = delivery;
+    const tracked = normalized.kind === 'pull_request' || normalized.kind === 'checks' || normalized.kind === 'push';
+    const handled = target.connectionId !== null && tracked;
+    const ignoredResult = normalized.kind === 'ping' ? '连通性测试'
+      : target.connectionId === null && tracked ? '没有项目连接该仓库'
+        : '不处理的事件类型';
+    const values = {
+      tenantId, ...target, deliveryId: delivery.deliveryId.slice(0, 200), event: delivery.event.slice(0, 100),
+      action: normalized.action, pullNumber: normalized.numbers[0] ?? null, payload: delivery.payload,
+      status: handled ? 'received' as const : 'ignored' as const,
+      ...(handled ? {} : { result: ignoredResult, processedAt: new Date().toISOString() }),
+    };
+    const [row] = target.connectionId === null
+      ? await tx.insert(codeWebhookDeliveries).values(values)
+        .onConflictDoNothing({ target: [codeWebhookDeliveries.instanceId, codeWebhookDeliveries.deliveryId], where: sql`${codeWebhookDeliveries.connectionId} is null` })
+        .returning({ id: codeWebhookDeliveries.id, status: codeWebhookDeliveries.status })
+      : await tx.insert(codeWebhookDeliveries).values(values)
+        .onConflictDoNothing({ target: [codeWebhookDeliveries.connectionId, codeWebhookDeliveries.deliveryId] })
+        .returning({ id: codeWebhookDeliveries.id, status: codeWebhookDeliveries.status });
+    if (!row) return false;
+    if (row.status === 'received') {
+      await recordDomainEvent(tx, {
+        tenantId, type: 'code.webhook_received', actorId: null, via: 'webhook',
+        subject: { owner: 'work', type: 'code_connection', id: target.connectionId! },
+        payload: { deliveryId: row.id, provider, ...normalized },
+      });
+    }
+    return true;
   }
 
   /**
@@ -206,7 +323,7 @@ export class CodeWebhookService {
     if (!deliveryId) return;
     const [delivery] = await this.runtime.db.select().from(codeWebhookDeliveries)
       .where(and(eq(codeWebhookDeliveries.tenantId, event.tenantId), eq(codeWebhookDeliveries.id, deliveryId)));
-    if (!delivery || delivery.status !== 'received') return;
+    if (!delivery || delivery.status !== 'received' || !delivery.connectionId) return;
     const [connection] = await this.runtime.db.select().from(codeConnections)
       .where(and(eq(codeConnections.tenantId, event.tenantId), eq(codeConnections.id, delivery.connectionId)));
     const finish = (status: 'processed' | 'ignored' | 'failed', result: string) => this.runtime.db.update(codeWebhookDeliveries)
@@ -217,6 +334,7 @@ export class CodeWebhookService {
     const actor: Actor = { tenantId: event.tenantId, personId: connection.createdBy };
     const notes: string[] = [];
     try {
+      if (normalized.kind === 'push') await this.recordCommits(connection, normalized.branch, delivery.payload, notes);
       for (const number of normalized.numbers) {
         if (normalized.kind === 'pull_request') {
           for (const issueId of await this.issuesNamed(connection.tenantId, connection.projectId, normalized)) {
@@ -228,13 +346,16 @@ export class CodeWebhookService {
           eq(codePullLinks.number, number), eq(codePullLinks.active, true),
         ));
         for (const { issueId } of linked) {
-          await this.refresh(actor, issueId, notes);
+          await this.refresh(actor, issueId, notes, 'webhook');
           if (connection.autoAdvance && normalized.kind === 'pull_request' && !normalized.draft
             && (normalized.action === 'opened' || normalized.action === 'ready' || normalized.action === 'merged' || normalized.action === 'reopened')) {
             await this.advance(connection, normalized.author, issueId, notes);
           }
         }
-        if (linked.length === 0) notes.push(`#${number} 未关联工作项`);
+        if (linked.length === 0) {
+          notes.push(`#${number} 未关联工作项`);
+          if (normalized.kind === 'pull_request') await this.recordUnlinked(connection, number, notes);
+        }
       }
       await finish('processed', notes.join('；') || '无需处理');
     } catch (error) {
@@ -265,14 +386,29 @@ export class CodeWebhookService {
     const rows = [...new Map(links.map(link => [`${link.tenantId}:${link.issueId}`, link])).values()].slice(0, limit);
     let refreshed = 0;
     for (const row of rows) {
-      if (await this.refresh({ tenantId: row.tenantId, personId: row.creatorId }, row.issueId, []).catch(() => false)) refreshed += 1;
+      if (await this.refresh({ tenantId: row.tenantId, personId: row.creatorId }, row.issueId, [], 'refresh').catch(() => false)) refreshed += 1;
     }
     return refreshed;
   }
 
-  /** Open work items of the connection's project named by key (current or earlier prefix) in the PR. */
+  /** Keeps the PR record of a PR no work item links current with one read of its own facts. */
+  private async recordUnlinked(connection: typeof codeConnections.$inferSelect, number: number, notes: string[]): Promise<void> {
+    const db = this.runtime.db;
+    try {
+      const summary = await getCodePlatform(connection.provider).readPullSummary(await connectionAccess(db, connection), number);
+      await db.transaction(async tx => recordPullRequest(tx, await repositoryById(tx, connection.tenantId, connection.repositoryId), connection, summary, 'webhook'));
+      notes.push(`#${number} 已记录`);
+    } catch (error) {
+      notes.push(`#${number} 未能读取：${error instanceof DomainError ? error.message : '代码平台请求失败'}`);
+    }
+  }
+
+  /** Work items of the connection's project named by key (current or earlier prefix) in the PR. */
   private async issuesNamed(tenantId: string, projectId: string, event: NormalizedCodeEvent): Promise<string[]> {
-    const keys = mentionedIssueKeys(event.title, event.body, event.branch);
+    return (await this.issuesForKeys(tenantId, projectId, mentionedIssueKeys(event.title, event.body, event.branch))).map(row => row.id);
+  }
+
+  private async issuesForKeys(tenantId: string, projectId: string, keys: Array<{ prefix: string; number: number }>): Promise<Array<{ id: string; key: string }>> {
     if (keys.length === 0) return [];
     const [project] = await this.runtime.db.select({ key: projects.key }).from(projects).where(and(eq(projects.tenantId, tenantId), eq(projects.id, projectId)));
     const aliases = await this.runtime.db.select({ key: projectKeyAliases.key }).from(projectKeyAliases)
@@ -280,10 +416,32 @@ export class CodeWebhookService {
     const prefixes = new Set([project?.key, ...aliases.map(alias => alias.key)].filter(Boolean));
     const numbers = keys.filter(key => prefixes.has(key.prefix)).map(key => key.number);
     if (numbers.length === 0) return [];
-    const rows = await this.runtime.db.select({ id: issues.id }).from(issues).where(and(
+    return this.runtime.db.select({ id: issues.id, key: issues.key }).from(issues).where(and(
       eq(issues.tenantId, tenantId), eq(issues.projectId, projectId), inArray(issues.number, numbers),
     ));
-    return rows.map(row => row.id);
+  }
+
+  /**
+   * Records the pushed commits whose messages name work items of the connection's project. Commit references are
+   * informational, so the signed push is taken as it is, without reading the platform.
+   */
+  private async recordCommits(connection: typeof codeConnections.$inferSelect, branch: string, payload: Record<string, unknown>, notes: string[]): Promise<void> {
+    const { commits, total } = pushedCommits(connection.provider, payload);
+    const people = new Map<string, string | null>();
+    for (const commit of commits) {
+      const named = await this.issuesForKeys(connection.tenantId, connection.projectId, mentionedIssueKeys(commit.message));
+      if (named.length === 0) continue;
+      if (commit.login && !people.has(commit.login)) people.set(commit.login, await personForAccount(this.runtime.db, connection.tenantId, connection, commit.login));
+      const summary = commit.message.split('\n')[0]!.trim().slice(0, 500) || commit.sha.slice(0, 12);
+      const recorded = await this.runtime.db.insert(codeCommitRefs).values(named.map(issue => ({
+        tenantId: connection.tenantId, repositoryId: connection.repositoryId, issueId: issue.id, sha: commit.sha, branch: branch.slice(0, 500),
+        summary, url: commit.url, authorLogin: commit.login, authorName: commit.name?.slice(0, 200) ?? null,
+        authorPersonId: commit.login ? people.get(commit.login) ?? null : null, committedAt: commit.committedAt,
+      }))).onConflictDoNothing().returning({ issueId: codeCommitRefs.issueId });
+      const keys = named.filter(issue => recorded.some(row => row.issueId === issue.id)).map(issue => issue.key);
+      if (keys.length > 0) notes.push(`提交 ${commit.sha.slice(0, 8)} → ${keys.join('、')}`);
+    }
+    if (total !== null && total > commits.length) notes.push(`推送共 ${total} 个提交，只收到 ${commits.length} 个，其余未记录`);
   }
 
   private async linkIfMissing(actor: Actor, issueId: string, connectionId: string, number: number, notes: string[]): Promise<void> {
@@ -304,20 +462,23 @@ export class CodeWebhookService {
   }
 
   /** Refreshes the item's code evidence; false when it could not. */
-  private async refresh(actor: Actor, issueId: string, notes: string[]): Promise<boolean> {
+  private async refresh(actor: Actor, issueId: string, notes: string[], source: PullEventSource): Promise<boolean> {
     const [issue] = await this.runtime.db.select({ key: issues.key, rowVersion: issues.rowVersion, status: issues.status }).from(issues)
       .where(and(eq(issues.tenantId, actor.tenantId), eq(issues.id, issueId)));
     if (!issue || issue.status === 'done' || issue.status === 'cancelled') return false;
     const before = await this.failingChecks(actor.tenantId, issueId);
     try {
-      await refreshCodeReview(this.runtime, this.work, actor, issueId, { version: issue.rowVersion });
+      await refreshCodeReview(this.runtime, this.work, actor, issueId, { version: issue.rowVersion }, source);
     } catch (error) {
       if (!(error instanceof DomainError)) throw error;
       notes.push(`${issue.key} 未能刷新代码证据：${error.message}`);
       return false;
     }
     const newlyFailing = [...(await this.failingChecks(actor.tenantId, issueId)).entries()].filter(([id]) => !before.has(id)).map(([, label]) => label);
-    if (newlyFailing.length === 0) return true;
+    if (newlyFailing.length === 0) {
+      notes.push(`${issue.key} 已刷新代码证据`);
+      return true;
+    }
     notes.push(`${issue.key} 检查失败：${newlyFailing.join('、')}`);
     await recordDomainEvent(this.runtime.db, {
       tenantId: actor.tenantId, type: 'code.checks_failed', actorId: null, via: 'webhook',
@@ -330,10 +491,7 @@ export class CodeWebhookService {
   /** Failing checks of the latest observation of each active link, keyed by link, check and commit. */
   private async failingChecks(tenantId: string, issueId: string): Promise<Map<string, string>> {
     const rows = await this.runtime.db.select({ linkId: codePullLinks.id, number: codePullLinks.number, snapshot: codeObservations.snapshot }).from(codePullLinks)
-      .innerJoin(codeObservations, and(
-        eq(codeObservations.tenantId, codePullLinks.tenantId), eq(codeObservations.linkId, codePullLinks.id),
-        eq(codeObservations.generation, codePullLinks.observationGeneration),
-      ))
+      .innerJoin(codeObservations, currentObservation)
       .where(and(eq(codePullLinks.tenantId, tenantId), eq(codePullLinks.issueId, issueId), eq(codePullLinks.active, true)));
     const failing = new Map<string, string>();
     for (const row of rows) {
@@ -367,6 +525,8 @@ export class CodeWebhookService {
   /** Webhook settings and the latest deliveries of a connection, for project managers. */
   async view(actor: Actor, connectionId: string): Promise<CodeWebhookView> {
     const connection = await this.managedConnection(actor, connectionId);
+    const [instance] = await this.runtime.db.select({ secret: codePlatformInstances.webhookSecretEncrypted, enabled: codePlatformInstances.enabled })
+      .from(codePlatformInstances).where(and(eq(codePlatformInstances.tenantId, actor.tenantId), eq(codePlatformInstances.id, connection.instanceId)));
     const deliveries = await this.runtime.db.select().from(codeWebhookDeliveries)
       .where(and(eq(codeWebhookDeliveries.tenantId, actor.tenantId), eq(codeWebhookDeliveries.connectionId, connectionId)))
       .orderBy(desc(codeWebhookDeliveries.receivedAt)).limit(20);
@@ -374,6 +534,7 @@ export class CodeWebhookService {
       configured: Boolean(connection.webhookSecretEncrypted),
       path: `/api/v1/hooks/code/${connectionId}`,
       autoAdvance: connection.autoAdvance,
+      instanceWebhookConfigured: Boolean(instance?.enabled && instance.secret),
       deliveries: deliveries.map(row => ({
         id: row.id, event: row.event, action: row.action, pullNumber: row.pullNumber, status: row.status, result: row.result, receivedAt: row.receivedAt,
       })),
@@ -403,4 +564,21 @@ export class CodeWebhookService {
     await this.work.requireWritableProject(actor, connection.projectId, true);
     return connection;
   }
+}
+
+/**
+ * Takes a rename from a verified event: the repository row whose platform id the event names gets the event's name.
+ * Rows without an id yet are left to the repository sync, which reads them first.
+ */
+async function noteRename(
+  tx: Parameters<Parameters<Runtime['db']['transaction']>[0]>[0],
+  tenantId: string,
+  repositoryId: string,
+  named: { id: string | null; name: string | null },
+): Promise<void> {
+  if (!named.id || !named.name) return;
+  await tx.update(codeRepositories).set({ name: named.name.slice(0, 500), updatedAt: new Date().toISOString() }).where(and(
+    eq(codeRepositories.tenantId, tenantId), eq(codeRepositories.id, repositoryId),
+    eq(codeRepositories.externalId, named.id), ne(codeRepositories.name, named.name),
+  ));
 }

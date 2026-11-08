@@ -48,7 +48,7 @@ app.use((req: Request, res: Response, next: NextFunction) => {
   res.setHeader('Referrer-Policy', 'no-referrer');
   void (async () => {
     // These endpoints authenticate the raw provider payload in their controllers, never by browser cookies.
-    if (req.method === 'POST' && (req.path === '/api/v1/integrations/feishu/callback' || /^\/api\/v1\/hooks\/code\/[^/]+$/.test(req.path))) {
+    if (req.method === 'POST' && (req.path === '/api/v1/integrations/feishu/callback' || /^\/api\/v1\/hooks\/code\/(?:instances\/)?[^/]+$/.test(req.path))) {
       next();
       return;
     }

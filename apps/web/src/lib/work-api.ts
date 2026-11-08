@@ -178,6 +178,7 @@ export type CodeWebhookView = {
   configured: boolean;
   path: string;
   autoAdvance: boolean;
+  instanceWebhookConfigured: boolean;
   deliveries: Array<{ id: string; event: string; action: string | null; pullNumber: number | null; status: string; result: string | null; receivedAt: string }>;
 };
 

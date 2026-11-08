@@ -78,3 +78,17 @@
   .code-review-evidence__facts { grid-template-columns: 1fr; }
   .code-review-link__header > .semi-button { width: 100%; }
 }
+.code-review-timeline { padding-bottom: 12px; border-bottom: 1px solid var(--semi-color-border); font-size: 12px; line-height: 18px; }
+.code-review-timeline summary { cursor: pointer; color: var(--semi-color-text-1); }
+.code-review-timeline ol { display: grid; gap: 6px; margin: 8px 0 0; padding: 0; list-style: none; }
+.code-review-timeline li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; color: var(--semi-color-text-0); }
+.code-review-timeline time { color: var(--semi-color-text-2); font-variant-numeric: tabular-nums; }
+.code-review-timeline__actor { color: var(--semi-color-text-2); }
+.code-review-timeline__dot { width: 8px; height: 8px; flex: none; border-radius: 50%; background: var(--semi-color-primary); }
+.code-review-timeline__dot[data-color="green"] { background: var(--semi-color-success); }
+.code-review-timeline__dot[data-color="red"] { background: var(--semi-color-danger); }
+.code-review-timeline__dot[data-color="orange"] { background: var(--semi-color-warning); }
+.code-review-timeline__dot[data-color="grey"] { background: var(--semi-color-tertiary); }
+.code-review__commits { display: grid; gap: 10px; }
+.code-review__commits > header h3 { margin: 0; color: var(--semi-color-text-0); font-size: 15px; font-weight: 600; line-height: 22px; }
+.code-review__commits > header p { margin: 4px 0 0; color: var(--semi-color-text-2); font-size: 13px; line-height: 20px; }

@@ -3,10 +3,11 @@ import type {
   CodeEvidenceSnapshot,
   CodeExternalReview,
   CodeFileEvidence,
+  CodePullSummary,
   CodeRepository,
 } from '@yfp/contracts';
 import { z } from 'zod';
-import { createCodeHttp, normalizeCodeInstanceUrl } from './code-platform-http.js';
+import { createCodeHttp, listedRepository, normalizeCodeInstanceUrl, readRepositoryPages } from './code-platform-http.js';
 import type { CodePlatformAccess, CodePlatformPlugin } from './code-platform.js';
 import { DomainError } from './errors.js';
 
@@ -59,6 +60,10 @@ type GitLabMergeRequest = {
   mergedAt: string | null;
   mergeCommitSha: string | null;
   changesCount: string | null;
+  author: string | null;
+  draft: boolean;
+  createdAt: string | null;
+  closedAt: string | null;
 };
 type PipelineObservation = { check: CodeCheckEvidence; creationOrder: number };
 
@@ -288,6 +293,19 @@ function parseMergeRequest(value: unknown, number: number, projectId: number): G
     mergedAt: nullableString(mergeRequest.merged_at, 'merge_request.merged_at'),
     mergeCommitSha: nullableGitObjectId(mergeRequest.merge_commit_sha, 'merge_request.merge_commit_sha'),
     changesCount: mergeRequest.changes_count === undefined || mergeRequest.changes_count === null ? null : nonEmptyString(mergeRequest.changes_count, 'merge_request.changes_count'),
+    author: optionalString(gitLabObjectSchema.safeParse(mergeRequest.author).data?.username),
+    draft: mergeRequest.draft === true || mergeRequest.work_in_progress === true,
+    createdAt: optionalString(mergeRequest.created_at),
+    closedAt: optionalString(mergeRequest.closed_at),
+  };
+}
+
+function mergeRequestSummary(number: number, mergeRequest: GitLabMergeRequest): CodePullSummary {
+  return {
+    number, url: mergeRequest.url, title: mergeRequest.title, author: mergeRequest.author, draft: mergeRequest.draft,
+    headSha: mergeRequest.headSha, headBranch: mergeRequest.sourceBranch, targetBranch: mergeRequest.targetBranch,
+    state: mergeRequest.state, openedAt: mergeRequest.createdAt, mergedAt: mergeRequest.mergedAt,
+    closedAt: mergeRequest.closedAt, mergeCommitSha: mergeRequest.mergeCommitSha,
   };
 }
 
@@ -725,9 +743,44 @@ export const gitlabCodePlatform: CodePlatformPlugin = {
     capabilities: { pullRequests: true, diffs: true, checks: ['pipeline'], externalReviews: true },
   },
 
+  listRepositories(access, search) {
+    const query = search.trim() ? `&search=${encodeURIComponent(search.trim())}&search_namespaces=true` : '';
+    return readRepositoryPages(
+      createCodeHttp(access, 'gitlab'), 100,
+      page => `projects?membership=true&simple=true&archived=false&order_by=path&sort=asc&per_page=100&page=${page}${query}`,
+      data => Array.isArray(data) ? data : [],
+      item => listedRepository(item, 'path_with_namespace', 'web_url'),
+      search,
+    );
+  },
+
   async inspectRepository(access): Promise<CodeRepository> {
     const http = createCodeHttp(access, 'gitlab');
     return (await readRepository(http, encodedProjectPath(access.repository))).repository;
+  },
+
+  async readRepositoryById(access, id): Promise<CodeRepository> {
+    if (!/^\d{1,20}$/.test(id)) throw new DomainError(400, 'CODE_PLATFORM_REPOSITORY_INVALID', 'GitLab 项目 id 无效');
+    const project = parseGitLabObject((await createCodeHttp(access, 'gitlab').json<unknown>(`projects/${id}`)).data, 'project');
+    if (String(positiveInteger(project.id, 'project.id')) !== id) {
+      throw new DomainError(502, 'CODE_PLATFORM_REPOSITORY_MISMATCH', 'GitLab 返回的项目 id 与请求不一致');
+    }
+    return {
+      id,
+      name: nonEmptyString(project.path_with_namespace, 'project.path_with_namespace'),
+      url: requiredHttpUrl(project.web_url, 'project.web_url'),
+      defaultBranch: project.default_branch === null || project.default_branch === undefined ? null : nonEmptyString(project.default_branch, 'project.default_branch'),
+    };
+  },
+
+  async readPullSummary(access, number): Promise<CodePullSummary> {
+    if (!Number.isSafeInteger(number) || number <= 0) {
+      throw new DomainError(400, 'CODE_PULL_NUMBER_INVALID', 'GitLab 合并请求 IID 必须为正整数');
+    }
+    const http = createCodeHttp(access, 'gitlab');
+    const repository = await readRepository(http, encodedProjectPath(access.repository));
+    const data = (await http.json<unknown>(`projects/${repository.projectPath}/merge_requests/${number}`)).data;
+    return mergeRequestSummary(number, parseMergeRequest(data, number, repository.projectId));
   },
 
   async readPullRequest(access, number): Promise<CodeEvidenceSnapshot> {
@@ -763,6 +816,10 @@ export const gitlabCodePlatform: CodePlatformPlugin = {
       state: first.state,
       mergedAt: first.mergedAt,
       mergeCommitSha: first.mergeCommitSha,
+      author: first.author,
+      draft: first.draft,
+      openedAt: first.createdAt,
+      closedAt: first.closedAt,
       files: files.files,
       filesComplete: files.complete,
       checks: pipelines.checks,

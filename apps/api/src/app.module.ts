@@ -13,6 +13,7 @@ import { AccessService } from '@yfp/backend/access';
 import { AgentPolicyService } from '@yfp/backend/agent-policy';
 import { DomainEventDispatcher } from '@yfp/backend/domain-events';
 import { CodeWebhookService } from '@yfp/backend/code-webhooks';
+import { CodePlatformInstanceService } from '@yfp/backend/code-platform-instances';
 import { OutboundWebhookService } from '@yfp/backend/outbound-webhooks';
 import { AutomationService } from '@yfp/backend/automations';
 import { AuditSearchService } from '@yfp/backend/audit-search';
@@ -83,6 +84,7 @@ const serviceTokens: { [K in BackendServiceKey]: Type<BackendServices[K]> } = {
   agentPolicy: AgentPolicyService,
   domainEvents: DomainEventDispatcher,
   codeWebhooks: CodeWebhookService,
+  codePlatformInstances: CodePlatformInstanceService,
   outboundWebhooks: OutboundWebhookService,
   automations: AutomationService,
   auditSearch: AuditSearchService,

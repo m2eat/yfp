@@ -18,11 +18,11 @@ const connectionSettings = {
   checksExemptionReason: z.string().trim().max(2000),
   enabled: z.boolean(),
 };
+/** Without a token the connection reads with its instance's shared organization token. */
 export const createCodeConnectionSchema = z.object({
-  ...connectionSettings, provider: codePlatformIdSchema,
-  instanceUrl: z.string().trim().url().max(2048),
+  ...connectionSettings, instanceId: z.uuid(),
   repository: z.string().trim().min(1).max(500),
-  token: z.string().trim().min(1).max(12000),
+  token: z.string().trim().min(1).max(12000).optional(),
   authorized: z.literal(true),
 }).strict();
 export const updateCodeConnectionSchema = z.object({
@@ -40,20 +40,80 @@ export const decideCodeReviewSchema = codeVersionSchema.extend({
   reason: z.string().trim().min(1).max(6000),
   acknowledgedLimitations: z.literal(true),
 }).strict();
+export const codePlatformInstanceInputSchema = z.object({
+  name: z.string().trim().min(1).max(200),
+  /** Left empty on update to keep the saved token. */
+  token: z.string().trim().min(1).max(12000).optional(),
+  clearToken: z.boolean().optional(),
+  shareCredential: z.boolean(),
+  enabled: z.boolean(),
+}).strict();
+export const createCodePlatformInstanceSchema = codePlatformInstanceInputSchema.extend({
+  provider: codePlatformIdSchema,
+  instanceUrl: z.string().trim().url().max(2048),
+}).strict();
+export const updateCodePlatformInstanceSchema = codePlatformInstanceInputSchema.extend({
+  version: z.number().int().positive(),
+}).strict();
+export const codeRepositoryAssignmentSchema = z.object({
+  repository: z.string().trim().min(1).max(500),
+  projectIds: z.array(z.uuid()).max(200),
+}).strict();
+export type CodeRepositoryAssignmentInput = z.infer<typeof codeRepositoryAssignmentSchema>;
+export type CreateCodePlatformInstanceInput = z.infer<typeof createCodePlatformInstanceSchema>;
+export type UpdateCodePlatformInstanceInput = z.infer<typeof updateCodePlatformInstanceSchema>;
 export type CreateCodeConnectionInput = z.infer<typeof createCodeConnectionSchema>;
 export type UpdateCodeConnectionInput = z.infer<typeof updateCodeConnectionSchema>;
 export type LinkCodePullInput = z.infer<typeof linkCodePullSchema>;
 export type UnlinkCodePullInput = z.infer<typeof unlinkCodePullSchema>;
 export type DecideCodeReviewInput = z.infer<typeof decideCodeReviewSchema>;
 export type CodeRepository = { id: string; name: string; url: string; defaultBranch: string | null };
+/** Repositories the token can see; incomplete when the platform had more than one bounded read returns. */
+export type CodeRepositoryPage = { repositories: CodeRepository[]; complete: boolean };
 export type CodeConnectionView = {
-  id: string; projectId: string; provider: CodePlatformId; name: string; instanceUrl: string;
+  id: string; projectId: string; instanceId: string; provider: CodePlatformId; name: string; instanceUrl: string;
   repository: string; repositoryInfo: CodeRepository | null; version: number; enabled: boolean;
   readerIds: string[]; targetBranch: string; requiredChecks: CodeRequiredCheck[];
-  checksExemptionReason: string; credentialConfigured: boolean; checkedAt: string | null;
+  checksExemptionReason: string; credentialConfigured: boolean; usesSharedCredential: boolean; checkedAt: string | null;
   checkError: string | null; canManage: boolean;
 };
-export type CodeConnectionList = { providers: CodePlatformDescriptor[]; connections: CodeConnectionView[]; credentialsReady: boolean };
+/** What a project manager sees of an instance when connecting a repository. */
+export type CodePlatformInstanceOption = {
+  id: string; provider: CodePlatformId; name: string; instanceUrl: string; sharedCredential: boolean; webhookConfigured: boolean;
+  /** Repositories the organization admin assigned to this project; the only ones it may read with the organization token. */
+  assignedRepositories: string[];
+};
+export type CodeConnectionList = {
+  providers: CodePlatformDescriptor[]; instances: CodePlatformInstanceOption[]; connections: CodeConnectionView[]; credentialsReady: boolean;
+};
+export type CodeWebhookDeliveryView = {
+  id: string; connectionId: string | null; event: string; action: string | null; pullNumber: number | null;
+  status: string; result: string | null; receivedAt: string;
+};
+export type CodePlatformInstanceView = {
+  id: string; provider: CodePlatformId; name: string; instanceUrl: string; version: number; enabled: boolean;
+  credentialConfigured: boolean; shareCredential: boolean; webhookConfigured: boolean; webhookPath: string;
+  checkedAt: string | null; checkedAccount: string | null; checkError: string | null; connectionCount: number;
+};
+export type CodeRepositoryAssignmentView = { instanceId: string; repository: string; projectId: string; projectName: string };
+export type CodeInstanceRepositoryView = CodeRepository & { projectIds: string[] };
+export type CodeInstanceRepositoryList = { repositories: CodeInstanceRepositoryView[]; complete: boolean };
+export type CodePlatformConnectionSummary = {
+  id: string; instanceId: string; projectId: string; projectName: string; name: string; repository: string;
+  enabled: boolean; usesSharedCredential: boolean; checkedAt: string | null; checkError: string | null;
+};
+/** The organization's code platform settings and the deployment limits they live within. */
+export type CodePlatformSettingsView = {
+  providers: CodePlatformDescriptor[];
+  credentialsReady: boolean;
+  allowedOrigins: string[];
+  loopbackAllowed: boolean;
+  instances: CodePlatformInstanceView[];
+  connections: CodePlatformConnectionSummary[];
+  assignments: CodeRepositoryAssignmentView[];
+  /** Open projects repositories can be assigned to. */
+  projects: Array<{ id: string; name: string; key: string }>;
+};
 export type CodeFileEvidence = {
   path: string; previousPath: string | null; status: string; additions: number | null; deletions: number | null;
   patch: string | null; complete: boolean;
@@ -70,11 +130,26 @@ export type CodeEvidenceSnapshot = {
   repository: CodeRepository; number: number; url: string; title: string;
   headSha: string; baseSha: string; headBranch: string; targetBranch: string;
   state: 'open' | 'closed' | 'merged'; mergedAt: string | null; mergeCommitSha: string | null;
+  /** PR facts for the PR record; absent from evidence captured before they were read. */
+  author?: string | null; draft?: boolean; openedAt?: string | null; closedAt?: string | null;
   files: CodeFileEvidence[]; filesComplete: boolean;
   rawDiff?: string | null;
   checks: CodeCheckEvidence[]; checksComplete: boolean;
   reviews: CodeExternalReview[]; reviewsComplete: boolean;
   limitations: string[];
+};
+/** A PR's current facts without its diff, checks or reviews: what the PR record keeps. */
+export type CodePullSummary = {
+  number: number; url: string; title: string; author: string | null; draft: boolean;
+  headSha: string; headBranch: string; targetBranch: string;
+  state: 'open' | 'closed' | 'merged'; openedAt: string | null; mergedAt: string | null; closedAt: string | null; mergeCommitSha: string | null;
+};
+export type CodePullEventKind =
+  | 'opened' | 'ready' | 'pushed' | 'review_submitted' | 'checks_changed' | 'merged' | 'closed' | 'reopened' | 'retitled';
+/** One step of a PR's timeline; `detail` holds the kind's specifics (review state, check state, old and new title). */
+export type CodePullEventView = {
+  id: string; kind: CodePullEventKind; occurredAt: string; actor: string | null; actorPersonId: string | null;
+  sha: string | null; detail: Record<string, string | null>; source: 'webhook' | 'refresh';
 };
 export type CodeObservationView = {
   id: string; observedAt: string; contentHash: string; connectionVersion: number; snapshot: CodeEvidenceSnapshot;
@@ -83,6 +158,10 @@ export type CodePullLinkView = {
   id: string; connectionId: string; connectionName: string; provider: CodePlatformId; number: number;
   active: boolean; linkedAt: string; removedAt: string | null; removalReason: string | null;
   observation: CodeObservationView | null; error: string | null; restricted: boolean;
+  /** When a refresh last read the PR; the observation itself is when its content was first seen. */
+  confirmedAt: string | null;
+  /** The PR's timeline, oldest first; empty when restricted. */
+  events: CodePullEventView[];
 };
 export type CodeReviewDecisionView = {
   id: string; kind: 'approved' | 'changes_requested' | 'accepted'; actor: { id: string; name: string };
@@ -96,8 +175,17 @@ export type CodeDecisionEvidenceView = {
     observation: CodeObservationView;
   }>;
 };
+/** A pushed commit whose message names the work item. */
+export type CodeCommitRefView = {
+  id: string; repository: string; sha: string; branch: string; summary: string; url: string | null;
+  author: string | null; authorPersonId: string | null; committedAt: string | null;
+};
 export type IssueCodeReviewView = {
   issueId: string; issueVersion: number; contentHash: string | null; links: CodePullLinkView[];
+  /** Commits naming the item, from repositories the viewer reads; PR merge commits are left out. */
+  commits: CodeCommitRefView[];
+  /** Commits naming the item in repositories the viewer may not read: only their number is shown. */
+  restrictedCommits: number;
   decisions: CodeReviewDecisionView[]; blockers: string[]; canManage: boolean; canReview: boolean;
   reviewApproved: boolean; acceptanceRecorded: boolean; asOf: string;
 };

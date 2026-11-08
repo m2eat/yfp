@@ -435,6 +435,41 @@
       "when": 1793987674627,
       "tag": "0061_m7_custom_commands",
       "breakpoints": true
+    },
+    {
+      "idx": 62,
+      "version": "7",
+      "when": 1794068846561,
+      "tag": "0062_m7_5_code_platform_instances",
+      "breakpoints": true
+    },
+    {
+      "idx": 63,
+      "version": "7",
+      "when": 1794070158582,
+      "tag": "0063_m7_5b_code_repository_assignments",
+      "breakpoints": true
+    },
+    {
+      "idx": 64,
+      "version": "7",
+      "when": 1794129175643,
+      "tag": "0064_m7_5c_code_repositories_and_pulls",
+      "breakpoints": true
+    },
+    {
+      "idx": 65,
+      "version": "7",
+      "when": 1794137086819,
+      "tag": "0065_m7_5d_code_pull_events",
+      "breakpoints": true
+    },
+    {
+      "idx": 66,
+      "version": "7",
+      "when": 1794137617363,
+      "tag": "0066_m7_5e_code_commit_refs",
+      "breakpoints": true
     }
   ]
 }

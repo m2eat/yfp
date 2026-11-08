@@ -1,9 +1,9 @@
 import { useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { IconEditStroked, IconPlus, IconRefresh } from "@douyinfe/semi-icons";
-import { ArrayField, Banner, Button, Form, Modal, Table, Tag, Toast, useFormApi } from "@douyinfe/semi-ui";
+import { ArrayField, Banner, Button, Form, Modal, Table, Tag, Toast } from "@douyinfe/semi-ui";
 import type { ColumnProps } from "@douyinfe/semi-ui/lib/es/table/interface";
-import type { CodeConnectionView, CodePlatformDescriptor, CodePlatformId, CreateCodeConnectionInput, UpdateCodeConnectionInput } from "@yfp/contracts";
+import type { CodeConnectionView, CodePlatformDescriptor, CodePlatformInstanceOption, CreateCodeConnectionInput, UpdateCodeConnectionInput } from "@yfp/contracts";
 
 import { ErrorPanel, LoadingPanel } from "@/components/states";
 import { useWorkspace } from "@/components/workspace";
@@ -24,9 +24,8 @@ type ConnectionFormValues = {
   checksExemptionReason?: string;
   checksMode?: ChecksMode;
   enabled?: boolean;
-  instanceUrl?: string;
+  instanceId?: string;
   name?: string;
-  provider?: CodePlatformId;
   readerIds?: string[];
   repository?: string;
   requiredChecks?: RequiredCheckDraft[];
@@ -56,16 +55,15 @@ function parseChecks(input: RequiredCheckDraft[] | undefined, mode: ChecksMode |
 }
 
 
-function connectionInitialValues(connection: CodeConnectionView | null, currentPersonId: string, defaultProvider: CodePlatformId): ConnectionFormValues {
+function connectionInitialValues(connection: CodeConnectionView | null, currentPersonId: string, defaultInstanceId: string | undefined): ConnectionFormValues {
   if (!connection) {
     return {
       authorized: false,
       checksExemptionReason: "",
       checksMode: "required",
       enabled: true,
-      instanceUrl: "",
+      instanceId: defaultInstanceId,
       name: "",
-      provider: defaultProvider,
       readerIds: [currentPersonId],
       repository: "",
       requiredChecks: [{ name: "", publisher: "" }],
@@ -78,9 +76,8 @@ function connectionInitialValues(connection: CodeConnectionView | null, currentP
     checksExemptionReason: connection.checksExemptionReason,
     checksMode: connection.requiredChecks.length > 0 ? "required" : "exempt",
     enabled: connection.enabled,
-    instanceUrl: connection.instanceUrl,
+    instanceId: connection.instanceId,
     name: connection.name,
-    provider: connection.provider,
     readerIds: connection.readerIds,
     repository: connection.repository,
     requiredChecks: connection.requiredChecks.map(check => ({ name: check.name, publisher: check.publisher })),
@@ -89,19 +86,8 @@ function connectionInitialValues(connection: CodeConnectionView | null, currentP
   };
 }
 
-function ProviderSelector({ disabled, options }: {
-  disabled: boolean;
-  options: Array<{ label: string; value: CodePlatformId }>;
-}) {
-  const formApi = useFormApi();
-  return <Form.Select
-    disabled={disabled}
-    field="provider"
-    label="代码平台"
-    onChange={() => formApi.setValue("instanceUrl", "")}
-    optionList={options}
-    rules={[{ message: "请选择服务器当前提供的平台。", required: true }]}
-  />;
+function instanceLabel(instance: CodePlatformInstanceOption, platforms: CodePlatformDescriptor[]): string {
+  return `${instance.name} · ${platforms.find(platform => platform.id === instance.provider)?.name ?? instance.provider}`;
 }
 
 
@@ -109,6 +95,7 @@ function ConnectionDialog({
   canCreate,
   connection,
   credentialsReady,
+  instances,
   members,
   platforms,
   projectId,
@@ -117,6 +104,7 @@ function ConnectionDialog({
   canCreate: boolean;
   connection: CodeConnectionView | null;
   credentialsReady: boolean;
+  instances: CodePlatformInstanceOption[];
   members: ProjectMemberDuty[];
   platforms: CodePlatformDescriptor[];
   projectId: string;
@@ -134,8 +122,8 @@ function ConnectionDialog({
   const activeMembers = members.filter(member => member.active);
   const activeIds = new Set(activeMembers.map(member => member.id));
   const providerById = new Map(platforms.map(platform => [platform.id, platform]));
-  const defaultProvider = platforms[0]?.id ?? "github";
-  const providerOptions = platforms.map(platform => ({ label: platform.name, value: platform.id }));
+  const instanceById = new Map(instances.map(instance => [instance.id, instance]));
+  const defaultInstanceId = instances[0]?.id;
   const save = useMutation({
     mutationFn: (input: CreateCodeConnectionInput | UpdateCodeConnectionInput) => connection
       ? workApi.updateCodeConnection(connection.id, input as UpdateCodeConnectionInput, session.csrfToken)
@@ -150,7 +138,9 @@ function ConnectionDialog({
   }
 
   function submit(values: ConnectionFormValues) {
-    if (!editing && !providerById.has(values.provider ?? defaultProvider)) return setFormError("所选代码平台当前未由服务器提供，不能创建虚假的连接。");
+    const instance = values.instanceId ? instanceById.get(values.instanceId) : undefined;
+    if (!editing && !instance) return setFormError("请选择组织管理员已登记的代码平台实例。");
+    if (!editing && !providerById.has(instance!.provider)) return setFormError("所选代码平台当前未由服务器提供，不能创建虚假的连接。");
     const parsed = parseChecks(values.requiredChecks, values.checksMode);
     if (parsed.error) return setFormError(parsed.error);
     const readerIds = values.readerIds ?? [];
@@ -162,7 +152,7 @@ function ConnectionDialog({
     }
     if (!values.authorized) return setFormError("请确认已获仓库授权并同意服务器代表项目读取该仓库。");
     const token = String(values.token ?? "").trim();
-    if (!editing && !token) return setFormError("请提供仅提交给服务器的访问令牌。");
+    if (!editing && !token && !instance?.sharedCredential) return setFormError("该实例未共享组织令牌，请提供仅提交给服务器的访问令牌。");
     const common = {
       checksExemptionReason: parsed.checks.length === 0 ? String(values.checksExemptionReason ?? "").trim() : "",
       enabled: Boolean(values.enabled),
@@ -177,10 +167,9 @@ function ConnectionDialog({
       : {
         ...common,
         authorized: true,
-        instanceUrl: String(values.instanceUrl ?? "").trim(),
-        provider: values.provider ?? "github",
+        instanceId: instance!.id,
         repository: String(values.repository ?? "").trim(),
-        token,
+        ...(token ? { token } : {}),
       };
     save.mutate(input, {
       onSuccess: async () => {
@@ -198,9 +187,9 @@ function ConnectionDialog({
 
   const button = editing
     ? <Button data-testid={`code-connection-edit-${connection.id}`} disabled={!canCreate || !connection.canManage} icon={<IconEditStroked />} size="small" theme="borderless">编辑</Button>
-    : <Button data-testid="code-connection-create" disabled={!canCreate || !credentialsReady} icon={<IconPlus />} size="small">添加代码连接</Button>;
+    : <Button data-testid="code-connection-create" disabled={!canCreate || !credentialsReady || instances.length === 0} icon={<IconPlus />} size="small">添加代码连接</Button>;
   return <>
-    <span onClick={() => { if (!save.isPending && (editing ? canCreate && connection.canManage : canCreate && credentialsReady)) openDialog(); }}>{button}</span>
+    <span onClick={() => { if (!save.isPending && (editing ? canCreate && connection.canManage : canCreate && credentialsReady && instances.length > 0)) openDialog(); }}>{button}</span>
     <Modal
       bodyStyle={modalBodyStyle}
       centered
@@ -213,12 +202,12 @@ function ConnectionDialog({
       width={modalWidth}
     >
       <div className="code-connection-dialog">
-        <p className="code-connection-dialog__intro">服务端令牌使用部署密钥加密保存，永不返回到页面或审计记录。连接只允许受部署管理员批准的实例来源；检查会真实请求所选平台，不会模拟成功。</p>
+        <p className="code-connection-dialog__intro">服务端令牌使用部署密钥加密保存，永不返回到页面或审计记录。可选实例由组织管理员在「管理 → 代码平台」中登记；检查会真实请求所选平台，不会模拟成功。</p>
         {!credentialsReady ? <Banner bordered description="服务器缺少代码平台加密密钥，不能安全保存访问令牌。请由部署管理员配置 CODE_PLATFORM_ENCRYPTION_KEY 后再创建连接。" fullMode={false} title="缺少加密前提" type="danger" /> : null}
         <Form<ConnectionFormValues>
           autoScrollToError
           className="code-connection-dialog__form"
-          initValues={connectionInitialValues(connection, session.person.id, defaultProvider)}
+          initValues={connectionInitialValues(connection, session.person.id, defaultInstanceId)}
           key={`${open ? "open" : "closed"}:${formEpoch}`}
           onSubmit={submit}
           onSubmitFail={(errors, values, event) => {
@@ -227,7 +216,9 @@ function ConnectionDialog({
           }}
         >
           {({ values }) => {
-            const selectedPlatform = providerById.get(values.provider ?? defaultProvider);
+            const selectedInstance = values.instanceId ? instanceById.get(values.instanceId) : undefined;
+            const selectedPlatform = providerById.get(connection?.provider ?? selectedInstance?.provider ?? platforms[0]?.id ?? "github");
+            const sharedToken = !editing && Boolean(selectedInstance?.sharedCredential);
             const checkEvidence = selectedPlatform?.capabilities.checks.length
               ? `服务器报告 ${selectedPlatform.name} 可提供：${selectedPlatform.capabilities.checks.join("、")}。`
               : selectedPlatform ? `服务器未报告 ${selectedPlatform.name} 的可用检查证据。` : "请选择服务器当前提供的平台。";
@@ -241,13 +232,35 @@ function ConnectionDialog({
             return <>
               <div className="code-connection-dialog__grid">
                 <Form.Input disabled={save.isPending} field="name" label="连接名称" maxLength={200} placeholder="例如：产品 API" rules={[{ message: "请输入连接名称。", required: true }]} />
-                <ProviderSelector disabled={editing || save.isPending} options={providerOptions} />
+                {editing ? null : <Form.Select disabled={save.isPending} field="instanceId" label="代码平台实例" optionList={instances.map(instance => ({ label: instanceLabel(instance, platforms), value: instance.id }))} rules={[{ message: "请选择代码平台实例。", required: true }]} />}
               </div>
               {editing ? <div className="code-connection-dialog__fixed"><span>平台与仓库身份已固定；如需更换，请创建新连接以保留历史证据引用。</span><Tag size="small" type="light">{platforms.find(platform => platform.id === connection.provider)?.name ?? connection.provider}</Tag><code>{connection.repository}</code></div> : <>
-                <Form.Input disabled={save.isPending} extraText="服务器只接受部署 allowlist 中的实例来源。" field="instanceUrl" label="实例地址" maxLength={2048} placeholder="https://code.example.com" rules={[{ message: "请输入实例地址。", required: true }]} />
-                <Form.Input disabled={save.isPending} extraText="按所选平台填写仓库或项目标识；保存后平台、实例和仓库身份会固定。" field="repository" label="仓库标识" maxLength={500} placeholder="owner/repository" rules={[{ message: "请输入仓库标识。", required: true }]} />
+                {selectedInstance ? <div className="code-connection-dialog__fixed"><span>实例地址</span><code>{selectedInstance.instanceUrl}</code>{selectedInstance.webhookConfigured ? <Tag color="green" size="small" type="light">组织已配置统一 Webhook</Tag> : null}</div> : null}
+                <Form.AutoComplete
+                  data={selectedInstance?.assignedRepositories ?? []}
+                  disabled={save.isPending}
+                  extraText={sharedToken
+                    ? "可从组织管理员分配给本项目的仓库中选择；使用组织令牌时只能连接已分配的仓库，其他仓库请填写项目自己的令牌。保存后仓库身份会固定。"
+                    : "按所选平台填写仓库或项目标识；保存后平台、实例和仓库身份会固定。"}
+                  field="repository"
+                  label="仓库标识"
+                  placeholder="owner/repository"
+                  rules={[{ message: "请输入仓库标识。", required: true }]}
+                  style={{ width: "100%" }}
+                />
               </>}
-              <Form.Input disabled={save.isPending} extraText={editing ? "留空会保留服务端已保存的令牌；从不回显已有令牌。" : "只提交给服务端；不会在页面、查询或日志中返回。"} field="token" label={editing ? "轮换访问令牌（可选）" : "访问令牌"} maxLength={12000} mode="password" placeholder={editing ? "留空保留已有令牌" : "仅服务端可见"} rules={editing ? undefined : [{ message: "请输入访问令牌。", required: true }]} />
+              <Form.Input
+                disabled={save.isPending}
+                extraText={editing
+                  ? connection.usesSharedCredential ? "当前使用组织令牌；填写后改用此连接自己的令牌。" : "留空会保留服务端已保存的令牌；从不回显已有令牌。"
+                  : sharedToken ? "留空则使用组织管理员共享的组织令牌；填写则改用此连接自己的令牌。" : "只提交给服务端；不会在页面、查询或日志中返回。"}
+                field="token"
+                label={editing ? "轮换访问令牌（可选）" : sharedToken ? "访问令牌（可选）" : "访问令牌"}
+                maxLength={12000}
+                mode="password"
+                placeholder={editing ? "留空保留已有令牌" : sharedToken ? "留空使用组织令牌" : "仅服务端可见"}
+                rules={editing || sharedToken ? undefined : [{ message: "请输入访问令牌。", required: true }]}
+              />
               <Form.Select disabled={save.isPending || activeMembers.length === 0} extraText="项目成员资格不会自动授予仓库读取权。仅此处列出的在职成员可查看代码评审证据；创建者必须包含自己。" field="readerIds" filter label="可查看代码评审的成员" multiple optionList={activeMembers.map(member => ({ label: `${member.name}${member.jobTitle ? ` · ${member.jobTitle}` : ""}`, value: member.id }))} rules={[{ message: "请选择至少一位成员。", required: true }]} />
               <div className="code-connection-dialog__grid">
                 <Form.Input disabled={save.isPending} field="targetBranch" label="目标分支" maxLength={500} placeholder="main" rules={[{ message: "请输入目标分支。", required: true }]} />
@@ -349,16 +362,16 @@ export function CodeConnections({ canManage, projectId }: { canManage: boolean; 
       dataIndex: "checkedAt",
       title: "测试连接",
       width: 210,
-      render: (_checkedAt: string | null, connection) => <div className="code-connections__check-state"><Tag color={connection.checkError ? "red" : connection.checkedAt ? "green" : "orange"} size="small" type="light">{connection.checkError ? "测试失败" : connection.checkedAt ? "已测试" : "尚未测试"}</Tag><span>{connection.checkedAt ? formatDateTime(connection.checkedAt) : "尚未测试实际平台"}</span>{connection.checkError ? <span>{connection.checkError}</span> : null}{!connection.credentialConfigured ? <span>未配置服务器凭据</span> : null}</div>,
+      render: (_checkedAt: string | null, connection) => <div className="code-connections__check-state"><Tag color={connection.checkError ? "red" : connection.checkedAt ? "green" : "orange"} size="small" type="light">{connection.checkError ? "测试失败" : connection.checkedAt ? "已测试" : "尚未测试"}</Tag><span>{connection.checkedAt ? formatDateTime(connection.checkedAt) : "尚未测试实际平台"}</span>{connection.checkError ? <span>{connection.checkError}</span> : null}{connection.usesSharedCredential ? <span>使用组织令牌</span> : null}</div>,
     },
     {
       dataIndex: "id",
       fixed: "right",
       title: "操作",
       width: 190,
-      render: (_id: string, connection) => canManage && connection.canManage ? <div className="code-connections__actions"><Button data-testid={`code-connection-check-${connection.id}`} disabled={!connection.enabled || check.isPending} icon={<IconRefresh />} loading={check.isPending && check.variables?.id === connection.id} onClick={() => checkConnection(connection)} size="small" theme="outline">测试连接</Button><CodeWebhookDialog connectionId={connection.id} provider={connection.provider} /><ConnectionDialog canCreate={canManage} connection={connection} credentialsReady={connections.data?.credentialsReady ?? false} members={members.data ?? []} platforms={connections.data?.providers ?? []} projectId={projectId} scopeKey={scopeKey} /></div> : <span className="code-connections__muted">只读</span>,
+      render: (_id: string, connection) => canManage && connection.canManage ? <div className="code-connections__actions"><Button data-testid={`code-connection-check-${connection.id}`} disabled={!connection.enabled || check.isPending} icon={<IconRefresh />} loading={check.isPending && check.variables?.id === connection.id} onClick={() => checkConnection(connection)} size="small" theme="outline">测试连接</Button><CodeWebhookDialog connectionId={connection.id} provider={connection.provider} /><ConnectionDialog canCreate={canManage} connection={connection} credentialsReady={connections.data?.credentialsReady ?? false} instances={connections.data?.instances ?? []} members={members.data ?? []} platforms={connections.data?.providers ?? []} projectId={projectId} scopeKey={scopeKey} /></div> : <span className="code-connections__muted">只读</span>,
     },
-  ], [canManage, check.isPending, check.variables, connections.data?.credentialsReady, connections.data?.providers, memberNames, members.data, projectId, scopeKey]);
+  ], [canManage, check.isPending, check.variables, connections.data?.credentialsReady, connections.data?.instances, connections.data?.providers, memberNames, members.data, projectId, scopeKey]);
 
   if (connections.isPending) return <LoadingPanel rows={4} />;
   if (connections.isError) return <ErrorPanel error={connections.error} onRetry={() => connections.refetch()} title="无法读取代码连接" />;
@@ -368,11 +381,12 @@ export function CodeConnections({ canManage, projectId }: { canManage: boolean; 
     <header className="code-connections__header">
       <div>
         <h2 id="code-connections-heading">代码平台连接</h2>
-        <p>可连接的平台由服务器当前提供。每个连接固定平台、实例和仓库身份；更换身份请创建新连接，既有需求证据不会被重写。</p>
+        <p>可选的代码平台实例由组织管理员登记。每个连接固定实例和仓库身份；更换身份请创建新连接，既有需求证据不会被重写。</p>
       </div>
-      {activeManager ? <ConnectionDialog canCreate={canManage} connection={null} credentialsReady={data.credentialsReady} members={members.data ?? []} platforms={data.providers} projectId={projectId} scopeKey={scopeKey} /> : null}
+      {activeManager ? <ConnectionDialog canCreate={canManage} connection={null} credentialsReady={data.credentialsReady} instances={data.instances} members={members.data ?? []} platforms={data.providers} projectId={projectId} scopeKey={scopeKey} /> : null}
     </header>
     {!data.credentialsReady ? <Banner bordered description="服务器尚未配置代码平台加密密钥，不能安全保存新令牌或宣称连接可用。部署管理员需要配置 CODE_PLATFORM_ENCRYPTION_KEY；实例来源还必须在 CODE_PLATFORM_ALLOWED_ORIGINS 中获批准。" fullMode={false} title="部署前提未满足" type="danger" /> : null}
+    {canManage && data.credentialsReady && data.instances.length === 0 ? <Banner bordered description="组织管理员尚未在「管理 → 代码平台」中登记可用的代码平台实例，暂时不能添加连接。" fullMode={false} title="没有可用的代码平台实例" type="warning" /> : null}
     {!canManage ? <Banner bordered description="仅当前项目管理员可维护连接。项目管理员不会自动获得仓库内容读取权；查看代码评审证据仍需列入每个连接的成员名单。" fullMode={false} title="连接配置只读" type="info" /> : null}
     {members.isError ? <Banner bordered description="无法验证当前项目成员，不能安全选择或维护可查看代码评审的成员。请恢复成员资料后再编辑连接。" fullMode={false} title="成员名单不可用" type="warning" /> : null}
     <div className="code-connections__table"><Table columns={columns} dataSource={data.connections} empty={<span>尚未配置代码连接。连接不会从项目成员资格或仓库 URL 自动推断。</span>} pagination={false} rowKey="id" scroll={tableScroll} size="small" /></div>

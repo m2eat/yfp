@@ -2,7 +2,7 @@ import { useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { IconDelete, IconLink, IconRefresh, IconTickCircle } from "@douyinfe/semi-icons";
 import { Banner, Button, Form, Modal, Tag, Toast } from "@douyinfe/semi-ui";
-import type { CodeConnectionList, CodeEvidenceSnapshot, CodePullLinkView, CodeReviewDecisionView, IssueCodeReviewView } from "@yfp/contracts";
+import type { CodeConnectionList, CodeEvidenceSnapshot, CodePullEventView, CodePullLinkView, CodeReviewDecisionView, IssueCodeReviewView } from "@yfp/contracts";
 
 import { ErrorPanel, LoadingPanel } from "@/components/states";
 import { useWorkspace } from "@/components/workspace";
@@ -75,6 +75,39 @@ function EvidenceSnapshot({ snapshot }: { snapshot: CodeEvidenceSnapshot }) {
   </div>;
 }
 
+const reviewStateText: Record<string, string> = { approved: "批准", changes_requested: "要求修改", commented: "评论" };
+const checksStateText: Record<string, string> = { success: "全部通过", failure: "失败", pending: "运行中" };
+
+function pullEventText(event: CodePullEventView): string {
+  const short = event.sha ? ` ${event.sha.slice(0, 8)}` : "";
+  switch (event.kind) {
+    case "opened": return "打开";
+    case "ready": return "转为可评审";
+    case "pushed": return `推送新提交${short}`;
+    case "review_submitted": return `平台评审：${reviewStateText[event.detail.state ?? ""] ?? event.detail.state ?? "未知"}`;
+    case "checks_changed": return `检查${checksStateText[event.detail.state ?? ""] ?? event.detail.state ?? ""}${event.detail.failing ? `（${event.detail.failing}）` : ""}${short}`;
+    case "merged": return `合并${short}`;
+    case "closed": return "关闭未合并";
+    case "reopened": return "重新打开";
+    case "retitled": return `标题改为「${event.detail.to ?? ""}」`;
+  }
+}
+
+function pullEventColor(event: CodePullEventView): "green" | "red" | "orange" | "blue" | "grey" {
+  if (event.kind === "merged" || (event.kind === "review_submitted" && event.detail.state === "approved") || (event.kind === "checks_changed" && event.detail.state === "success")) return "green";
+  if ((event.kind === "review_submitted" && event.detail.state === "changes_requested") || (event.kind === "checks_changed" && event.detail.state === "failure")) return "red";
+  if (event.kind === "closed") return "grey";
+  if (event.kind === "checks_changed") return "orange";
+  return "blue";
+}
+
+function PullTimeline({ events }: { events: CodePullEventView[] }) {
+  return <details className="code-review-timeline">
+    <summary>PR 时间线（{events.length}）</summary>
+    <ol>{events.map(event => <li key={event.id}><span className="code-review-timeline__dot" data-color={pullEventColor(event)} /><time>{formatDateTime(event.occurredAt)}</time><span>{pullEventText(event)}</span>{event.actor ? <span className="code-review-timeline__actor">{event.actor}</span> : null}</li>)}</ol>
+  </details>;
+}
+
 function LinkEvidence({ link, canManage, onRemove }: { link: CodePullLinkView; canManage: boolean; onRemove: (link: CodePullLinkView) => void }) {
   return <article className="code-review-link" data-testid={`code-review-link-${link.id}`}>
     <header className="code-review-link__header">
@@ -85,7 +118,7 @@ function LinkEvidence({ link, canManage, onRemove }: { link: CodePullLinkView; c
       </div>
       {canManage && link.active ? <Button data-testid={`code-review-remove-${link.id}`} icon={<IconDelete />} onClick={() => onRemove(link)} size="small" theme="borderless" type="danger">移除关联</Button> : null}
     </header>
-    {link.restricted ? <Banner bordered description="当前身份没有此连接的明确仓库读取资格。为避免以项目成员资格越过仓库授权，证据内容不会显示。" fullMode={false} title="证据受限" type="warning" /> : link.error ? <Banner bordered description={`${link.error}。为避免把旧观察当作当前事实，先前证据已隐藏；修复连接或权限后请重新刷新。`} fullMode={false} title="无法确认当前平台证据" type="danger" /> : link.observation ? <><div className="code-review-link__observation"><span>实际观察于 {formatDateTime(link.observation.observedAt)} · 连接配置 v{link.observation.connectionVersion}</span><code>{link.observation.contentHash}</code></div><EvidenceSnapshot snapshot={link.observation.snapshot} /></> : <Banner bordered description="尚未取得平台观察。请在连接实际检查成功后刷新此需求的代码证据；没有观察不会通过任何代码准入。" fullMode={false} title="尚无代码证据" type="warning" />}
+    {link.restricted ? <Banner bordered description="当前身份没有此连接的明确仓库读取资格。为避免以项目成员资格越过仓库授权，证据内容不会显示。" fullMode={false} title="证据受限" type="warning" /> : link.error ? <Banner bordered description={`${link.error}。为避免把旧观察当作当前事实，先前证据已隐藏；修复连接或权限后请重新刷新。`} fullMode={false} title="无法确认当前平台证据" type="danger" /> : link.observation ? <>{link.events.length ? <PullTimeline events={link.events} /> : null}<div className="code-review-link__observation"><span>最近确认于 {formatDateTime(link.confirmedAt ?? link.observation.observedAt)}{link.confirmedAt && link.confirmedAt !== link.observation.observedAt ? ` · 内容自 ${formatDateTime(link.observation.observedAt)} 起未变` : ""} · 连接配置 v{link.observation.connectionVersion}</span><code>{link.observation.contentHash}</code></div><EvidenceSnapshot snapshot={link.observation.snapshot} /></> : <Banner bordered description="尚未取得平台观察。请在连接实际检查成功后刷新此需求的代码证据；没有观察不会通过任何代码准入。" fullMode={false} title="尚无代码证据" type="warning" />}
   </article>;
 }
 
@@ -316,6 +349,11 @@ export function CodeReviewSurface({ issueId, projectId, readOnly = false }: { is
     <section aria-label="关联的 PR/MR" className="code-review__links">
       {data.links.length ? data.links.map(link => <LinkEvidence canManage={data.canManage && !disabled} key={link.id} link={link} onRemove={openRemove} />) : <div className="code-review__empty"><IconLink /><p>尚未关联 PR/MR。仅在项目管理员显式关联活动 PR/MR 后，代码门禁与本地技术评审才适用；没有代码关联的严格流程需求继续使用原有评审和业务验收。</p></div>}
     </section>
+    {data.commits.length || data.restrictedCommits ? <section aria-labelledby="code-review-commits-heading" className="code-review__commits">
+      <header><h3 id="code-review-commits-heading">提到此工作项的提交</h3><p>推送到仓库、提交信息中写有工作项编号的提交，仅作参考，不影响代码准入。PR 的合并提交不重复列出。</p></header>
+      {data.commits.length ? <ul className="code-review-evidence__list">{data.commits.map(commit => <li key={commit.id}><div><code>{commit.sha.slice(0, 8)}</code><strong>{commit.summary}</strong></div><span>{commit.repository} · {commit.branch}{commit.author ? ` · ${commit.author}` : ""}{commit.committedAt ? ` · ${formatDateTime(commit.committedAt)}` : ""}</span>{commit.url ? <a href={commit.url} rel="noreferrer" target="_blank">打开平台提交</a> : null}</li>)}</ul> : null}
+      {data.restrictedCommits ? <p className="code-review-evidence__empty">另有 {data.restrictedCommits} 个提交来自你没有读取资格的仓库，内容不显示。</p> : null}
+    </section> : null}
     <section aria-labelledby="code-review-decision-heading" className="code-review__decisions">
       <header><div><h3 id="code-review-decision-heading">本地技术决定与不可变历史</h3><p>外部平台评审保持为证据。本地批准或要求修改会固定当前需求版本、完整证据指纹及理由；之后的 SHA、检查、策略或需求版本变化都会使旧决定显示为过期。</p></div><Tag color={!hasActiveCodeLinks || hasRestrictedEvidence ? "grey" : currentTechnicalDecision?.kind === "approved" ? "green" : currentTechnicalDecision ? "red" : "orange"} size="small" type="light">{hasRestrictedEvidence ? "历史证据受限" : !hasActiveCodeLinks ? "无代码链接（不适用）" : currentTechnicalDecision ? currentTechnicalDecision.kind === "approved" ? "当前技术批准" : "当前要求修改" : "没有当前技术决定"}</Tag></header>
       {data.decisions.length ? <ol className="code-review__decision-history">{data.decisions.map(decision => <li key={decision.id}><div><Tag color={decision.kind === "approved" ? "green" : decision.kind === "changes_requested" ? "red" : "blue"} size="small" type="light">{decision.kind === "approved" ? "本地技术批准" : decision.kind === "changes_requested" ? "本地要求修改" : "业务验收记录"}</Tag><Tag color={decision.current ? "green" : "orange"} size="small" type="light">{decision.current ? "当前" : "已过期"}</Tag><strong>{decision.actor.name}</strong><span>{formatDateTime(decision.createdAt)} · 需求 v{decision.issueVersion}</span><Button data-testid={`code-review-decision-evidence-${decision.id}`} onClick={() => setDecisionEvidence(decision)} size="small" theme="borderless">查看当时证据</Button></div><p>{decision.reason}</p><code>{decision.contentHash}</code></li>)}</ol> : <p className="code-review-evidence__empty">{hasRestrictedEvidence ? "当前身份不能读取完整的技术决定和业务验收历史；记录是否存在不可据此判断。" : hasActiveCodeLinks ? "尚无本地技术决定或业务验收记录。" : "当前没有活动代码关联；本地技术决定不适用。业务验收记录会在现有 Work 命令实际完成后保留。"}</p>}

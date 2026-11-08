@@ -3,11 +3,12 @@ import type {
   CodeEvidenceSnapshot,
   CodeExternalReview,
   CodeFileEvidence,
+  CodePullSummary,
   CodeRepository,
 } from '@yfp/contracts';
 import { z } from 'zod';
 import type { CodePlatformAccess, CodePlatformPlugin } from './code-platform.js';
-import { createCodeHttp } from './code-platform-http.js';
+import { createCodeHttp, listedRepository, readRepositoryPages } from './code-platform-http.js';
 import { DomainError } from './errors.js';
 
 const PAGE_SIZE = 100;
@@ -36,6 +37,10 @@ const pullRequestSchema = z.object({
   merged: z.boolean(),
   merged_at: nullableString,
   merge_commit_sha: nullableCommitShaSchema,
+  draft: z.boolean().optional(),
+  user: z.object({ login: nonEmptyString.optional() }).passthrough().nullable().optional(),
+  created_at: nullableString,
+  closed_at: nullableString,
   changed_files: z.number().int().nonnegative(),
   head: z.object({ sha: commitShaSchema, ref: nonEmptyString }).passthrough(),
   base: z.object({ sha: commitShaSchema, ref: nonEmptyString }).passthrough(),
@@ -96,10 +101,36 @@ export const githubCodePlatform: CodePlatformPlugin = {
     capabilities: { pullRequests: true, diffs: true, checks: ['check-runs', 'commit-statuses'], externalReviews: true },
   },
 
+  listRepositories(access, search) {
+    return readRepositoryPages(
+      createCodeHttp(access, 'github'), 100,
+      page => `user/repos?per_page=100&page=${page}&sort=full_name&affiliation=owner,collaborator,organization_member`,
+      data => Array.isArray(data) ? data : [],
+      item => listedRepository(item, 'full_name', 'html_url'),
+      search,
+    );
+  },
+
   async inspectRepository(access): Promise<CodeRepository> {
     const repository = parseRepositoryIdentity(access.repository);
     const http = createCodeHttp(access, 'github');
     return readRepository(http, repository);
+  },
+
+  async readRepositoryById(access, id): Promise<CodeRepository> {
+    if (!/^\d{1,20}$/.test(id)) throw new DomainError(400, 'CODE_PLATFORM_REPOSITORY_INVALID', 'GitHub 仓库 id 无效');
+    const { data } = await createCodeHttp(access, 'github').json<unknown>(`repositories/${id}`);
+    const repository = parseCritical(repositorySchema, data, '仓库身份');
+    if (String(repository.id) !== id) throw new DomainError(502, 'CODE_PLATFORM_REPOSITORY_MISMATCH', 'GitHub 返回的仓库 id 与请求不一致');
+    return { id, name: repository.full_name, url: repository.html_url, defaultBranch: repository.default_branch ?? null };
+  },
+
+  async readPullSummary(access, number): Promise<CodePullSummary> {
+    if (!Number.isSafeInteger(number) || number <= 0) {
+      throw new DomainError(400, 'CODE_PLATFORM_PULL_INVALID', 'GitHub 拉取请求编号无效');
+    }
+    const http = createCodeHttp(access, 'github');
+    return pullSummary(await readPullRequest(http, pullRequestPath(parseRepositoryIdentity(access.repository), number), number));
   },
 
   async readPullRequest(access, number): Promise<CodeEvidenceSnapshot> {
@@ -169,6 +200,10 @@ export const githubCodePlatform: CodePlatformPlugin = {
       state: initialPull.merged ? 'merged' : initialPull.state,
       mergedAt: initialPull.merged_at ?? null,
       mergeCommitSha: initialPull.merge_commit_sha ?? null,
+      author: initialPull.user?.login ?? null,
+      draft: initialPull.draft === true,
+      openedAt: initialPull.created_at ?? null,
+      closedAt: initialPull.closed_at ?? null,
       files: filesResult.value,
       filesComplete,
       checks: coalesceChecks([...statusesResult.value, ...checkRunsResult.value]),
@@ -373,6 +408,15 @@ function parseCritical<T>(schema: z.ZodType<T>, value: unknown, name: string): T
     throw new DomainError(502, 'CODE_PLATFORM_INVALID_RESPONSE', `GitHub 返回的${name}格式无效，不能作为代码审查证据`);
   }
   return parsed.data;
+}
+
+function pullSummary(pull: GithubPullRequest): CodePullSummary {
+  return {
+    number: pull.number, url: pull.html_url, title: pull.title, author: pull.user?.login ?? null, draft: pull.draft === true,
+    headSha: pull.head.sha, headBranch: pull.head.ref, targetBranch: pull.base.ref,
+    state: pull.merged ? 'merged' : pull.state, openedAt: pull.created_at ?? null, mergedAt: pull.merged_at ?? null,
+    closedAt: pull.closed_at ?? null, mergeCommitSha: pull.merge_commit_sha ?? null,
+  };
 }
 
 function pullFingerprint(pull: GithubPullRequest): string {

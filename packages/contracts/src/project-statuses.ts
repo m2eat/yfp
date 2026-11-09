@@ -42,7 +42,7 @@ export type StatusChangeVia = 'ui' | 'agent' | 'automation' | 'webhook' | 'syste
 export type IssueStatusChangeView = {
   id: string; issueId: string; fromStatusId: string | null; toStatusId: string; fromStage: IssueStatus | null; toStage: IssueStatus;
   actorId: string; via: StatusChangeVia; runId: string | null; note: string | null; createdAt: string;
-  fromHandlerId: string | null; toHandlerId: string | null; fields: Array<{ label: string; value: string }> | null;
+  fromHandlerId: string | null; toHandlerId: string | null; fields: Array<{ label: string; value: string }> | null; sentBack: boolean;
 };
 
 /** Default names of the fixed stages. */
@@ -136,8 +136,21 @@ export type IssueTransitionOption = {
   handoff: { role: AppointedIssueRole; personId: string | null; mustChoose: boolean; claimable: boolean } | null;
   requiresNote: boolean; entryFields: string[];
 };
-/** Every other active status of the project, as the current user could or could not move the issue there. */
-export type IssueTransitionsView = { issueId: string; version: number; options: IssueTransitionOption[] };
+/**
+ * Every other active status of the project, as the current user could or could not move the issue there; whether the
+ * user can claim the issue from the claim queue; and where sending it back would take it.
+ */
+export type IssueTransitionsView = {
+  issueId: string; version: number; options: IssueTransitionOption[];
+  claim: { role: AppointedIssueRole; available: boolean; reason: string | null } | null;
+  sendBack: { statusId: string; statusName: string; stage: IssueStatus; available: boolean; reason: string | null } | null;
+};
+
+export const claimIssueInputSchema = z.object({ version: z.number().int().positive() }).strict();
+export type ClaimIssueInput = z.input<typeof claimIssueInputSchema>;
+/** Sends the issue back to the status it came from; the reason is required. */
+export const sendBackIssueInputSchema = z.object({ version: z.number().int().positive(), reason: z.string().trim().min(1).max(2_000) }).strict();
+export type SendBackIssueInput = z.input<typeof sendBackIssueInputSchema>;
 
 /** Places an issue right after `previousId` and right before `nextId`, its neighbours in the manual order as last seen. */
 export const reorderIssueInputSchema = z.object({

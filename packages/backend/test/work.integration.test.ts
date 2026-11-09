@@ -971,6 +971,50 @@ describe('项目状态与状态历史', () => {
     expect(await notices(f, 'issue_handed_off')).toEqual([]);
   });
 
+  it('待认领的工作项只能由有对应职责的成员认领，同时认领只有一人成功，认领可撤回', async () => {
+    const f = await fixture(false);
+    const first = await addMember(f, '测试一', ['tester']);
+    const second = await addMember(f, '测试二', ['tester']);
+    const queue = (await work.createStatus(f.manager, f.projectId, { name: '待测试', stage: 'active', color: 'teal', handlerRole: 'tester', claimable: true }))
+      .statuses.find(status => status.name === '待测试')!;
+    const started_ = await started(f, '认领测试');
+    const waiting = await work.moveIssueStatus(f.employee, started_.id, { version: started_.rowVersion, statusId: queue.id });
+    expect((await work.listTransitions(f.employee, waiting.id)).claim).toEqual({ role: 'tester', available: false, reason: '只有有测试人职责、可接单的项目成员可以认领' });
+    expect((await work.listTransitions(first, waiting.id)).claim).toEqual({ role: 'tester', available: true, reason: null });
+    await expect(work.claimIssue(f.employee, waiting.id, { version: waiting.rowVersion })).rejects.toMatchObject({ code: 'CLAIM_NOT_ELIGIBLE' });
+    const results = await Promise.allSettled([
+      work.claimIssue(first, waiting.id, { version: waiting.rowVersion }), work.claimIssue(second, waiting.id, { version: waiting.rowVersion }),
+    ]);
+    const claimed = results.flatMap(result => result.status === 'fulfilled' ? [result.value] : []);
+    expect(claimed).toHaveLength(1);
+    const winner = claimed[0]!.testerId === first.personId ? first : second;
+    expect(claimed[0]).toMatchObject({ testerId: winner.personId, handlerId: winner.personId, awaitingClaim: false });
+    await expect(work.claimIssue(winner, waiting.id, { version: claimed[0]!.rowVersion })).rejects.toMatchObject({ code: 'ISSUE_NOT_CLAIMABLE' });
+    await work.releaseClaim(winner, waiting.id, claimed[0]!.rowVersion);
+    expect(await work.getIssue(f.manager, waiting.id)).toMatchObject({ testerId: null, handlerId: null, awaitingClaim: true });
+  });
+
+  it('打回回到进入当前状态之前的状态与处理人，记入次数；只能在阶段内或从验收打回', async () => {
+    const f = await fixture(false);
+    const tester = await addMember(f, '测试工程师', ['tester']);
+    const other = await addMember(f, '旁观成员', ['executor']);
+    const testing = (await work.createStatus(f.manager, f.projectId, { name: '测试中', stage: 'active', color: 'teal', handlerRole: 'tester' }))
+      .statuses.find(status => status.name === '测试中')!;
+    const issue = await started(f, '打回测试');
+    expect((await work.listTransitions(f.employee, issue.id)).sendBack).toBeNull();
+    await expect(work.sendBackIssue(f.employee, issue.id, { version: issue.rowVersion, reason: '不该打回' }))
+      .rejects.toMatchObject({ code: 'SEND_BACK_UNAVAILABLE', message: '只能在同一阶段内打回，或从待验收打回进行中；更早的步骤请使用流转' });
+    const handed = await work.moveIssueStatus(f.employee, issue.id, { version: issue.rowVersion, statusId: testing.id, handoff: { handlerId: tester.personId } });
+    expect((await work.listTransitions(tester, handed.id)).sendBack).toMatchObject({ statusId: issue.statusId, stage: 'active', available: true });
+    await expect(work.sendBackIssue(other, handed.id, { version: handed.rowVersion, reason: '想打回' })).rejects.toMatchObject({ code: 'SEND_BACK_DENIED' });
+    const sent = await work.sendBackIssue(tester, handed.id, { version: handed.rowVersion, reason: '登录失败' });
+    expect(sent).toMatchObject({ statusId: issue.statusId, handlerId: f.employee.personId, testerId: tester.personId, sendBackCount: 1 });
+    expect((await work.listStatusChanges(f.manager, issue.id)).at(-1)).toMatchObject({ sentBack: true, note: '登录失败', fromHandlerId: tester.personId, toHandlerId: f.employee.personId });
+    expect(await notices(f, 'issue_returned')).toEqual([{ personId: f.employee.personId, message: '打回测试 被打回到「进行中」：登录失败' }]);
+    await expect(work.sendBackIssue(f.employee, sent.id, { version: sent.rowVersion, reason: '再打回' }))
+      .rejects.toMatchObject({ code: 'SEND_BACK_UNAVAILABLE', message: '刚被打回的工作项不能再打回' });
+  });
+
   it('每个项目有七个默认状态，工作项创建时落在所属阶段的第一个状态并记入历史', async () => {
     const f = await fixture(false);
     const statuses = await work.listStatuses(f.employee, f.projectId);

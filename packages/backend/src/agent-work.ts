@@ -60,6 +60,13 @@ const projectCandidateToolInputSchema = z.object({
   weekStart: z.iso.date().optional(),
   issueId: idSchema.optional().describe('为该工作项排序候选人：模块负责人、技能与熟练度、岗位、容量、职级与当前负载'),
 }).strict();
+const issueVersionToolInputSchema = z.object({
+  issueId: idSchema,
+  version: z.number().int().positive().describe('最近读取到的工作项 version'),
+}).strict();
+const sendBackToolInputSchema = issueVersionToolInputSchema.extend({
+  reason: z.string().trim().min(1).max(2_000).describe('打回原因，会通知收到工作的人'),
+}).strict();
 const agentHandoffSchema = handoffInputSchema.describe(
   '移交信息：目标状态的处理人（work_get_transitions 中 handoff.mustChoose 为 true 时必填，须有对应职责，可用 work_list_project_candidates 按 duty 推荐）、附言、各项必填信息（按名称填写）',
 );
@@ -636,7 +643,7 @@ export function createWorkAgentContribution(runtime: Runtime, work: WorkService,
         risk: 'direct',
         action: 'move_issue_status',
         scopes: [PROJECT_SCOPE],
-        description: '把工作项移到同一阶段内的另一个状态（如进行中阶段内从“开发中”移到“测试中”），不改变阶段；跨阶段请用对应的流转工具。负责人或项目负责人可移动进行中的工作，已结束工作的状态（结论）只有项目负责人能改。可撤销。',
+        description: '把工作项移到同一阶段内的另一个状态（如进行中阶段内从“开发中”移到“测试中”），不改变阶段；跨阶段请用对应的流转工具。当前处理人（没有处理人时为负责人）或项目负责人可移动进行中的工作，已结束工作的状态（结论）只有项目负责人能改。目标状态有移交要求时（见 work_get_transitions 的 handoff、requiresNote、entryFields）须提供 handoff。移交给他人前请先向用户确认人选。可撤销。',
         inputSchema: moveIssueStatusToolInputSchema,
         available: (actor, scope) => projectAvailable(work, actor, scope, false),
         execute: async (context, input) => {
@@ -648,6 +655,48 @@ export function createWorkAgentContribution(runtime: Runtime, work: WorkService,
             issueId: parsed.issueId, move: {
               version: parsed.version, statusId: parsed.statusId, ...(parsed.note ? { note: parsed.note } : {}), ...(parsed.handoff ? { handoff: parsed.handoff } : {}),
             },
+          });
+          await recordIssueResults(context, work, [issue], {});
+          return { ...issue, activity };
+        },
+      },
+      {
+        name: 'work_claim_issue',
+        contractVersion: CONTRACT_VERSION,
+        risk: 'direct',
+        action: 'claim_issue',
+        scopes: [PROJECT_SCOPE],
+        description: '以用户本人认领一个待认领的工作项（awaitingClaim 为 true）：用户须有该状态处理角色对应的职责，认领后成为该角色的人和当前处理人。可撤销。',
+        inputSchema: issueVersionToolInputSchema,
+        available: (actor, scope) => projectAvailable(work, actor, scope, false),
+        execute: async (context, input) => {
+          const { data } = await requireToolProject(work, context, false);
+          const parsed = input as z.infer<typeof issueVersionToolInputSchema>;
+          await requireScopedIssue(work, context, data.projectId, parsed.issueId);
+          await context.bindTarget(workResourceRef('project', data.projectId));
+          const { result: issue, activity } = await runAgentCommand<IssueView>(commands, context, 'work.claim_issue', {
+            issueId: parsed.issueId, claim: { version: parsed.version },
+          });
+          await recordIssueResults(context, work, [issue], {});
+          return { ...issue, activity };
+        },
+      },
+      {
+        name: 'work_send_back_issue',
+        contractVersion: CONTRACT_VERSION,
+        risk: 'direct',
+        action: 'send_back_issue',
+        scopes: [PROJECT_SCOPE],
+        description: '把工作项打回到它进入当前状态之前的状态（见 work_get_transitions 的 sendBack），由那里的处理人重新处理；必须给出原因，并计入打回次数。只能在同一阶段内打回，或从待验收打回进行中。当前处理人或项目负责人可以打回。不可撤销，执行前请向用户确认原因。',
+        inputSchema: sendBackToolInputSchema,
+        available: (actor, scope) => projectAvailable(work, actor, scope, false),
+        execute: async (context, input) => {
+          const { data } = await requireToolProject(work, context, false);
+          const parsed = input as z.infer<typeof sendBackToolInputSchema>;
+          await requireScopedIssue(work, context, data.projectId, parsed.issueId);
+          await context.bindTarget(workResourceRef('project', data.projectId));
+          const { result: issue, activity } = await runAgentCommand<IssueView>(commands, context, 'work.send_back_issue', {
+            issueId: parsed.issueId, sendBack: { version: parsed.version, reason: parsed.reason },
           });
           await recordIssueResults(context, work, [issue], {});
           return { ...issue, activity };

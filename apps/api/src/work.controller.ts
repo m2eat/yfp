@@ -40,6 +40,8 @@ import {
   intakeRejectInputSchema,
   issueInputSchema,
   issueRoleSchema,
+  claimIssueInputSchema,
+  sendBackIssueInputSchema,
   projectRoleUpdateInputSchema,
   issueQuerySchema,
   issueUpdateInputSchema,
@@ -665,6 +667,16 @@ export class WorkController {
   @Get('issues/:issueId/transitions')
   listTransitions(@Req() request: Request, @Param('issueId') issueId: unknown) {
     return this.work.listTransitions(this.auth.requireActor(request), idSchema.parse(issueId));
+  }
+
+  @Post('issues/:issueId/claim')
+  claimIssue(@Req() request: Request, @Param('issueId') issueId: unknown, @Body() body: unknown) {
+    return this.uiCommand(request, 'work.claim_issue', { issueId: idSchema.parse(issueId), claim: claimIssueInputSchema.parse(body) });
+  }
+
+  @Post('issues/:issueId/send-back')
+  sendBackIssue(@Req() request: Request, @Param('issueId') issueId: unknown, @Body() body: unknown) {
+    return this.uiCommand(request, 'work.send_back_issue', { issueId: idSchema.parse(issueId), sendBack: sendBackIssueInputSchema.parse(body) });
   }
 
   @Post('issues/:issueId/move-status')

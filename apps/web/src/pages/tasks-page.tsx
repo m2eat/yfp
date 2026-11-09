@@ -464,7 +464,10 @@ function StatusActions({ item, onSaved, primary = false }: { item: WorkItem; onS
   const go = (option: IssueTransitionOption) => moves.perform(item, option);
   const failure = moves.reasonDialog;
   if (primary) {
-    if (main) return <div className="flex flex-col gap-2"><Button loading={moves.saving} onClick={() => go(main)}>{optionLabel(main, simple)}</Button>{failure}</div>;
+    const claim = transitions.data?.version === item.rowVersion ? transitions.data.claim : null;
+    const claimButton = claim?.available ? <Button loading={moves.saving} onClick={() => void moves.claim(item)} theme="solid">认领</Button> : null;
+    if (main) return <div className="flex flex-col gap-2">{claimButton}<Button loading={moves.saving} onClick={() => go(main)}>{optionLabel(main, simple)}</Button>{failure}</div>;
+    if (claimButton) return <div className="flex flex-col gap-2">{claimButton}{failure}</div>;
     // An acceptor or manager waiting on the code gate sees why acceptance is not open yet.
     const gated = !simple && item.status === "review" && (item.acceptorId === session.person.id || options.some(option => option.action === "cancel" && option.available))
       ? forward.find(option => option.action === "complete" && option.isDefault && option.reason) : undefined;
@@ -552,18 +555,25 @@ function LifecycleActions({ item, onSaved }: { item: WorkItem; onSaved: (next: W
     ? workApi.returnIssue(item.id, { version: command!.version, reason }, session.csrfToken)
     : workApi.reopenIssue(item.id, { version: command!.version, reason }, session.csrfToken) });
   const transitions = useIssueTransitions(item);
-  const offered = transitions.data?.version === item.rowVersion ? transitions.data.options : [];
-  const returnable = offered.some(option => option.action === "return" && option.available);
+  const moves = useBoardMoves(onSaved);
+  const current = transitions.data?.version === item.rowVersion ? transitions.data : null;
+  const offered = current?.options ?? [];
+  const back = current?.sendBack?.available ? current.sendBack : null;
+  // Sending back from review to where the work came from covers a return.
+  const returnable = !(back && back.stage === "active") && offered.some(option => option.action === "return" && option.available);
   const reopenable = offered.some(option => option.action === "reopen" && option.available);
-  if (!command && !returnable && !reopenable) return null;
-  return <div className="flex flex-col gap-2">{command ? <Form<ReasonValues> autoScrollToError onSubmitFail={focusFirstInvalidField} onValueChange={() => setDirty(true)} onSubmit={values => {
+  if (!command && !returnable && !reopenable && !back) return null;
+  return <div className="flex flex-col gap-2">
+    {back && !command ? <Button onClick={() => moves.sendBack(item, back)} theme="outline" type="danger">打回到「{back.statusName}」</Button> : null}
+    {moves.reasonDialog}
+    {command ? <Form<ReasonValues> autoScrollToError onSubmitFail={focusFirstInvalidField} onValueChange={() => setDirty(true)} onSubmit={values => {
     const reason = String(values.reason ?? "").trim();
     if (!reason) return setError("请填写原因。");
     mutation.mutate(reason, { onSuccess: updated => { setCommand(null); setDirty(false); markClean(); onSaved(updated); }, onError: failure => setError(issueError(failure, "无法执行该操作")) });
   }}><Form.TextArea field="reason" label="原因" maxLength={2000} rows={3} rules={[{ required: true, message: "请填写原因。" }]} />
   {error ? <Banner bordered description={error} fullMode={false} title="操作失败" type="danger" /> : null}
   <Button htmlType="submit" loading={mutation.isPending}>{command.kind === "return" ? "确认退回" : "确认重新打开"}</Button>
-  <Button disabled={mutation.isPending} onClick={() => { setCommand(null); setDirty(false); markClean(); }} theme="borderless">取消</Button></Form> : <Button onClick={() => setCommand({ kind: returnable ? "return" : "reopen", version: item.rowVersion })} theme="outline">{returnable ? "退回返工" : "重新打开"}</Button>}</div>;
+  <Button disabled={mutation.isPending} onClick={() => { setCommand(null); setDirty(false); markClean(); }} theme="borderless">取消</Button></Form> : returnable || reopenable ? <Button onClick={() => setCommand({ kind: returnable ? "return" : "reopen", version: item.rowVersion })} theme="outline">{returnable ? "退回返工" : "重新打开"}</Button> : null}</div>;
 }
 
 function WorkItemHistory({ item }: { item: WorkItem }) {
@@ -735,6 +745,7 @@ export function TaskDetailSurface({ taskId, initialIntent, embedded = false }: {
               {item.handlerRole ? <div><dt>当前处理人</dt><dd>
                 {item.awaitingClaim ? `待认领（${roleName(workflow.data, item.handlerRole)}）` : `${item.handler?.name ?? "未指定"} · ${roleName(workflow.data, item.handlerRole)}`}
               </dd></div> : null}
+              {item.sendBackCount > 0 ? <div><dt>打回次数</dt><dd>{item.sendBackCount}</dd></div> : null}
               {item.committedDueAt || itemScenario.visibleFields.includes("targetDate") ? <div><dt>{item.committedDueAt ? "承诺截止" : "目标日期"}</dt><dd>{item.committedDueAt ? formatDateTime(item.committedDueAt) : formatDate(item.targetDate)}</dd></div> : null}
               <div><dt>所属项目</dt><dd>{projectLabel}</dd></div>
               <div><dt>固定流程</dt><dd>{simpleWorkflow ? "简洁协作" : "严格安排"} · 契约 v{item.workflow.contractVersion} · 配置 v{item.workflow.scenarioVersion}</dd></div>

@@ -6,6 +6,8 @@ import {
   issueUpdateInputSchema,
   markdownContentSchema,
   moveIssueStatusInputSchema,
+  claimIssueInputSchema,
+  sendBackIssueInputSchema,
   reorderIssueInputSchema,
   resourceRefSchema,
   simpleIssueAssignmentInputSchema,
@@ -31,6 +33,8 @@ export const createIssueCommandInput = z.object({ projectId: id, issue: issueInp
 export const updateIssueCommandInput = z.object({ issueId: id, changes: issueUpdateInputSchema }).strict();
 export const transitionIssueCommandInput = z.object({ issueId: id, transition: transitionInputSchema }).strict();
 export const moveIssueStatusCommandInput = z.object({ issueId: id, move: moveIssueStatusInputSchema }).strict();
+export const claimIssueCommandInput = z.object({ issueId: id, claim: claimIssueInputSchema }).strict();
+export const sendBackIssueCommandInput = z.object({ issueId: id, sendBack: sendBackIssueInputSchema }).strict();
 export const reorderIssueCommandInput = z.object({ issueId: id, place: reorderIssueInputSchema }).strict();
 export const assignSimpleIssueCommandInput = z.object({ issueId: id, assignment: simpleIssueAssignmentInputSchema }).strict();
 export const batchUpdateIssuesCommandInput = z.object({
@@ -138,6 +142,34 @@ export function createWorkCommands(runtime: Runtime, work: WorkService, collabor
         issueId: id, rowVersion: z.number().int().positive(), previousStatusId: id,
       }).parse(data);
       await work.moveIssueStatus(actor, issueId, { version: rowVersion, statusId: previousStatusId }, undefined, { undo: true }).catch(staleUndo);
+    },
+  };
+
+  // Undoable: taking back a claim puts the issue back in the claim queue.
+  const claimIssue: CommandDefinition<z.output<typeof claimIssueCommandInput>, IssueView> = {
+    name: 'work.claim_issue',
+    owner: 'work',
+    risk: 'direct',
+    input: claimIssueCommandInput,
+    async execute(actor, input, via) {
+      const issue = await work.claimIssue(actor, input.issueId, input.claim, via.kind === 'agent' ? via.run : undefined);
+      return { result: issue, subject: issueRef(issue.id), summary: `认领工作项「${issue.title}」`, undo: { issueId: issue.id, rowVersion: issue.rowVersion } };
+    },
+    async undo(actor, data) {
+      const { issueId, rowVersion } = z.object({ issueId: id, rowVersion: z.number().int().positive() }).parse(data);
+      await work.releaseClaim(actor, issueId, rowVersion).catch(staleUndo);
+    },
+  };
+
+  // Not undoable, like transitions: sending back is a counted fact of the issue's history.
+  const sendBackIssue: CommandDefinition<z.output<typeof sendBackIssueCommandInput>, IssueView> = {
+    name: 'work.send_back_issue',
+    owner: 'work',
+    risk: 'direct',
+    input: sendBackIssueCommandInput,
+    async execute(actor, input, via) {
+      const issue = await work.sendBackIssue(actor, input.issueId, input.sendBack, via.kind === 'agent' ? via.run : undefined);
+      return { result: issue, subject: issueRef(issue.id), summary: `将工作项「${issue.title}」打回到「${issue.statusName}」` };
     },
   };
 
@@ -268,7 +300,7 @@ export function createWorkCommands(runtime: Runtime, work: WorkService, collabor
     },
   };
 
-  return [createIssue, updateIssue, transitionIssue, moveIssueStatus, reorderIssue, publishComment, assignSimpleIssue, batchUpdateIssues, setDependencies, messagePeople];
+  return [createIssue, updateIssue, transitionIssue, moveIssueStatus, claimIssue, sendBackIssue, reorderIssue, publishComment, assignSimpleIssue, batchUpdateIssues, setDependencies, messagePeople];
 }
 
 function batchSummary(issues: readonly IssueView[]): string {

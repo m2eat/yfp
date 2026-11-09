@@ -145,8 +145,12 @@ import {
   type MoveIssueStatusInput,
   type ProjectStatusView,
   type StatusChangeVia,
+  claimIssueInputSchema,
   defaultHandlerRoles,
   handoffInputSchema,
+  sendBackIssueInputSchema,
+  type ClaimIssueInput,
+  type SendBackIssueInput,
   type HandoffInput,
   issueRoleLabels,
   issueRoleSchema,
@@ -1904,7 +1908,7 @@ export class WorkService {
         status: 'active', statusId: target.id, ...plan.roles, responseNote: parsed.reason, rowVersion: sql`${issues.rowVersion} + 1`, updatedAt: new Date().toISOString(),
       }).where(and(eq(issues.tenantId, actor.tenantId), eq(issues.id, issue.id), eq(issues.rowVersion, parsed.version))).returning();
       if (!updated) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
-      await this.recordStatusChange(tx, actor, issue, updated, {}, parsed.reason, plan.fields);
+      await this.recordStatusChange(tx, actor, issue, updated, { sentBack: true }, parsed.reason, plan.fields);
       await this.audit(tx, actor, 'issue.returned', issue.id, { reason: parsed.reason });
       if (updated.assigneeId) {
         await this.enqueueNotification(tx, {
@@ -2012,8 +2016,27 @@ export class WorkService {
       const active = workflow.statuses.filter(status => !status.archived);
       const firstOfStage = new Map<IssueStatus, string>();
       for (const status of active) if (!firstOfStage.has(status.stage)) firstOfStage.set(status.stage, status.id);
+      const claimRole = appointedRole(issue.handlerRole);
+      let claim: IssueTransitionsView['claim'] = null;
+      if (claimRole && !issue.handlerId) {
+        let reason = denied;
+        if (!reason) {
+          try {
+            await this.assertClaimant(tx, actor, issue.projectId, claimRole);
+          } catch (error) {
+            if (!(error instanceof DomainError)) throw error;
+            reason = error.message;
+          }
+        }
+        claim = { role: claimRole, available: reason === null, reason };
+      }
+      const back = await this.sendBackTarget(tx, issue);
+      const sendBackReason = denied ?? this.sendBackDenied(issue, actor, manager);
       return {
-        issueId: issue.id, version: issue.rowVersion,
+        issueId: issue.id, version: issue.rowVersion, claim,
+        sendBack: back.status ? {
+          statusId: back.status.id, statusName: back.status.name, stage: back.status.stage, available: sendBackReason === null, reason: sendBackReason,
+        } : null,
         options: active.filter(status => status.id !== issue.statusId && (enabled.has(status.stage) || status.stage === issue.status)).map(status => {
           const { action, reason } = verdicts.get(status.stage)!;
           return {
@@ -2318,7 +2341,7 @@ export class WorkService {
     return rows.map(row => ({
       id: row.id, issueId: row.issueId, fromStatusId: row.fromStatusId, toStatusId: row.toStatusId, fromStage: row.fromStage,
       toStage: row.toStage, actorId: row.actorId, via: row.via, runId: row.runId, note: row.note, createdAt: row.createdAt,
-      fromHandlerId: row.fromHandlerId, toHandlerId: row.toHandlerId, fields: row.fields,
+      fromHandlerId: row.fromHandlerId, toHandlerId: row.toHandlerId, fields: row.fields, sentBack: row.sentBack,
     }));
   }
 
@@ -2355,6 +2378,112 @@ export class WorkService {
       await this.notifyHandoff(tx, actor, issue, updated, target, plan.note, []);
       return (await this.toIssueViews(actor, [updated], await this.authorizedProjectIds(actor), tx))[0]!;
     });
+  }
+
+  /**
+   * Takes an issue waiting in the claim queue: a writable member holding the duty of the status's handler role becomes
+   * that role's person, and so the handler. The issue lock lets only one of two claimers through.
+   */
+  async claimIssue(actor: Actor, issueId: string, input: ClaimIssueInput, run?: { id: string; token: string }): Promise<IssueView> {
+    const parsed = claimIssueInputSchema.parse(input);
+    return tenantTransaction(this.runtime, actor, 'work', 'work.claim_issue', async tx => {
+      const issue = await this.lockIssue(tx, actor.tenantId, issueId);
+      if (run) await this.assertWritableRun(tx, actor, issue.projectId, run);
+      await this.requireWritableProject(actor, issue.projectId, false, tx);
+      if (issue.rowVersion !== parsed.version) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
+      const role = appointedRole(issue.handlerRole);
+      if (!role || issue.handlerId) throw new DomainError(409, 'ISSUE_NOT_CLAIMABLE', '该工作项没有在等待认领');
+      await this.assertClaimant(tx, actor, issue.projectId, role);
+      const [updated] = await tx.update(issues).set({
+        [`${role}Id`]: actor.personId, rowVersion: sql`${issues.rowVersion} + 1`, updatedAt: new Date().toISOString(),
+      }).where(and(eq(issues.tenantId, actor.tenantId), eq(issues.id, issue.id), eq(issues.rowVersion, parsed.version))).returning();
+      if (!updated) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
+      await this.audit(tx, actor, 'issue.claimed', issue.id, { role });
+      return (await this.toIssueViews(actor, [updated], await this.authorizedProjectIds(actor), tx))[0]!;
+    });
+  }
+
+  /** Undoes the actor's claim while nothing else changed the issue: the role is empty again and the issue waits. */
+  async releaseClaim(actor: Actor, issueId: string, version: number): Promise<void> {
+    await tenantTransaction(this.runtime, actor, 'work', 'work.release_claim', async tx => {
+      const issue = await this.lockIssue(tx, actor.tenantId, issueId);
+      const role = appointedRole(issue.handlerRole);
+      if (issue.rowVersion !== version || !role || issue[`${role}Id`] !== actor.personId) {
+        throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
+      }
+      await tx.update(issues).set({ [`${role}Id`]: null, rowVersion: sql`${issues.rowVersion} + 1`, updatedAt: new Date().toISOString() })
+        .where(and(eq(issues.tenantId, actor.tenantId), eq(issues.id, issue.id)));
+      await this.audit(tx, actor, 'issue.claim_released', issue.id, { role });
+    });
+  }
+
+  /**
+   * Sends the issue back to the status it came from, with a reason; the handler there takes it again. Only within a
+   * stage, or from review back to active work; earlier steps are reached by transitions. The current handler or a project
+   * manager may, and in review also the reviewer and acceptor, as with a return.
+   */
+  async sendBackIssue(
+    actor: Actor, issueId: string, input: SendBackIssueInput, run?: { id: string; token: string }, via: StatusChangeVia = run ? 'agent' : 'ui',
+  ): Promise<IssueView> {
+    const parsed = sendBackIssueInputSchema.parse(input);
+    const sent = await tenantTransaction(this.runtime, actor, 'work', 'work.send_back_issue', async tx => {
+      const issue = await this.lockIssue(tx, actor.tenantId, issueId);
+      if (run) await this.assertWritableRun(tx, actor, issue.projectId, run);
+      const authorization = await this.requireWritableProject(actor, issue.projectId, false, tx);
+      if (issue.rowVersion !== parsed.version) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
+      const target = await this.sendBackTarget(tx, issue);
+      if (!target.status) throw new DomainError(409, 'SEND_BACK_UNAVAILABLE', target.reason);
+      const denied = this.sendBackDenied(issue, actor, authorization.membership.role === 'manager');
+      if (denied) throw new DomainError(403, 'SEND_BACK_DENIED', denied);
+      const [updated] = await tx.update(issues).set({
+        status: target.status.stage, statusId: target.status.id, ...(issue.status === 'review' ? { responseNote: parsed.reason } : {}),
+        rowVersion: sql`${issues.rowVersion} + 1`, updatedAt: new Date().toISOString(),
+      }).where(and(eq(issues.tenantId, actor.tenantId), eq(issues.id, issue.id), eq(issues.rowVersion, parsed.version))).returning();
+      if (!updated) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
+      await this.recordStatusChange(tx, actor, issue, updated, { via, runId: run?.id ?? null, sentBack: true }, parsed.reason);
+      await this.audit(tx, actor, 'issue.sent_back', issue.id, { from: issue.statusId, to: target.status.id, reason: parsed.reason });
+      if (updated.handlerId && updated.handlerId !== actor.personId) {
+        await this.enqueueNotification(tx, {
+          actor, source: issueNotificationSource(issue.id, updated.rowVersion), eventKey: `issue:${issue.id}:sent_back:${updated.rowVersion}`,
+          kind: 'issue_returned', message: `${issue.title} 被打回到「${target.status.name}」：${parsed.reason}`, personIds: [updated.handlerId],
+        });
+      }
+      await this.notifyHandoff(tx, actor, issue, updated, target.status, parsed.reason, [updated.handlerId]);
+      return (await this.toIssueViews(actor, [updated], await this.authorizedProjectIds(actor), tx))[0]!;
+    });
+    await this.requestManagementScan(actor, sent.projectId, `issue:${sent.id}:sent_back:${sent.rowVersion}`);
+    return sent;
+  }
+
+  /** The status the issue came from when a send-back can take it there, or why it cannot. */
+  private async sendBackTarget(tx: Transaction, issue: IssueRecord): Promise<{ status: ProjectStatusRecord; reason: null } | { status: null; reason: string }> {
+    if (issue.status === 'done' || issue.status === 'cancelled') return { status: null, reason: '已结束的工作项需先重新打开' };
+    const [last] = await tx.select().from(issueStatusChanges)
+      .where(and(eq(issueStatusChanges.tenantId, issue.tenantId), eq(issueStatusChanges.issueId, issue.id)))
+      .orderBy(desc(issueStatusChanges.createdAt)).limit(1);
+    if (!last || last.toStatusId !== issue.statusId || !last.fromStatusId || !last.fromStage) return { status: null, reason: '没有可打回的上一个状态' };
+    // Sending back again would only bounce the work forward to whoever sent it.
+    if (last.sentBack) return { status: null, reason: '刚被打回的工作项不能再打回' };
+    if (last.fromStage !== issue.status && !(issue.status === 'review' && last.fromStage === 'active')) {
+      return { status: null, reason: '只能在同一阶段内打回，或从待验收打回进行中；更早的步骤请使用流转' };
+    }
+    const [status] = await tx.select().from(projectStatuses).where(and(eq(projectStatuses.tenantId, issue.tenantId), eq(projectStatuses.id, last.fromStatusId)));
+    if (!status || status.archived) return { status: null, reason: `上一个状态「${status?.name ?? ''}」已停用` };
+    return { status, reason: null };
+  }
+
+  private sendBackDenied(issue: IssueRecord, actor: Actor, manager: boolean): string | null {
+    const reviewing = issue.status === 'review' && (issue.reviewerId === actor.personId || issue.acceptorId === actor.personId);
+    return manager || drivesIssue(issue, actor.personId) || reviewing ? null : '仅当前处理人或项目负责人可以打回';
+  }
+
+  private async assertClaimant(tx: Transaction, actor: Actor, projectId: string, role: AppointedIssueRole): Promise<void> {
+    try {
+      await this.eligibleMember(tx, actor.tenantId, projectId, actor.personId, role);
+    } catch (error) {
+      if (!(error instanceof DomainError)) throw error;
+      throw new DomainError(403, 'CLAIM_NOT_ELIGIBLE', `只有有${await this.roleLabel(tx, actor.tenantId, projectId, role)}职责、可接单的项目成员可以认领`);
+    }
   }
 
   async listDependencies(actor: Actor, issueId: string): Promise<IssueView['dependencySummaries']> {
@@ -2897,7 +3026,7 @@ export class WorkService {
     const assigneeIds = [...new Set(records.flatMap(issue => [issue.assigneeId, issue.handlerId]).filter((id): id is string => id !== null))];
     const statusIds = [...new Set(records.map(issue => issue.statusId))];
     const projectIds = [...new Set(records.map(issue => issue.projectId))];
-    const [assignees, dependencies, statusRows, priorityRows] = await Promise.all([
+    const [assignees, dependencies, statusRows, priorityRows, sendBacks] = await Promise.all([
       assigneeIds.length > 0
         ? db.select().from(people).where(and(eq(people.tenantId, actor.tenantId), inArray(people.id, assigneeIds)))
         : Promise.resolve([]),
@@ -2908,7 +3037,11 @@ export class WorkService {
         .where(and(eq(projectStatuses.tenantId, actor.tenantId), inArray(projectStatuses.id, statusIds))),
       db.select().from(projectPrioritySettings)
         .where(and(eq(projectPrioritySettings.tenantId, actor.tenantId), inArray(projectPrioritySettings.projectId, projectIds))),
+      db.select({ issueId: issueStatusChanges.issueId, count: sql<number>`count(*)::int` }).from(issueStatusChanges)
+        .where(and(eq(issueStatusChanges.tenantId, actor.tenantId), inArray(issueStatusChanges.issueId, issueIds), eq(issueStatusChanges.sentBack, true)))
+        .groupBy(issueStatusChanges.issueId),
     ]);
+    const sendBackCounts = new Map(sendBacks.map(row => [row.issueId, Number(row.count)]));
     const statusMap = new Map(statusRows.map(status => [status.id, status]));
     const prioritySetting = (projectId: string, level: IssuePriority) => priorityRows.find(row => row.projectId === projectId && row.level === level);
     const assigneeMap = new Map(assignees.map(person => [person.id, person]));
@@ -2928,7 +3061,7 @@ export class WorkService {
       return {
         statusName: status.name, statusColor: status.color,
         handlerRole: issue.handlerRole, handlerId: issue.handlerId, handler: handler ? toPersonView(handler) : null,
-        awaitingClaim: issue.handlerId === null && appointedRole(issue.handlerRole) !== null,
+        awaitingClaim: issue.handlerId === null && appointedRole(issue.handlerRole) !== null, sendBackCount: sendBackCounts.get(issue.id) ?? 0,
         priorityLabel: priority?.label ?? issuePriorityLabels[issue.priority], priorityColor: priority?.color ?? defaultPriorityColors[issue.priority],
         number: issue.number, key: issue.key, moduleId: issue.moduleId, milestoneId: issue.milestoneId, labels: issue.labels,
         id: issue.id, projectId: issue.projectId, teamId: issue.teamId, title: issue.title, body: issue.body, acceptance: issue.acceptance,
@@ -3069,14 +3202,14 @@ export class WorkService {
   /** Records a status change of `after`, or its first status when `before` is null; a save that kept the status records nothing. */
   private async recordStatusChange(
     tx: Transaction, actor: Actor, before: Pick<IssueRecord, 'statusId' | 'status' | 'handlerId'> | null, after: IssueRecord,
-    origin: { via?: StatusChangeVia; runId?: string | null } = {}, note: string | null = null, fields: HandoffPlan['fields'] = null,
+    origin: { via?: StatusChangeVia; runId?: string | null; sentBack?: boolean } = {}, note: string | null = null, fields: HandoffPlan['fields'] = null,
   ): Promise<void> {
     if (before && before.statusId === after.statusId) return;
     const runId = origin.runId ?? null;
     await tx.insert(issueStatusChanges).values({
       tenantId: after.tenantId, issueId: after.id, fromStatusId: before?.statusId ?? null, toStatusId: after.statusId,
       fromStage: before?.status ?? null, toStage: after.status, actorId: actor.personId,
-      via: origin.via ?? (runId ? 'agent' : 'ui'), runId, note, fields, fromHandlerId: before?.handlerId ?? null, toHandlerId: after.handlerId,
+      via: origin.via ?? (runId ? 'agent' : 'ui'), runId, note, fields, sentBack: origin.sentBack ?? false, fromHandlerId: before?.handlerId ?? null, toHandlerId: after.handlerId,
     });
   }
 

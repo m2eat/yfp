@@ -489,7 +489,7 @@ function WorkBoard({ projectId, filters, summary, canSchedule, onOpenDetail, onS
             }}>
             <WorkCard display={display} action={<span className="inline-flex items-center gap-1">
               {canSchedule && item.workflow.preset === "strict" ? <Button icon={<IconCalendarClock />} onClick={() => onSchedule(item)} size="small" theme="borderless">安排</Button> : null}
-              <MoveMenu item={item} onPick={option => moves.perform(item, option)} />
+              <MoveMenu item={item} onClaim={() => void moves.claim(item)} onPick={option => moves.perform(item, option)} onSendBack={target => moves.sendBack(item, target)} />
             </span>} canSchedule={canSchedule} item={item} onOpenDetail={onOpenDetail} onSchedule={onSchedule} />
           </div>)}</div>
           {column.error ? <Banner bordered description={<div className="flex flex-wrap items-center gap-2"><span>{apiError(column.error, "无法加载该状态的需求")}</span><Button onClick={() => requestPage(status, column.nextPage)} size="small" theme="outline">重试</Button></div>} fullMode={false} title="此列加载失败" type="danger" /> : null}

@@ -320,6 +320,8 @@ export const issueStatusChanges = pgTable('issue_status_changes', {
   fromHandlerId: uuid('from_handler_id'), toHandlerId: uuid('to_handler_id'),
   /** Values given for the entry fields of the status entered, as named then. */
   fields: jsonb().$type<Array<{ label: string; value: string }>>(),
+  /** Sent back to where it came from, including a return from review; counted as a send-back on the issue. */
+  sentBack: boolean('sent_back').notNull().default(false),
   createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' }).notNull().defaultNow(),
 }, t => [
   foreignKey({ columns: [t.tenantId, t.fromHandlerId], foreignColumns: [people.tenantId, people.id] }),

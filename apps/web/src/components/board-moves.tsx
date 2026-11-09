@@ -18,6 +18,7 @@ function errorText(error: unknown, fallback: string): string {
 }
 
 type MoveExtra = { reason?: string; handoff?: HandoffInput };
+type SendBackTarget = NonNullable<IssueTransitionsView["sendBack"]>;
 type HandoffValues = { reason?: string; handlerId?: string; note?: string } & Record<`field:${string}`, string | undefined>;
 
 /** A move asks first when it needs a reason, a handler nobody holds yet, a note or entry fields. */
@@ -69,6 +70,7 @@ function HandoffDialog({ item, option, saving, onSubmit, onCancel }: {
 export function useBoardMoves(onMoved: (item: WorkItem) => void) {
   const { session } = useWorkspace();
   const [asking, setAsking] = useState<{ item: WorkItem; option: IssueTransitionOption } | null>(null);
+  const [sendingBack, setSendingBack] = useState<{ item: WorkItem; target: SendBackTarget } | null>(null);
   const [saving, setSaving] = useState(false);
 
   const send = (item: WorkItem, option: IssueTransitionOption, extra: MoveExtra): Promise<WorkItem> => {
@@ -117,15 +119,63 @@ export function useBoardMoves(onMoved: (item: WorkItem) => void) {
     else void run(item, option);
   };
 
+  const claim = async (item: WorkItem) => {
+    setSaving(true);
+    try {
+      const claimed = await workApi.claimIssue(item.id, { version: item.rowVersion }, session.csrfToken);
+      onMoved(claimed);
+      Toast.success(`已认领「${claimed.title}」`);
+    } catch (error) {
+      onMoved(item);
+      Toast.error(errorText(error, "无法认领，请刷新后重试"));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const sendBack = (item: WorkItem, target: SendBackTarget) => {
+    if (!target.available) Toast.warning(target.reason ?? "不能打回");
+    else setSendingBack({ item, target });
+  };
+
+  const sendBackNow = async (reason: string) => {
+    const { item } = sendingBack!;
+    setSaving(true);
+    try {
+      const sent = await workApi.sendBackIssue(item.id, { version: item.rowVersion, reason }, session.csrfToken);
+      onMoved(sent);
+      Toast.success(`「${sent.title}」已打回到「${sent.statusName}」`);
+    } catch (error) {
+      onMoved(item);
+      Toast.error(errorText(error, "无法打回，请刷新后重试"));
+    } finally {
+      setSaving(false);
+      setSendingBack(null);
+    }
+  };
+
   const reasonDialog = asking ? <HandoffDialog item={asking.item} onCancel={() => { if (!saving) setAsking(null); }}
     onSubmit={extra => { const { item, option } = asking; void run(item, option, extra).then(() => setAsking(null)); }}
-    option={asking.option} saving={saving} /> : null;
+    option={asking.option} saving={saving} />
+    : sendingBack ? <Modal bodyStyle={modalBodyStyle} centered closable={!saving} footer={null} maskClosable={!saving}
+      onCancel={() => { if (!saving) setSendingBack(null); }} title={`打回到「${sendingBack.target.statusName}」`} visible width="min(480px, calc(100vw - 32px))">
+      <Form<{ reason?: string }> onSubmit={values => { const reason = String(values.reason ?? "").trim(); if (reason) void sendBackNow(reason); }}>
+        <p className="mb-2 text-sm text-muted-foreground">工作项回到上一位处理人手中，并计入打回次数。</p>
+        <Form.TextArea field="reason" label="原因" maxLength={2000} rows={3} rules={[{ required: true, message: "请填写打回原因。" }]} />
+        <div className="flex justify-end gap-2">
+          <Button disabled={saving} onClick={() => setSendingBack(null)} theme="borderless">取消</Button>
+          <Button htmlType="submit" loading={saving} theme="solid" type="danger">打回</Button>
+        </div>
+      </Form>
+    </Modal> : null;
 
-  return { perform, reasonDialog, saving };
+  return { perform, claim, sendBack, reasonDialog, saving };
 }
 
 /** "移动到…" on a card: the keyboard and touch path to the same moves as dragging. */
-export function MoveMenu({ item, onPick }: { item: WorkItem; onPick: (option: IssueTransitionOption) => void }) {
+export function MoveMenu({ item, onPick, onClaim, onSendBack }: {
+  item: WorkItem; onPick: (option: IssueTransitionOption) => void; onClaim: () => void; onSendBack: (target: SendBackTarget) => void;
+}) {
   const [options, setOptions] = useState<IssueTransitionsView | null>(null);
   const [error, setError] = useState<string | null>(null);
   const load = (visible: boolean) => {
@@ -133,14 +183,22 @@ export function MoveMenu({ item, onPick }: { item: WorkItem; onPick: (option: Is
     setError(null);
     workApi.issueTransitions(item.id).then(setOptions, failure => setError(errorText(failure, "无法读取可移动的状态")));
   };
-  const reachable = (options?.version === item.rowVersion ? options.options : []).filter(option => option.action !== null);
+  const current = options?.version === item.rowVersion ? options : null;
+  const reachable = (current?.options ?? []).filter(option => option.action !== null);
+  const claim = current?.claim;
+  const back = current?.sendBack;
   return <Dropdown clickToHide onVisibleChange={load} position="bottomRight" trigger="click" render={<Dropdown.Menu>
     {error ? <Dropdown.Item disabled>{error}</Dropdown.Item>
       : !options ? <Dropdown.Item disabled><Spin size="small" /> 正在读取…</Dropdown.Item>
-        : reachable.length === 0 ? <Dropdown.Item disabled>没有可移动的状态</Dropdown.Item>
-          : reachable.map(option => <Dropdown.Item disabled={!option.available} key={option.statusId} onClick={() => onPick(option)}>
-            <span title={option.reason ?? undefined}>{actionVerbs[option.action!]}「{option.statusName}」</span>
-          </Dropdown.Item>)}
+        : <>
+          {claim ? <Dropdown.Item disabled={!claim.available} onClick={onClaim}><span title={claim.reason ?? undefined}>认领</span></Dropdown.Item> : null}
+          {back ? <Dropdown.Item disabled={!back.available} onClick={() => onSendBack(back)}><span title={back.reason ?? undefined}>打回到「{back.statusName}」</span></Dropdown.Item> : null}
+          {claim || back ? <Dropdown.Divider /> : null}
+          {reachable.length === 0 ? <Dropdown.Item disabled>没有可移动的状态</Dropdown.Item>
+            : reachable.map(option => <Dropdown.Item disabled={!option.available} key={option.statusId} onClick={() => onPick(option)}>
+              <span title={option.reason ?? undefined}>{actionVerbs[option.action!]}「{option.statusName}」</span>
+            </Dropdown.Item>)}
+        </>}
   </Dropdown.Menu>}>
     <Button aria-label={`移动「${item.title}」到…`} icon={<IconMore />} size="small" theme="borderless" type="tertiary" />
   </Dropdown>;

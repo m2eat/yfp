@@ -1,4 +1,6 @@
 import type {
+  ClaimIssueInput,
+  SendBackIssueInput,
   Duty,
   IssueRole,
   ProjectRoleUpdateInput,
@@ -228,6 +230,8 @@ export const workApi = {
   transitionIssue: (issueId: string, input: IssueTransitionInput, csrfToken: string) => request<WorkItem>(`/issues/${issueId}/transition`, { method: "POST", csrfToken, body: input }),
   issueTransitions: (issueId: string) => request<IssueTransitionsView>(`/issues/${issueId}/transitions`),
   moveIssueStatus: (issueId: string, input: MoveIssueStatusInput, csrfToken: string) => request<WorkItem>(`/issues/${issueId}/move-status`, { method: "POST", csrfToken, body: input }),
+  claimIssue: (issueId: string, input: ClaimIssueInput, csrfToken: string) => request<WorkItem>(`/issues/${issueId}/claim`, { method: "POST", csrfToken, body: input }),
+  sendBackIssue: (issueId: string, input: SendBackIssueInput, csrfToken: string) => request<WorkItem>(`/issues/${issueId}/send-back`, { method: "POST", csrfToken, body: input }),
   reorderIssue: (issueId: string, input: ReorderIssueInput, csrfToken: string) => request<WorkItem>(`/issues/${issueId}/reorder`, { method: "POST", csrfToken, body: input }),
   respondToIssue: (issueId: string, input: IssueResponseInput, csrfToken: string) => request<WorkItem>(`/issues/${issueId}/respond`, { method: "POST", csrfToken, body: input }),
   assignSimpleIssue: (issueId: string, input: SimpleIssueAssignmentInput, csrfToken: string) => request<WorkItem>(`/issues/${issueId}/simple-assignment`, { method: "POST", csrfToken, body: input }),

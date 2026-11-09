@@ -431,6 +431,8 @@ export type IssueView = {
   statusId: string; statusName: string; statusColor: ProjectStatusColor; priorityLabel: string; priorityColor: ProjectStatusColor;
   /** Who handles the issue in its current status; with a handler role but nobody in it, the issue awaits a claim. */
   handlerRole: IssueRole | null; handlerId: string | null; handler: PersonView | null; awaitingClaim: boolean;
+  /** How many times the issue was sent back, returns from review included. */
+  sendBackCount: number;
   assignmentStatus: AssignmentStatus | null; proposedDueAt: string | null; committedDueAt: string | null; responseNote: string | null;
   plannedStart: string | null; plannedEnd: string | null; blockedReason: string | null; actualStartedAt: string | null; actualCompletedAt: string | null;
   dependencyIds: string[]; dependencySummaries: DependencySummary[];

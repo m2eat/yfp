@@ -377,6 +377,17 @@ class WorkManagementCheckingContribution implements ManagementWorkCheckingContri
         eq(projects.id, target.objectId),
       )).for('update');
       if (!project) throw new DomainError(409, 'DECISION_SOURCE_UNAVAILABLE', '项目当前不可用，不能将缺失视为已解决');
+      if (target.kind === 'wip') {
+        const over = (await this.statusLimits(tx, actor.tenantId, target.projectId)).filter(status => status.open > status.limit);
+        return {
+          supported: true,
+          riskPresent: over.length > 0,
+          objectVersion: project.rowVersion,
+          sourceRefs: [`work:project:${project.id}:version:${project.rowVersion}`],
+          evidence: { coverage: ['statuses:current', 'issues:current'], known: over.map(status => `status:${status.statusId}:open:${status.open}`), unavailable: [] },
+          reason: over.length > 0 ? '仍有状态超过在制品上限' : '所有状态都已回到在制品上限以内',
+        };
+      }
       if (target.kind !== 'capacity') {
         return unsupportedVerification('当前项目来源不支持该风险类型的确定性复验');
       }
@@ -542,6 +553,7 @@ class WorkManagementCheckingContribution implements ManagementWorkCheckingContri
         .where(and(eq(projectStatuses.tenantId, actor.tenantId), inArray(projectStatuses.id, statusIds))),
     ]);
     const enteredAt = new Map(entries.map(entry => [entry.issueId, new Date(entry.at).toISOString()]));
+    const statusLimits = await this.statusLimits(db, actor.tenantId, projectId);
     const statusNames = new Map(statusRows.map(status => [status.id, status.name]));
     const issuesWithFacts = issueRows.map(issue => ({
       id: issue.id,
@@ -605,6 +617,7 @@ class WorkManagementCheckingContribution implements ManagementWorkCheckingContri
       asOf: summary.asOf,
       coverage: summary.coverage,
       issues: issuesWithFacts,
+      statusLimits,
       intakes: intakeRows.map(intake => ({
         id: intake.id,
         version: intake.rowVersion,
@@ -632,6 +645,20 @@ class WorkManagementCheckingContribution implements ManagementWorkCheckingContri
   async currentEnabledChecks(actor: Actor, projectId: string, tx?: ManagementTransaction) {
     return (await this.work.getScenario(actor, projectId, tx)).enabledChecks;
   }
+  /** Statuses of the project with a work-in-progress limit, with the open work each holds now. */
+  private async statusLimits(db: Pick<Runtime['db'], 'select'>, tenantId: string, projectId: string): Promise<ManagementProjectFacts['statusLimits']> {
+    const [rows, counts] = await Promise.all([
+      db.select({ statusId: projectStatuses.id, name: projectStatuses.name, limit: projectStatuses.wipLimit }).from(projectStatuses).where(and(
+        eq(projectStatuses.tenantId, tenantId), eq(projectStatuses.projectId, projectId), eq(projectStatuses.archived, false), sql`${projectStatuses.wipLimit} is not null`,
+      )).orderBy(asc(projectStatuses.position)),
+      db.select({ statusId: issues.statusId, open: sql<number>`count(*)::int` }).from(issues).where(and(
+        eq(issues.tenantId, tenantId), eq(issues.projectId, projectId), sql`${issues.status} not in ('done', 'cancelled')`,
+      )).groupBy(issues.statusId),
+    ]);
+    const open = new Map(counts.map(row => [row.statusId, Number(row.open)]));
+    return rows.map(row => ({ statusId: row.statusId, name: row.name, limit: row.limit!, open: open.get(row.statusId) ?? 0 }));
+  }
+
   ruleCandidates(actor: Actor, facts: ManagementProjectFacts): ManagementActionCandidate[] {
     const candidates: ManagementActionCandidate[] = [];
     const enabledChecks = new Set(facts.scenario.enabledChecks);
@@ -749,6 +776,20 @@ class WorkManagementCheckingContribution implements ManagementWorkCheckingContri
     )).map(issue => issue.id).sort();
     const unknownCapacity = facts.capacities.filter(capacity => !capacity.known)
       .map(capacity => `${capacity.personId}:${capacity.weekStart}`).sort();
+    const overLimit = facts.statusLimits.filter(status => status.open > status.limit);
+    if (enabledChecks.has('wip') && overLimit.length > 0) {
+      candidates.push({
+        dedupeKey: `rule:wip:${facts.projectId}`,
+        conditionKey: `wip:${facts.projectId}:${overLimit.map(status => `${status.statusId}:${status.open}/${status.limit}`).join(',')}`,
+        source: 'rule', kind: 'wip', severity: 'medium',
+        title: `在制品超限：${overLimit.map(status => `${status.name} ${status.open}/${status.limit}`).join('、')}`,
+        explanation: '这些状态中未结束的工作超过了设定的上限，后续工作会在这里排队。请先推进或打回已有工作，再移入新的工作。',
+        objectType: 'project', objectId: facts.projectId, objectVersion: facts.projectVersion, ownerId: actor.personId,
+        nextCheckAt: tomorrow,
+        actionUrls: projectActionUrls(facts.projectId),
+        evidence: { coverage: ['issues:complete', 'statuses:current'], known: overLimit.map(status => `status:${status.statusId}:open:${status.open}`), unavailable: [] },
+      });
+    }
     if (enabledChecks.has('capacity') && strictCapacityIssueIds.length > 0 && unknownCapacity.length > 0) {
       candidates.push({
         dedupeKey: `rule:capacity:${facts.projectId}`,
@@ -1154,10 +1195,10 @@ function decisionSourceSupportsKind(
   kind: DecisionCreateInput['kind'],
 ): boolean {
   if (objectType === 'issue') {
-    return kind === 'overdue' || kind === 'blocked' || kind === 'unassigned' || kind === 'review' || kind === 'dependency';
+    return kind === 'overdue' || kind === 'blocked' || kind === 'unassigned' || kind === 'review' || kind === 'dependency' || kind === 'handoff';
   }
   if (objectType === 'intake') return kind === 'intake';
-  if (objectType === 'project') return kind === 'capacity';
+  if (objectType === 'project') return kind === 'capacity' || kind === 'wip';
   return kind === 'report';
 }
 

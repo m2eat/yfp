@@ -143,7 +143,7 @@ export const projects = pgTable('projects', {
   freeLabels: boolean('free_labels').notNull().default(true),
   /** Fields the project's work cards show; null derives them from the scenario. */
   cardFields: text('card_fields').array().$type<CardField[]>(),
-  scenario: jsonb().$type<WorkScenario>().notNull().default(sql`'{"version":1,"preset":"strict","defaultView":"table","visibleFields":["priority","targetDate","acceptance"],"enabledChecks":["overdue","blocked","unassigned","intake","review","capacity","dependency","report","handoff"]}'::jsonb`),
+  scenario: jsonb().$type<WorkScenario>().notNull().default(sql`'{"version":1,"preset":"strict","defaultView":"table","visibleFields":["priority","targetDate","acceptance"],"enabledChecks":["overdue","blocked","unassigned","intake","review","capacity","dependency","report","handoff","wip"]}'::jsonb`),
 }, (t): PgTableExtraConfigValue[] => [unique().on(t.tenantId, t.id), unique().on(t.tenantId, t.id, t.teamId),
   foreignKey({ columns: [t.tenantId, t.teamId], foreignColumns: [teams.tenantId, teams.id] }),
   foreignKey({ columns: [t.tenantId, t.parentId], foreignColumns: [projects.tenantId, projects.id] }),
@@ -160,7 +160,7 @@ export const projects = pgTable('projects', {
     and jsonb_typeof(${t.scenario}->'version') = 'number' and (${t.scenario}->>'version') ~ '^[1-9][0-9]*$'
     and ${t.scenario}->>'preset' in ('strict','simple') and ${t.scenario}->>'defaultView' in ('table','board','gantt')
     and jsonb_typeof(${t.scenario}->'visibleFields') = 'array' and ${t.scenario}->'visibleFields' <@ '["priority","targetDate","acceptance"]'::jsonb
-    and jsonb_typeof(${t.scenario}->'enabledChecks') = 'array' and ${t.scenario}->'enabledChecks' <@ '["overdue","blocked","unassigned","intake","review","capacity","dependency","report","handoff"]'::jsonb
+    and jsonb_typeof(${t.scenario}->'enabledChecks') = 'array' and ${t.scenario}->'enabledChecks' <@ '["overdue","blocked","unassigned","intake","review","capacity","dependency","report","handoff","wip"]'::jsonb
     and (${t.scenario}->>'preset' <> 'strict' or ${t.scenario}->'visibleFields' ? 'acceptance')`),
   index('projects_parent_idx').on(t.tenantId, t.parentId),
 ]);
@@ -199,6 +199,8 @@ export const projectStatuses = pgTable('project_statuses', {
   /** What a person moving work here must give: a note, and a text value for each named field. */
   requiresNote: boolean('requires_note').notNull().default(false),
   entryFields: text('entry_fields').array().notNull().default(sql`'{}'::text[]`),
+  /** A soft cap on open work in the status: shown and flagged, never enforced. */
+  wipLimit: integer('wip_limit'),
   rowVersion: integer('row_version').notNull().default(1),
   createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' }).notNull().defaultNow(),
 }, (t): PgTableExtraConfigValue[] => [unique().on(t.tenantId, t.id), unique('project_statuses_stage_unique').on(t.tenantId, t.projectId, t.id, t.stage),
@@ -211,6 +213,7 @@ export const projectStatuses = pgTable('project_statuses', {
   check('project_status_description', sql`char_length(${t.description}) <= 200`),
   check('project_status_handler_role', sql`${t.handlerRole} is null or ${t.handlerRole} in ('creator','assignee','reviewer','tester','acceptor','releaser')`),
   check('project_status_entry_fields', sql`cardinality(${t.entryFields}) <= 5`),
+  check('project_status_wip_limit', sql`${t.wipLimit} is null or ${t.wipLimit} between 1 and 999`),
 ]);
 /** A project's changes to a stage's name or use; a stage without a row keeps its default name and is enabled. */
 export const projectStageSettings = pgTable('project_stage_settings', {

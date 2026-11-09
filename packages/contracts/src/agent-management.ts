@@ -11,7 +11,7 @@ const text = (max: number) => z.string().trim().max(max);
 
 export const decisionStatusSchema = z.enum(['open', 'awaiting_input', 'ready', 'executing', 'snoozed', 'closed']);
 export const managementActionKindSchema = z.enum([
-  'overdue', 'blocked', 'unassigned', 'intake', 'review', 'capacity', 'dependency', 'report', 'handoff',
+  'overdue', 'blocked', 'unassigned', 'intake', 'review', 'capacity', 'dependency', 'report', 'handoff', 'wip',
 ]);
 export const managementSeveritySchema = z.enum(['low', 'medium', 'high', 'critical']);
 export const managementObjectTypeSchema = z.enum(['issue', 'intake', 'report', 'project']);
@@ -259,6 +259,9 @@ export type ManagementIssueFact = {
   enteredStatusAt: string | null;
 };
 
+/** A status with a work-in-progress limit and how much open work it holds. */
+export type ManagementStatusLimitFact = { statusId: string; name: string; limit: number; open: number };
+
 export type ManagementIntakeFact = {
   id: string;
   version: number;
@@ -284,6 +287,7 @@ export type ManagementProjectFacts = {
   issues: ManagementIssueFact[];
   intakes: ManagementIntakeFact[];
   capacities: ManagementCapacityFact[];
+  statusLimits: ManagementStatusLimitFact[];
   summary: ManagementFactsSummary;
 };
 

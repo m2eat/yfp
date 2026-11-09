@@ -610,6 +610,13 @@
       "when": 1794244344782,
       "tag": "0086_m11_4_swimlanes",
       "breakpoints": true
+    },
+    {
+      "idx": 87,
+      "version": "7",
+      "when": 1794244684654,
+      "tag": "0087_m11_5_wip_limits",
+      "breakpoints": true
     }
   ]
 }

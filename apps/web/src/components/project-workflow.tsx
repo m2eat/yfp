@@ -59,6 +59,7 @@ function useWorkflowChange<I>(projectId: string, change: (input: I, csrfToken: s
 
 type StatusValues = {
   name?: string; color?: ProjectStatusColor; description?: string; handlerRole?: IssueRole | ""; claimable?: boolean; requiresNote?: boolean; entryFields?: string[];
+  wipLimit?: string;
 };
 const appointedRoles: readonly IssueRole[] = appointedIssueRoles;
 const closedStages: IssueStatus[] = ["done", "cancelled"];
@@ -76,6 +77,7 @@ function StatusDialog({ projectId, stage, status, roles, onClose }: {
       name: String(values.name ?? "").trim(), color: values.color ?? "grey", description: String(values.description ?? "").trim(),
       ...closed ? {} : { handlerRole: values.handlerRole || null, claimable: Boolean(values.claimable) },
       requiresNote: Boolean(values.requiresNote), entryFields: (values.entryFields ?? []).map(label => label.trim()).filter(Boolean),
+      wipLimit: String(values.wipLimit ?? "").trim() ? Number(values.wipLimit) : null,
     };
     return status
       ? workApi.updateStatus(projectId, status.id, { version: status.rowVersion, ...input }, csrf)
@@ -86,7 +88,8 @@ function StatusDialog({ projectId, stage, status, roles, onClose }: {
     <div className="project-dialog">
       <p className="project-dialog__intro">状态是阶段内的细分位置，例如进行中阶段下的“开发中”“测试中”。所属阶段决定流转规则和统计口径，创建后不能更改。</p>
       <Form<StatusValues> autoScrollToError className="project-dialog__form" initValues={{ name: status?.name ?? "", color: status?.color ?? "blue", description: status?.description ?? "", handlerRole: (status ? status.handlerRole : defaultHandlerRoles[stage.stage]) ?? "",
-          claimable: status ? status.claimable : stage.stage === "review", requiresNote: status?.requiresNote ?? false, entryFields: status?.entryFields ?? [] }}
+          claimable: status ? status.claimable : stage.stage === "review", requiresNote: status?.requiresNote ?? false, entryFields: status?.entryFields ?? [],
+          wipLimit: status?.wipLimit ? String(status.wipLimit) : "" }}
         onSubmit={values => save.mutate(values, { onSuccess: onClose })} onSubmitFail={focusFirstInvalidField}>
         <Form.Input field="name" label="名称" maxLength={30} placeholder="如：测试中、测试服部署" rules={[{ required: true, message: "请输入状态名称。" }]} />
         <Form.Select field="color" label="颜色" optionList={colorOptions} style={{ width: "100%" }} />
@@ -95,6 +98,8 @@ function StatusDialog({ projectId, stage, status, roles, onClose }: {
           optionList={[{ value: "", label: "无（没有特定处理人）" }, ...issueRoles.map(role => ({ value: role, label: roleLabel(roles, role) }))]} />}
         {closed ? null : <Form.Checkbox field="claimable" noLabel>允许待认领：处理角色还没有人时，工作可以先进入，由有对应职责的成员认领；否则移交时必须指定</Form.Checkbox>}
         <Form.Checkbox field="requiresNote" noLabel>移入时必须填写附言</Form.Checkbox>
+        {closed ? null : <Form.Input allowEmptyString extraText="状态中未结束的工作超过上限时，看板标出、风险扫描提示，但不阻止移入。留空表示不设上限。" field="wipLimit" label="在制品上限" max={999} min={1} step={1} type="number"
+          rules={[{ validator: (_rule: unknown, value: unknown) => value === undefined || value === "" || (Number.isInteger(Number(value)) && Number(value) >= 1 && Number(value) <= 999), message: "请输入 1–999 的整数，或留空。" }]} />}
         <Form.TagInput addOnBlur extraText="移入时必须逐项填写，例如“测试说明”“部署版本”；最多 5 项，回车添加。" field="entryFields" label="必填信息" maxLength={30} max={5} separator={["，", ","]} />
         {save.isError ? <Banner bordered description={errorMessage(save.error, "保存失败")} fullMode={false} title="无法保存状态" type="danger" /> : null}
         <div className="project-dialog__actions">
@@ -432,6 +437,7 @@ function StageBlock({ projectId, stage, statuses, roles, handlerRules, canEdit, 
         {status.requiresNote || status.entryFields.length > 0 ? <span className="text-xs text-muted-foreground">
           移入需填：{[...status.requiresNote ? ["附言"] : [], ...status.entryFields].join("、")}
         </span> : null}
+        {status.wipLimit ? <span className="text-xs text-muted-foreground">上限 {status.wipLimit}</span> : null}
         <span className="project-workflow__description">{status.description}</span>
         <span className="text-xs text-muted-foreground">{status.issueCount} 项</span>
         {canEdit ? <span className="project-workflow__status-actions">

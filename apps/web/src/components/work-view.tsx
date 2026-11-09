@@ -534,7 +534,9 @@ function WorkBoard({ projectId, filters, summary, canSchedule, onOpenDetail, onS
         // Name the stage over its first column, unless that column alone already says it.
         const firstOfStage = index === 0 || statuses[index - 1]!.stage !== status.stage;
         const stageAlone = firstOfStage && statuses[index + 1]?.stage !== status.stage && stageOf(status) === status.name;
+        const overLimit = status.wipLimit !== null && total !== null && total > status.wipLimit;
         return <section aria-label={`${stageOf(status)} · ${status.name}`} className="workbench-column" data-collapsed={collapsed.has(status.id) || undefined} data-drop={dropState} data-drop-over={dropTarget === status.id || undefined}
+          data-over-limit={overLimit || undefined}
           data-mobile-active={mobileStatus === status.id} key={status.id} title={dropState === "blocked" ? option?.reason ?? `不能移到「${status.name}」` : undefined}
           onDragLeave={() => setDropTarget(current => current === status.id ? null : current)}
           onDragOver={event => { if (!dragging) return; event.preventDefault(); setDropTarget(status.id); }}
@@ -544,7 +546,8 @@ function WorkBoard({ projectId, filters, summary, canSchedule, onOpenDetail, onS
               {firstOfStage && !stageAlone ? <span className="workbench-column__stage">{stageOf(status)}</span> : null}
               <Tag color={status.color} size="small" type="light">{status.name}</Tag>
             </span>
-            <span className="inline-flex items-center gap-1">{total === null ? "统计加载中" : `${total} 项`}
+            <span className="inline-flex items-center gap-1" title={status.wipLimit ? `在制品上限 ${status.wipLimit}${overLimit ? "，已超出" : ""}` : undefined}>
+              {total === null ? "统计加载中" : status.wipLimit ? `${total} / ${status.wipLimit}` : `${total} 项`}
               {preferences.data ? <Button aria-label={collapsed.has(status.id) ? `展开 ${status.name}` : `折叠 ${status.name}`} disabled={setCollapsed.isPending}
                 icon={collapsed.has(status.id) ? <IconChevronRight /> : <IconChevronLeft />} onClick={() => setCollapsed.mutate({ statusId: status.id, folded: !collapsed.has(status.id) })}
                 size="small" theme="borderless" type="tertiary" /> : null}

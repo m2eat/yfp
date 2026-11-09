@@ -2,7 +2,7 @@ import { z } from 'zod';
 
 export const workScenarioPresetSchema = z.enum(['strict', 'simple']);
 export const workScenarioFieldSchema = z.enum(['priority', 'targetDate', 'acceptance']);
-export const workScenarioCheckSchema = z.enum(['overdue', 'blocked', 'unassigned', 'intake', 'review', 'capacity', 'dependency', 'report', 'handoff']);
+export const workScenarioCheckSchema = z.enum(['overdue', 'blocked', 'unassigned', 'intake', 'review', 'capacity', 'dependency', 'report', 'handoff', 'wip']);
 export const workScenarioViewKindSchema = z.enum(['table', 'board', 'gantt']);
 export type WorkScenarioPreset = z.infer<typeof workScenarioPresetSchema>;
 export type WorkScenarioField = z.infer<typeof workScenarioFieldSchema>;
@@ -48,8 +48,8 @@ export type SimpleIssueAssignmentInput = z.infer<typeof simpleIssueAssignmentInp
 
 export function workScenarioDefaults(preset: WorkScenarioPreset): WorkScenarioSettings {
   return preset === 'strict'
-    ? { preset, defaultView: 'table', visibleFields: ['priority', 'targetDate', 'acceptance'], enabledChecks: ['overdue', 'blocked', 'unassigned', 'intake', 'review', 'capacity', 'dependency', 'report', 'handoff'] }
-    : { preset, defaultView: 'board', visibleFields: ['priority', 'targetDate'], enabledChecks: ['overdue', 'blocked', 'unassigned', 'intake', 'dependency', 'report', 'handoff'] };
+    ? { preset, defaultView: 'table', visibleFields: ['priority', 'targetDate', 'acceptance'], enabledChecks: ['overdue', 'blocked', 'unassigned', 'intake', 'review', 'capacity', 'dependency', 'report', 'handoff', 'wip'] }
+    : { preset, defaultView: 'board', visibleFields: ['priority', 'targetDate'], enabledChecks: ['overdue', 'blocked', 'unassigned', 'intake', 'dependency', 'report', 'handoff', 'wip'] };
 }
 
 export const workWorkflowDefinitions = {

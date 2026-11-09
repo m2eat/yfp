@@ -38,6 +38,8 @@
 .workbench-board { display: flex; align-items: flex-start; gap: 16px; overflow-x: auto; padding-bottom: 4px; }
 .workbench-column { display: grid; flex: 1 0 260px; align-content: start; min-height: 210px; overflow: hidden; border-radius: 10px; background: var(--semi-color-fill-0); }
 .workbench-column[data-collapsed] { flex: 0 0 170px; min-height: 0; }
+.workbench-column[data-over-limit] .workbench-column__header { color: var(--semi-color-danger); }
+.workbench-column[data-over-limit] { box-shadow: inset 0 2px 0 var(--semi-color-danger); }
 .workbench-column[data-collapsed] .workbench-column__header { flex-wrap: wrap; white-space: nowrap; }
 .workbench-lanes { display: grid; gap: 8px 16px; overflow-x: auto; padding-bottom: 4px; }
 .workbench-lanes__header { border-radius: 10px; background: var(--semi-color-fill-0); }

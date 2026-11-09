@@ -19,6 +19,8 @@ export type ProjectStatusView = {
   claimable: boolean;
   /** Moving work here needs a note, and a value for each entry field. */
   requiresNote: boolean; entryFields: string[];
+  /** A soft cap on open work in the status; null for none. */
+  wipLimit: number | null;
 };
 
 /**
@@ -99,12 +101,13 @@ export const projectStatusCreateInputSchema = z.object({
   /** Defaults to true for the review stage. */
   claimable: z.boolean().optional(),
   requiresNote: z.boolean().default(false), entryFields: entryFieldsSchema.default([]),
+  wipLimit: z.number().int().min(1).max(999).nullable().default(null),
 }).strict();
 export type ProjectStatusCreateInput = z.input<typeof projectStatusCreateInputSchema>;
 export const projectStatusUpdateInputSchema = z.object({
   version: z.number().int().positive(), name: statusName.optional(), color: colorSchema.optional(), description: statusDescription.optional(),
   handlerRole: issueRoleSchema.nullable().optional(), claimable: z.boolean().optional(), requiresNote: z.boolean().optional(),
-  entryFields: entryFieldsSchema.optional(),
+  entryFields: entryFieldsSchema.optional(), wipLimit: z.number().int().min(1).max(999).nullable().optional(),
 }).strict().refine(input => Object.keys(input).length > 1, '请至少修改一项');
 export type ProjectStatusUpdateInput = z.input<typeof projectStatusUpdateInputSchema>;
 /** The new order of all active statuses of one stage; the first becomes the stage's default. */

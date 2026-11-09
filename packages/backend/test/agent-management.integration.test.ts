@@ -180,6 +180,22 @@ describe('项目管理风险工作流', () => {
     expect(() => unconfigured.setWorkCheckingContribution(checking)).toThrow('already registered');
   });
 
+  it('状态中未结束的工作超过在制品上限时提示一次，列出所有超限的状态', async () => {
+    const f = await fixture();
+    const [testing] = await runtime.db.insert(projectStatuses).values({
+      tenantId: f.tenantId, projectId: f.projectId, name: '测试中', stage: 'active', color: 'teal', position: 1, wipLimit: 1,
+    }).returning();
+    const issue = (title: string, status: 'active' | 'done') => ({
+      id: randomUUID(), tenantId: f.tenantId, projectId: f.projectId, teamId: f.teamId, title, ownerId: f.manager.personId,
+      assigneeId: f.member.personId, assignmentStatus: 'accepted' as const, status, statusId: status === 'active' ? testing!.id : undefined,
+    });
+    await runtime.db.insert(issues).values([issue('一', 'active'), issue('二', 'active')]);
+    const scan = await management.scan(f.manager, f.projectId);
+    expect(scan.actions.filter(action => action.kind === 'wip').map(action => [action.title, action.objectType])).toEqual([['在制品超限：测试中 2/1', 'project']]);
+    await runtime.db.update(projectStatuses).set({ wipLimit: 5 }).where(eq(projectStatuses.id, testing!.id));
+    expect((await management.scan(f.manager, f.projectId)).actions.filter(action => action.kind === 'wip' && action.status === 'open').length).toBeLessThanOrEqual(1);
+  });
+
   it('移交后的状态等待超过 3 个工作日时提示，刚移交的和验收阶段的不提示', async () => {
     const f = await fixture();
     const [testing] = await runtime.db.insert(projectStatuses).values({

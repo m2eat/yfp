@@ -67,6 +67,7 @@ const scenarioCheckLabels: Record<WorkScenarioCheck, string> = {
   dependency: "依赖",
   report: "工作报告",
   handoff: "移交待处理",
+  wip: "在制品超限",
 };
 
 

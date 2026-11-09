@@ -2342,7 +2342,7 @@ export class WorkService {
     return rows.sort((left, right) => stageOrder.indexOf(left.stage) - stageOrder.indexOf(right.stage)).map(row => ({
       id: row.id, projectId: row.projectId, name: row.name, stage: row.stage, color: row.color, position: row.position,
       description: row.description, archived: row.archived, rowVersion: row.rowVersion, handlerRole: row.handlerRole,
-      claimable: row.claimable, requiresNote: row.requiresNote, entryFields: row.entryFields,
+      claimable: row.claimable, requiresNote: row.requiresNote, entryFields: row.entryFields, wipLimit: row.wipLimit,
     }));
   }
 
@@ -2666,7 +2666,7 @@ export class WorkService {
       assertHandlerRoleFits(parsed.stage, handlerRole);
       const [row] = await tx.insert(projectStatuses).values({
         tenantId: actor.tenantId, projectId, name: parsed.name, stage: parsed.stage, color: parsed.color, description: parsed.description, handlerRole,
-        claimable: parsed.claimable ?? parsed.stage === 'review', requiresNote: parsed.requiresNote, entryFields: parsed.entryFields,
+        claimable: parsed.claimable ?? parsed.stage === 'review', requiresNote: parsed.requiresNote, entryFields: parsed.entryFields, wipLimit: parsed.wipLimit,
         position: counts?.lastPosition === null || counts?.lastPosition === undefined ? 0 : Number(counts.lastPosition) + 1,
       }).returning();
       await this.audit(tx, actor, 'workflow.status_created', row!.id, { projectId, name: row!.name, stage: row!.stage });
@@ -3730,7 +3730,7 @@ export class WorkService {
     const statuses = [...statusRows].sort((left, right) => stageOrder.indexOf(left.stage) - stageOrder.indexOf(right.stage)).map(row => ({
       id: row.id, projectId: row.projectId, name: row.name, stage: row.stage, color: row.color, position: row.position,
       description: row.description, archived: row.archived, rowVersion: row.rowVersion, handlerRole: row.handlerRole,
-      claimable: row.claimable, requiresNote: row.requiresNote, entryFields: row.entryFields, issueCount: countByStatus.get(row.id) ?? 0,
+      claimable: row.claimable, requiresNote: row.requiresNote, entryFields: row.entryFields, wipLimit: row.wipLimit, issueCount: countByStatus.get(row.id) ?? 0,
     }));
     return {
       projectId, canEdit,

@@ -267,7 +267,7 @@ function RuleDialog({ projectId, statuses, rule, onClose }: { projectId: string;
         initValues={{ trigger: rule?.trigger ?? "pr_merged", environment: rule?.environment ?? "", fromStatusIds: rule?.fromStatusIds ?? [], toStatusId: rule?.toStatusId, requireAuthorAssignee: rule?.requireAuthorAssignee ?? true }}>
         {({ formState }) => <>
           <Form.Select field="trigger" label="触发事件" optionList={statusRuleTriggers.map(trigger => ({ value: trigger, label: statusRuleTriggerLabels[trigger] }))} style={{ width: "100%" }} />
-          {formState.values?.trigger === "deployment_succeeded" ? <Form.Input extraText="留空表示任意环境。" field="environment" label="部署环境" maxLength={100} placeholder="如 production" /> : null}
+          {formState.values?.trigger === "deployment_succeeded" ? <Form.Input extraText="留空表示任意环境。推进的是关联 PR 已在这次部署前合并到部署分支的工作。需要在代码平台的 Webhook 中开启部署事件（GitHub 的 Deployment statuses、GitLab 的 Deployment events）；Gitea 没有部署事件。" field="environment" label="部署环境" maxLength={100} placeholder="如 production" /> : null}
           <Form.Select extraText="只推进处于这些状态的工作；不选表示不限。" field="fromStatusIds" label="来源状态" multiple optionList={active.map(statusOption)} style={{ width: "100%" }} />
           <Form.Select field="toStatusId" label="推进到" optionList={active.filter(status => status.stage === "active" || status.stage === "review").map(statusOption)}
             rules={[{ required: true, message: "请选择目标状态。" }]} style={{ width: "100%" }} />
@@ -297,7 +297,7 @@ function StatusRulesSection({ view, projectId, onDialog }: { view: ProjectWorkfl
     <div className="project-manage-section__header">
       <div className="project-manage-section__copy">
         <h2 id="project-status-rules-heading">状态规则</h2>
-        <p>代码连接开启“按状态规则推进工作项”后，PR 打开、就绪、合并时按这里的规则推进关联的工作。同一事件从上到下只执行第一条匹配的规则；执行结果记在代码平台的投递记录里。</p>
+        <p>代码连接开启“按状态规则推进工作项”后，PR 打开、就绪、合并或部署成功时按这里的规则推进关联的工作。同一事件从上到下只执行第一条匹配的规则；执行结果记在代码平台的投递记录里。</p>
       </div>
       {view.canEdit ? <Button icon={<IconPlus />} onClick={() => onDialog({ kind: "rule" })} theme="solid">添加规则</Button> : null}
     </div>

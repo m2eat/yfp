@@ -6,6 +6,7 @@ import {
   codeObservations,
   codePlatformInstances,
   codePullLinks,
+  codePullRequests,
   codeRepositories,
   codeWebhookDeliveries,
   issues,
@@ -15,7 +16,7 @@ import {
   encryptCodePlatformCredential,
   type Runtime,
 } from '@yfp/database';
-import { and, desc, eq, inArray, isNull, lt, ne, notInArray, or, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNull, lt, lte, ne, notInArray, or, sql } from 'drizzle-orm';
 import { DomainError } from './errors.js';
 import { recordDomainEvent, type DomainEvent, type DomainEventSubscriber } from './domain-events.js';
 import { connectionAccess, currentObservation, linkCodePull, refreshCodeReview } from './code-review.js';
@@ -35,7 +36,7 @@ const POLL_BATCH = 50;
 
 /** A provider event reduced to what the work-item side needs. */
 export type NormalizedCodeEvent = {
-  kind: 'pull_request' | 'checks' | 'push' | 'ping' | 'other';
+  kind: 'pull_request' | 'checks' | 'push' | 'deployment' | 'ping' | 'other';
   action: 'opened' | 'updated' | 'merged' | 'closed' | 'reopened' | 'ready' | null;
   numbers: number[];
   title: string;
@@ -43,6 +44,8 @@ export type NormalizedCodeEvent = {
   branch: string;
   author: string | null;
   draft: boolean;
+  /** Deployment events: where and what was deployed, and how it ended. */
+  deployment?: { environment: string; state: string; ref: string; sha: string; at: string | null };
 };
 
 export type CodeWebhookView = {
@@ -112,6 +115,12 @@ export function normalizeCodeEvent(provider: Provider, event: string, payload: R
       };
     }
     if (event === 'Push Hook') return pushEvent(empty, payload);
+    if (event === 'Deployment Hook') {
+      return { ...empty, kind: 'deployment', deployment: {
+        environment: text(payload.environment), state: text(payload.status), ref: text(payload.ref), sha: text(payload.sha),
+        at: timestamp(payload.status_changed_at),
+      } };
+    }
     if (event === 'Pipeline Hook') {
       const number = positive(record(payload.merge_request).iid);
       return { ...empty, kind: 'checks', numbers: number ? [number] : [] };
@@ -136,12 +145,28 @@ export function normalizeCodeEvent(provider: Provider, event: string, payload: R
       author: text(record(pull.user).login) || null, draft: pull.draft === true,
     };
   }
+  if (event === 'deployment_status') {
+    const deployment = record(payload.deployment);
+    const status = record(payload.deployment_status);
+    return { ...empty, kind: 'deployment', deployment: {
+      environment: text(status.environment) || text(deployment.environment), state: text(status.state), ref: text(deployment.ref),
+      sha: text(deployment.sha), at: timestamp(status.created_at),
+    } };
+  }
   if (event === 'check_suite' || event === 'check_run' || event === 'status') {
     const suite = record(payload.check_suite ?? payload.check_run);
     const pulls = Array.isArray(suite.pull_requests) ? suite.pull_requests : [];
     return { ...empty, kind: 'checks', numbers: pulls.map(pull => positive(record(pull).number)).filter((number): number is number => number !== null) };
   }
   return empty;
+}
+
+/** A platform time (ISO, or GitLab's `2026-11-10 10:00:00 +0800`) as ISO, or null when it cannot be read. */
+function timestamp(value: unknown): string | null {
+  const raw = text(value);
+  if (!raw) return null;
+  const parsed = Date.parse(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} [+-]\d{4}$/.test(raw) ? raw.replace(' ', 'T').replace(/ ([+-]\d{2})(\d{2})$/, '$1:$2') : raw);
+  return Number.isNaN(parsed) ? null : new Date(parsed).toISOString();
 }
 
 /** Pushes to branches; tag pushes and anything else are not tracked. */
@@ -285,7 +310,7 @@ export class CodeWebhookService {
     target: { connectionId: string | null; instanceId: string | null },
   ): Promise<boolean> {
     const { normalized } = delivery;
-    const tracked = normalized.kind === 'pull_request' || normalized.kind === 'checks' || normalized.kind === 'push';
+    const tracked = normalized.kind === 'pull_request' || normalized.kind === 'checks' || normalized.kind === 'push' || normalized.kind === 'deployment';
     const handled = target.connectionId !== null && tracked;
     const ignoredResult = normalized.kind === 'ping' ? '连通性测试'
       : target.connectionId === null && tracked ? '没有项目连接该仓库'
@@ -340,6 +365,7 @@ export class CodeWebhookService {
     const notes: string[] = [];
     try {
       if (normalized.kind === 'push') await this.recordCommits(connection, normalized.branch, delivery.payload, notes);
+      if (normalized.deployment) await this.deployed(connection, normalized.deployment, notes);
       for (const number of normalized.numbers) {
         if (normalized.kind === 'pull_request') {
           for (const issueId of await this.issuesNamed(connection.tenantId, connection.projectId, normalized)) {
@@ -503,6 +529,37 @@ export class CodeWebhookService {
       }
     }
     return failing;
+  }
+
+  /**
+   * After a successful deployment, applies the project's deployment rules to the open work whose linked PR was merged
+   * into the deployed branch before the deployment, or whose merge commit is the one deployed.
+   */
+  private async deployed(connection: typeof codeConnections.$inferSelect, deployment: NonNullable<NormalizedCodeEvent['deployment']>, notes: string[]): Promise<void> {
+    const where = `部署到 ${deployment.environment || '未命名环境'}`;
+    if (deployment.state !== 'success') { notes.push(`${where}：状态为 ${deployment.state || '未知'}，不推进工作项`); return; }
+    if (!connection.autoAdvance) { notes.push(`${where}：代码连接未开启按状态规则推进`); return; }
+    if (!deployment.ref && !deployment.sha) { notes.push(`${where}：事件没有分支或提交，无法判断包含哪些工作`); return; }
+    const deployedAt = deployment.at ?? new Date().toISOString();
+    const rows = await this.runtime.db.selectDistinct({ issueId: codePullLinks.issueId }).from(codePullRequests)
+      .innerJoin(codePullLinks, and(
+        eq(codePullLinks.tenantId, codePullRequests.tenantId), eq(codePullLinks.connectionId, connection.id),
+        eq(codePullLinks.number, codePullRequests.number), eq(codePullLinks.active, true),
+      ))
+      .innerJoin(issues, and(eq(issues.tenantId, codePullLinks.tenantId), eq(issues.id, codePullLinks.issueId)))
+      .where(and(
+        eq(codePullRequests.tenantId, connection.tenantId), eq(codePullRequests.repositoryId, connection.repositoryId), eq(codePullRequests.state, 'merged'),
+        notInArray(issues.status, ['done', 'cancelled']),
+        or(
+          deployment.ref ? and(eq(codePullRequests.baseBranch, deployment.ref), lte(codePullRequests.mergedAt, deployedAt)) : undefined,
+          deployment.sha ? eq(codePullRequests.mergeCommitSha, deployment.sha) : undefined,
+        ),
+      ));
+    if (rows.length === 0) { notes.push(`${where}：没有已合并进这次部署的关联工作项`); return; }
+    for (const { issueId } of rows) {
+      const note = await this.work.applyStatusRules(connection.tenantId, issueId, 'deployment_succeeded', { environment: deployment.environment });
+      if (note) notes.push(note);
+    }
   }
 
   /** Moves the item by the project's status rules; the PR author's linked account decides rules that require the assignee's own PR. */

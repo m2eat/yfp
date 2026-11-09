@@ -1,7 +1,7 @@
 import { createHmac, randomUUID } from 'node:crypto';
 import { createServer, type Server, type ServerResponse } from 'node:http';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, desc, eq, sql } from 'drizzle-orm';
 import {
   auditEvents,
   closeRuntime,
@@ -518,6 +518,8 @@ describe('code-platform webhooks', () => {
     expect(mentionedIssueKeys('Fix PAY-12 and old-3', 'feature/pay-12-refund')).toEqual([{ prefix: 'PAY', number: 12 }, { prefix: 'OLD', number: 3 }]);
     expect(normalizeCodeEvent('gitlab', 'Merge Request Hook', { object_attributes: { iid: 4, action: 'merge', title: 'x', source_branch: 'b' }, user: { username: 'dev' } }))
       .toMatchObject({ kind: 'pull_request', action: 'merged', numbers: [4], author: 'dev' });
+    expect(normalizeCodeEvent('gitlab', 'Deployment Hook', { status: 'success', environment: 'production', ref: 'main', sha: 'f00', status_changed_at: '2026-11-10 16:00:00 +0800' }))
+      .toMatchObject({ kind: 'deployment', deployment: { environment: 'production', state: 'success', ref: 'main', sha: 'f00', at: '2026-11-10T08:00:00.000Z' } });
   });
 
   it('links the PR named by key, ignores duplicates and, when allowed, submits the assignee\'s item for review', async () => {
@@ -574,6 +576,56 @@ describe('code-platform webhooks', () => {
       ['pr_opened', true], ['pr_ready', true], ['pr_merged', true],
     ]);
     expect((await work.listStatusChanges(f.manager, issue.id)).at(-1)).toMatchObject({ via: 'webhook', note: '状态规则：PR 打开 → 待验收' });
+  });
+
+  it('moves work whose PR was merged into the deployed branch before a successful deployment, by the deployment rule', async () => {
+    const f = await fixture();
+    const webhooks = new CodeWebhookService(runtime, work);
+    const connection = await work.createCodeConnection(f.manager, f.projectId, {
+      instanceId: f.instanceId, name: 'Loopback GitHub', repository: 'acme/repo', token: 'private-token',
+      readerIds: [f.manager.personId], targetBranch: 'main', requiredChecks: [], checksExemptionReason: '无需检查', enabled: true, authorized: true,
+    });
+    const { secret } = await webhooks.rotateSecret(f.manager, connection.id);
+    await webhooks.setAutoAdvance(f.manager, connection.id, true);
+    const staging = (await work.createStatus(f.manager, f.projectId, { name: '测试服部署', stage: 'active', color: 'teal' })).statuses.find(status => status.name === '测试服部署')!;
+    await work.createStatusRule(f.manager, f.projectId, { trigger: 'deployment_succeeded', environment: 'staging', toStatusId: staging.id });
+    const make = async (title: string) => {
+      const issue = await work.createIssue(f.manager, f.projectId, { title, body: '', acceptance: '可用', priority: 'medium', estimateHours: 1, targetDate: null });
+      await runtime.db.update(issues).set({ status: 'active', assigneeId: f.manager.personId, assignmentStatus: 'accepted' }).where(eq(issues.id, issue.id));
+      return issue;
+    };
+    const early = await make('早合并'), late = await make('晚合并');
+    let delivery = 0;
+    const send = async (event: string, payload: Record<string, unknown>) => {
+      const body = Buffer.from(JSON.stringify(payload));
+      delivery += 1;
+      await webhooks.receive(connection.id, body, {
+        'x-github-event': event, 'x-github-delivery': `deploy-${delivery}`, 'x-hub-signature-256': `sha256=${createHmac('sha256', secret).update(body).digest('hex')}`,
+      });
+      const events = await runtime.db.select().from(domainEvents).where(and(eq(domainEvents.type, 'code.webhook_received'), eq(domainEvents.tenantId, f.tenantId)))
+        .orderBy(desc(domainEvents.id)).limit(1);
+      await webhooks.subscriber().handle(events[0] as never);
+      const [stored] = await runtime.db.select().from(codeWebhookDeliveries).where(and(eq(codeWebhookDeliveries.connectionId, connection.id), eq(codeWebhookDeliveries.deliveryId, `deploy-${delivery}`)));
+      return stored!.result ?? '';
+    };
+    for (const [number, issue] of [[11, early], [12, late]] as const) {
+      await send('pull_request', { action: 'opened', number, pull_request: { number, title: `${issue.key} 实现`, body: '', head: { ref: `f/${number}` }, user: { login: 'someone' }, draft: false } });
+    }
+    const repositoryId = (await runtime.db.select({ id: codeConnections.repositoryId }).from(codeConnections).where(eq(codeConnections.id, connection.id)))[0]!.id;
+    const deployedAt = '2026-11-10T08:00:00.000Z';
+    await runtime.db.update(codePullRequests).set({ state: 'merged', baseBranch: 'main', mergedAt: '2026-11-10T07:00:00.000Z' })
+      .where(and(eq(codePullRequests.repositoryId, repositoryId), eq(codePullRequests.number, 11)));
+    await runtime.db.update(codePullRequests).set({ state: 'merged', baseBranch: 'main', mergedAt: '2026-11-10T09:00:00.000Z' })
+      .where(and(eq(codePullRequests.repositoryId, repositoryId), eq(codePullRequests.number, 12)));
+    const deploy = (environment: string, state: string) => send('deployment_status', {
+      deployment: { environment, ref: 'main', sha: 'abc123' }, deployment_status: { state, environment, created_at: deployedAt },
+    });
+    expect(await deploy('production', 'success')).toBe('无需处理');
+    expect(await deploy('staging', 'failure')).toBe('部署到 staging：状态为 failure，不推进工作项');
+    expect(await deploy('staging', 'success')).toBe(`${early.key} 已按规则「部署成功 → 测试服部署」推进`);
+    expect((await work.getIssue(f.manager, early.id)).statusId).toBe(staging.id);
+    expect((await work.getIssue(f.manager, late.id)).status).toBe('active');
+    expect((await work.getIssue(f.manager, late.id)).statusId).not.toBe(staging.id);
   });
 
   it('polls stale links, notifies the assignee once when a check starts failing, and leaves fresh links alone', async () => {

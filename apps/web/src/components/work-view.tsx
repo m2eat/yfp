@@ -53,7 +53,7 @@ export const workKindMeta: Record<WorkKind, string> = { feature: "Feature", issu
 
 const kindOptions = Object.entries(workKindMeta).map(([value, label]) => ({ value, label }));
 
-type WorkFilters = Pick<WorkUrlState, "mode" | "includeDescendants" | "statuses" | "assigneeId" | "assignmentStatus" | "overdue" | "priority" | "kind" | "search">;
+type WorkFilters = Pick<WorkUrlState, "mode" | "includeDescendants" | "statuses" | "assigneeId" | "assignmentStatus" | "overdue" | "priority" | "kind" | "search" | "sort">;
 type ScheduleDates = { start: string; end: string };
 
 function apiError(error: unknown, fallback: string): string {
@@ -78,6 +78,7 @@ function effectiveQuery(projectId: string, filters: WorkFilters, extra: Pick<Wor
     priority: filters.priority,
     kind: filters.kind,
     search: filters.search,
+    sort: filters.sort,
     ...extra,
   };
 }
@@ -294,7 +295,10 @@ function WorkBoard({ projectId, filters, summary, canSchedule, onOpenDetail, onS
   const [dragging, setDragging] = useState<{ item: WorkItem; options: IssueTransitionsView | null } | null>(null);
   const draggingOptions = useRef<Promise<IssueTransitionsView> | null>(null);
   const [dropTarget, setDropTarget] = useState<string | null>(null);
+  const [cardTarget, setCardTarget] = useState<{ itemId: string; after: boolean } | null>(null);
+  const { session } = useWorkspace();
   const moves = useBoardMoves(item => invalidateWorkData(queryClient, projectId, item.id));
+  const manual = filters.sort === "manual";
 
   const pump = useCallback(() => {
     while (activeRef.current < 3 && queuedRef.current.length) {
@@ -353,7 +357,30 @@ function WorkBoard({ projectId, filters, summary, canSchedule, onOpenDetail, onS
     setDragging({ item, options: null });
     request.then(options => setDragging(current => current?.item.id === item.id ? { item, options } : current), () => undefined);
   };
-  const endDrag = () => { setDragging(null); setDropTarget(null); draggingOptions.current = null; };
+  const endDrag = () => { setDragging(null); setDropTarget(null); setCardTarget(null); draggingOptions.current = null; };
+  /** Within a column in manual order: place the dragged card before or after the card it was dropped on. */
+  const reorder = async (status: ProjectWorkflowStatusView, targetId: string, after: boolean) => {
+    const current = dragging;
+    endDrag();
+    if (!current || current.item.id === targetId) return;
+    const before = columns[status.id]?.items ?? [];
+    const original = before.findIndex(item => item.id === current.item.id);
+    const rest = before.filter(item => item.id !== current.item.id);
+    const at = rest.findIndex(item => item.id === targetId) + (after ? 1 : 0);
+    const place = { previousId: rest[at - 1]?.id ?? null, nextId: rest[at]?.id ?? null };
+    const back = { previousId: before[original - 1]?.id ?? null, nextId: before[original + 1]?.id ?? null };
+    if (place.previousId === back.previousId && place.nextId === back.nextId) return;
+    setColumns(columnsNow => ({ ...columnsNow, [status.id]: { ...(columnsNow[status.id] ?? emptyColumn()), items: [...rest.slice(0, at), current.item, ...rest.slice(at)] } }));
+    try {
+      await workApi.reorderIssue(current.item.id, place, session.csrfToken);
+      Toast.success({ content: <span className="inline-flex items-center gap-2">已调整顺序<Button onClick={() => {
+        workApi.reorderIssue(current.item.id, back, session.csrfToken).then(() => invalidateWorkData(queryClient, projectId), error => Toast.error(apiError(error, "撤销失败，顺序可能已被调整")));
+      }} size="small" theme="borderless">撤销</Button></span> });
+    } catch (error) {
+      Toast.error(apiError(error, "无法调整顺序，请刷新后重试"));
+    }
+    invalidateWorkData(queryClient, projectId);
+  };
   const optionFor = (statusId: string) => dragging?.options?.version === dragging?.item.rowVersion
     ? dragging?.options?.options.find(option => option.statusId === statusId) : undefined;
   const drop = async (status: ProjectWorkflowStatusView) => {
@@ -400,7 +427,20 @@ function WorkBoard({ projectId, filters, summary, canSchedule, onOpenDetail, onS
             <span>{total === null ? "统计加载中" : `${total} 项`}</span>
           </header>
           <div className="workbench-column__cards">{column.items.map(item => <div className="workbench-card" data-dragging={dragging?.item.id === item.id || undefined} draggable={!moves.saving}
-            key={item.id} onDragEnd={endDrag} onDragStart={event => { event.dataTransfer.effectAllowed = "move"; event.dataTransfer.setData("text/plain", item.id); startDrag(item); }}>
+            data-insert={cardTarget?.itemId === item.id ? cardTarget.after ? "after" : "before" : undefined}
+            key={item.id} onDragEnd={endDrag} onDragStart={event => { event.dataTransfer.effectAllowed = "move"; event.dataTransfer.setData("text/plain", item.id); startDrag(item); }}
+            onDragOver={event => {
+              if (!manual || !dragging || dragging.item.statusId !== status.id || dragging.item.id === item.id) return;
+              const box = event.currentTarget.getBoundingClientRect();
+              setCardTarget({ itemId: item.id, after: event.clientY > box.top + box.height / 2 });
+            }}
+            onDrop={event => {
+              if (!manual || !dragging || dragging.item.statusId !== status.id) return;
+              event.preventDefault();
+              event.stopPropagation();
+              const box = event.currentTarget.getBoundingClientRect();
+              void reorder(status, item.id, event.clientY > box.top + box.height / 2);
+            }}>
             <WorkCard action={<span className="inline-flex items-center gap-1">
               {canSchedule && item.workflow.preset === "strict" ? <Button icon={<IconCalendarClock />} onClick={() => onSchedule(item)} size="small" theme="borderless">安排</Button> : null}
               <MoveMenu item={item} onPick={option => moves.perform(item, option)} />
@@ -594,6 +634,8 @@ export function WorkSurface({ projectId, value, onChange, canUseManager, canIncl
           <Button aria-pressed={value.view === "board"} className="work-view-tab" data-active={value.view === "board" || undefined} onClick={() => onChange({ ...value, view: "board", page: 1 })} theme="borderless">看板</Button>
           <Button aria-pressed={value.view === "gantt"} className="work-view-tab" data-active={value.view === "gantt" || undefined} onClick={() => onChange({ ...value, view: "gantt", page: 1 })} theme="borderless">排期</Button>
         </div>
+        {value.view !== "gantt" ? <Select aria-label="排序" className="work-view-sort" onChange={next => onChange({ ...value, sort: next === "manual" ? "manual" : "created", page: 1 })}
+          optionList={[{ value: "created", label: "最新创建" }, { value: "manual", label: "手动排序" }]} size="small" value={value.sort} /> : null}
         <div className="work-view-toolbar__facts" aria-live="polite">
           <span>{scopeLabel}</span>
           {summary.isError ? <Button onClick={() => void summary.refetch()} size="small" theme="borderless">统计加载失败，重试</Button> : <span>{summary.data ? `共 ${summary.data.total} 项` : "正在统计…"}</span>}

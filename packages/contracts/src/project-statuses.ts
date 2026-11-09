@@ -98,3 +98,9 @@ export type IssueTransitionOption = {
 };
 /** Every other active status of the project, as the current user could or could not move the issue there. */
 export type IssueTransitionsView = { issueId: string; version: number; options: IssueTransitionOption[] };
+
+/** Places an issue right after `previousId` and right before `nextId`, its neighbours in the manual order as last seen. */
+export const reorderIssueInputSchema = z.object({
+  previousId: z.uuid().nullable().default(null), nextId: z.uuid().nullable().default(null),
+}).strict().refine(input => input.previousId !== null || input.nextId !== null, '请指定相邻的工作项');
+export type ReorderIssueInput = z.input<typeof reorderIssueInputSchema>;

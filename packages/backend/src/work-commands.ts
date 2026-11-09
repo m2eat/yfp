@@ -6,6 +6,7 @@ import {
   issueUpdateInputSchema,
   markdownContentSchema,
   moveIssueStatusInputSchema,
+  reorderIssueInputSchema,
   resourceRefSchema,
   simpleIssueAssignmentInputSchema,
   transitionInputSchema,
@@ -30,6 +31,7 @@ export const createIssueCommandInput = z.object({ projectId: id, issue: issueInp
 export const updateIssueCommandInput = z.object({ issueId: id, changes: issueUpdateInputSchema }).strict();
 export const transitionIssueCommandInput = z.object({ issueId: id, transition: transitionInputSchema }).strict();
 export const moveIssueStatusCommandInput = z.object({ issueId: id, move: moveIssueStatusInputSchema }).strict();
+export const reorderIssueCommandInput = z.object({ issueId: id, place: reorderIssueInputSchema }).strict();
 export const assignSimpleIssueCommandInput = z.object({ issueId: id, assignment: simpleIssueAssignmentInputSchema }).strict();
 export const batchUpdateIssuesCommandInput = z.object({
   items: z.array(z.object({ issueId: id, changes: issueUpdateInputSchema }).strict()).min(1).max(20)
@@ -136,6 +138,23 @@ export function createWorkCommands(runtime: Runtime, work: WorkService, collabor
         issueId: id, rowVersion: z.number().int().positive(), previousStatusId: id,
       }).parse(data);
       await work.moveIssueStatus(actor, issueId, { version: rowVersion, statusId: previousStatusId }).catch(staleUndo);
+    },
+  };
+
+  // Quiet: the manual order is shared housekeeping, so automations and outbound webhooks never see it.
+  const reorderIssue: CommandDefinition<z.output<typeof reorderIssueCommandInput>, IssueView> = {
+    name: 'work.reorder_issue',
+    owner: 'work',
+    risk: 'direct',
+    quiet: true,
+    input: reorderIssueCommandInput,
+    async execute(actor, input) {
+      const { issue, previousRank, rank } = await work.reorderIssue(actor, input.issueId, input.place);
+      return { result: issue, subject: issueRef(issue.id), summary: `调整工作项「${issue.title}」的顺序`, undo: { issueId: issue.id, rank, previousRank } };
+    },
+    async undo(actor, data) {
+      const { issueId, rank, previousRank } = z.object({ issueId: id, rank: z.number(), previousRank: z.number() }).parse(data);
+      await work.restoreIssueRank(actor, issueId, rank, previousRank);
     },
   };
 
@@ -249,7 +268,7 @@ export function createWorkCommands(runtime: Runtime, work: WorkService, collabor
     },
   };
 
-  return [createIssue, updateIssue, transitionIssue, moveIssueStatus, publishComment, assignSimpleIssue, batchUpdateIssues, setDependencies, messagePeople];
+  return [createIssue, updateIssue, transitionIssue, moveIssueStatus, reorderIssue, publishComment, assignSimpleIssue, batchUpdateIssues, setDependencies, messagePeople];
 }
 
 function batchSummary(issues: readonly IssueView[]): string {

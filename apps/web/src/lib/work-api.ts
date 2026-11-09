@@ -53,7 +53,7 @@ import type {
   WorkScenarioView,
   WorkSummaryView,
   WorkItemVersionView, MilestoneInput, MilestoneUpdateInput, MilestoneView, ProjectCandidateView, ProjectModuleInput, ProjectModuleUpdateInput, ProjectModuleView,
-  IssuePriority, IssueTransitionsView, MoveIssueStatusInput, ProjectPriorityUpdateInput, ProjectStageUpdateInput, ProjectStatusArchiveInput, ProjectStatusCreateInput,
+  IssuePriority, IssueTransitionsView, MoveIssueStatusInput, ReorderIssueInput, ProjectPriorityUpdateInput, ProjectStageUpdateInput, ProjectStatusArchiveInput, ProjectStatusCreateInput,
   ProjectStatusReorderInput, ProjectStatusRestoreInput, ProjectStatusUpdateInput, ProjectWorkflowView } from "@yfp/contracts";
 
 import { request } from "@/lib/api";
@@ -94,6 +94,7 @@ export type WorkQuery = {
   kind: WorkKind | null;
   search: string;
   schedule: WorkSchedule;
+  sort?: "created" | "manual";
   windowStart?: string;
   windowEnd?: string;
   page?: number;
@@ -128,6 +129,7 @@ function workQueryString(query: WorkQuery): string {
   const params = new URLSearchParams();
   appendBaseQuery(params, query);
   if (query.schedule !== "all") params.set("schedule", query.schedule);
+  if (query.sort === "manual") params.set("sort", "manual");
   if (query.schedule === "scheduled" && query.windowStart && query.windowEnd) {
     params.set("windowStart", query.windowStart);
     params.set("windowEnd", query.windowEnd);
@@ -223,6 +225,7 @@ export const workApi = {
   transitionIssue: (issueId: string, input: IssueTransitionInput, csrfToken: string) => request<WorkItem>(`/issues/${issueId}/transition`, { method: "POST", csrfToken, body: input }),
   issueTransitions: (issueId: string) => request<IssueTransitionsView>(`/issues/${issueId}/transitions`),
   moveIssueStatus: (issueId: string, input: MoveIssueStatusInput, csrfToken: string) => request<WorkItem>(`/issues/${issueId}/move-status`, { method: "POST", csrfToken, body: input }),
+  reorderIssue: (issueId: string, input: ReorderIssueInput, csrfToken: string) => request<WorkItem>(`/issues/${issueId}/reorder`, { method: "POST", csrfToken, body: input }),
   respondToIssue: (issueId: string, input: IssueResponseInput, csrfToken: string) => request<WorkItem>(`/issues/${issueId}/respond`, { method: "POST", csrfToken, body: input }),
   assignSimpleIssue: (issueId: string, input: SimpleIssueAssignmentInput, csrfToken: string) => request<WorkItem>(`/issues/${issueId}/simple-assignment`, { method: "POST", csrfToken, body: input }),
   migrateIssueWorkflow: (issueId: string, input: IssueWorkflowMigrationInput, csrfToken: string) => request<WorkItem>(`/issues/${issueId}/workflow`, { method: "POST", csrfToken, body: input }),

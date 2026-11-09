@@ -240,7 +240,10 @@ export const issues = pgTable('issues', {
   labels: text().array().notNull().default(sql`'{}'::text[]`),
   /** Set by the database when omitted; always a status of the issue's project in the issue's stage. */
   statusId: uuid('status_id').notNull().$defaultFn(() => sql`null`),
+  /** Manual order within the project, smallest first; new work goes on top. Not a business fact, so no version bump. */
+  rank: doublePrecision().notNull().$defaultFn(() => sql`null`),
 }, t => [unique().on(t.tenantId, t.id),
+  index('issues_rank_idx').on(t.tenantId, t.projectId, t.rank),
   foreignKey({ columns: [t.tenantId, t.projectId, t.statusId, t.status], foreignColumns: [projectStatuses.tenantId, projectStatuses.projectId, projectStatuses.id, projectStatuses.stage], name: 'issues_status_fk' }),
   check('issue_labels', sql`cardinality(${t.labels}) <= 10`),
   index('issues_labels_idx').using('gin', t.labels),

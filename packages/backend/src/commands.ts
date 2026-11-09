@@ -37,6 +37,8 @@ type CommandBase<I> = {
   name: string;
   owner: string;
   input: z.ZodType<I>;
+  /** Housekeeping no subscriber needs, such as manual ordering: recorded as an activity but never as a domain event. */
+  quiet?: boolean;
 };
 
 /** One named business operation shared by the UI and Agent tools (ADR 0001). */
@@ -95,7 +97,7 @@ export class CommandBus {
           via: via.kind, runId: via.kind === 'agent' ? via.run.id : null,
           subject: outcome.subject, summary: outcome.summary, undo,
         }).returning();
-        await recordCommandEvent(tx, actor, name, via.kind, outcome, row!.id);
+        if (!definition.quiet) await recordCommandEvent(tx, actor, name, via.kind, outcome, row!.id);
         return { result: outcome.result, activity: await this.view(tx, actor, row!) };
       });
     });

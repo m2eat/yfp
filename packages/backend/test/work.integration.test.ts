@@ -1121,3 +1121,38 @@ describe('可执行流转', () => {
     expect(byName((await work.listTransitions(f.manager, moved.id)).options, '进行中')).toMatchObject({ action: 'move', available: true });
   });
 });
+
+describe('手动排序', () => {
+  const order = async (f: Fixture) => (await work.queryIssues(f.manager, f.projectId, { sort: 'manual' })).items.map(item => item.title);
+
+  it('新工作项排在最上面，按相邻项插入，不改变工作项版本', async () => {
+    const f = await fixture(false);
+    const a = await work.createIssue(f.manager, f.projectId, { title: 'A' });
+    const b = await work.createIssue(f.manager, f.projectId, { title: 'B' });
+    const c = await work.createIssue(f.manager, f.projectId, { title: 'C' });
+    expect(await order(f)).toEqual(['C', 'B', 'A']);
+    const moved = await work.reorderIssue(f.employee, a.id, { previousId: c.id, nextId: b.id });
+    expect(moved.issue.rowVersion).toBe(a.rowVersion);
+    expect(await order(f)).toEqual(['C', 'A', 'B']);
+    await work.reorderIssue(f.manager, c.id, { previousId: b.id });
+    expect(await order(f)).toEqual(['A', 'B', 'C']);
+    await expect(work.reorderIssue(f.manager, b.id, { previousId: c.id, nextId: a.id })).rejects.toMatchObject({ code: 'REORDER_STALE' });
+    await expect(work.reorderIssue(f.outsider, b.id, { nextId: a.id })).rejects.toMatchObject({ status: 403 });
+    const teamId = (await runtime.db.select().from(projects).where(eq(projects.id, f.privateProjectId)))[0]!.teamId;
+    const [foreign] = await runtime.db.insert(issues).values({ tenantId: f.tenantId, projectId: f.privateProjectId, teamId, title: '别处' }).returning();
+    await expect(work.reorderIssue(f.manager, b.id, { nextId: foreign!.id })).rejects.toMatchObject({ code: 'REORDER_NEIGHBOUR_INVALID' });
+  });
+
+  it('相邻两项之间没有空间时重新拉开整个项目的顺序', async () => {
+    const f = await fixture(false);
+    const a = await work.createIssue(f.manager, f.projectId, { title: 'A' });
+    const b = await work.createIssue(f.manager, f.projectId, { title: 'B' });
+    const c = await work.createIssue(f.manager, f.projectId, { title: 'C' });
+    await runtime.db.update(issues).set({ rank: 1 }).where(eq(issues.id, b.id));
+    await runtime.db.update(issues).set({ rank: 1 + 1e-9 }).where(eq(issues.id, a.id));
+    await runtime.db.update(issues).set({ rank: 5 }).where(eq(issues.id, c.id));
+    expect(await order(f)).toEqual(['B', 'A', 'C']);
+    await work.reorderIssue(f.manager, c.id, { previousId: b.id, nextId: a.id });
+    expect(await order(f)).toEqual(['B', 'C', 'A']);
+  });
+});

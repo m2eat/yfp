@@ -47,6 +47,8 @@
 .workbench-column[data-drop="pending"] { opacity: 0.8; }
 .workbench-card { cursor: grab; }
 .workbench-card[data-dragging] { opacity: 0.5; }
+.workbench-card[data-insert="before"] { box-shadow: 0 -3px 0 var(--semi-color-primary); }
+.workbench-card[data-insert="after"] { box-shadow: 0 3px 0 var(--semi-color-primary); }
 .work-item-card { display: grid; gap: 8px; border: 1px solid var(--semi-color-border); border-radius: 8px; padding: 12px; background: var(--semi-color-bg-1); }
 .work-item-card:hover, .work-item-card:focus-within { border-color: var(--semi-color-primary-light-active); }
 .work-item-card__title.semi-button { height: auto; min-height: 22px; line-height: 22px; font-size: 14px; font-weight: 500; }

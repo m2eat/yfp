@@ -101,6 +101,24 @@ describe('command bus', () => {
     expect(await work().getIssue(manager, created.id)).toMatchObject({ body: '人工随后修改' });
   });
 
+  it('records a reorder as an activity but never as a domain event, and undoes it while the place is unchanged', async () => {
+    const { projectId, manager } = await fixture();
+    const { result: first } = await createIssue(manager, projectId, '第一项', { kind: 'ui' });
+    const { result: second } = await createIssue(manager, projectId, '第二项', { kind: 'ui' });
+    const titles = async () => (await work().queryIssues(manager, projectId, { sort: 'manual' })).items.map(item => item.title);
+    expect(await titles()).toEqual(['第二项', '第一项']);
+    const { activity } = await commands().execute<IssueView>(manager, 'work.reorder_issue', { issueId: first.id, place: { nextId: second.id } }, agent());
+    expect(activity).toMatchObject({ command: 'work.reorder_issue', undoable: true, summary: '调整工作项「第一项」的顺序' });
+    expect(await titles()).toEqual(['第一项', '第二项']);
+    expect(await runtime.db.select().from(domainEvents).where(eq(domainEvents.type, 'work.reorder_issue'))).toEqual([]);
+    await commands().undo(manager, activity.id);
+    expect(await titles()).toEqual(['第二项', '第一项']);
+
+    const { activity: again } = await commands().execute<IssueView>(manager, 'work.reorder_issue', { issueId: first.id, place: { nextId: second.id } }, agent());
+    await work().reorderIssue(manager, first.id, { previousId: second.id });
+    await expect(commands().undo(manager, again.id)).rejects.toMatchObject({ code: 'COMMAND_UNDO_STALE' });
+  });
+
   it('allows undoing only the latest agent activity and never a UI action', async () => {
     const { projectId, manager } = await fixture();
     const first = await createIssue(manager, projectId, '第一项');

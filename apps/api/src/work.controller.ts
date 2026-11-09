@@ -19,6 +19,7 @@ import {
   projectModuleInputSchema,
   projectModuleUpdateInputSchema,
   moveIssueStatusInputSchema,
+  reorderIssueInputSchema,
   issuePrioritySchema,
   issueStatusSchema,
   projectPriorityUpdateInputSchema,
@@ -84,6 +85,7 @@ const ISSUE_QUERY_KEYS: Record<string, true> = {
   priority: true,
   search: true,
   schedule: true,
+  sort: true,
   windowStart: true,
   windowEnd: true,
   page: true,
@@ -145,6 +147,7 @@ function parseIssueQuery(query: Record<string, unknown>) {
   return issueQuerySchema.parse({
     ...baseIssueQueryInput(query),
     schedule: query.schedule,
+    sort: query.sort,
     windowStart: query.windowStart,
     windowEnd: query.windowEnd,
     page: query.page === undefined ? undefined : Number(query.page),
@@ -637,6 +640,11 @@ export class WorkController {
   @Post('issues/:issueId/move-status')
   moveIssueStatus(@Req() request: Request, @Param('issueId') issueId: unknown, @Body() body: unknown) {
     return this.uiCommand(request, 'work.move_issue_status', { issueId: idSchema.parse(issueId), move: moveIssueStatusInputSchema.parse(body) });
+  }
+
+  @Post('issues/:issueId/reorder')
+  reorderIssue(@Req() request: Request, @Param('issueId') issueId: unknown, @Body() body: unknown) {
+    return this.uiCommand(request, 'work.reorder_issue', { issueId: idSchema.parse(issueId), place: reorderIssueInputSchema.parse(body) });
   }
 
   @Post('issues/:issueId/respond')

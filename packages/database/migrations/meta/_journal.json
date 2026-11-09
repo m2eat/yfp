@@ -505,6 +505,13 @@
       "when": 1794212583505,
       "tag": "0071_m8_3_workflow_settings",
       "breakpoints": true
+    },
+    {
+      "idx": 72,
+      "version": "7",
+      "when": 1794215200035,
+      "tag": "0072_m8_7_issue_rank",
+      "breakpoints": true
     }
   ]
 }

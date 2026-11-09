@@ -111,6 +111,8 @@ import {
   issueStageLabels,
   issueStatusSchema,
   moveIssueStatusInputSchema,
+  reorderIssueInputSchema,
+  type ReorderIssueInput,
   optionalStages,
   projectPriorityUpdateInputSchema,
   projectStageUpdateInputSchema,
@@ -1018,7 +1020,8 @@ export class WorkService {
     const resolved = await this.resolveIssueScope(actor, projectId, parsed);
     const [[count], rows] = await Promise.all([
       moduleReadDatabase(this.runtime).select({ total: sql<number>`count(*)` }).from(issues).where(resolved.predicate),
-      moduleReadDatabase(this.runtime).select().from(issues).where(resolved.predicate).orderBy(desc(issues.createdAt), desc(issues.id))
+      moduleReadDatabase(this.runtime).select().from(issues).where(resolved.predicate)
+        .orderBy(...parsed.sort === 'manual' ? [asc(issues.rank), asc(issues.id)] : [desc(issues.createdAt), desc(issues.id)])
         .limit(parsed.pageSize).offset((parsed.page - 1) * parsed.pageSize),
     ]);
     const visibleProjectIds = await this.authorizedProjectIds(actor);
@@ -1967,6 +1970,53 @@ export class WorkService {
           };
         }),
       };
+    });
+  }
+
+  /**
+   * Places an issue between two neighbours in its project's manual order. Any writable member may; the order is shared
+   * housekeeping, so the issue's version does not change. Returns the rank before and after for undo.
+   */
+  async reorderIssue(actor: Actor, issueId: string, input: ReorderIssueInput): Promise<{ issue: IssueView; previousRank: number; rank: number }> {
+    const parsed = reorderIssueInputSchema.parse(input);
+    return tenantTransaction(this.runtime, actor, 'work', 'work.reorder_issue', async tx => {
+      const [located] = await tx.select({ projectId: issues.projectId }).from(issues).where(and(eq(issues.tenantId, actor.tenantId), eq(issues.id, issueId)));
+      if (!located) throw new DomainError(404, 'ISSUE_NOT_FOUND', '任务不存在');
+      // One reorder at a time per project, so neighbours read here stay neighbours; the project is locked before the issue.
+      await tx.select({ id: projects.id }).from(projects).where(and(eq(projects.tenantId, actor.tenantId), eq(projects.id, located.projectId))).for('update');
+      const issue = await this.lockIssue(tx, actor.tenantId, issueId);
+      await this.requireWritableProject(actor, issue.projectId, false, tx);
+      const neighbourRanks = async () => {
+        const ids = [parsed.previousId, parsed.nextId].filter((id): id is string => id !== null);
+        const rows = await tx.select({ id: issues.id, projectId: issues.projectId, rank: issues.rank }).from(issues)
+          .where(and(eq(issues.tenantId, actor.tenantId), inArray(issues.id, ids)));
+        if (rows.length !== ids.length || rows.some(row => row.projectId !== issue.projectId) || ids.includes(issue.id)) {
+          throw new DomainError(409, 'REORDER_NEIGHBOUR_INVALID', '相邻工作项不存在或不属于同一项目');
+        }
+        return { low: rows.find(row => row.id === parsed.previousId)?.rank ?? null, high: rows.find(row => row.id === parsed.nextId)?.rank ?? null };
+      };
+      let { low, high } = await neighbourRanks();
+      if (low !== null && high !== null && !(low < high)) throw new DomainError(409, 'REORDER_STALE', '顺序已被其他人调整，请刷新后重试');
+      if (low !== null && high !== null && high - low < 1e-6) {
+        // Out of room between the two: space the whole project out again, keeping its order.
+        await tx.execute(sql`update issues set rank = ordered.position * 1024 from (
+          select id, row_number() over (order by rank, id) as position from issues where tenant_id = ${actor.tenantId} and project_id = ${issue.projectId}
+        ) ordered where issues.id = ordered.id`);
+        ({ low, high } = await neighbourRanks());
+      }
+      const rank = low !== null && high !== null ? (low + high) / 2 : low !== null ? low + 1024 : high! - 1024;
+      const [updated] = await tx.update(issues).set({ rank }).where(and(eq(issues.tenantId, actor.tenantId), eq(issues.id, issue.id))).returning();
+      return { issue: (await this.toIssueViews(actor, [updated!], await this.authorizedProjectIds(actor), tx))[0]!, previousRank: issue.rank, rank };
+    });
+  }
+
+  /** Undoes a reorder: puts the issue back at `previousRank` unless its place changed since. */
+  async restoreIssueRank(actor: Actor, issueId: string, rank: number, previousRank: number): Promise<void> {
+    await tenantTransaction(this.runtime, actor, 'work', 'work.restore_issue_rank', async tx => {
+      const issue = await this.lockIssue(tx, actor.tenantId, issueId);
+      await this.requireWritableProject(actor, issue.projectId, false, tx);
+      if (issue.rank !== rank) throw new DomainError(409, 'COMMAND_UNDO_STALE', '该工作项的顺序在之后已被调整，不能撤销');
+      await tx.update(issues).set({ rank: previousRank }).where(and(eq(issues.tenantId, actor.tenantId), eq(issues.id, issue.id)));
     });
   }
 

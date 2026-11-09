@@ -62,6 +62,8 @@ const issueBaseQuerySchema = z.object({
 export const issueQuerySchema = issueBaseQuerySchema.extend({
   schedule: z.enum(['all', 'scheduled', 'unscheduled']).default('all'),
   windowStart: dateSchema.optional(), windowEnd: dateSchema.optional(),
+  /** `created`: newest first; `manual`: the project's shared manual order. */
+  sort: z.enum(['created', 'manual']).default('created'),
   page: z.number().int().positive().default(1), pageSize: z.number().int().min(1).max(100).default(50),
 }).strict()
   .refine(input => (input.windowStart === undefined) === (input.windowEnd === undefined), '排期窗口必须同时提供开始和结束日期')

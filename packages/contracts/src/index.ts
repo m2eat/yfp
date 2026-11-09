@@ -542,3 +542,4 @@ export * from './board-preferences.js';
 export * from './issue-roles.js';
 export * from './issue-kinds.js';
 export * from './labels.js';
+export * from './status-rules.js';

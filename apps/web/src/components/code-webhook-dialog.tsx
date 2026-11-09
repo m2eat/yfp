@@ -63,8 +63,8 @@ export function CodeWebhookDialog({ connectionId, provider }: { connectionId: st
           <div className="flex items-start gap-3">
             <Switch checked={view.autoAdvance} loading={autoAdvance.isPending} onChange={(checked) => autoAdvance.mutate(checked)} />
             <div className="grid gap-1">
-              <Typography.Text strong>PR 就绪时自动提交审核</Typography.Text>
-              <span className="text-xs text-muted-foreground">PR 打开、转为可评审或合并时，若作者绑定的账号就是工作项执行人，则以执行人身份把进行中的工作项提交审核；验收仍由验收人完成。</span>
+              <Typography.Text strong>按状态规则推进工作项</Typography.Text>
+              <span className="text-xs text-muted-foreground">PR 打开、转为可评审或合并时，按项目“流程”页签中的状态规则推进关联的工作项。严格安排的项目还没有规则时，开启后会建立默认规则：负责人自己的 PR 打开、就绪或合并时提交审核。验收仍由验收人完成。</span>
             </div>
           </div>
           <div className="grid gap-2">

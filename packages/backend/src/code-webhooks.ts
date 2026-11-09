@@ -1,5 +1,5 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
-import type { Actor } from '@yfp/contracts';
+import type { Actor, StatusRuleTrigger } from '@yfp/contracts';
 import {
   codeCommitRefs,
   codeConnections,
@@ -203,6 +203,11 @@ export function mentionedIssueKeys(...texts: string[]): Array<{ prefix: string; 
  * Receives code-platform webhooks: verifies the signature with the connection's secret, stores each delivery once
  * and hands it to the `code.webhook_received` domain event, so processing happens outside the HTTP request.
  */
+/** PR actions that can trigger status rules; a reopened PR counts as opened again. */
+const pullTriggers: Partial<Record<NonNullable<NormalizedCodeEvent['action']>, StatusRuleTrigger>> = {
+  opened: 'pr_opened', reopened: 'pr_opened', ready: 'pr_ready', merged: 'pr_merged',
+};
+
 export class CodeWebhookService {
   constructor(private readonly runtime: Runtime, private readonly work: WorkService) {}
 
@@ -347,10 +352,8 @@ export class CodeWebhookService {
         ));
         for (const { issueId } of linked) {
           await this.refresh(actor, issueId, notes, 'webhook');
-          if (connection.autoAdvance && normalized.kind === 'pull_request' && !normalized.draft
-            && (normalized.action === 'opened' || normalized.action === 'ready' || normalized.action === 'merged' || normalized.action === 'reopened')) {
-            await this.advance(connection, normalized.author, issueId, notes);
-          }
+          const trigger = normalized.kind === 'pull_request' && !normalized.draft ? pullTriggers[normalized.action ?? 'updated'] : undefined;
+          if (connection.autoAdvance && trigger) await this.advance(connection, trigger, normalized.author, issueId, notes);
         }
         if (linked.length === 0) {
           notes.push(`#${number} 未关联工作项`);
@@ -502,24 +505,12 @@ export class CodeWebhookService {
     return failing;
   }
 
-  /** Submits the item for review as its assignee, only when the PR author's linked account is that assignee. */
-  private async advance(connection: typeof codeConnections.$inferSelect, author: string | null, issueId: string, notes: string[]): Promise<void> {
-    if (!author) return;
-    const [issue] = await this.runtime.db.select().from(issues).where(and(eq(issues.tenantId, connection.tenantId), eq(issues.id, issueId)));
-    if (!issue || issue.status !== 'active' || !issue.assigneeId) return;
+  /** Moves the item by the project's status rules; the PR author's linked account decides rules that require the assignee's own PR. */
+  private async advance(connection: typeof codeConnections.$inferSelect, trigger: StatusRuleTrigger, author: string | null, issueId: string, notes: string[]): Promise<void> {
     const host = new URL(connection.instanceUrl).host;
-    const personId = await new CodeAccountStore(this.runtime).personFor(connection.tenantId, connection.provider, host, author);
-    if (personId !== issue.assigneeId) {
-      notes.push(`${issue.key} 未自动提交审核：PR 作者 ${author} 不是已绑定账号的执行人`);
-      return;
-    }
-    try {
-      await this.work.transitionIssue({ tenantId: connection.tenantId, personId }, issueId, { status: 'review', version: issue.rowVersion }, undefined, 'webhook');
-      notes.push(`${issue.key} 已自动提交审核`);
-    } catch (error) {
-      if (!(error instanceof DomainError)) throw error;
-      notes.push(`${issue.key} 未能提交审核：${error.message}`);
-    }
+    const authorPersonId = author ? await new CodeAccountStore(this.runtime).personFor(connection.tenantId, connection.provider, host, author) : null;
+    const note = await this.work.applyStatusRules(connection.tenantId, issueId, trigger, { authorPersonId });
+    if (note) notes.push(note);
   }
 
   /** Webhook settings and the latest deliveries of a connection, for project managers. */
@@ -550,10 +541,12 @@ export class CodeWebhookService {
     return { secret, view: await this.view(actor, connectionId) };
   }
 
+  /** Lets the connection's PR events drive the project's status rules; a strict project without rules gets the default ones. */
   async setAutoAdvance(actor: Actor, connectionId: string, enabled: boolean): Promise<CodeWebhookView> {
-    await this.managedConnection(actor, connectionId);
+    const connection = await this.managedConnection(actor, connectionId);
     await this.runtime.db.update(codeConnections).set({ autoAdvance: enabled, updatedAt: new Date().toISOString() })
       .where(and(eq(codeConnections.tenantId, actor.tenantId), eq(codeConnections.id, connectionId)));
+    if (enabled) await this.work.ensureDefaultStatusRules(actor, connection.projectId);
     return this.view(actor, connectionId);
   }
 

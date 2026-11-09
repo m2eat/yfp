@@ -4,6 +4,10 @@ import { IconArrowDown, IconArrowUp, IconEditStroked, IconPlus } from "@douyinfe
 import { Banner, Button, Form, Modal, Select, Switch, Tag, Toast } from "@douyinfe/semi-ui";
 import {
   appointedIssueRoles,
+  statusRuleTriggerLabels,
+  statusRuleTriggers,
+  type ProjectStatusRuleView,
+  type StatusRuleTrigger,
   defaultHandlerRoles,
   issueRoles,
   projectStatusColors,
@@ -243,7 +247,79 @@ function SeverityDialog({ projectId, level, onClose }: { projectId: string; leve
   </Modal>;
 }
 
+type RuleValues = { trigger?: StatusRuleTrigger; environment?: string; fromStatusIds?: string[]; toStatusId?: string; requireAuthorAssignee?: boolean };
+
+function RuleDialog({ projectId, statuses, rule, onClose }: { projectId: string; statuses: ProjectWorkflowStatusView[]; rule?: ProjectStatusRuleView; onClose: () => void }) {
+  const save = useWorkflowChange<RuleValues>(projectId, (values, csrf) => {
+    const input = {
+      trigger: values.trigger ?? "pr_merged", environment: values.trigger === "deployment_succeeded" ? String(values.environment ?? "").trim() || null : null,
+      fromStatusIds: values.fromStatusIds ?? [], toStatusId: values.toStatusId ?? "", requireAuthorAssignee: values.trigger !== "deployment_succeeded" && Boolean(values.requireAuthorAssignee),
+    };
+    return rule ? workApi.updateStatusRule(projectId, rule.id, { version: rule.rowVersion, ...input }, csrf) : workApi.createStatusRule(projectId, input, csrf);
+  }, rule ? "已更新状态规则" : "已添加状态规则");
+  const active = statuses.filter(status => !status.archived);
+  const statusOption = (status: ProjectWorkflowStatusView) => ({ value: status.id, label: <Tag color={status.color} size="small" type="light">{status.name}</Tag> });
+  return <Modal bodyStyle={modalBodyStyle} centered closable={!save.isPending} footer={null} maskClosable={!save.isPending} onCancel={() => { if (!save.isPending) onClose(); }}
+    title={rule ? "编辑状态规则" : "添加状态规则"} visible width={dialogWidth}>
+    <div className="project-dialog">
+      <p className="project-dialog__intro">代码平台的事件发生时，把关联的工作推进到指定状态。规则以保存它的项目负责人身份执行，阻塞、依赖等门禁照常检查；不会替人完成或取消工作。</p>
+      <Form<RuleValues> autoScrollToError className="project-dialog__form" onSubmit={values => save.mutate(values, { onSuccess: onClose })} onSubmitFail={focusFirstInvalidField}
+        initValues={{ trigger: rule?.trigger ?? "pr_merged", environment: rule?.environment ?? "", fromStatusIds: rule?.fromStatusIds ?? [], toStatusId: rule?.toStatusId, requireAuthorAssignee: rule?.requireAuthorAssignee ?? true }}>
+        {({ formState }) => <>
+          <Form.Select field="trigger" label="触发事件" optionList={statusRuleTriggers.map(trigger => ({ value: trigger, label: statusRuleTriggerLabels[trigger] }))} style={{ width: "100%" }} />
+          {formState.values?.trigger === "deployment_succeeded" ? <Form.Input extraText="留空表示任意环境。" field="environment" label="部署环境" maxLength={100} placeholder="如 production" /> : null}
+          <Form.Select extraText="只推进处于这些状态的工作；不选表示不限。" field="fromStatusIds" label="来源状态" multiple optionList={active.map(statusOption)} style={{ width: "100%" }} />
+          <Form.Select field="toStatusId" label="推进到" optionList={active.filter(status => status.stage === "active" || status.stage === "review").map(statusOption)}
+            rules={[{ required: true, message: "请选择目标状态。" }]} style={{ width: "100%" }} />
+          {formState.values?.trigger !== "deployment_succeeded" ? <Form.Checkbox field="requireAuthorAssignee" noLabel>只在 PR 作者是工作负责人时推进</Form.Checkbox> : null}
+          {save.isError ? <Banner bordered description={errorMessage(save.error, "保存失败")} fullMode={false} title="无法保存状态规则" type="danger" /> : null}
+          <div className="project-dialog__actions">
+            <Button disabled={save.isPending} onClick={onClose} theme="borderless">取消</Button>
+            <Button htmlType="submit" loading={save.isPending} theme="solid">保存</Button>
+          </div>
+        </>}
+      </Form>
+    </div>
+  </Modal>;
+}
+
+function StatusRulesSection({ view, projectId, onDialog }: { view: ProjectWorkflowView; projectId: string; onDialog: (dialog: Dialog) => void }) {
+  const name = (id: string) => view.statuses.find(status => status.id === id)?.name ?? "已删除的状态";
+  const reorder = useWorkflowChange<string[]>(projectId, (ruleIds, csrf) => workApi.reorderStatusRules(projectId, { ruleIds }, csrf), "已调整规则顺序");
+  const remove = useWorkflowChange<ProjectStatusRuleView>(projectId, (rule, csrf) => workApi.deleteStatusRule(projectId, rule.id, { version: rule.rowVersion }, csrf), "已删除状态规则");
+  const move = (index: number, offset: number) => {
+    const ids = view.statusRules.map(rule => rule.id);
+    [ids[index], ids[index + offset]] = [ids[index + offset]!, ids[index]!];
+    reorder.mutate(ids);
+  };
+  const failure = reorder.error ?? remove.error;
+  return <section aria-labelledby="project-status-rules-heading" className="project-manage-section">
+    <div className="project-manage-section__header">
+      <div className="project-manage-section__copy">
+        <h2 id="project-status-rules-heading">状态规则</h2>
+        <p>代码连接开启“按状态规则推进工作项”后，PR 打开、就绪、合并时按这里的规则推进关联的工作。同一事件从上到下只执行第一条匹配的规则；执行结果记在代码平台的投递记录里。</p>
+      </div>
+      {view.canEdit ? <Button icon={<IconPlus />} onClick={() => onDialog({ kind: "rule" })} theme="solid">添加规则</Button> : null}
+    </div>
+    {view.statusRules.length === 0 ? <p className="text-sm text-muted-foreground">还没有状态规则。</p> : <ol className="project-workflow__statuses">
+      {view.statusRules.map((rule, index) => <li key={rule.id}>
+        <strong className="text-sm">{statusRuleTriggerLabels[rule.trigger]}{rule.environment ? `（${rule.environment}）` : ""}</strong>
+        <span className="text-sm">{rule.fromStatusIds.length ? `${rule.fromStatusIds.map(name).join("、")} → ` : "→ "}{name(rule.toStatusId)}</span>
+        <span className="text-xs text-muted-foreground">{rule.requireAuthorAssignee ? "仅负责人的 PR · " : ""}以 {rule.savedByName} 的身份执行</span>
+        {view.canEdit ? <span className="project-workflow__status-actions">
+          <Button aria-label="上移规则" disabled={index === 0 || reorder.isPending} icon={<IconArrowUp />} onClick={() => move(index, -1)} size="small" theme="borderless" type="tertiary" />
+          <Button aria-label="下移规则" disabled={index === view.statusRules.length - 1 || reorder.isPending} icon={<IconArrowDown />} onClick={() => move(index, 1)} size="small" theme="borderless" type="tertiary" />
+          <Button aria-label="编辑规则" icon={<IconEditStroked />} onClick={() => onDialog({ kind: "rule", rule })} size="small" theme="borderless" type="tertiary" />
+          <Button loading={remove.isPending && remove.variables?.id === rule.id} onClick={() => remove.mutate(rule)} size="small" theme="borderless" type="danger">删除</Button>
+        </span> : null}
+      </li>)}
+    </ol>}
+    {failure ? <Banner bordered description={errorMessage(failure, "操作失败")} fullMode={false} type="danger" /> : null}
+  </section>;
+}
+
 type Dialog =
+  | { kind: "rule"; rule?: ProjectStatusRuleView }
   | { kind: "severity"; level: ProjectSeverityView }
   | { kind: "type"; type: ProjectKindView }
   | { kind: "status"; stage: ProjectStageView; status?: ProjectWorkflowStatusView }
@@ -350,6 +426,7 @@ export function ProjectWorkflowPanel({ project }: { project: ProjectRecordView }
         {view.stages.map(stage => <StageBlock canEdit={view.canEdit} key={stage.stage} onDialog={setDialog} projectId={project.id} roles={view.roles} stage={stage} statuses={statusesOf(stage.stage)} />)}
       </div>
     </section>
+    <StatusRulesSection onDialog={setDialog} projectId={project.id} view={view} />
     <section aria-labelledby="project-kind-heading" className="project-manage-section">
       <div className="project-manage-section__header">
         <div className="project-manage-section__copy">
@@ -407,6 +484,7 @@ export function ProjectWorkflowPanel({ project }: { project: ProjectRecordView }
         </li>)}
       </ol>
     </section>
+    {dialog?.kind === "rule" ? <RuleDialog onClose={close} projectId={project.id} rule={dialog.rule} statuses={view.statuses} /> : null}
     {dialog?.kind === "severity" ? <SeverityDialog level={dialog.level} onClose={close} projectId={project.id} /> : null}
     {dialog?.kind === "type" ? <KindDialog onClose={close} projectId={project.id} type={dialog.type} /> : null}
     {dialog?.kind === "role" ? <RoleLabelDialog onClose={close} projectId={project.id} role={dialog.role} /> : null}

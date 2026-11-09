@@ -1034,6 +1034,37 @@ describe('项目状态与状态历史', () => {
     expect((await work.queryPersonalWork(tester, { relation: 'handling' })).items.map(item => [item.id, item.relations])).toEqual([[claimed.id, ['handling']]]);
   });
 
+  it('状态规则按顺序取第一条匹配的执行，以保存人的身份推进，免去执行人要求但保留门禁', async () => {
+    const f = await fixture(false);
+    const statuses = await work.listStatuses(f.manager, f.projectId);
+    const developing = statuses.find(status => status.stage === 'active')!;
+    const done = statuses.find(status => status.stage === 'done')!;
+    const testing = (await work.createStatus(f.manager, f.projectId, { name: '测试中', stage: 'active', color: 'teal', handlerRole: 'tester', claimable: true }))
+      .statuses.find(status => status.name === '测试中')!;
+    await expect(work.createStatusRule(f.manager, f.projectId, { trigger: 'pr_merged', toStatusId: done.id })).rejects.toMatchObject({ code: 'RULE_TARGET_INVALID' });
+    await expect(work.createStatusRule(f.manager, f.projectId, { trigger: 'pr_merged', toStatusId: testing.id, environment: 'prod' })).rejects.toMatchObject({ code: 'RULE_ENVIRONMENT_INVALID' });
+    await expect(work.createStatusRule(f.employee, f.projectId, { trigger: 'pr_merged', toStatusId: testing.id })).rejects.toMatchObject({ status: 403 });
+    let workflow = await work.createStatusRule(f.manager, f.projectId, { trigger: 'pr_merged', fromStatusIds: [testing.id], toStatusId: developing.id, requireAuthorAssignee: false });
+    workflow = await work.createStatusRule(f.manager, f.projectId, { trigger: 'pr_merged', fromStatusIds: [developing.id], toStatusId: testing.id, requireAuthorAssignee: false });
+    expect(workflow.statusRules.map(rule => [rule.position, rule.savedByName])).toEqual([[0, '管理者'], [1, '管理者']]);
+    const issue = await started(f, '合并后提测');
+    expect(await work.applyStatusRules(f.tenantId, issue.id, 'pr_opened', {})).toBeNull();
+    expect(await work.applyStatusRules(f.tenantId, issue.id, 'pr_merged', {})).toBe(`${issue.key} 已按规则「PR 合并 → 测试中」推进`);
+    const moved = await work.getIssue(f.manager, issue.id);
+    expect(moved).toMatchObject({ statusId: testing.id, handlerRole: 'tester', awaitingClaim: true });
+    expect((await work.listStatusChanges(f.manager, issue.id)).at(-1)).toMatchObject({ actorId: f.manager.personId, via: 'webhook', note: '状态规则：PR 合并 → 测试中' });
+    // A rule that asks for the assignee's own PR leaves other authors' PRs alone.
+    const blocked = await work.blockIssue(f.manager, moved.id, { version: moved.rowVersion, reason: '等待接口' });
+    await work.updateStatusRule(f.manager, f.projectId, workflow.statusRules[0]!.id, {
+      version: workflow.statusRules[0]!.rowVersion, trigger: 'pr_merged', environment: null, fromStatusIds: [testing.id], toStatusId: workflow.statusRules[0]!.toStatusId, requireAuthorAssignee: true,
+    });
+    expect(await work.applyStatusRules(f.tenantId, blocked.id, 'pr_merged', { authorPersonId: f.manager.personId })).toBe(`${issue.key} 未按规则「PR 合并 → 进行中」推进：PR 作者不是负责人`);
+    workflow = await work.reorderStatusRules(f.manager, f.projectId, { ruleIds: [workflow.statusRules[1]!.id, workflow.statusRules[0]!.id] });
+    const second = workflow.statusRules[1]!;
+    await work.deleteStatusRule(f.manager, f.projectId, second.id, { version: second.rowVersion });
+    expect((await work.getWorkflow(f.manager, f.projectId)).statusRules.map(rule => rule.toStatusId)).toEqual([testing.id]);
+  });
+
   it('每个项目有七个默认状态，工作项创建时落在所属阶段的第一个状态并记入历史', async () => {
     const f = await fixture(false);
     const statuses = await work.listStatuses(f.employee, f.projectId);

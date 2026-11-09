@@ -566,9 +566,14 @@ describe('code-platform webhooks', () => {
     expect(processed?.status).toBe('processed');
     expect(processed?.result).toContain(`${issue.key} 已关联 #7`);
     expect(processed?.result).toContain(`${issue.key} 已刷新代码证据`);
-    expect(processed?.result).toContain(`${issue.key} 已自动提交审核`);
+    expect(processed?.result).toContain(`${issue.key} 已按规则「PR 打开 → 待验收」推进`);
     const [after] = await runtime.db.select({ status: issues.status }).from(issues).where(eq(issues.id, issue.id));
     expect(after?.status).toBe('review');
+    // Enabling the connection gave the strict project the default rules, which now show in its workflow.
+    expect((await work.getWorkflow(f.manager, f.projectId)).statusRules.map(rule => [rule.trigger, rule.requireAuthorAssignee])).toEqual([
+      ['pr_opened', true], ['pr_ready', true], ['pr_merged', true],
+    ]);
+    expect((await work.listStatusChanges(f.manager, issue.id)).at(-1)).toMatchObject({ via: 'webhook', note: '状态规则：PR 打开 → 待验收' });
   });
 
   it('polls stale links, notifies the assignee once when a check starts failing, and leaves fresh links alone', async () => {

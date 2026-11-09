@@ -3,6 +3,7 @@ import type { IssueStatus } from './index.js';
 import type { IssuePriority } from './priorities.js';
 import { issueRoleSchema, type AppointedIssueRole, type IssueRole, type ProjectRoleView } from './issue-roles.js';
 import type { ProjectKindView, ProjectSeverityView } from './issue-kinds.js';
+import type { ProjectStatusRuleView } from './status-rules.js';
 
 /** Tag colors a project status may use. */
 export const projectStatusColors = ['grey', 'blue', 'cyan', 'green', 'orange', 'red', 'purple', 'violet', 'indigo', 'teal', 'amber', 'pink'] as const;
@@ -70,6 +71,8 @@ export type ProjectPriorityView = {
 export type ProjectWorkflowView = {
   projectId: string; canEdit: boolean;
   stages: ProjectStageView[]; statuses: ProjectWorkflowStatusView[]; priorities: ProjectPriorityView[]; roles: ProjectRoleView[]; kinds: ProjectKindView[]; severities: ProjectSeverityView[];
+  /** In the order they are tried; the first matching rule runs. */
+  statusRules: ProjectStatusRuleView[];
 };
 
 const label = (max: number) => z.string().trim().max(max).nullable().transform(value => value ? value : null);

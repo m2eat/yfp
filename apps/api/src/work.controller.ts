@@ -46,6 +46,10 @@ import {
   sendBackIssueInputSchema,
   projectRoleUpdateInputSchema,
   projectKindUpdateInputSchema,
+  projectStatusRuleDeleteInputSchema,
+  projectStatusRuleInputSchema,
+  projectStatusRuleReorderInputSchema,
+  projectStatusRuleUpdateInputSchema,
   projectLabelCreateInputSchema,
   projectLabelMergeInputSchema,
   projectLabelSettingsInputSchema,
@@ -460,6 +464,28 @@ export class WorkController {
   @Get('projects/:projectId/workflow')
   getWorkflow(@Req() request: Request, @Param('projectId') projectId: unknown) {
     return this.work.getWorkflow(this.auth.requireActor(request), idSchema.parse(projectId));
+  }
+
+  @Post('projects/:projectId/workflow/status-rules')
+  createStatusRule(@Req() request: Request, @Param('projectId') projectId: unknown, @Body() body: unknown) {
+    return this.command(request, 'work.createStatusRule', actor => this.work.createStatusRule(actor, idSchema.parse(projectId), projectStatusRuleInputSchema.parse(body)));
+  }
+
+  @Post('projects/:projectId/workflow/status-rules/reorder')
+  reorderStatusRules(@Req() request: Request, @Param('projectId') projectId: unknown, @Body() body: unknown) {
+    return this.command(request, 'work.reorderStatusRules', actor => this.work.reorderStatusRules(actor, idSchema.parse(projectId), projectStatusRuleReorderInputSchema.parse(body)));
+  }
+
+  @Put('projects/:projectId/workflow/status-rules/:ruleId')
+  updateStatusRule(@Req() request: Request, @Param('projectId') projectId: unknown, @Param('ruleId') ruleId: unknown, @Body() body: unknown) {
+    return this.command(request, 'work.updateStatusRule', actor =>
+      this.work.updateStatusRule(actor, idSchema.parse(projectId), idSchema.parse(ruleId), projectStatusRuleUpdateInputSchema.parse(body)));
+  }
+
+  @Post('projects/:projectId/workflow/status-rules/:ruleId/delete')
+  deleteStatusRule(@Req() request: Request, @Param('projectId') projectId: unknown, @Param('ruleId') ruleId: unknown, @Body() body: unknown) {
+    return this.command(request, 'work.deleteStatusRule', actor =>
+      this.work.deleteStatusRule(actor, idSchema.parse(projectId), idSchema.parse(ruleId), projectStatusRuleDeleteInputSchema.parse(body)));
   }
 
   @Put('projects/:projectId/workflow/severities/:level')

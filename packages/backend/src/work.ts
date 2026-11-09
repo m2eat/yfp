@@ -149,6 +149,16 @@ import {
   claimIssueInputSchema,
   defaultHandlerRoles,
   defaultKindColors,
+  projectStatusRuleDeleteInputSchema,
+  projectStatusRuleInputSchema,
+  projectStatusRuleReorderInputSchema,
+  projectStatusRuleUpdateInputSchema,
+  statusRuleTriggerLabels,
+  type ProjectStatusRuleDeleteInput,
+  type ProjectStatusRuleInput,
+  type ProjectStatusRuleReorderInput,
+  type ProjectStatusRuleUpdateInput,
+  type StatusRuleTrigger,
   defaultSeverityColors,
   issueSeverities,
   issueSeverityLabels,
@@ -205,6 +215,7 @@ import {
   projectLabels,
   projectPrioritySettings,
   projectSeveritySettings,
+  projectStatusRules,
   projectRoleSettings,
   projectStageSettings,
   projectStatuses,
@@ -464,6 +475,9 @@ function severityFor(kind: IssueKind, requested: IssueSeverity | undefined, curr
   }
   return requested ?? current;
 }
+
+/** A status rule's settings after parsing; `version` and order are handled apart. */
+type StatusRuleFields = { trigger: StatusRuleTrigger; environment: string | null; fromStatusIds: string[]; toStatusId: string; requireAuthorAssignee: boolean };
 
 /** Finished work has nobody to hand it to. */
 function assertHandlerRoleFits(stage: IssueStatus, role: IssueRole | null): void {
@@ -1927,8 +1941,13 @@ export class WorkService {
     return updatedIssue;
   }
 
+  /**
+   * `rule` names the status rule making the move: it acts for the project, so who the actor is no longer matters
+   * (assignee, handler), while every other gate still applies; the name is the status history note.
+   */
   async transitionIssue(
     actor: Actor, issueId: string, input: TransitionInput, run?: { id: string; token: string }, via: StatusChangeVia = run ? 'agent' : 'ui',
+    options: { rule?: string } = {},
   ): Promise<IssueView> {
     const parsed = transitionInputSchema.parse(input);
     const transition = () => tenantTransaction(this.runtime, actor, 'work', 'work.transition_issue', async tx => {
@@ -1941,17 +1960,21 @@ export class WorkService {
       if (issue.workflow.preset === 'simple' && parsed.status === 'review') {
         throw new DomainError(409, 'WORKFLOW_REVIEW_NOT_SUPPORTED', '简洁协作由当前负责人直接完成，不进入审核流程');
       }
+      const byRule = options.rule !== undefined;
       if (parsed.status === 'active') {
-        if (issue.status !== 'planned' || issue.assigneeId !== actor.personId || issue.assignmentStatus !== 'accepted') {
+        if (issue.status !== 'planned' || !(byRule ? issue.assigneeId : issue.assigneeId === actor.personId) || issue.assignmentStatus !== 'accepted') {
           throw new DomainError(409, 'INVALID_ISSUE_TRANSITION', '只有已确认负责人可以开始已计划任务');
         }
         if (issue.blockedReason) throw new DomainError(409, 'ISSUE_BLOCKED', '请先解除阻塞后再开始任务');
         await this.assertHardDependenciesResolved(tx, actor.tenantId, issue.id);
       } else if (parsed.status === 'review') {
         const executor = issue.assigneeId === actor.personId && issue.assignmentStatus === 'accepted';
-        if (issue.status !== 'active' || !(executor || issue.handlerId === actor.personId)) {
-          throw new DomainError(409, 'INVALID_ISSUE_TRANSITION', '只有当前负责人或当前处理人可以提交审核');
+        const allowed = byRule ? Boolean(issue.assigneeId) && issue.assignmentStatus === 'accepted' : executor || issue.handlerId === actor.personId;
+        if (issue.status !== 'active' || !allowed) {
+          throw new DomainError(409, 'INVALID_ISSUE_TRANSITION', byRule ? '工作项不在进行中或负责人尚未确认，不能提交审核' : '只有当前负责人或当前处理人可以提交审核');
         }
+      } else if (byRule) {
+        throw new DomainError(409, 'RULE_TARGET_INVALID', '状态规则只能推进到进行中或待验收');
       } else if (parsed.status === 'done') {
         if (issue.workflow.preset === 'simple') {
           const executor = issue.assigneeId === actor.personId && issue.assignmentStatus === 'accepted';
@@ -1993,8 +2016,8 @@ export class WorkService {
         updatedAt: now,
       }).where(and(eq(issues.tenantId, actor.tenantId), eq(issues.id, issue.id), eq(issues.rowVersion, parsed.version))).returning();
       if (!updated) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
-      await this.recordStatusChange(tx, actor, issue, updated, { via, runId: run?.id ?? null }, plan.note, plan.fields);
-      await this.audit(tx, actor, 'issue.transitioned', issue.id, { from: issue.status, to: parsed.status, version: parsed.version });
+      await this.recordStatusChange(tx, actor, issue, updated, { via, runId: run?.id ?? null }, plan.note ?? options.rule ?? null, plan.fields);
+      await this.audit(tx, actor, 'issue.transitioned', issue.id, { from: issue.status, to: parsed.status, version: parsed.version, ...(byRule ? { rule: options.rule } : {}) });
       if (parsed.status === 'review') {
         await this.enqueueNotification(tx, {
           actor,
@@ -2362,6 +2385,151 @@ export class WorkService {
     });
   }
 
+  /** Adds a status rule at the end of the project's rules; the actor becomes the one the rule runs as. */
+  async createStatusRule(actor: Actor, projectId: string, input: ProjectStatusRuleInput): Promise<ProjectWorkflowView> {
+    const parsed = projectStatusRuleInputSchema.parse(input);
+    return tenantTransaction(this.runtime, actor, 'work', 'work.create_status_rule', async tx => {
+      await this.requireWritableProject(actor, projectId, true, tx);
+      const values = await this.statusRuleValues(tx, actor.tenantId, projectId, parsed);
+      const [last] = await tx.select({ position: sql<number | null>`max(${projectStatusRules.position})` }).from(projectStatusRules)
+        .where(and(eq(projectStatusRules.tenantId, actor.tenantId), eq(projectStatusRules.projectId, projectId)));
+      const [row] = await tx.insert(projectStatusRules).values({
+        tenantId: actor.tenantId, projectId, ...values, position: last?.position === null || last?.position === undefined ? 0 : Number(last.position) + 1,
+        savedBy: actor.personId,
+      }).returning();
+      await this.audit(tx, actor, 'workflow.status_rule_created', row!.id, { projectId, ...values });
+      return this.workflowView(tx, actor.tenantId, projectId, true);
+    });
+  }
+
+  /** Changes a status rule; whoever saves it is the one it runs as from now on. */
+  async updateStatusRule(actor: Actor, projectId: string, ruleId: string, input: ProjectStatusRuleUpdateInput): Promise<ProjectWorkflowView> {
+    const { version, ...rule } = projectStatusRuleUpdateInputSchema.parse(input);
+    return tenantTransaction(this.runtime, actor, 'work', 'work.update_status_rule', async tx => {
+      await this.requireWritableProject(actor, projectId, true, tx);
+      await this.lockStatusRule(tx, actor.tenantId, projectId, ruleId, version);
+      const values = await this.statusRuleValues(tx, actor.tenantId, projectId, rule);
+      await tx.update(projectStatusRules).set({ ...values, savedBy: actor.personId, rowVersion: sql`${projectStatusRules.rowVersion} + 1` })
+        .where(and(eq(projectStatusRules.tenantId, actor.tenantId), eq(projectStatusRules.id, ruleId)));
+      await this.audit(tx, actor, 'workflow.status_rule_updated', ruleId, { projectId, ...values });
+      return this.workflowView(tx, actor.tenantId, projectId, true);
+    });
+  }
+
+  async deleteStatusRule(actor: Actor, projectId: string, ruleId: string, input: ProjectStatusRuleDeleteInput): Promise<ProjectWorkflowView> {
+    const parsed = projectStatusRuleDeleteInputSchema.parse(input);
+    return tenantTransaction(this.runtime, actor, 'work', 'work.delete_status_rule', async tx => {
+      await this.requireWritableProject(actor, projectId, true, tx);
+      const rule = await this.lockStatusRule(tx, actor.tenantId, projectId, ruleId, parsed.version);
+      await tx.delete(projectStatusRules).where(and(eq(projectStatusRules.tenantId, actor.tenantId), eq(projectStatusRules.id, ruleId)));
+      await this.audit(tx, actor, 'workflow.status_rule_deleted', ruleId, { projectId, trigger: rule.trigger, toStatusId: rule.toStatusId });
+      return this.workflowView(tx, actor.tenantId, projectId, true);
+    });
+  }
+
+  async reorderStatusRules(actor: Actor, projectId: string, input: ProjectStatusRuleReorderInput): Promise<ProjectWorkflowView> {
+    const parsed = projectStatusRuleReorderInputSchema.parse(input);
+    return tenantTransaction(this.runtime, actor, 'work', 'work.reorder_status_rules', async tx => {
+      await this.requireWritableProject(actor, projectId, true, tx);
+      const rows = await tx.select({ id: projectStatusRules.id }).from(projectStatusRules)
+        .where(and(eq(projectStatusRules.tenantId, actor.tenantId), eq(projectStatusRules.projectId, projectId))).for('update');
+      if (rows.length !== parsed.ruleIds.length || rows.some(row => !parsed.ruleIds.includes(row.id))) {
+        throw new DomainError(409, 'STATUS_RULES_CHANGED', '规则已被其他操作修改，请刷新后重试');
+      }
+      for (const [position, id] of parsed.ruleIds.entries()) {
+        await tx.update(projectStatusRules).set({ position }).where(and(eq(projectStatusRules.tenantId, actor.tenantId), eq(projectStatusRules.id, id)));
+      }
+      await this.audit(tx, actor, 'workflow.status_rules_reordered', projectId, { ruleIds: parsed.ruleIds });
+      return this.workflowView(tx, actor.tenantId, projectId, true);
+    });
+  }
+
+  /**
+   * Gives a strict project without status rules the rules that match the old fixed behaviour: an opened, ready or merged
+   * PR by the assignee submits the work for review. Called when a code connection starts driving work.
+   */
+  async ensureDefaultStatusRules(actor: Actor, projectId: string): Promise<void> {
+    await tenantTransaction(this.runtime, actor, 'work', 'work.default_status_rules', async tx => {
+      const { project } = await this.requireWritableProject(actor, projectId, true, tx);
+      if (project.scenario.preset !== 'strict') return;
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`status-rules:${projectId}`}))`);
+      const [existing] = await tx.select({ id: projectStatusRules.id }).from(projectStatusRules)
+        .where(and(eq(projectStatusRules.tenantId, actor.tenantId), eq(projectStatusRules.projectId, projectId))).limit(1);
+      if (existing) return;
+      const review = await this.targetStatus(tx, actor.tenantId, projectId, 'review', undefined);
+      await tx.insert(projectStatusRules).values((['pr_opened', 'pr_ready', 'pr_merged'] as const).map((trigger, position) => ({
+        tenantId: actor.tenantId, projectId, trigger, toStatusId: review.id, requireAuthorAssignee: true, position, savedBy: actor.personId,
+      })));
+      await this.audit(tx, actor, 'workflow.status_rules_defaulted', projectId, { toStatusId: review.id });
+    });
+  }
+
+  /**
+   * Runs the first of the project's rules for `trigger` that matches the work item, as the manager who saved it, and
+   * says what happened; null when no rule applies.
+   */
+  async applyStatusRules(
+    tenantId: string, issueId: string, trigger: StatusRuleTrigger, context: { authorPersonId?: string | null; environment?: string | null },
+  ): Promise<string | null> {
+    const db = this.runtime.db;
+    const [issue] = await db.select().from(issues).where(and(eq(issues.tenantId, tenantId), eq(issues.id, issueId)));
+    if (!issue) return null;
+    const rules = await db.select().from(projectStatusRules).where(and(
+      eq(projectStatusRules.tenantId, tenantId), eq(projectStatusRules.projectId, issue.projectId), eq(projectStatusRules.trigger, trigger),
+    )).orderBy(asc(projectStatusRules.position), asc(projectStatusRules.createdAt));
+    const rule = rules.find(candidate => (candidate.fromStatusIds.length === 0 || candidate.fromStatusIds.includes(issue.statusId))
+      && (candidate.environment === null || candidate.environment === context.environment));
+    if (!rule) return null;
+    const [target] = await db.select().from(projectStatuses).where(and(eq(projectStatuses.tenantId, tenantId), eq(projectStatuses.id, rule.toStatusId)));
+    const name = `${statusRuleTriggerLabels[trigger]} → ${target?.name ?? '?'}`;
+    if (!target || target.archived) return `${issue.key} 未按规则「${name}」推进：目标状态已停用`;
+    if (target.id === issue.statusId) return null;
+    if (rule.requireAuthorAssignee && trigger !== 'deployment_succeeded' && (!context.authorPersonId || context.authorPersonId !== issue.assigneeId)) {
+      return `${issue.key} 未按规则「${name}」推进：PR 作者不是负责人`;
+    }
+    const actor: Actor = { tenantId, personId: rule.savedBy };
+    const note = `状态规则：${name}`;
+    try {
+      if (target.stage === issue.status) {
+        await this.moveIssueStatus(actor, issue.id, { version: issue.rowVersion, statusId: target.id }, undefined, { via: 'webhook', rule: note });
+      } else if ((issue.status === 'planned' && target.stage === 'active') || (issue.status === 'active' && target.stage === 'review')) {
+        await this.transitionIssue(actor, issue.id, { version: issue.rowVersion, status: target.stage, statusId: target.id }, undefined, 'webhook', { rule: note });
+      } else {
+        return `${issue.key} 未按规则「${name}」推进：不能从当前阶段直接进入该状态`;
+      }
+      return `${issue.key} 已按规则「${name}」推进`;
+    } catch (error) {
+      if (!(error instanceof DomainError)) throw error;
+      return `${issue.key} 未按规则「${name}」推进：${error.message}`;
+    }
+  }
+
+  /** Checks a rule against the project's statuses: it targets an active or review status and reads statuses of this project. */
+  private async statusRuleValues(tx: Transaction, tenantId: string, projectId: string, input: StatusRuleFields) {
+    const ids = [input.toStatusId, ...input.fromStatusIds];
+    const rows = await tx.select().from(projectStatuses).where(and(eq(projectStatuses.tenantId, tenantId), eq(projectStatuses.projectId, projectId), inArray(projectStatuses.id, ids)));
+    const target = rows.find(row => row.id === input.toStatusId);
+    if (!target) throw new DomainError(404, 'STATUS_NOT_FOUND', '目标状态不存在或不属于该项目');
+    if (target.archived) throw new DomainError(409, 'STATUS_ARCHIVED', `状态「${target.name}」已停用`);
+    if (target.stage !== 'active' && target.stage !== 'review') throw new DomainError(409, 'RULE_TARGET_INVALID', '状态规则只能推进到进行中或待验收阶段的状态');
+    if (input.fromStatusIds.some(id => !rows.some(row => row.id === id))) throw new DomainError(404, 'STATUS_NOT_FOUND', '来源状态不存在或不属于该项目');
+    const deployment = input.trigger === 'deployment_succeeded';
+    if (input.environment && !deployment) throw new DomainError(400, 'RULE_ENVIRONMENT_INVALID', '只有部署规则可以限定环境');
+    return {
+      trigger: input.trigger, environment: deployment ? input.environment : null, fromStatusIds: input.fromStatusIds, toStatusId: input.toStatusId,
+      requireAuthorAssignee: deployment ? false : input.requireAuthorAssignee,
+    };
+  }
+
+  private async lockStatusRule(tx: Transaction, tenantId: string, projectId: string, ruleId: string, version: number) {
+    const [rule] = await tx.select().from(projectStatusRules).where(and(
+      eq(projectStatusRules.tenantId, tenantId), eq(projectStatusRules.projectId, projectId), eq(projectStatusRules.id, ruleId),
+    )).for('update');
+    if (!rule) throw new DomainError(404, 'STATUS_RULE_NOT_FOUND', '状态规则不存在或不属于该项目');
+    if (rule.rowVersion !== version) throw new DomainError(409, 'STATUS_RULE_VERSION_CONFLICT', '状态规则已被其他操作更新，请刷新后重试');
+    return rule;
+  }
+
   /** Changes how a severity level is shown; the levels are fixed and always available. */
   async updateSeverityLevel(actor: Actor, projectId: string, level: IssueSeverity, input: ProjectSeverityUpdateInput): Promise<ProjectWorkflowView> {
     const parsed = projectSeverityUpdateInputSchema.parse(input);
@@ -2542,7 +2710,7 @@ export class WorkService {
    * closing conclusion, which only managers change. `undo` is for the command bus taking back the actor's own move.
    */
   async moveIssueStatus(
-    actor: Actor, issueId: string, input: MoveIssueStatusInput, run?: { id: string; token: string }, options: { undo?: boolean; via?: StatusChangeVia } = {},
+    actor: Actor, issueId: string, input: MoveIssueStatusInput, run?: { id: string; token: string }, options: { undo?: boolean; via?: StatusChangeVia; rule?: string } = {},
   ): Promise<IssueView> {
     const parsed = moveIssueStatusInputSchema.parse(input);
     return tenantTransaction(this.runtime, actor, 'work', 'work.move_issue_status', async tx => {
@@ -2555,7 +2723,7 @@ export class WorkService {
       if (target.id === issue.statusId) throw new DomainError(409, 'STATUS_UNCHANGED', '工作项已处于该状态');
       const closed = issue.status === 'done' || issue.status === 'cancelled';
       // Undoing takes back the actor's own move, which may have handed the work to someone else.
-      if (authorization.membership.role !== 'manager' && (closed || !(options.undo || drivesIssue(issue, actor.personId)))) {
+      if (authorization.membership.role !== 'manager' && (closed || !(options.undo || options.rule !== undefined || drivesIssue(issue, actor.personId)))) {
         throw new DomainError(403, 'STATUS_MOVE_DENIED', closed ? '仅项目负责人可以修改已结束工作项的结论' : '仅当前处理人或项目负责人可以移动状态');
       }
       // Undoing puts work back where it was; that status's entry requirements were met when it first got there.
@@ -2565,7 +2733,7 @@ export class WorkService {
         statusId: target.id, ...plan.roles, rowVersion: sql`${issues.rowVersion} + 1`, updatedAt: new Date().toISOString(),
       }).where(and(eq(issues.tenantId, actor.tenantId), eq(issues.id, issue.id), eq(issues.rowVersion, parsed.version))).returning();
       if (!updated) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
-      await this.recordStatusChange(tx, actor, issue, updated, { via: via === 'system' ? undefined : via, runId: run?.id ?? null }, plan.note, plan.fields);
+      await this.recordStatusChange(tx, actor, issue, updated, { via: via === 'system' ? undefined : via, runId: run?.id ?? null }, plan.note ?? options.rule ?? null, plan.fields);
       await this.audit(tx, actor, 'issue.status_moved', issue.id, { from: issue.statusId, to: target.id, note: plan.note });
       await this.notifyHandoff(tx, actor, issue, updated, target, plan.note, []);
       return (await this.toIssueViews(actor, [updated], await this.authorizedProjectIds(actor), tx))[0]!;
@@ -3461,7 +3629,7 @@ export class WorkService {
   }
 
   private async workflowView(db: Executor, tenantId: string, projectId: string, canEdit: boolean): Promise<ProjectWorkflowView> {
-    const [statusRows, stageRows, priorityRows, roleRows, kindRows, severityRows, counts] = await Promise.all([
+    const [statusRows, stageRows, priorityRows, roleRows, kindRows, severityRows, ruleRows, counts] = await Promise.all([
       db.select().from(projectStatuses).where(and(eq(projectStatuses.tenantId, tenantId), eq(projectStatuses.projectId, projectId)))
         .orderBy(asc(projectStatuses.position), asc(projectStatuses.createdAt), asc(projectStatuses.id)),
       db.select().from(projectStageSettings).where(and(eq(projectStageSettings.tenantId, tenantId), eq(projectStageSettings.projectId, projectId))),
@@ -3469,6 +3637,10 @@ export class WorkService {
       db.select().from(projectRoleSettings).where(and(eq(projectRoleSettings.tenantId, tenantId), eq(projectRoleSettings.projectId, projectId))),
       db.select().from(projectKindSettings).where(and(eq(projectKindSettings.tenantId, tenantId), eq(projectKindSettings.projectId, projectId))),
       db.select().from(projectSeveritySettings).where(and(eq(projectSeveritySettings.tenantId, tenantId), eq(projectSeveritySettings.projectId, projectId))),
+      db.select({ rule: projectStatusRules, savedByName: people.name }).from(projectStatusRules)
+        .innerJoin(people, and(eq(people.tenantId, projectStatusRules.tenantId), eq(people.id, projectStatusRules.savedBy)))
+        .where(and(eq(projectStatusRules.tenantId, tenantId), eq(projectStatusRules.projectId, projectId)))
+        .orderBy(asc(projectStatusRules.position), asc(projectStatusRules.createdAt)),
       db.select({ statusId: issues.statusId, count: sql<number>`count(*)::int` }).from(issues)
         .where(and(eq(issues.tenantId, tenantId), eq(issues.projectId, projectId))).groupBy(issues.statusId),
     ]);
@@ -3512,6 +3684,11 @@ export class WorkService {
           color: setting?.color ?? defaultSeverityColors[level], description: setting?.description ?? '',
         };
       }),
+      statusRules: ruleRows.map(({ rule, savedByName }) => ({
+        id: rule.id, projectId: rule.projectId, trigger: rule.trigger, environment: rule.environment, fromStatusIds: rule.fromStatusIds,
+        toStatusId: rule.toStatusId, requireAuthorAssignee: rule.requireAuthorAssignee, position: rule.position, savedById: rule.savedBy,
+        savedByName, rowVersion: rule.rowVersion,
+      })),
       roles: issueRoles.map(role => ({
         role, label: roleRows.find(row => row.role === role)?.label ?? issueRoleLabels[role], defaultLabel: issueRoleLabels[role],
       })),

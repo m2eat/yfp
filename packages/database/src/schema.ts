@@ -2,7 +2,7 @@ import { sql } from 'drizzle-orm';
 import { pgTable, uuid, text, boolean, integer, doublePrecision, timestamp, date, jsonb, bigserial, primaryKey, unique, uniqueIndex, foreignKey, check, index } from 'drizzle-orm/pg-core';
 import type { PgTableExtraConfigValue } from 'drizzle-orm/pg-core';
 import type { DomainEventVia } from './event-schema.js';
-import type { ProposalContent, IssueStatus, AssignmentStatus, RunStatus, IssueKind, IssuePriority, ProjectStatusColor, CardField, Duty, IssueRole, IssueSeverity, AssistantScope, ResourceRef, AssistantCapabilitySnapshot, AssistantTaskInput, NotificationSource, WorkScenario, IssueWorkflow } from '@yfp/contracts';
+import type { ProposalContent, IssueStatus, AssignmentStatus, RunStatus, IssueKind, IssuePriority, ProjectStatusColor, CardField, Duty, IssueRole, IssueSeverity, StatusRuleTrigger, AssistantScope, ResourceRef, AssistantCapabilitySnapshot, AssistantTaskInput, NotificationSource, WorkScenario, IssueWorkflow } from '@yfp/contracts';
 
 export const tenants = pgTable('tenants', {
   id: uuid().defaultRandom().primaryKey(), name: text().notNull(),
@@ -221,6 +221,22 @@ export const projectStageSettings = pgTable('project_stage_settings', {
   check('project_stage_setting_stage', sql`${t.stage} in ('triage','backlog','planned','active','review','done','cancelled')`),
   check('project_stage_setting_optional', sql`${t.enabled} or ${t.stage} in ('triage','review')`),
   check('project_stage_setting_label', sql`${t.label} is null or char_length(${t.label}) between 1 and 20`),
+]);
+/** Moves linked work to a status when a code or deployment event happens; see `ProjectStatusRuleView`. */
+export const projectStatusRules = pgTable('project_status_rules', {
+  id: uuid().defaultRandom().primaryKey(), tenantId: uuid('tenant_id').notNull(), projectId: uuid('project_id').notNull(),
+  trigger: text().$type<StatusRuleTrigger>().notNull(), environment: text(),
+  fromStatusIds: uuid('from_status_ids').array().notNull().default(sql`'{}'::uuid[]`), toStatusId: uuid('to_status_id').notNull(),
+  requireAuthorAssignee: boolean('require_author_assignee').notNull().default(true),
+  position: integer().notNull(), savedBy: uuid('saved_by').notNull(), rowVersion: integer('row_version').notNull().default(1),
+  createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' }).notNull().defaultNow(),
+}, (t): PgTableExtraConfigValue[] => [unique().on(t.tenantId, t.id),
+  foreignKey({ columns: [t.tenantId, t.projectId], foreignColumns: [projects.tenantId, projects.id] }).onDelete('cascade'),
+  foreignKey({ columns: [t.tenantId, t.toStatusId], foreignColumns: [projectStatuses.tenantId, projectStatuses.id] }).onDelete('cascade'),
+  foreignKey({ columns: [t.tenantId, t.savedBy], foreignColumns: [people.tenantId, people.id] }),
+  check('project_status_rule_trigger', sql`${t.trigger} in ('pr_opened','pr_ready','pr_merged','deployment_succeeded')`),
+  check('project_status_rule_environment', sql`${t.environment} is null or (${t.trigger} = 'deployment_succeeded' and char_length(${t.environment}) between 1 and 100)`),
+  index('project_status_rules_project_idx').on(t.tenantId, t.projectId, t.position),
 ]);
 /** A project's label library; work items record labels by name, so renaming a label rewrites the items carrying it. */
 export const projectLabels = pgTable('project_labels', {

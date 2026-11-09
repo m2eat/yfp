@@ -1,5 +1,9 @@
 import type {
   ClaimIssueInput,
+  ProjectStatusRuleDeleteInput,
+  ProjectStatusRuleInput,
+  ProjectStatusRuleReorderInput,
+  ProjectStatusRuleUpdateInput,
   ProjectStatusColor,
   ProjectLabelCreateInput,
   ProjectLabelLibraryView,
@@ -302,6 +306,14 @@ export const workApi = {
     request<BoardPreferencesView>(`/projects/${projectId}/board-preferences/me`, { method: "PUT", csrfToken, body: input }),
   updateStage: (projectId: string, stage: IssueStatus, input: ProjectStageUpdateInput, csrfToken: string) =>
     request<ProjectWorkflowView>(`/projects/${projectId}/workflow/stages/${stage}`, { method: "PUT", csrfToken, body: input }),
+  createStatusRule: (projectId: string, input: ProjectStatusRuleInput, csrfToken: string) =>
+    request<ProjectWorkflowView>(`/projects/${projectId}/workflow/status-rules`, { method: "POST", csrfToken, body: input }),
+  updateStatusRule: (projectId: string, ruleId: string, input: ProjectStatusRuleUpdateInput, csrfToken: string) =>
+    request<ProjectWorkflowView>(`/projects/${projectId}/workflow/status-rules/${ruleId}`, { method: "PUT", csrfToken, body: input }),
+  deleteStatusRule: (projectId: string, ruleId: string, input: ProjectStatusRuleDeleteInput, csrfToken: string) =>
+    request<ProjectWorkflowView>(`/projects/${projectId}/workflow/status-rules/${ruleId}/delete`, { method: "POST", csrfToken, body: input }),
+  reorderStatusRules: (projectId: string, input: ProjectStatusRuleReorderInput, csrfToken: string) =>
+    request<ProjectWorkflowView>(`/projects/${projectId}/workflow/status-rules/reorder`, { method: "POST", csrfToken, body: input }),
   updateSeverityLevel: (projectId: string, level: IssueSeverity, input: ProjectSeverityUpdateInput, csrfToken: string) =>
     request<ProjectWorkflowView>(`/projects/${projectId}/workflow/severities/${level}`, { method: "PUT", csrfToken, body: input }),
   updateKind: (projectId: string, kind: IssueKind, input: ProjectKindUpdateInput, csrfToken: string) =>

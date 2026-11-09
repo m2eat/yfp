@@ -15,7 +15,7 @@ export const workAnalysisQuerySchema = z.object({
   includeDescendants: z.boolean().default(false),
   weekStart: z.iso.date().refine(value => new Date(`${value}T00:00:00Z`).getUTCDay() === 1, '统计窗口必须从周一开始'),
   personId: z.uuid().optional(),
-  kind: z.enum(['feature', 'issue']).optional(),
+  kind: z.enum(['feature', 'task', 'bug']).optional(),
   priority: issuePrioritySchema.optional(),
   status: z.enum(['triage', 'backlog', 'planned', 'active', 'review', 'done', 'cancelled']).optional(),
   search: z.string().trim().max(200).default(''),

@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import {
   dutySchema,
+  issueKindSchema,
   handoffInputSchema,
   personalWorkFocusSchema,
   personalWorkRelationSchema,
@@ -91,7 +92,7 @@ const agentIssueFieldsSchema = z.object({
   body: z.string().max(12_000).optional(),
   acceptance: z.string().max(6_000).optional(),
   priority: issuePrioritySchema.optional(),
-  kind: z.enum(['feature', 'issue']).optional(),
+  kind: issueKindSchema.optional().describe('feature 需求、task 任务、bug 缺陷'),
   estimateHours: z.number().positive().max(168).nullable().optional(),
   targetDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
   moduleId: idSchema.nullable().optional().describe('所属模块（来自 work_list_modules）；创建时未指定评审人则使用模块默认评审人'),

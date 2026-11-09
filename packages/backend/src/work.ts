@@ -148,6 +148,13 @@ import {
   type StatusChangeVia,
   claimIssueInputSchema,
   defaultHandlerRoles,
+  defaultKindColors,
+  issueKindLabels,
+  issueKinds,
+  issueKindSchema,
+  projectKindUpdateInputSchema,
+  type IssueKind,
+  type ProjectKindUpdateInput,
   handoffInputSchema,
   sendBackIssueInputSchema,
   type ClaimIssueInput,
@@ -175,6 +182,7 @@ import {
   issueFeatureHistoryLinks,
   issues,
   personBoardPreferences,
+  projectKindSettings,
   projectPrioritySettings,
   projectRoleSettings,
   projectStageSettings,
@@ -1731,6 +1739,7 @@ export class WorkService {
       const authorization = await this.requireWritableProject(actor, projectId, true, tx);
       const workflow = this.captureIssueWorkflow(authorization.project, parsed.scenarioVersion);
       await this.assertPriorityEnabled(tx, actor.tenantId, projectId, parsed.priority);
+      await this.assertKindEnabled(tx, actor.tenantId, projectId, parsed.kind);
       const module = parsed.moduleId ? await this.requireActiveModule(tx, actor.tenantId, projectId, parsed.moduleId) : null;
       const reviewerId = parsed.reviewerId ?? module?.reviewerId ?? null;
       await this.assertIssueRolesEligible(tx, actor.tenantId, projectId, { ...parsed, reviewerId });
@@ -1764,6 +1773,7 @@ export class WorkService {
       if (issue.rowVersion !== parsed.version) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
       await this.assertIssueRolesEligible(tx, actor.tenantId, issue.projectId, parsed);
       if (parsed.priority && parsed.priority !== issue.priority) await this.assertPriorityEnabled(tx, actor.tenantId, issue.projectId, parsed.priority);
+      if (parsed.kind && parsed.kind !== issue.kind) await this.assertKindEnabled(tx, actor.tenantId, issue.projectId, parsed.kind);
       if (parsed.moduleId && parsed.moduleId !== issue.moduleId) await this.requireActiveModule(tx, actor.tenantId, issue.projectId, parsed.moduleId);
       if (parsed.milestoneId && parsed.milestoneId !== issue.milestoneId) await this.requireOpenMilestone(tx, actor.tenantId, issue.projectId, parsed.milestoneId);
       const [updated] = await tx.update(issues).set({
@@ -2213,6 +2223,21 @@ export class WorkService {
       await tx.insert(projectStageSettings).values({ tenantId: actor.tenantId, projectId, stage: target, label: parsed.label, enabled: parsed.enabled })
         .onConflictDoUpdate({ target: [projectStageSettings.tenantId, projectStageSettings.projectId, projectStageSettings.stage], set: { label: parsed.label, enabled: parsed.enabled } });
       await this.audit(tx, actor, 'workflow.stage_updated', projectId, { stage: target, label: parsed.label, enabled: parsed.enabled });
+      return this.workflowView(tx, actor.tenantId, projectId, true);
+    });
+  }
+
+  /** Changes how a work item type is shown and whether it can be chosen; `feature`, the default, stays enabled. */
+  async updateKind(actor: Actor, projectId: string, kind: IssueKind, input: ProjectKindUpdateInput): Promise<ProjectWorkflowView> {
+    const parsed = projectKindUpdateInputSchema.parse(input);
+    const target = issueKindSchema.parse(kind);
+    if (target === 'feature' && !parsed.enabled) throw new DomainError(409, 'KIND_REQUIRED', '“需求”是默认类型，不能停用');
+    return tenantTransaction(this.runtime, actor, 'work', 'work.update_kind', async tx => {
+      await this.requireWritableProject(actor, projectId, true, tx);
+      const values = { label: parsed.label, color: parsed.color, enabled: parsed.enabled };
+      await tx.insert(projectKindSettings).values({ tenantId: actor.tenantId, projectId, kind: target, ...values })
+        .onConflictDoUpdate({ target: [projectKindSettings.tenantId, projectKindSettings.projectId, projectKindSettings.kind], set: values });
+      await this.audit(tx, actor, 'workflow.kind_updated', projectId, { kind: target, ...values });
       return this.workflowView(tx, actor.tenantId, projectId, true);
     });
   }
@@ -2995,6 +3020,7 @@ export class WorkService {
       if (intake.status !== 'open' || intake.rowVersion !== parsed.version) throw new DomainError(409, 'INTAKE_CHANGED', '分诊输入已被处理，请刷新后重试');
       await this.assertIssueRolesEligible(tx, actor.tenantId, intake.projectId, parsed.issue);
       await this.assertPriorityEnabled(tx, actor.tenantId, intake.projectId, parsed.issue.priority);
+      await this.assertKindEnabled(tx, actor.tenantId, intake.projectId, parsed.issue.kind);
       const [issue] = await tx.insert(issues).values({
         id: randomUUID(), tenantId: actor.tenantId, projectId: project.id, teamId: project.teamId,
         title: parsed.issue.title, body: parsed.issue.body, acceptance: parsed.issue.acceptance, ownerId: actor.personId, priority: parsed.issue.priority,
@@ -3099,7 +3125,7 @@ export class WorkService {
     const assigneeIds = [...new Set(records.flatMap(issue => [issue.assigneeId, issue.handlerId]).filter((id): id is string => id !== null))];
     const statusIds = [...new Set(records.map(issue => issue.statusId))];
     const projectIds = [...new Set(records.map(issue => issue.projectId))];
-    const [assignees, dependencies, statusRows, priorityRows, sendBacks] = await Promise.all([
+    const [assignees, dependencies, statusRows, priorityRows, sendBacks, kindRows] = await Promise.all([
       assigneeIds.length > 0
         ? db.select().from(people).where(and(eq(people.tenantId, actor.tenantId), inArray(people.id, assigneeIds)))
         : Promise.resolve([]),
@@ -3113,7 +3139,10 @@ export class WorkService {
       db.select({ issueId: issueStatusChanges.issueId, count: sql<number>`count(*)::int` }).from(issueStatusChanges)
         .where(and(eq(issueStatusChanges.tenantId, actor.tenantId), inArray(issueStatusChanges.issueId, issueIds), eq(issueStatusChanges.sentBack, true)))
         .groupBy(issueStatusChanges.issueId),
+      db.select().from(projectKindSettings)
+        .where(and(eq(projectKindSettings.tenantId, actor.tenantId), inArray(projectKindSettings.projectId, projectIds))),
     ]);
+    const kindSetting = (projectId: string, kind: IssueKind) => kindRows.find(row => row.projectId === projectId && row.kind === kind);
     const sendBackCounts = new Map(sendBacks.map(row => [row.issueId, Number(row.count)]));
     const statusMap = new Map(statusRows.map(status => [status.id, status]));
     const prioritySetting = (projectId: string, level: IssuePriority) => priorityRows.find(row => row.projectId === projectId && row.level === level);
@@ -3131,7 +3160,9 @@ export class WorkService {
       const handler = issue.handlerId ? assigneeMap.get(issue.handlerId) ?? null : null;
       const status = statusMap.get(issue.statusId)!;
       const priority = prioritySetting(issue.projectId, issue.priority);
+      const kind = kindSetting(issue.projectId, issue.kind);
       return {
+        kindLabel: kind?.label ?? issueKindLabels[issue.kind], kindColor: kind?.color ?? defaultKindColors[issue.kind],
         statusName: status.name, statusColor: status.color,
         handlerRole: issue.handlerRole, handlerId: issue.handlerId, handler: handler ? toPersonView(handler) : null,
         awaitingClaim: issue.handlerId === null && appointedRole(issue.handlerRole) !== null, sendBackCount: sendBackCounts.get(issue.id) ?? 0,
@@ -3288,12 +3319,13 @@ export class WorkService {
   }
 
   private async workflowView(db: Executor, tenantId: string, projectId: string, canEdit: boolean): Promise<ProjectWorkflowView> {
-    const [statusRows, stageRows, priorityRows, roleRows, counts] = await Promise.all([
+    const [statusRows, stageRows, priorityRows, roleRows, kindRows, counts] = await Promise.all([
       db.select().from(projectStatuses).where(and(eq(projectStatuses.tenantId, tenantId), eq(projectStatuses.projectId, projectId)))
         .orderBy(asc(projectStatuses.position), asc(projectStatuses.createdAt), asc(projectStatuses.id)),
       db.select().from(projectStageSettings).where(and(eq(projectStageSettings.tenantId, tenantId), eq(projectStageSettings.projectId, projectId))),
       db.select().from(projectPrioritySettings).where(and(eq(projectPrioritySettings.tenantId, tenantId), eq(projectPrioritySettings.projectId, projectId))),
       db.select().from(projectRoleSettings).where(and(eq(projectRoleSettings.tenantId, tenantId), eq(projectRoleSettings.projectId, projectId))),
+      db.select().from(projectKindSettings).where(and(eq(projectKindSettings.tenantId, tenantId), eq(projectKindSettings.projectId, projectId))),
       db.select({ statusId: issues.statusId, count: sql<number>`count(*)::int` }).from(issues)
         .where(and(eq(issues.tenantId, tenantId), eq(issues.projectId, projectId))).groupBy(issues.statusId),
     ]);
@@ -3321,6 +3353,13 @@ export class WorkService {
           level, label: setting?.label ?? issuePriorityLabels[level], defaultLabel: issuePriorityLabels[level],
           color: setting?.color ?? defaultPriorityColors[level], description: setting?.description ?? '', enabled: setting?.enabled ?? true,
           required: level === 'medium',
+        };
+      }),
+      kinds: issueKinds.map(kind => {
+        const setting = kindRows.find(row => row.kind === kind);
+        return {
+          kind, label: setting?.label ?? issueKindLabels[kind], defaultLabel: issueKindLabels[kind], color: setting?.color ?? defaultKindColors[kind],
+          enabled: setting?.enabled ?? true, required: kind === 'feature',
         };
       }),
       roles: issueRoles.map(role => ({
@@ -3387,6 +3426,12 @@ export class WorkService {
     const [setting] = await tx.select({ enabled: projectPrioritySettings.enabled, label: projectPrioritySettings.label }).from(projectPrioritySettings)
       .where(and(eq(projectPrioritySettings.tenantId, tenantId), eq(projectPrioritySettings.projectId, projectId), eq(projectPrioritySettings.level, level)));
     if (setting && !setting.enabled) throw new DomainError(409, 'PRIORITY_DISABLED', `优先级「${setting.label ?? issuePriorityLabels[level]}」在该项目中已停用`);
+  }
+
+  private async assertKindEnabled(tx: Executor, tenantId: string, projectId: string, kind: IssueKind): Promise<void> {
+    const [setting] = await tx.select({ enabled: projectKindSettings.enabled, label: projectKindSettings.label }).from(projectKindSettings)
+      .where(and(eq(projectKindSettings.tenantId, tenantId), eq(projectKindSettings.projectId, projectId), eq(projectKindSettings.kind, kind)));
+    if (setting && !setting.enabled) throw new DomainError(409, 'KIND_DISABLED', `类型「${setting.label ?? issueKindLabels[kind]}」在该项目中已停用`);
   }
 
   private async requireActiveStatus(tx: Transaction, tenantId: string, projectId: string, statusId: string): Promise<ProjectStatusRecord> {

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { Banner, Button, Checkbox, Input, Pagination, Select, Tag } from "@douyinfe/semi-ui";
-import { issuePriorities, type IssuePriority } from "@yfp/contracts";
+import { issueKinds, issuePriorities, type IssuePriority } from "@yfp/contracts";
 import type {
   PlanBaselineScopeInput,
   WorkAnalysisIssue,
@@ -148,7 +148,7 @@ function parseAnalysisFilters(params: URLSearchParams, currentProjectId: string,
     includeDescendants,
     weekStart,
     personId: isUuid(rawPersonId) ? rawPersonId : undefined,
-    kind: oneOf(rawKind, ["feature", "issue"] as const) ? rawKind : undefined,
+    kind: oneOf(rawKind, issueKinds) ? rawKind : undefined,
     priority: oneOf(rawPriority, issuePriorities) ? rawPriority : undefined,
     status: oneOf(rawStatus, ["triage", "backlog", "planned", "active", "review", "done", "cancelled"] as const) ? rawStatus : undefined,
     search,

@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import {
+  currentIssueKind,
   currentIssuePriority,
   planBaselineApproveInputSchema,
   planBaselineCompareQuerySchema,
@@ -899,7 +900,8 @@ function differencesFor(
       || original.projectName !== current.projectName
       || original.projectParentId !== current.projectParentId
       || original.projectArchived !== current.projectArchived
-      || !sameValues(original, current, ['title', 'body', 'kind'])
+      || !sameValues(original, current, ['title', 'body'])
+      || currentIssueKind(original.kind) !== currentIssueKind(current.kind)
       || currentIssuePriority(original.priority) !== currentIssuePriority(current.priority)
     ) differences.push('scope');
     if (!samePerson(original.owner, current.owner) || !samePerson(original.assignee, current.assignee)) differences.push('reassigned');

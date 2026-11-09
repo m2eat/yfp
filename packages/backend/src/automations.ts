@@ -166,6 +166,8 @@ export class AutomationService {
     if (row.projectId && issue.projectId !== row.projectId) return false;
     if (row.conditions.labels.length > 0 && !row.conditions.labels.some(label => issue.labels.includes(label))) return false;
     if (row.conditions.priorities.length > 0 && !row.conditions.priorities.includes(issue.priority)) return false;
+    const kinds = row.conditions.kinds ?? [];
+    if (kinds.length > 0 && !kinds.includes(issue.kind)) return false;
     return true;
   }
 

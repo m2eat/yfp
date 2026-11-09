@@ -1,5 +1,6 @@
 import type {
   ClaimIssueInput,
+  ProjectKindUpdateInput,
   SendBackIssueInput,
   Duty,
   IssueRole,
@@ -273,6 +274,8 @@ export const workApi = {
     request<BoardPreferencesView>(`/projects/${projectId}/board-preferences/me`, { method: "PUT", csrfToken, body: input }),
   updateStage: (projectId: string, stage: IssueStatus, input: ProjectStageUpdateInput, csrfToken: string) =>
     request<ProjectWorkflowView>(`/projects/${projectId}/workflow/stages/${stage}`, { method: "PUT", csrfToken, body: input }),
+  updateKind: (projectId: string, kind: IssueKind, input: ProjectKindUpdateInput, csrfToken: string) =>
+    request<ProjectWorkflowView>(`/projects/${projectId}/workflow/kinds/${kind}`, { method: "PUT", csrfToken, body: input }),
   updateRole: (projectId: string, role: IssueRole, input: ProjectRoleUpdateInput, csrfToken: string) =>
     request<ProjectWorkflowView>(`/projects/${projectId}/workflow/roles/${role}`, { method: "PUT", csrfToken, body: input }),
   updatePriorityLevel: (projectId: string, level: IssuePriority, input: ProjectPriorityUpdateInput, csrfToken: string) =>

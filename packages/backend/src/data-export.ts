@@ -1,4 +1,4 @@
-import type { Actor, IssuePriority, IssueView } from '@yfp/contracts';
+import type { Actor, IssueKind, IssuePriority, IssueView } from '@yfp/contracts';
 import type { Runtime } from '@yfp/database';
 import { z } from 'zod';
 import type { AccessService } from './access.js';
@@ -6,7 +6,6 @@ import { DomainError } from './errors.js';
 import { tenantTransaction } from './tenant-transaction.js';
 import type { WorkService } from './work.js';
 
-const kindNames = { feature: '需求', issue: '缺陷' } as const;
 
 /** One CSV cell: quoted when needed, and guarded against spreadsheet formula injection. */
 export function csvCell(value: unknown): string {
@@ -38,7 +37,7 @@ export class DataExportService {
     }
     const header = ['编号', '标题', '类型', '状态', '优先级', '执行人', '模块', '里程碑', '标签', '估算工时', '目标日期', '承诺完成', '创建时间', '完成时间'];
     const rows = items.map(issue => [
-      issue.key, issue.title, kindNames[issue.kind], issue.statusName, issue.priorityLabel, issue.assignee?.name ?? '',
+      issue.key, issue.title, issue.kindLabel, issue.statusName, issue.priorityLabel, issue.assignee?.name ?? '',
       issue.moduleId ? moduleNames.get(issue.moduleId) ?? '' : '', issue.milestoneId ? milestoneNames.get(issue.milestoneId) ?? '' : '',
       issue.labels.join('、'), issue.estimateHours ?? '', issue.targetDate ?? '', issue.committedDueAt ?? '', issue.createdAt, issue.actualCompletedAt ?? '',
     ]);
@@ -76,13 +75,15 @@ export function parseCsv(text: string): string[][] {
 
 export const issueImportInputSchema = z.object({ csv: z.string().min(1).max(2_000_000), dryRun: z.boolean().default(true) }).strict();
 export type IssueImportRow = {
-  line: number; title: string; kind: 'feature' | 'issue'; priority: IssuePriority; labels: string[];
+  line: number; title: string; kind: IssueKind; priority: IssuePriority; labels: string[];
   estimateHours: number | null; targetDate: string | null; moduleName: string | null; milestoneName: string | null; errors: string[];
 };
 export type IssueImportResult = { rows: IssueImportRow[]; valid: number; invalid: number; created: number; ignoredColumns: string[] };
 
 const MAX_IMPORT_ROWS = 500;
-const kindValues: Record<string, 'feature' | 'issue'> = { 需求: 'feature', feature: 'feature', 缺陷: 'issue', 问题: 'issue', issue: 'issue', bug: 'issue' };
+const kindValues: Record<string, IssueKind> = {
+  需求: 'feature', feature: 'feature', 任务: 'task', task: 'task', 缺陷: 'bug', 问题: 'bug', issue: 'bug', bug: 'bug',
+};
 /** Current labels and values, plus the three-level names used before (`普通`, `normal`). */
 const priorityValues: Record<string, IssuePriority> = {
   紧急: 'urgent', urgent: 'urgent', 高: 'high', high: 'high', 中: 'medium', medium: 'medium', 普通: 'medium', normal: 'medium',
@@ -123,6 +124,10 @@ export class IssueImportService {
       ...priorityValues, ...Object.fromEntries(workflow.priorities.map(level => [level.label.toLowerCase(), level.level])),
     };
     const disabledPriorities = new Set(workflow.priorities.filter(level => !level.enabled).map(level => level.level));
+    const projectKindValues: Record<string, IssueKind> = {
+      ...kindValues, ...Object.fromEntries(workflow.kinds.map(kind => [kind.label.toLowerCase(), kind.kind])),
+    };
+    const disabledKinds = new Set(workflow.kinds.filter(kind => !kind.enabled).map(kind => kind.kind));
     const moduleIds = new Map(modules.filter(module => !module.archived).map(module => [module.name, module.id]));
     const milestoneIds = new Map(milestones.map(milestone => [milestone.name, milestone.id]));
     const rows: Array<IssueImportRow & { body: string; acceptance: string }> = body.map((row, index) => {
@@ -131,8 +136,9 @@ export class IssueImportService {
       if (!title) errors.push('标题为空');
       if (title.length > 200) errors.push('标题超过 200 字');
       const kindText = column(row, '类型');
-      const kind = kindText ? kindValues[kindText.toLowerCase()] : 'feature';
-      if (!kind) errors.push(`类型“${kindText}”应为需求或缺陷`);
+      const kind = kindText ? projectKindValues[kindText.toLowerCase()] : 'feature';
+      if (!kind) errors.push(`类型“${kindText}”应为需求、任务或缺陷`);
+      else if (disabledKinds.has(kind)) errors.push(`类型“${kindText}”在该项目中已停用`);
       const priorityText = column(row, '优先级');
       const priority = priorityText ? projectPriorityValues[priorityText.toLowerCase()] : 'medium';
       if (!priority) errors.push(`优先级“${priorityText}”应为紧急、高、中、低或无`);

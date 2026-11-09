@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { IssueKind } from './issue-kinds.js';
 import type { IssuePriority } from './priorities.js';
 import type { Actor, CapacityView, IntakeView, IssueView, NotificationPreviewView } from './index.js';
 import type { WorkScenario } from './work-scenarios.js';
@@ -304,7 +305,7 @@ export type IntakePreparationView = {
     body: string;
     acceptance: string;
     priority: IssuePriority;
-    kind: 'feature' | 'issue';
+    kind: IssueKind;
     estimateHours: number | null;
     targetDate: string | null;
     reviewerId: string | null;

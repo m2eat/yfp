@@ -381,7 +381,7 @@ describe('真实数据库中的派单和员工反馈', () => {
       body: '跨前后端保持相同折扣计算',
       acceptance: '三个执行项目均遵循验收标准',
     });
-    const childIssue = await work.createIssue(f.manager, childId, { ...issueInput, kind: 'issue' });
+    const childIssue = await work.createIssue(f.manager, childId, { ...issueInput, kind: 'bug' });
     const historyId = randomUUID();
     await runtime.db.insert(issueFeatureHistories).values({
       id: historyId,
@@ -433,7 +433,7 @@ describe('真实数据库中的派单和员工反馈', () => {
     expect(await work.getIssue(f.manager, accepted.id)).toMatchObject({ kind: 'feature', status: 'backlog' });
     await expect(work.acceptIntake(f.manager, intake.id, {
       version: intake.rowVersion,
-      issue: { ...issueInput, kind: 'issue' },
+      issue: { ...issueInput, kind: 'bug' },
     })).rejects.toMatchObject({ status: 409 });
   });
 
@@ -1205,6 +1205,23 @@ describe('项目流程配置', () => {
     expect(await work.updateIssue(f.manager, kept.id, { version: kept.rowVersion, title: '仍为低', priority: 'low' })).toMatchObject({ priority: 'low' });
     const preview = await createBackend(runtime).get('issueImport').importIssues(f.manager, f.projectId, { csv: '标题,优先级\n甲,P1\n乙,低\n' });
     expect(preview.rows.map(row => [row.priority, row.errors])).toEqual([['high', []], ['low', ['优先级“低”在该项目中已停用']]]);
+  });
+});
+
+describe('工作项类型', () => {
+  it('三种类型可改名、配色，停用的类型不能再选，已有的保留，需求不能停用', async () => {
+    const f = await fixture(false);
+    expect((await work.getWorkflow(f.employee, f.projectId)).kinds.map(kind => [kind.kind, kind.label, kind.enabled])).toEqual([
+      ['feature', '需求', true], ['task', '任务', true], ['bug', '缺陷', true],
+    ]);
+    await expect(work.updateKind(f.employee, f.projectId, 'bug', { label: 'Bug', color: 'red', enabled: true })).rejects.toMatchObject({ status: 403 });
+    await expect(work.updateKind(f.manager, f.projectId, 'feature', { label: null, color: 'blue', enabled: false })).rejects.toMatchObject({ code: 'KIND_REQUIRED' });
+    const task = await work.createIssue(f.manager, f.projectId, { ...issueInput, kind: 'task' });
+    await work.updateKind(f.manager, f.projectId, 'bug', { label: 'Bug', color: 'orange', enabled: true });
+    expect(await work.createIssue(f.manager, f.projectId, { ...issueInput, kind: 'bug' })).toMatchObject({ kind: 'bug', kindLabel: 'Bug', kindColor: 'orange' });
+    await work.updateKind(f.manager, f.projectId, 'task', { label: null, color: 'cyan', enabled: false });
+    await expect(work.createIssue(f.manager, f.projectId, { ...issueInput, kind: 'task' })).rejects.toMatchObject({ code: 'KIND_DISABLED', message: '类型「任务」在该项目中已停用' });
+    expect(await work.updateIssue(f.manager, task.id, { version: task.rowVersion, title: '仍是任务' })).toMatchObject({ kind: 'task', title: '仍是任务' });
   });
 });
 

@@ -4,7 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { IconDelete, IconEditStroked, IconPlay, IconPlus } from "@douyinfe/semi-icons";
 import { Banner, Button, Form, Modal, Popconfirm, Switch, Tag, Toast } from "@douyinfe/semi-ui";
 import {
-  automationTemplates, issuePriorities, issuePriorityLabels, type IssuePriority, type AutomationAction, type AutomationInput, type AutomationTrigger, type AutomationView,
+  automationTemplates, issueKindLabels, issueKinds, issuePriorities, issuePriorityLabels, type IssueKind, type IssuePriority, type AutomationAction, type AutomationInput, type AutomationTrigger, type AutomationView,
 } from "@yfp/contracts";
 
 import { useWorkspace } from "@/components/workspace";
@@ -46,7 +46,7 @@ function actionText(action: AutomationAction) {
 
 type FormValues = {
   name?: string; projectId?: string; triggerKind?: "schedule" | "event"; time?: string; weekdays?: number[]; eventTypes?: string[];
-  labels?: string[]; priorities?: IssuePriority[]; actionKind?: "agent" | "notify"; prompt?: string; roles?: string[]; message?: string;
+  labels?: string[]; priorities?: IssuePriority[]; kinds?: IssueKind[]; actionKind?: "agent" | "notify"; prompt?: string; roles?: string[]; message?: string;
 };
 
 function toValues(input: AutomationInput | AutomationView): FormValues {
@@ -61,6 +61,7 @@ function toValues(input: AutomationInput | AutomationView): FormValues {
     eventTypes: trigger.kind === "event" ? trigger.types : [],
     labels: input.conditions?.labels ?? [],
     priorities: input.conditions?.priorities ?? [],
+    kinds: input.conditions?.kinds ?? [],
     actionKind: action.kind,
     prompt: action.kind === "agent" ? action.prompt : "",
     roles: action.kind === "notify" ? action.roles : [],
@@ -79,7 +80,7 @@ function toInput(values: FormValues): AutomationInput {
     name: String(values.name ?? "").trim(),
     projectId: values.projectId ? values.projectId : null,
     trigger,
-    conditions: { labels: values.labels ?? [], priorities: values.priorities ?? [] },
+    conditions: { labels: values.labels ?? [], priorities: values.priorities ?? [], kinds: values.kinds ?? [] },
     action,
     enabled: true,
   };
@@ -125,6 +126,7 @@ function AutomationDialog({ automation }: { automation?: AutomationView }) {
             <div className="grid gap-4 sm:grid-cols-2">
               <Form.Select allowCreate extraText="仅对工作项事件生效，留空表示不限。" field="labels" filter label="限定标签" multiple optionList={[]} style={{ width: "100%" }} />
               <Form.Select field="priorities" label="限定优先级" multiple optionList={issuePriorities.map(value => ({ value, label: issuePriorityLabels[value] }))} style={{ width: "100%" }} />
+              <Form.Select field="kinds" label="限定类型" multiple optionList={issueKinds.map(value => ({ value, label: issueKindLabels[value] }))} style={{ width: "100%" }} />
             </div>
           </> : <div className="grid gap-4 sm:grid-cols-[160px_1fr]">
             <Form.Input field="time" label="时间" placeholder="09:30" rules={[{ pattern: /^([01][0-9]|2[0-3]):[0-5][0-9]$/, message: "格式为 HH:MM。" }]} />

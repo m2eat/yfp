@@ -4,10 +4,10 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { QueryClient } from "@tanstack/react-query";
 import { Avatar, Banner, Button, Checkbox, Dropdown, Form, Input, Pagination, Select, Table, Tag, Toast } from "@douyinfe/semi-ui";
 import type { ColumnProps } from "@douyinfe/semi-ui/lib/es/table/interface";
-import { issuePriorities, issuePriorityLabels, issueStageLabels, type CardField, type IssueTransitionsView, type ProjectStatusColor, type ProjectWorkflowStatusView, type ProjectWorkflowView, type WorkScenarioField, type WorkSummaryView } from "@yfp/contracts";
+import { issueKindLabels, issueKinds, issuePriorities, issuePriorityLabels, issueStageLabels, type CardField, type IssueTransitionsView, type ProjectStatusColor, type ProjectWorkflowStatusView, type ProjectWorkflowView, type WorkScenarioField, type WorkSummaryView } from "@yfp/contracts";
 import { MoveMenu, useBoardMoves } from "@/components/board-moves";
 import { BoardSettingsDialog } from "@/components/board-settings";
-import { priorityName, stageName, useBoardPreferences, useProjectWorkflow } from "@/lib/work-workflow";
+import { kindName, priorityName, stageName, useBoardPreferences, useProjectWorkflow } from "@/lib/work-workflow";
 import { IconCalendarClock, IconChevronLeft, IconChevronRight, IconRefresh } from "@douyinfe/semi-icons";
 
 import { GanttView } from "@/components/gantt-view";
@@ -50,9 +50,8 @@ export const workPriorityMeta: Record<WorkPriority, { label: string; color: "red
   none: { label: issuePriorityLabels.none, color: "white" },
 };
 
-export const workKindMeta: Record<WorkKind, string> = { feature: "Feature", issue: "Issue" };
+export const workKindMeta: Record<WorkKind, string> = issueKindLabels;
 
-const kindOptions = Object.entries(workKindMeta).map(([value, label]) => ({ value, label }));
 
 type WorkFilters = Pick<WorkUrlState, "mode" | "includeDescendants" | "statuses" | "assigneeId" | "assignmentStatus" | "overdue" | "priority" | "kind" | "search" | "sort">;
 type ScheduleDates = { start: string; end: string };
@@ -152,7 +151,7 @@ function FilterControls({ value, canUseManager, canIncludeDescendants, people, w
 
   const selectedFilters = [
     value.priority ? { key: "priority", label: `优先级：${priorityName(workflow, value.priority)}`, clear: () => onChange({ ...value, priority: null }) } : null,
-    value.kind ? { key: "kind", label: `类型：${workKindMeta[value.kind]}`, clear: () => onChange({ ...value, kind: null }) } : null,
+    value.kind ? { key: "kind", label: `类型：${kindName(workflow, value.kind)}`, clear: () => onChange({ ...value, kind: null }) } : null,
     value.assignmentStatus ? { key: "assignment", label: value.assignmentStatus === "pending_ack" ? "待确认安排" : value.assignmentStatus === "conflict" ? "安排冲突" : "已确认安排", clear: () => onChange({ ...value, assignmentStatus: null }) } : null,
     value.overdue ? { key: "overdue", label: "承诺逾期", clear: () => onChange({ ...value, overdue: false }) } : null,
     value.includeDescendants ? { key: "descendants", label: "含获授权子项目", clear: () => onChange({ ...value, includeDescendants: false }) } : null,
@@ -169,7 +168,7 @@ function FilterControls({ value, canUseManager, canIncludeDescendants, people, w
       {canUseManager && value.mode === "project" ? <Select aria-label="负责人筛选" className="work-filters__assignee" filter onChange={next => onChange({ ...value, assigneeId: next ? String(next) : null })} optionList={[{ value: "", label: "全部负责人" }, ...people.map(person => ({ value: person.id, label: person.name }))]} value={value.assigneeId ?? ""} /> : null}
       <Dropdown position="bottomRight" trigger="click" render={<Dropdown.Menu>
         <div className="work-filters__more">
-          <Select aria-label="类型筛选" onChange={next => onChange({ ...value, kind: next ? next as WorkKind : null })} optionList={[{ value: "", label: "全部类型" }, ...kindOptions]} value={value.kind ?? ""} />
+          <Select aria-label="类型筛选" onChange={next => onChange({ ...value, kind: next ? next as WorkKind : null })} optionList={[{ value: "", label: "全部类型" }, ...issueKinds.map(kind => ({ value: kind, label: kindName(workflow, kind) }))]} value={value.kind ?? ""} />
           <Select aria-label="优先级筛选" onChange={next => onChange({ ...value, priority: next ? next as WorkPriority : null })} optionList={[{ value: "", label: "全部优先级" }, ...issuePriorities.map(level => ({ value: level, label: priorityName(workflow, level) }))]} value={value.priority ?? ""} />
           <Select aria-label="安排反馈筛选" onChange={next => onChange({ ...value, assignmentStatus: next ? next as WorkFilters["assignmentStatus"] : null })} optionList={[{ value: "", label: "全部安排" }, { value: "pending_ack", label: "待确认安排" }, { value: "accepted", label: "已确认安排" }, { value: "conflict", label: "安排冲突" }]} value={value.assignmentStatus ?? ""} />
           <Checkbox checked={value.overdue} onChange={event => onChange({ ...value, overdue: Boolean(event.target.checked) })}>仅承诺逾期</Checkbox>
@@ -210,7 +209,7 @@ function WorkTable({ items, includeDescendants, canSchedule, visibleFields, onOp
       width: 280,
       render: (_value: unknown, item: WorkItem) => <Button className="work-title-button" onClick={() => onOpenDetail(item.id)} type="tertiary" theme="borderless"><span className="work-title-button__text"><IssueKey value={item.key} />{item.title}</span>{item.labels.length ? <span className="work-title-button__labels">{item.labels.map(label => <Tag className="work-label" color="grey" key={label} size="small" type="ghost">{label}</Tag>)}</span> : null}</Button>,
     },
-    { dataIndex: "kind", title: "类型", width: 100, render: (kind: WorkKind) => <Tag color="grey" size="small" type="ghost">{workKindMeta[kind]}</Tag> },
+    { dataIndex: "kind", title: "类型", width: 100, render: (_kind: WorkKind, item: WorkItem) => <Tag color={item.kindColor} size="small" type="light">{item.kindLabel}</Tag> },
     { dataIndex: "status", title: "状态", width: 110, render: (_value: unknown, item: WorkItem) => <ItemStatusTag item={item} /> },
     { dataIndex: "assignee", title: "执行负责人", width: 140, render: (_value: unknown, item: WorkItem) => item.assignee?.name ?? "未分配" },
     ...(visibleFields.includes("targetDate") || items.some(item => item.committedDueAt) ? [{ dataIndex: "due", title: "截止", width: 170, render: (_value: unknown, item: WorkItem) => <DueDate item={item} showTargetDate={visibleFields.includes("targetDate")} /> }] : []),
@@ -259,7 +258,7 @@ export function WorkCard({ item, canSchedule = false, onOpenDetail, onSchedule, 
     <Button className="work-item-card__title" title={`${item.key} ${item.title}`} onClick={() => onOpenDetail(item.id)} type="tertiary" theme="borderless"><IssueKey value={item.key} />{item.title}</Button>
     {context}
     <div className="work-item-card__tags">
-      {shows("kind") ? <Tag color={item.kind === "feature" ? "blue" : "purple"} size="small" type="light">{workKindMeta[item.kind]}</Tag> : null}
+      {shows("kind") ? <Tag color={item.kindColor} size="small" type="light">{item.kindLabel}</Tag> : null}
       {showPriority ? <ItemPriorityTag item={item} suffix="优先级" /> : null}
       {moduleName ? <Tag color="grey" size="small" type="ghost">{moduleName}</Tag> : null}
       {milestoneName ? <Tag color="grey" size="small" type="ghost">◆ {milestoneName}</Tag> : null}

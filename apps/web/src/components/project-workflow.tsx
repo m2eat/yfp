@@ -9,6 +9,7 @@ import {
   projectStatusColors,
   type IssueRole,
   type IssueStatus,
+  type ProjectKindView,
   type ProjectPriorityView,
   type ProjectRecordView,
   type ProjectRoleView,
@@ -179,7 +180,47 @@ function PriorityDialog({ projectId, level, onClose }: { projectId: string; leve
   </Modal>;
 }
 
+function KindDialog({ projectId, type, onClose }: { projectId: string; type: ProjectKindView; onClose: () => void }) {
+  const save = useWorkflowChange<{ label?: string; color?: ProjectStatusColor }>(projectId, (values, csrf) => workApi.updateKind(projectId, type.kind, {
+    label: String(values.label ?? "").trim() || null, color: values.color ?? type.color, enabled: type.enabled,
+  }, csrf), "已更新类型");
+  return <Modal bodyStyle={modalBodyStyle} centered closable={!save.isPending} footer={null} maskClosable={!save.isPending} onCancel={() => { if (!save.isPending) onClose(); }}
+    title={`编辑类型 ${type.label}`} visible width={dialogWidth}>
+    <div className="project-dialog">
+      <p className="project-dialog__intro">类型的含义固定（默认名“{type.defaultLabel}”），这里只改显示名称和颜色。留空恢复默认名。</p>
+      <Form<{ label?: string; color?: ProjectStatusColor }> className="project-dialog__form" initValues={{ label: type.label === type.defaultLabel ? "" : type.label, color: type.color }}
+        onSubmit={values => save.mutate(values, { onSuccess: onClose })}>
+        <Form.Input field="label" label="显示名称" maxLength={10} placeholder={type.defaultLabel} />
+        <Form.Select field="color" label="颜色" optionList={colorOptions} style={{ width: "100%" }} />
+        {save.isError ? <Banner bordered description={errorMessage(save.error, "保存失败")} fullMode={false} type="danger" /> : null}
+        <div className="project-dialog__actions">
+          <Button disabled={save.isPending} onClick={onClose} theme="borderless">取消</Button>
+          <Button htmlType="submit" loading={save.isPending} theme="solid">保存</Button>
+        </div>
+      </Form>
+    </div>
+  </Modal>;
+}
+
+function KindRow({ projectId, type, canEdit, onDialog }: { projectId: string; type: ProjectKindView; canEdit: boolean; onDialog: (dialog: Dialog) => void }) {
+  const toggle = useWorkflowChange<boolean>(projectId, (enabled, csrf) => workApi.updateKind(projectId, type.kind, {
+    label: type.label === type.defaultLabel ? null : type.label, color: type.color, enabled,
+  }, csrf), "已更新类型");
+  return <li>
+    <Tag color={type.color} size="small" type="light">{type.label}</Tag>
+    {type.label !== type.defaultLabel ? <span className="text-xs text-muted-foreground">默认名：{type.defaultLabel}</span> : null}
+    {!type.enabled ? <Tag color="grey" size="small" type="ghost">已停用</Tag> : null}
+    {canEdit ? <span className="project-workflow__status-actions">
+      {type.required ? <span className="text-xs text-muted-foreground">默认类型</span>
+        : <Switch aria-label={`启用类型 ${type.label}`} checked={type.enabled} loading={toggle.isPending} onChange={checked => toggle.mutate(checked)} size="small" />}
+      <Button aria-label={`编辑类型 ${type.label}`} icon={<IconEditStroked />} onClick={() => onDialog({ kind: "type", type })} size="small" theme="borderless" type="tertiary" />
+    </span> : null}
+    {toggle.isError ? <Banner bordered description={errorMessage(toggle.error, "操作失败")} fullMode={false} type="danger" /> : null}
+  </li>;
+}
+
 type Dialog =
+  | { kind: "type"; type: ProjectKindView }
   | { kind: "status"; stage: ProjectStageView; status?: ProjectWorkflowStatusView }
   | { kind: "archive"; status: ProjectWorkflowStatusView }
   | { kind: "stage"; stage: ProjectStageView }
@@ -284,6 +325,17 @@ export function ProjectWorkflowPanel({ project }: { project: ProjectRecordView }
         {view.stages.map(stage => <StageBlock canEdit={view.canEdit} key={stage.stage} onDialog={setDialog} projectId={project.id} roles={view.roles} stage={stage} statuses={statusesOf(stage.stage)} />)}
       </div>
     </section>
+    <section aria-labelledby="project-kind-heading" className="project-manage-section">
+      <div className="project-manage-section__header">
+        <div className="project-manage-section__copy">
+          <h2 id="project-kind-heading">类型</h2>
+          <p>需求、任务、缺陷三种类型的含义固定，只有缺陷有严重程度。可以改名称和颜色，也可以停用不用的类型：停用后不能再选，已有的工作项保留原值。</p>
+        </div>
+      </div>
+      <ol className="project-workflow__statuses">
+        {view.kinds.map(type => <KindRow canEdit={view.canEdit} key={type.kind} onDialog={setDialog} projectId={project.id} type={type} />)}
+      </ol>
+    </section>
     <section aria-labelledby="project-priority-heading" className="project-manage-section">
       <div className="project-manage-section__header">
         <div className="project-manage-section__copy">
@@ -312,6 +364,7 @@ export function ProjectWorkflowPanel({ project }: { project: ProjectRecordView }
         </li>)}
       </ol>
     </section>
+    {dialog?.kind === "type" ? <KindDialog onClose={close} projectId={project.id} type={dialog.type} /> : null}
     {dialog?.kind === "role" ? <RoleLabelDialog onClose={close} projectId={project.id} role={dialog.role} /> : null}
     {dialog?.kind === "status" ? <StatusDialog onClose={close} projectId={project.id} roles={view.roles} stage={dialog.stage} status={dialog.status} /> : null}
     {dialog?.kind === "archive" ? <ArchiveDialog onClose={close} projectId={project.id} siblings={statusesOf(dialog.status.stage).filter(status => !status.archived && status.id !== dialog.status.id)} status={dialog.status} /> : null}

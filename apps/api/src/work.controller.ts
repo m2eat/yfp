@@ -40,9 +40,11 @@ import {
   intakeRejectInputSchema,
   issueInputSchema,
   issueRoleSchema,
+  issueKindSchema,
   claimIssueInputSchema,
   sendBackIssueInputSchema,
   projectRoleUpdateInputSchema,
+  projectKindUpdateInputSchema,
   issueQuerySchema,
   issueUpdateInputSchema,
   personalWorkQuerySchema,
@@ -403,6 +405,12 @@ export class WorkController {
   @Get('projects/:projectId/workflow')
   getWorkflow(@Req() request: Request, @Param('projectId') projectId: unknown) {
     return this.work.getWorkflow(this.auth.requireActor(request), idSchema.parse(projectId));
+  }
+
+  @Put('projects/:projectId/workflow/kinds/:kind')
+  updateKind(@Req() request: Request, @Param('projectId') projectId: unknown, @Param('kind') kind: unknown, @Body() body: unknown) {
+    return this.command(request, 'work.updateKind', actor =>
+      this.work.updateKind(actor, idSchema.parse(projectId), issueKindSchema.parse(kind), projectKindUpdateInputSchema.parse(body)));
   }
 
   @Put('projects/:projectId/workflow/roles/:role')

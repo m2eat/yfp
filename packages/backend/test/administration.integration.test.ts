@@ -570,7 +570,7 @@ describe('真实隔离数据库中的管理闭环', () => {
     await expect(importer.importIssues(f.member, f.projectId, { csv })).rejects.toMatchObject({ status: 403 });
     const preview = await importer.importIssues(f.manager, f.projectId, { csv });
     expect(preview).toMatchObject({ valid: 2, invalid: 0, created: 0, ignoredColumns: ['备注'] });
-    expect(preview.rows[0]).toMatchObject({ line: 2, title: '对账, 二期', kind: 'issue', priority: 'high', labels: ['支付', '后端'], estimateHours: 6, moduleName: '支付' });
+    expect(preview.rows[0]).toMatchObject({ line: 2, title: '对账, 二期', kind: 'bug', priority: 'high', labels: ['支付', '后端'], estimateHours: 6, moduleName: '支付' });
     expect(preview.rows[1]!.title).toBe('=SUM(1)');
     expect(await work.listIssues(f.manager, f.projectId)).toEqual([]);
 

@@ -3,6 +3,7 @@ import {
   issuePriorityLabels,
   workAnalysisQuerySchema,
   type Actor,
+  type IssueKind,
   type IssuePriority,
   type ProjectStatusColor,
   type WorkAnalysisInput,
@@ -27,7 +28,7 @@ type PageIssue = {
   projectId: string;
   projectName: string;
   title: string;
-  kind: 'feature' | 'issue';
+  kind: IssueKind;
   priority: IssuePriority;
   status: WorkAnalysisIssue['status'];
   statusId: string;

@@ -16,7 +16,6 @@ import {
   ItemStatusTag,
   WorkSurface,
   invalidateWorkData,
-  workKindMeta,
   workStatusMeta,
 } from "@/components/work-view";
 import { projectHref, useWorkContext, useWorkspace } from "@/components/workspace";
@@ -41,11 +40,10 @@ import {
 } from "@/lib/work-api";
 import "./tasks-page.css";
 import { useBoardMoves } from "@/components/board-moves";
-import { priorityChoices, roleName, useProjectWorkflow } from "@/lib/work-workflow";
+import { kindChoices, priorityChoices, roleName, useProjectWorkflow } from "@/lib/work-workflow";
 import { endpoint } from "@/lib/api";
 import { IssueImportDialog } from "@/components/issue-import-dialog";
 
-const kindOptions = Object.entries(workKindMeta).map(([value, label]) => ({ value, label }));
 
 type IssueFormValues = {
   title?: string;
@@ -124,9 +122,10 @@ function issueResource(id: string): MarkdownViewSource {
   return { owner: "work", type: "issue", contractVersion: 1, id };
 }
 
-function IssueFields({ projectId, currentPriority, people, scenario, disabled = false, includePeople = true, markdown, source, modules = [], currentModuleId = null, milestones = [], currentMilestoneId = null, labels = [] }: {
+function IssueFields({ projectId, currentPriority, currentKind, people, scenario, disabled = false, includePeople = true, markdown, source, modules = [], currentModuleId = null, milestones = [], currentMilestoneId = null, labels = [] }: {
   projectId: string;
   currentPriority?: WorkPriority;
+  currentKind?: WorkKind;
   people: WorkPerson[];
   modules?: ProjectModuleView[];
   currentModuleId?: string | null;
@@ -152,7 +151,7 @@ function IssueFields({ projectId, currentPriority, people, scenario, disabled = 
   return <>
     <Form.Input disabled={disabled} field="title" label="标题" placeholder="一句话描述要做的事" maxLength={200} rules={[{ required: true, message: "请输入标题。" }]} />
     <div className="grid gap-4 sm:grid-cols-2">
-      <Form.Select disabled={disabled} field="kind" label="类型" optionList={kindOptions} />
+      <Form.Select disabled={disabled} field="kind" label="类型" optionList={kindChoices(workflow.data, currentKind)} />
       {visible.has("priority") ? <Form.Select disabled={disabled} field="priority" label="优先级" optionList={priorityChoices(workflow.data, currentPriority)} /> : null}
       {moduleOptions.length > 1 ? <Form.Select disabled={disabled} extraText={includePeople ? "未指定评审人时使用模块的默认评审人。" : undefined} field="moduleId" label="模块" optionList={moduleOptions} /> : null}
       {milestoneOptions.length > 1 ? <Form.Select disabled={disabled} field="milestoneId" label="里程碑" optionList={milestoneOptions} /> : null}
@@ -422,7 +421,7 @@ function DetailEditor({ item, people, scenario, onSaved }: { item: WorkItem; peo
   return <Form<IssueFormValues> autoScrollToError onSubmitFail={focusFirstInvalidField} className="work-detail-editor"
     initValues={{ title: draftItem.title, body: draftItem.body, acceptance: draftItem.acceptance, kind: draftItem.kind, priority: draftItem.priority, estimateHours: draftItem.estimateHours === null ? "" : String(draftItem.estimateHours), targetDate: draftItem.targetDate ?? undefined, reviewerId: draftItem.reviewerId, testerId: draftItem.testerId, acceptorId: draftItem.acceptorId, releaserId: draftItem.releaserId, moduleId: draftItem.moduleId ?? "", milestoneId: draftItem.milestoneId ?? "", labels: draftItem.labels }}
     key={`${draftItem.id}:${draftItem.rowVersion}`} onValueChange={() => setDirty(true)} onSubmit={submit}>{draftItem.rowVersion !== item.rowVersion ? <Banner closeIcon={null} fullMode={false} type="warning" title="内容已被更新" description="上方详情已显示最新事实；你的输入和原始版本仍保留。核对后可取消本次编辑，再从最新版本重新编辑。" /> : null}
-  <IssueFields currentMilestoneId={item.milestoneId} currentModuleId={item.moduleId} currentPriority={item.priority} projectId={item.projectId} includePeople labels={(projectLabels.data ?? []).map(entry => entry.label)} milestones={milestones.data ?? []} markdown={{ body: draftItem.body, acceptance: draftItem.acceptance }} modules={modules.data ?? []} people={people} scenario={scenario} source={issueResource(item.id)} />
+  <IssueFields currentKind={item.kind} currentMilestoneId={item.milestoneId} currentModuleId={item.moduleId} currentPriority={item.priority} projectId={item.projectId} includePeople labels={(projectLabels.data ?? []).map(entry => entry.label)} milestones={milestones.data ?? []} markdown={{ body: draftItem.body, acceptance: draftItem.acceptance }} modules={modules.data ?? []} people={people} scenario={scenario} source={issueResource(item.id)} />
   {error ? <Banner bordered description={error} fullMode={false} title="未保存" type="danger" /> : null}
   <div className="flex gap-2">
     <Button theme="solid" htmlType="submit" loading={save.isPending}>保存</Button>
@@ -727,7 +726,7 @@ export function TaskDetailSurface({ taskId, initialIntent, embedded = false }: {
       <div>
         <div className="work-detail-surface__tags">
           <ItemStatusTag item={item} />
-          <Tag color="grey" size="small" type="ghost">{workKindMeta[item.kind]}</Tag>
+          <Tag color={item.kindColor} size="small" type="light">{item.kindLabel}</Tag>
           {itemScenario.visibleFields.includes("priority") ? <ItemPriorityTag item={item} suffix="优先级" /> : null}
           <Tag color={simpleWorkflow ? "cyan" : "purple"} size="small" type="light">{simpleWorkflow ? "简洁协作" : "严格安排"} · 配置 v{item.workflow.scenarioVersion}</Tag>
           {item.assignmentStatus === "pending_ack" ? <Tag color="orange" size="small">待确认安排</Tag> : null}
@@ -877,7 +876,7 @@ function IntakeDecision({ intake, scenario, pending, error, onAccept, onReject, 
     {scenario.version !== capturedScenario.version ? <Banner bordered closeIcon={null} description={`当前处理草稿固定为配置 v${capturedScenario.version}；项目已更新为 v${scenario.version}。请取消后重新打开，不能静默采用新规则。`} fullMode={false} title="项目协作配置已更新" type="warning" /> : null}
     {error || validationError ? <Banner bordered description={validationError ?? issueError(error, "处理失败，请核对请求状态后重试。")} fullMode={false} title="请求尚未处理" type="danger" /> : null}
     <div hidden={mode !== "accept"}>
-      <Form<IssueFormValues> autoScrollToError onSubmitFail={focusFirstInvalidField} initValues={{ title: intake.title, body: intake.body, kind: "issue", priority: "medium", targetDate: intake.requestedDate ?? undefined }} onValueChange={() => setDirty(true)} onSubmit={values => {
+      <Form<IssueFormValues> autoScrollToError onSubmitFail={focusFirstInvalidField} initValues={{ title: intake.title, body: intake.body, kind: "bug", priority: "medium", targetDate: intake.requestedDate ?? undefined }} onValueChange={() => setDirty(true)} onSubmit={values => {
         const input = issueInput(values);
         if (!input) return setValidationError("请填写正式需求标题和有效工时。");
         setValidationError(null);

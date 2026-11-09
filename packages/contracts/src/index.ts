@@ -6,6 +6,7 @@ import type { IssueWorkflow, WorkScenario } from './work-scenarios.js';
 import { issuePrioritySchema, type IssuePriority } from './priorities.js';
 import { handoffInputSchema, type ProjectStatusColor } from './project-statuses.js';
 import { dutySchema, type Duty, type IssueRole } from './issue-roles.js';
+import { issueKindSchema, type IssueKind } from './issue-kinds.js';
 export const idSchema = z.uuid();
 export const dateSchema = z.iso.date();
 export const dateTimeSchema = z.iso.datetime({ offset: true });
@@ -13,7 +14,6 @@ export const weekSchema = dateSchema.refine(value => new Date(`${value}T00:00:00
 const hours = z.number().finite().min(0).max(168);
 const text = (max: number) => z.string().trim().max(max);
 export const issueStatusSchema = z.enum(['triage', 'backlog', 'planned', 'active', 'review', 'done', 'cancelled']);
-export const issueKindSchema = z.enum(['feature', 'issue']);
 /** 1 familiar, 2 proficient, 3 expert. */
 export const skillLevelSchema = z.union([z.literal(1), z.literal(2), z.literal(3)]);
 export const skillLevelsSchema = z.record(z.string().trim().min(1).max(80), skillLevelSchema);
@@ -415,7 +415,6 @@ export type ProjectCandidateView = {
   fit: { score: number; reasons: string[] };
 };
 export type IssueStatus = z.infer<typeof issueStatusSchema>;
-export type IssueKind = z.infer<typeof issueKindSchema>;
 export type AssignmentStatus = 'pending_ack' | 'accepted' | 'conflict';
 export type WorkItemVersionView = {
   id: string; issueId: string; version: number; title: string; body: string; acceptance: string;
@@ -430,6 +429,7 @@ export type IssueView = {
   reviewerId: string | null; testerId: string | null; acceptorId: string | null; releaserId: string | null; status: IssueStatus; assigneeId: string | null; assignee: PersonView | null;
   /** The project's status and how the project names and colors it and the priority. */
   statusId: string; statusName: string; statusColor: ProjectStatusColor; priorityLabel: string; priorityColor: ProjectStatusColor;
+  kindLabel: string; kindColor: ProjectStatusColor;
   /** Who handles the issue in its current status; with a handler role but nobody in it, the issue awaits a claim. */
   handlerRole: IssueRole | null; handlerId: string | null; handler: PersonView | null; awaitingClaim: boolean;
   /** How many times the issue was sent back, returns from review included. */
@@ -532,3 +532,4 @@ export * from './priorities.js';
 export * from './project-statuses.js';
 export * from './board-preferences.js';
 export * from './issue-roles.js';
+export * from './issue-kinds.js';

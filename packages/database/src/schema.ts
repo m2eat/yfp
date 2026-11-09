@@ -220,6 +220,17 @@ export const projectStageSettings = pgTable('project_stage_settings', {
   check('project_stage_setting_optional', sql`${t.enabled} or ${t.stage} in ('triage','review')`),
   check('project_stage_setting_label', sql`${t.label} is null or char_length(${t.label}) between 1 and 20`),
 ]);
+/** A project's changes to how a work item type is shown and whether it can be chosen; the types are fixed. */
+export const projectKindSettings = pgTable('project_kind_settings', {
+  tenantId: uuid('tenant_id').notNull(), projectId: uuid('project_id').notNull(), kind: text().$type<IssueKind>().notNull(),
+  label: text(), color: text().$type<ProjectStatusColor>().notNull(), enabled: boolean().notNull().default(true),
+}, t => [primaryKey({ columns: [t.tenantId, t.projectId, t.kind] }),
+  foreignKey({ columns: [t.tenantId, t.projectId], foreignColumns: [projects.tenantId, projects.id] }).onDelete('cascade'),
+  check('project_kind_setting_kind', sql`${t.kind} in ('feature','task','bug')`),
+  check('project_kind_setting_default', sql`${t.enabled} or ${t.kind} <> 'feature'`),
+  check('project_kind_setting_label', sql`${t.label} is null or char_length(${t.label}) between 1 and 10`),
+  check('project_kind_setting_color', sql`${t.color} in ('grey','blue','cyan','green','orange','red','purple','violet','indigo','teal','amber','pink')`),
+]);
 /** A project's display names for the fixed issue roles; only renamed roles have a row. */
 export const projectRoleSettings = pgTable('project_role_settings', {
   tenantId: uuid('tenant_id').notNull(), projectId: uuid('project_id').notNull(), role: text().$type<IssueRole>().notNull(),
@@ -300,7 +311,7 @@ export const issues = pgTable('issues', {
   foreignKey({ columns: [t.tenantId, t.testerId], foreignColumns: [people.tenantId, people.id] }),
   foreignKey({ columns: [t.tenantId, t.releaserId], foreignColumns: [people.tenantId, people.id] }),
   check('issue_status', sql`${t.status} in ('triage','backlog','planned','active','review','done','cancelled')`),
-  check('issue_kind', sql`${t.kind} in ('feature','issue')`), check('issue_priority', sql`${t.priority} in ('urgent','high','medium','low','none')`),
+  check('issue_kind', sql`${t.kind} in ('feature','task','bug')`), check('issue_priority', sql`${t.priority} in ('urgent','high','medium','low','none')`),
   check('issue_estimate', sql`${t.estimateHours} is null or ${t.estimateHours} > 0 and ${t.estimateHours} <= 168`),
   check('issue_assignment', sql`(${t.assigneeId} is null and ${t.assignmentStatus} is null) or (${t.assigneeId} is not null and ${t.assignmentStatus} in ('pending_ack','accepted','conflict'))`),
   check('issue_plan_range', sql`${t.plannedStart} is null or ${t.plannedEnd} is null or ${t.plannedStart} <= ${t.plannedEnd}`),

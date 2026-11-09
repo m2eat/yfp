@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import type { RecordedIssuePriority } from './priorities.js';
-import type { IssueKind, IssueStatus } from './index.js';
+import type { IssueStatus } from './index.js';
+import type { RecordedIssueKind } from './issue-kinds.js';
 
 export const planBaselineScopeSchema = z.object({
   scope: z.enum(['managed', 'team', 'project']),
@@ -43,7 +44,7 @@ export type PlanItemSnapshot = {
   acceptance: string;
   acceptanceVersion: number;
   acceptanceHash: string;
-  kind: IssueKind;
+  kind: RecordedIssueKind;
   priority: RecordedIssuePriority;
   owner: PlanBaselinePerson | null;
   assignee: PlanBaselinePerson | null;

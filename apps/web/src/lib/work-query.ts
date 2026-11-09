@@ -5,7 +5,7 @@ export const openWorkStatuses = ["triage", "backlog", "planned", "active", "revi
 
 const statusLookup: Record<string, true> = { triage: true, backlog: true, planned: true, active: true, review: true, done: true, cancelled: true };
 const priorityLookup: Record<WorkPriority, true> = { urgent: true, high: true, medium: true, low: true, none: true };
-const kindLookup: Record<WorkKind, true> = { feature: true, issue: true };
+const kindLookup: Record<WorkKind, true> = { feature: true, task: true, bug: true };
 const assignmentLookup: Record<NonNullable<WorkUrlState["assignmentStatus"]>, true> = { pending_ack: true, accepted: true, conflict: true };
 
 export type WorkViewKind = "table" | "board" | "gantt";

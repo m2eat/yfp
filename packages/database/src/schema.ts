@@ -141,7 +141,7 @@ export const projects = pgTable('projects', {
   nextIssueNumber: integer('next_issue_number').notNull().default(1),
   /** Fields the project's work cards show; null derives them from the scenario. */
   cardFields: text('card_fields').array().$type<CardField[]>(),
-  scenario: jsonb().$type<WorkScenario>().notNull().default(sql`'{"version":1,"preset":"strict","defaultView":"table","visibleFields":["priority","targetDate","acceptance"],"enabledChecks":["overdue","blocked","unassigned","intake","review","capacity","dependency","report"]}'::jsonb`),
+  scenario: jsonb().$type<WorkScenario>().notNull().default(sql`'{"version":1,"preset":"strict","defaultView":"table","visibleFields":["priority","targetDate","acceptance"],"enabledChecks":["overdue","blocked","unassigned","intake","review","capacity","dependency","report","handoff"]}'::jsonb`),
 }, (t): PgTableExtraConfigValue[] => [unique().on(t.tenantId, t.id), unique().on(t.tenantId, t.id, t.teamId),
   foreignKey({ columns: [t.tenantId, t.teamId], foreignColumns: [teams.tenantId, teams.id] }),
   foreignKey({ columns: [t.tenantId, t.parentId], foreignColumns: [projects.tenantId, projects.id] }),
@@ -158,7 +158,7 @@ export const projects = pgTable('projects', {
     and jsonb_typeof(${t.scenario}->'version') = 'number' and (${t.scenario}->>'version') ~ '^[1-9][0-9]*$'
     and ${t.scenario}->>'preset' in ('strict','simple') and ${t.scenario}->>'defaultView' in ('table','board','gantt')
     and jsonb_typeof(${t.scenario}->'visibleFields') = 'array' and ${t.scenario}->'visibleFields' <@ '["priority","targetDate","acceptance"]'::jsonb
-    and jsonb_typeof(${t.scenario}->'enabledChecks') = 'array' and ${t.scenario}->'enabledChecks' <@ '["overdue","blocked","unassigned","intake","review","capacity","dependency","report"]'::jsonb
+    and jsonb_typeof(${t.scenario}->'enabledChecks') = 'array' and ${t.scenario}->'enabledChecks' <@ '["overdue","blocked","unassigned","intake","review","capacity","dependency","report","handoff"]'::jsonb
     and (${t.scenario}->>'preset' <> 'strict' or ${t.scenario}->'visibleFields' ? 'acceptance')`),
   index('projects_parent_idx').on(t.tenantId, t.parentId),
 ]);

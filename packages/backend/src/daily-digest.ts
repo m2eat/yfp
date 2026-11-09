@@ -110,11 +110,13 @@ export class DailyDigestService {
     const [person] = await this.runtime.db.select({ name: people.name }).from(people)
       .where(and(eq(people.tenantId, actor.tenantId), eq(people.id, actor.personId)));
     const summary = await this.work.summarizePersonalWork(actor, {});
-    const [pending, overdue, review] = await Promise.all((['pending', 'overdue', 'review'] as const).map(focus => summary.counts[focusCount[focus]] > 0
+    const [handling, claimable, pending, overdue, review] = await Promise.all((['handling', 'claimable', 'pending', 'overdue', 'review'] as const).map(focus => summary.counts[focusCount[focus]] > 0
       ? this.work.queryPersonalWork(actor, { focus, page: 1, pageSize: TITLES_PER_LINE }).then(result => result.items)
       : Promise.resolve([])));
     const agentPending = (await this.commands.listActivities(actor, { limit: 100 })).filter(activity => activity.status === 'pending').length;
     const lines = [
+      line('待你处理', summary.counts.handling, handling!),
+      line('等待你认领', summary.counts.claimable, claimable!),
       line('待你确认的安排', summary.counts.pendingConfirmation, pending!),
       line('承诺已逾期', summary.counts.overdue, overdue!),
       line('待你审核', summary.counts.review, review!),
@@ -146,7 +148,7 @@ export class DailyDigestService {
   }
 }
 
-const focusCount = { pending: 'pendingConfirmation', overdue: 'overdue', review: 'review' } as const;
+const focusCount = { handling: 'handling', claimable: 'claimable', pending: 'pendingConfirmation', overdue: 'overdue', review: 'review' } as const;
 
 function line(label: string, count: number, items: readonly PersonalWorkItemView[]): string | null {
   if (count === 0) return null;

@@ -65,6 +65,7 @@ const scenarioCheckLabels: Record<WorkScenarioCheck, string> = {
   capacity: "容量",
   dependency: "依赖",
   report: "工作报告",
+  handoff: "移交待处理",
 };
 
 

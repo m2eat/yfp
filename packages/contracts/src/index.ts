@@ -75,8 +75,9 @@ export const workSummaryQuerySchema = issueBaseQuerySchema;
 export const projectWorkSummariesQuerySchema = z.object({
   projectIds: z.array(idSchema).min(1).max(50).refine(ids => new Set(ids).size === ids.length, '项目范围不能包含重复项目'),
 }).strict();
-export const personalWorkRelationSchema = z.enum(['all', 'assigned', 'created', 'reviewing', 'accepting']);
-export const personalWorkFocusSchema = z.enum(['all', 'pending', 'review', 'conflict', 'overdue']);
+export const personalWorkRelationSchema = z.enum(['all', 'assigned', 'created', 'reviewing', 'accepting', 'handling']);
+/** `handling`: open work the person handles now; `claimable`: work waiting for a claim by someone with the person's duty. */
+export const personalWorkFocusSchema = z.enum(['all', 'pending', 'review', 'conflict', 'overdue', 'handling', 'claimable']);
 export const personalWorkSummaryQuerySchema = z.object({
   projectId: idSchema.optional(), relation: personalWorkRelationSchema.default('all'),
   focus: personalWorkFocusSchema.default('all'), search: text(200).optional(),
@@ -464,7 +465,7 @@ export type PersonalWorkItemView = IssueView & { relations: Array<Exclude<Person
 export type PersonalWorkQueryView = { asOf: string; filters: PersonalWorkQuery; total: number; items: PersonalWorkItemView[] };
 export type PersonalWorkSummaryView = {
   asOf: string; total: number; byStatus: Record<IssueStatus, number>;
-  counts: { open: number; pendingConfirmation: number; review: number; conflicts: number; overdue: number };
+  counts: { open: number; pendingConfirmation: number; review: number; conflicts: number; overdue: number; handling: number; claimable: number };
 };
 export type ProposalContent = z.output<typeof proposalInputSchema> & {
   action: 'assign' | 'replan'; issueVersion: number; capacityVersion: number; capacityUsed: number;

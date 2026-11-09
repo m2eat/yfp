@@ -123,6 +123,7 @@ describe('daily digest', () => {
     expect(text).toContain('待你确认的安排 1 项：「补齐对账单导出」');
     expect(text).toContain('承诺已逾期 1 项：「接入新支付网关」');
     expect(text).toContain('待你审核 1 项：「评审退款流程方案」');
+    expect(text).toContain('待你处理 2 项');
     const rows = await runtime.db.select().from(feishuDailyDigests).where(eq(feishuDailyDigests.tenantId, f.tenantId));
     expect(Object.fromEntries(rows.map(row => [row.personId, row.status]))).toEqual({ [f.manager]: 'sent', [f.idle]: 'skipped' });
   });

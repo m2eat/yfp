@@ -93,7 +93,7 @@ export const decisionItems = pgTable('agent_management_actions', {
   check('decision_item_closure', sql`(${table.status} = 'closed' and ${table.closedAt} is not null and ${table.closure} is not null) or (${table.status} <> 'closed' and ${table.closedAt} is null and ${table.closure} is null)`),
   check('decision_item_snooze', sql`${table.status} <> 'snoozed' or ${table.nextCheckAt} is not null`),
   check('decision_item_proposal', sql`(${table.proposalId} is null and ${table.proposalHash} is null) or (${table.proposalId} is not null and ${table.proposalHash} ~ '^[a-f0-9]{64}$')`),
-  check('agent_management_action_kind', sql`${table.kind} in ('overdue','blocked','unassigned','intake','review','capacity','dependency','report')`),
+  check('agent_management_action_kind', sql`${table.kind} in ('overdue','blocked','unassigned','intake','review','capacity','dependency','report','handoff')`),
   check('agent_management_action_severity', sql`${table.severity} in ('low','medium','high','critical')`),
   check('agent_management_action_object_type', sql`${table.objectType} in ('issue','intake','report','project')`),
   index('agent_management_action_project_status_idx').on(table.tenantId, table.projectId, table.status, table.severity),

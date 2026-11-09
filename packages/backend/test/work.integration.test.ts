@@ -647,7 +647,8 @@ describe('真实数据库中的派单和员工反馈', () => {
     const all = await work.queryPersonalWork(f.employee, { pageSize: 100 });
     expect(all.total).toBe(4);
     expect(all.items.map(item => item.id).sort()).toEqual([assignedAndReviewing.id, owned.id, requested.id, accepting.id].sort());
-    expect(all.items.find(item => item.id === assignedAndReviewing.id)?.relations).toEqual(['assigned', 'reviewing']);
+    // The assignee also handles the work while it is planned or active.
+    expect(all.items.find(item => item.id === assignedAndReviewing.id)?.relations).toEqual(['assigned', 'reviewing', 'handling']);
     expect(all.items.find(item => item.id === owned.id)?.relations).toEqual(['created']);
     expect(all.items.find(item => item.id === requested.id)?.relations).toEqual(['created']);
     expect(all.items.find(item => item.id === accepting.id)?.relations).toEqual(['accepting']);
@@ -1013,6 +1014,24 @@ describe('项目状态与状态历史', () => {
     expect(await notices(f, 'issue_returned')).toEqual([{ personId: f.employee.personId, message: '打回测试 被打回到「进行中」：登录失败' }]);
     await expect(work.sendBackIssue(f.employee, sent.id, { version: sent.rowVersion, reason: '再打回' }))
       .rejects.toMatchObject({ code: 'SEND_BACK_UNAVAILABLE', message: '刚被打回的工作项不能再打回' });
+  });
+
+  it('个人工作的“待我处理”只含我当前处理的未结束工作，“等待认领”只给有对应职责的人', async () => {
+    const f = await fixture(false);
+    const tester = await addMember(f, '测试工程师', ['tester']);
+    const queue = (await work.createStatus(f.manager, f.projectId, { name: '待测试', stage: 'active', color: 'teal', handlerRole: 'tester', claimable: true }))
+      .statuses.find(status => status.name === '待测试')!;
+    const developing = await started(f, '仍在开发');
+    const issue = await started(f, '等待测试');
+    const waiting = await work.moveIssueStatus(f.employee, issue.id, { version: issue.rowVersion, statusId: queue.id });
+    expect((await work.summarizePersonalWork(f.employee, {})).counts).toMatchObject({ handling: 1, claimable: 0 });
+    expect((await work.queryPersonalWork(f.employee, { focus: 'handling' })).items.map(item => item.id)).toEqual([developing.id]);
+    expect((await work.summarizePersonalWork(tester, {})).counts).toMatchObject({ handling: 0, claimable: 1 });
+    expect((await work.queryPersonalWork(tester, { focus: 'claimable' })).items.map(item => item.id)).toEqual([waiting.id]);
+    expect((await work.queryPersonalWork(f.employee, { focus: 'claimable' })).items).toEqual([]);
+    const claimed = await work.claimIssue(tester, waiting.id, { version: waiting.rowVersion });
+    expect((await work.summarizePersonalWork(tester, {})).counts).toMatchObject({ handling: 1, claimable: 0 });
+    expect((await work.queryPersonalWork(tester, { relation: 'handling' })).items.map(item => [item.id, item.relations])).toEqual([[claimed.id, ['handling']]]);
   });
 
   it('每个项目有七个默认状态，工作项创建时落在所属阶段的第一个状态并记入历史', async () => {

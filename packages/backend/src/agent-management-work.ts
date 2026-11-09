@@ -1,6 +1,9 @@
 import { createHash } from 'node:crypto';
 import {
+  appointedIssueRoles,
+  issueRoleLabels,
   managementModelFindingSchema,
+  type IssueRole,
   type Actor,
   type ArrangementComparisonView,
   type DecisionCreateInput,
@@ -24,9 +27,11 @@ import {
 import {
   auditEvents,
   issueDependencies,
+  issueStatusChanges,
   issues,
   memberships,
   people,
+  projectStatuses,
   projects,
   proposals,
   roleGrants,
@@ -436,6 +441,14 @@ class WorkManagementCheckingContribution implements ManagementWorkCheckingContri
         riskPresent = dependencyTargets.some(dependency => !closedIssueStatuses[dependency.status]);
         break;
       }
+      case 'handoff': {
+        const [entry] = await tx.select({ at: sql<string>`max(${issueStatusChanges.createdAt})` }).from(issueStatusChanges)
+          .where(and(eq(issueStatusChanges.tenantId, actor.tenantId), eq(issueStatusChanges.issueId, issue.id)));
+        riskPresent = handoffWaitingDays({
+          status: issue.status, handlerRole: issue.handlerRole, enteredStatusAt: entry?.at ? new Date(entry.at).toISOString() : null,
+        }, Date.now()) !== null;
+        break;
+      }
       default:
         return unsupportedVerification('当前任务来源不支持该风险类型的确定性复验');
     }
@@ -520,6 +533,16 @@ class WorkManagementCheckingContribution implements ManagementWorkCheckingContri
       existing.push({ id: target.id, title: target.title, status: target.status, kind: dependency.kind });
       dependenciesByIssue.set(dependency.issueId, existing);
     }
+    const statusIds = [...new Set(issueRows.map(issue => issue.statusId))];
+    const [entries, statusRows] = issueIds.length === 0 ? [[], []] : await Promise.all([
+      db.select({ issueId: issueStatusChanges.issueId, at: sql<string>`max(${issueStatusChanges.createdAt})` }).from(issueStatusChanges)
+        .where(and(eq(issueStatusChanges.tenantId, actor.tenantId), inArray(issueStatusChanges.issueId, issueIds)))
+        .groupBy(issueStatusChanges.issueId),
+      db.select({ id: projectStatuses.id, name: projectStatuses.name }).from(projectStatuses)
+        .where(and(eq(projectStatuses.tenantId, actor.tenantId), inArray(projectStatuses.id, statusIds))),
+    ]);
+    const enteredAt = new Map(entries.map(entry => [entry.issueId, new Date(entry.at).toISOString()]));
+    const statusNames = new Map(statusRows.map(status => [status.id, status.name]));
     const issuesWithFacts = issueRows.map(issue => ({
       id: issue.id,
       version: issue.rowVersion,
@@ -539,6 +562,11 @@ class WorkManagementCheckingContribution implements ManagementWorkCheckingContri
       blockedReason: issue.blockedReason,
       dependencyIds: (dependenciesByIssue.get(issue.id) ?? []).map(dependency => dependency.id),
       dependencySummaries: dependenciesByIssue.get(issue.id) ?? [],
+      statusId: issue.statusId,
+      statusName: statusNames.get(issue.statusId) ?? issue.status,
+      handlerRole: issue.handlerRole,
+      handlerId: issue.handlerId,
+      enteredStatusAt: enteredAt.get(issue.id) ?? null,
     }));
     const now = Date.now();
     const openIssues = issuesWithFacts.filter(issue => managedIssueStatuses[issue.status] === true);
@@ -664,6 +692,21 @@ class WorkManagementCheckingContribution implements ManagementWorkCheckingContri
           title: `等待审核：${issue.title}`,
           explanation: '任务已进入审核状态。请依据当前验收标准、允许读取的讨论和已验证证据作出审核结论。',
           objectType: 'issue', objectId: issue.id, objectVersion: issue.version, ownerId: issue.reviewerId ?? issue.acceptorId,
+          nextCheckAt: tomorrow, actionUrls, evidence,
+        });
+      }
+      const waiting = handoffWaitingDays(issue, now);
+      if (enabledChecks.has('handoff') && waiting !== null) {
+        const role = issueRoleLabels[issue.handlerRole!];
+        candidates.push({
+          dedupeKey: `rule:handoff:${issue.id}`,
+          conditionKey: `handoff:${issue.id}:status:${issue.statusId}:handler:${issue.handlerId ?? 'claim'}:since:${issue.enteredStatusAt}`,
+          source: 'rule', kind: 'handoff', severity: issue.handlerId ? 'medium' : 'high',
+          title: issue.handlerId ? `移交后长时间未处理：${issue.title}` : `长时间无人认领：${issue.title}`,
+          explanation: issue.handlerId
+            ? `已在「${issue.statusName}」等待${role}处理 ${waiting} 个工作日。请确认对方是否已收到，或改派处理人。`
+            : `已在「${issue.statusName}」等待${role}认领 ${waiting} 个工作日。请指定处理人，或提醒有对应职责的成员认领。`,
+          objectType: 'issue', objectId: issue.id, objectVersion: issue.version, ownerId: issue.handlerId,
           nextCheckAt: tomorrow, actionUrls, evidence,
         });
       }
@@ -1160,4 +1203,29 @@ function currentWeekStart(): string {
   const monday = new Date(`${today}T00:00:00.000Z`);
   monday.setUTCDate(monday.getUTCDate() - ((monday.getUTCDay() + 6) % 7));
   return monday.toISOString().slice(0, 10);
+}
+
+/** Weekdays (Monday to Friday, UTC) that have fully passed since `since`. */
+function workingDaysSince(since: string, now: number): number {
+  let days = 0;
+  for (let day = Date.parse(since) + 86_400_000; day <= now; day += 86_400_000) {
+    const weekday = new Date(day).getUTCDay();
+    if (weekday !== 0 && weekday !== 6) days += 1;
+  }
+  return days;
+}
+
+const HANDOFF_WAIT_DAYS = 3;
+
+/**
+ * Working days open work has waited in a status handled by a reviewer, tester, acceptor or releaser, once that reaches
+ * three; null otherwise. Review has its own check, so it is left out.
+ */
+function handoffWaitingDays(
+  issue: { status: IssueView['status']; handlerRole: IssueRole | null; enteredStatusAt: string | null }, now: number,
+): number | null {
+  if (!managedIssueStatuses[issue.status] || issue.status === 'review' || !issue.enteredStatusAt) return null;
+  if (!issue.handlerRole || !(appointedIssueRoles as readonly IssueRole[]).includes(issue.handlerRole)) return null;
+  const days = workingDaysSince(issue.enteredStatusAt, now);
+  return days >= HANDOFF_WAIT_DAYS ? days : null;
 }

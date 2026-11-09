@@ -87,6 +87,7 @@ const actionKindLabel: Record<DecisionItemView['kind'], string> = {
   capacity: '容量',
   dependency: '依赖',
   report: '报告',
+  handoff: '移交待处理',
 };
 
 const sourceLabel: Record<DecisionItemView['source'], string> = {

@@ -13,7 +13,9 @@ import {
   externalIdentities,
   issueCommitments,
   issueDependencies,
+  issueStatusChanges,
   issues,
+  projectStatuses,
   memberships,
   moduleJobs,
   notificationDeliveries,
@@ -176,6 +178,32 @@ describe('项目管理风险工作流', () => {
     const checking = createWorkManagementCheckingContribution(runtime, work);
     unconfigured.setWorkCheckingContribution(checking);
     expect(() => unconfigured.setWorkCheckingContribution(checking)).toThrow('already registered');
+  });
+
+  it('移交后的状态等待超过 3 个工作日时提示，刚移交的和验收阶段的不提示', async () => {
+    const f = await fixture();
+    const [testing] = await runtime.db.insert(projectStatuses).values({
+      tenantId: f.tenantId, projectId: f.projectId, name: '测试中', stage: 'active', color: 'teal', position: 1, handlerRole: 'tester', claimable: true,
+    }).returning();
+    const longAgo = new Date(Date.now() - 10 * 86_400_000).toISOString();
+    const issue = (title: string, values: Partial<typeof issues.$inferInsert>) => ({
+      id: randomUUID(), tenantId: f.tenantId, projectId: f.projectId, teamId: f.teamId, title, ownerId: f.manager.personId,
+      assigneeId: f.member.personId, assignmentStatus: 'accepted' as const, ...values,
+    });
+    const rows = await runtime.db.insert(issues).values([
+      issue('久未认领', { status: 'active', statusId: testing!.id }),
+      issue('刚移交', { status: 'active', statusId: testing!.id }),
+      issue('久未验收', { status: 'review' }),
+    ]).returning();
+    expect(rows[0]).toMatchObject({ handlerRole: 'tester', handlerId: null });
+    await runtime.db.insert(issueStatusChanges).values(rows.map((row, index) => ({
+      tenantId: f.tenantId, issueId: row.id, toStatusId: row.statusId, toStage: row.status, actorId: f.manager.personId, via: 'ui' as const,
+      createdAt: index === 1 ? new Date().toISOString() : longAgo,
+    })));
+    const scan = await management.scan(f.manager, f.projectId);
+    const handoffs = scan.actions.filter(action => action.kind === 'handoff');
+    expect(handoffs.map(action => [action.objectId, action.title, action.severity])).toEqual([[rows[0]!.id, '长时间无人认领：久未认领', 'high']]);
+    expect(handoffs[0]!.explanation).toMatch(/^已在「测试中」等待测试人认领 \d+ 个工作日/);
   });
 
   it('读取全量受权事实、对风险去重并保留人工动作状态', async () => {

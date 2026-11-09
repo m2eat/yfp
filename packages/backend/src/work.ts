@@ -1167,7 +1167,11 @@ export class WorkService {
       review: sql<number>`count(*) filter (where ${issues.status} = 'review' and (${issues.reviewerId} = ${actor.personId} or ${issues.acceptorId} = ${actor.personId}))`,
       conflicts: sql<number>`count(*) filter (where ${issues.status} not in ('done', 'cancelled') and ${issues.assigneeId} = ${actor.personId} and ${issues.assignmentStatus} = 'conflict')`,
       overdue: sql<number>`count(*) filter (where ${issues.status} not in ('done', 'cancelled') and ${issues.committedDueAt} < now())`,
+      handling: sql<number>`count(*) filter (where ${issues.status} not in ('done', 'cancelled') and ${issues.handlerId} = ${actor.personId})`,
     }).from(issues).where(resolved.predicate);
+    // The claim queue is outside the person's own relations, so it is counted on its own.
+    const [queue] = await moduleReadDatabase(this.runtime).select({ claimable: sql<number>`count(*)` }).from(issues)
+      .where(this.personalWorkPredicate(actor, resolved.visibleProjectIds, { ...parsed, focus: 'claimable' }));
     return {
       asOf: new Date(summary!.asOf).toISOString(),
       total: Number(summary?.total ?? 0),
@@ -1186,6 +1190,8 @@ export class WorkService {
         review: Number(summary?.review ?? 0),
         conflicts: Number(summary?.conflicts ?? 0),
         overdue: Number(summary?.overdue ?? 0),
+        handling: Number(summary?.handling ?? 0),
+        claimable: Number(queue?.claimable ?? 0),
       },
     };
   }
@@ -1286,6 +1292,7 @@ export class WorkService {
     );
     const reviewing = eq(issues.reviewerId, actor.personId);
     const accepting = eq(issues.acceptorId, actor.personId);
+    const handling = eq(issues.handlerId, actor.personId);
     const relation = input.relation === 'assigned'
       ? assigned
       : input.relation === 'created'
@@ -1294,7 +1301,9 @@ export class WorkService {
           ? reviewing
           : input.relation === 'accepting'
             ? accepting
-            : or(assigned, created, reviewing, accepting);
+            : input.relation === 'handling'
+              ? handling
+              : or(assigned, created, reviewing, accepting, handling);
     const open = sql`${issues.status} not in ('done', 'cancelled')`;
     const focus = input.focus === 'pending'
       ? and(open, assigned, eq(issues.assignmentStatus, 'pending_ack'))
@@ -1304,15 +1313,31 @@ export class WorkService {
           ? and(open, assigned, eq(issues.assignmentStatus, 'conflict'))
           : input.focus === 'overdue'
             ? and(open, sql`${issues.committedDueAt} < now()`)
-            : undefined;
+            : input.focus === 'handling'
+              ? and(open, handling)
+              : input.focus === 'claimable'
+                ? this.claimablePredicate(actor)
+                : undefined;
     return and(
       eq(issues.tenantId, actor.tenantId),
       inArray(issues.projectId, projectIds),
-      relation,
+      // Work waiting for a claim is nobody's yet, so no relation to the person applies.
+      input.focus === 'claimable' ? undefined : relation,
       input.status && input.status.length > 0 ? inArray(issues.status, input.status) : undefined,
       input.search ? this.issueSearch(input.search) : undefined,
       focus,
     );
+  }
+
+  /** Open work waiting for a claim in a role whose duty the person holds, in a project where they accept work. */
+  private claimablePredicate(actor: Actor) {
+    return sql<boolean>`${issues.status} not in ('done', 'cancelled') and ${issues.handlerId} is null
+      and ${issues.handlerRole} in ('reviewer', 'tester', 'acceptor', 'releaser')
+      and exists (
+        select 1 from ${memberships}
+        where ${memberships.tenantId} = ${issues.tenantId} and ${memberships.projectId} = ${issues.projectId}
+          and ${memberships.personId} = ${actor.personId} and ${memberships.acceptingWork} and ${issues.handlerRole} = any(${memberships.duties})
+      )`;
   }
 
   private issuePredicate(actor: Actor, projectIds: string[], input: IssueScopeInput) {
@@ -3101,6 +3126,7 @@ export class WorkService {
       if (issue.ownerId === actor.personId || requesterIssueIds.has(issue.id)) relations.push('created');
       if (issue.reviewerId === actor.personId) relations.push('reviewing');
       if (issue.acceptorId === actor.personId) relations.push('accepting');
+      if (issue.handlerId === actor.personId) relations.push('handling');
       return { ...views[index]!, relations };
     });
   }

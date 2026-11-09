@@ -2,6 +2,8 @@ import { z } from 'zod';
 import {
   dutySchema,
   handoffInputSchema,
+  personalWorkFocusSchema,
+  personalWorkRelationSchema,
   idSchema,
   issuePrioritySchema,
   personalAssistantScopeDataSchema,
@@ -49,8 +51,8 @@ async function resolveStatusIds(work: WorkService, actor: Actor, projectId: stri
 
 const emptyInputSchema = z.object({}).strict();
 const personalWorkToolInputSchema = z.object({
-  relation: z.enum(['all', 'assigned', 'created', 'reviewing', 'accepting']).optional(),
-  focus: z.enum(['all', 'pending', 'review', 'conflict', 'overdue']).optional(),
+  relation: personalWorkRelationSchema.optional(),
+  focus: personalWorkFocusSchema.optional().describe('handling：当前由用户处理的未结束工作（待我处理）；claimable：等待用户所在职责认领的工作'),
   status: z.array(z.enum(['triage', 'backlog', 'planned', 'active', 'review', 'done', 'cancelled'])).max(7).optional(),
   page: z.number().int().positive().optional(),
 }).strict();
@@ -437,7 +439,7 @@ export function createWorkAgentContribution(runtime: Runtime, work: WorkService,
         contractVersion: CONTRACT_VERSION,
         action: 'read_personal_summary',
         scopes: [PERSONAL_SCOPE],
-        description: '读取当前认证用户在全部获权且未归档项目中的个人工作汇总；不读取其他人的个人工作。',
+        description: '读取当前认证用户在全部获权且未归档项目中的个人工作汇总（含待我处理、待认领计数）；不读取其他人的个人工作。',
         inputSchema: emptyInputSchema,
         available: async (_actor, scope) => isScope(scope, 'identity', 'personal') && personalAssistantScopeDataSchema.safeParse(scope.data).success,
         execute: async context => {
@@ -460,7 +462,7 @@ export function createWorkAgentContribution(runtime: Runtime, work: WorkService,
         contractVersion: CONTRACT_VERSION,
         action: 'list_personal_work',
         scopes: [PERSONAL_SCOPE],
-        description: '分页读取当前认证用户在全部获权且未归档项目中的相关工作，包含负责人、评审、验收、排期和承诺安排。',
+        description: '分页读取当前认证用户在全部获权且未归档项目中的相关工作，包含负责人、评审、验收、当前处理人、排期和承诺安排；focus 为 handling 时只看待用户处理的工作，为 claimable 时看等待用户认领的工作。',
         inputSchema: personalWorkToolInputSchema,
         available: async (_actor, scope) => isScope(scope, 'identity', 'personal') && personalAssistantScopeDataSchema.safeParse(scope.data).success,
         execute: async (context, input) => {

@@ -13,10 +13,11 @@ import { formatDate, formatDateTime } from "@/lib/format";
 import "./workbench-page.css";
 
 const relations: Record<PersonalWorkRelation, string> = {
-  all: "与我相关", assigned: "我执行", created: "我发起", reviewing: "我评审", accepting: "我验收",
+  all: "与我相关", assigned: "我执行", created: "我发起", reviewing: "我评审", accepting: "我验收", handling: "我处理",
 };
 const focusLabels: Record<PersonalWorkFocus, string> = {
   all: "全部任务", pending: "待我确认的安排", review: "待我审核", conflict: "安排有冲突", overdue: "承诺已逾期",
+  handling: "待我处理", claimable: "等待认领",
 };
 const groups: Array<{ key: string; label: string; statuses: IssueStatus[]; tone: string }> = [
   { key: "waiting", label: "待开始", statuses: ["triage", "backlog", "planned"], tone: "waiting" },
@@ -126,6 +127,8 @@ export function WorkbenchPage() {
   const collections = [waiting, active, review, finished];
   const counts = summary.data?.counts;
   const attention: Array<{ key: PersonalWorkFocus; label: string; count: number }> = counts ? [
+    { key: "handling", label: "项工作待我处理", count: counts.handling },
+    { key: "claimable", label: "项工作等待认领", count: counts.claimable },
     { key: "pending", label: "项安排待确认", count: counts.pendingConfirmation },
     { key: "review", label: "项任务待我审核", count: counts.review },
     { key: "conflict", label: "项安排存在冲突", count: counts.conflicts },
@@ -142,7 +145,7 @@ export function WorkbenchPage() {
       <div><h1>我的工作</h1><p className="personal-workspace__description">与你相关的任务与安排</p></div>
       <div className="personal-workspace__today"><span>{new Intl.DateTimeFormat("zh-CN", { month: "long", day: "numeric", weekday: "long" }).format(new Date())}</span><Button aria-label="刷新我的工作" icon={<IconRefresh />} theme="borderless" type="tertiary" onClick={refresh} /></div>
     </header>
-    {summary.isError ? <Banner fullMode={false} closeIcon={null} type="warning" description={<span>待办提醒暂时无法加载，仍可浏览任务。<Button size="small" theme="borderless" onClick={() => summary.refetch()}>重试</Button></span>} /> : attention.length > 0 ? <section className="personal-attention" aria-label="需要我处理"><span className="personal-attention__label">需要你处理</span>{attention.map(item => <Button key={item.key} data-tone={item.key} aria-pressed={focus === item.key} theme="borderless" onClick={() => { setMobileGroup(item.key === "review" ? "review" : "waiting"); update({ focus: focus === item.key ? null : item.key, relation: null, q: null, view: item.key === "pending" || item.key === "conflict" ? "arrangements" : null }); }}><strong>{item.count}</strong> {item.label}</Button>)}</section> : null}
+    {summary.isError ? <Banner fullMode={false} closeIcon={null} type="warning" description={<span>待办提醒暂时无法加载，仍可浏览任务。<Button size="small" theme="borderless" onClick={() => summary.refetch()}>重试</Button></span>} /> : attention.length > 0 ? <section className="personal-attention" aria-label="需要我处理"><span className="personal-attention__label">需要你处理</span>{attention.map(item => <Button key={item.key} data-tone={item.key} aria-pressed={focus === item.key} theme="borderless" onClick={() => { setMobileGroup(item.key === "review" ? "review" : item.key === "handling" || item.key === "claimable" ? "active" : "waiting"); update({ focus: focus === item.key ? null : item.key, relation: null, q: null, view: item.key === "pending" || item.key === "conflict" ? "arrangements" : null }); }}><strong>{item.count}</strong> {item.label}</Button>)}</section> : null}
     <div className="personal-workspace__toolbar">
       <div className="personal-view-switch" role="group" aria-label="我的工作视图"><Button aria-pressed={view === "board"} onClick={() => update({ view: null, focus: null })} theme="borderless">任务看板</Button><Button aria-pressed={view === "arrangements"} onClick={() => update({ view: "arrangements", focus: null })} theme="borderless">工作安排</Button></div>
       <div className="personal-workspace__filters"><Input aria-label="搜索我的任务" className="personal-workspace__search" prefix={<IconSearch />} placeholder="搜索我的任务" value={searchDraft} onChange={setSearchDraft} maxLength={200} showClear /><Select className="personal-workspace__project" aria-label="筛选任务所属项目" filter value={projectId ?? ""} onChange={value => update({ project: value ? String(value) : null })} optionList={[{ value: "", label: "全部项目" }, ...projects.map(project => ({ value: project.id, label: projectNames.get(project.id) ?? project.name }))]} /></div>

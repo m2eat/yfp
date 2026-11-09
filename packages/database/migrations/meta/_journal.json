@@ -568,6 +568,13 @@
       "when": 1794236368997,
       "tag": "0080_m10_1_issue_kinds",
       "breakpoints": true
+    },
+    {
+      "idx": 81,
+      "version": "7",
+      "when": 1794237094322,
+      "tag": "0081_m10_2_severity",
+      "breakpoints": true
     }
   ]
 }

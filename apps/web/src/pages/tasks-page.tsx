@@ -2,9 +2,9 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { FormApi } from "@douyinfe/semi-ui/lib/es/form/interface";
-import { Banner, Button, Card, Dropdown, Form, Modal, TabPane, Tabs, Tag, Toast } from "@douyinfe/semi-ui";
+import { Banner, Button, Card, Dropdown, Form, Modal, TabPane, Tabs, Tag, Toast, useFormState } from "@douyinfe/semi-ui";
 import { IconAlertCircle, IconArrowLeft, IconCalendarClock, IconChevronDown, IconEditStroked, IconPlus, IconTickCircle } from "@douyinfe/semi-icons";
-import { workScenarioDefaults, type IssueRole, type IssueTransitionOption, type MilestoneView, type ProjectModuleView, type WorkScenario } from "@yfp/contracts";
+import { workScenarioDefaults, type IssueRole, type IssueSeverity, type IssueTransitionOption, type MilestoneView, type ProjectModuleView, type WorkScenario } from "@yfp/contracts";
 
 import { MarkdownSourceField, MarkdownView, type MarkdownViewSource } from "@/components/markdown-view";
 import { ReminderDialog } from "@/components/project-integrations";
@@ -40,7 +40,7 @@ import {
 } from "@/lib/work-api";
 import "./tasks-page.css";
 import { useBoardMoves } from "@/components/board-moves";
-import { kindChoices, priorityChoices, roleName, useProjectWorkflow } from "@/lib/work-workflow";
+import { kindChoices, priorityChoices, roleName, severityChoices, useProjectWorkflow } from "@/lib/work-workflow";
 import { endpoint } from "@/lib/api";
 import { IssueImportDialog } from "@/components/issue-import-dialog";
 
@@ -50,6 +50,7 @@ type IssueFormValues = {
   body?: string;
   acceptance?: string;
   kind?: WorkKind;
+  severity?: IssueSeverity;
   priority?: WorkPriority;
   estimateHours?: string;
   targetDate?: Date | string | null;
@@ -84,6 +85,8 @@ function issueInput(values: IssueFormValues): IssuePayloadValues | null {
     body: String(values.body ?? "").trim(),
     acceptance: String(values.acceptance ?? "").trim(),
     kind: values.kind ?? "feature",
+    // Only defects have a severity; the server starts a new defect at "一般" when none is chosen.
+    ...values.kind === "bug" && values.severity ? { severity: values.severity } : {},
     priority: values.priority ?? "medium",
     estimateHours,
     targetDate: asDateString(values.targetDate),
@@ -141,6 +144,7 @@ function IssueFields({ projectId, currentPriority, currentKind, people, scenario
   const visible = new Set(scenario.visibleFields);
   const strict = scenario.preset === "strict";
   const workflow = useProjectWorkflow(projectId);
+  const formKind = useFormState().values?.kind as WorkKind | undefined;
   const peopleOptions = [{ value: "", label: "未指定" }, ...people.filter(person => person.active).map(person => ({ value: person.id, label: person.name }))];
   const moduleOptions = [{ value: "", label: "不指定" }, ...modules
     .filter(module => !module.archived || module.id === currentModuleId)
@@ -152,6 +156,7 @@ function IssueFields({ projectId, currentPriority, currentKind, people, scenario
     <Form.Input disabled={disabled} field="title" label="标题" placeholder="一句话描述要做的事" maxLength={200} rules={[{ required: true, message: "请输入标题。" }]} />
     <div className="grid gap-4 sm:grid-cols-2">
       <Form.Select disabled={disabled} field="kind" label="类型" optionList={kindChoices(workflow.data, currentKind)} />
+      {formKind === "bug" ? <Form.Select disabled={disabled} extraText="描述缺陷的影响；处理先后看优先级。" field="severity" initValue="major" label="严重程度" optionList={severityChoices(workflow.data)} /> : null}
       {visible.has("priority") ? <Form.Select disabled={disabled} field="priority" label="优先级" optionList={priorityChoices(workflow.data, currentPriority)} /> : null}
       {moduleOptions.length > 1 ? <Form.Select disabled={disabled} extraText={includePeople ? "未指定评审人时使用模块的默认评审人。" : undefined} field="moduleId" label="模块" optionList={moduleOptions} /> : null}
       {milestoneOptions.length > 1 ? <Form.Select disabled={disabled} field="milestoneId" label="里程碑" optionList={milestoneOptions} /> : null}
@@ -419,7 +424,7 @@ function DetailEditor({ item, people, scenario, onSaved }: { item: WorkItem; peo
   }
   if (!draftItem) return <Button icon={<IconEditStroked />} onClick={() => { setError(null); setDraftItem(item); }} theme="outline">编辑详情</Button>;
   return <Form<IssueFormValues> autoScrollToError onSubmitFail={focusFirstInvalidField} className="work-detail-editor"
-    initValues={{ title: draftItem.title, body: draftItem.body, acceptance: draftItem.acceptance, kind: draftItem.kind, priority: draftItem.priority, estimateHours: draftItem.estimateHours === null ? "" : String(draftItem.estimateHours), targetDate: draftItem.targetDate ?? undefined, reviewerId: draftItem.reviewerId, testerId: draftItem.testerId, acceptorId: draftItem.acceptorId, releaserId: draftItem.releaserId, moduleId: draftItem.moduleId ?? "", milestoneId: draftItem.milestoneId ?? "", labels: draftItem.labels }}
+    initValues={{ title: draftItem.title, body: draftItem.body, acceptance: draftItem.acceptance, kind: draftItem.kind, severity: draftItem.severity ?? undefined, priority: draftItem.priority, estimateHours: draftItem.estimateHours === null ? "" : String(draftItem.estimateHours), targetDate: draftItem.targetDate ?? undefined, reviewerId: draftItem.reviewerId, testerId: draftItem.testerId, acceptorId: draftItem.acceptorId, releaserId: draftItem.releaserId, moduleId: draftItem.moduleId ?? "", milestoneId: draftItem.milestoneId ?? "", labels: draftItem.labels }}
     key={`${draftItem.id}:${draftItem.rowVersion}`} onValueChange={() => setDirty(true)} onSubmit={submit}>{draftItem.rowVersion !== item.rowVersion ? <Banner closeIcon={null} fullMode={false} type="warning" title="内容已被更新" description="上方详情已显示最新事实；你的输入和原始版本仍保留。核对后可取消本次编辑，再从最新版本重新编辑。" /> : null}
   <IssueFields currentKind={item.kind} currentMilestoneId={item.milestoneId} currentModuleId={item.moduleId} currentPriority={item.priority} projectId={item.projectId} includePeople labels={(projectLabels.data ?? []).map(entry => entry.label)} milestones={milestones.data ?? []} markdown={{ body: draftItem.body, acceptance: draftItem.acceptance }} modules={modules.data ?? []} people={people} scenario={scenario} source={issueResource(item.id)} />
   {error ? <Banner bordered description={error} fullMode={false} title="未保存" type="danger" /> : null}
@@ -727,6 +732,7 @@ export function TaskDetailSurface({ taskId, initialIntent, embedded = false }: {
         <div className="work-detail-surface__tags">
           <ItemStatusTag item={item} />
           <Tag color={item.kindColor} size="small" type="light">{item.kindLabel}</Tag>
+          {item.severity ? <Tag color={item.severityColor ?? "grey"} size="small" type="ghost">{item.severityLabel}</Tag> : null}
           {itemScenario.visibleFields.includes("priority") ? <ItemPriorityTag item={item} suffix="优先级" /> : null}
           <Tag color={simpleWorkflow ? "cyan" : "purple"} size="small" type="light">{simpleWorkflow ? "简洁协作" : "严格安排"} · 配置 v{item.workflow.scenarioVersion}</Tag>
           {item.assignmentStatus === "pending_ack" ? <Tag color="orange" size="small">待确认安排</Tag> : null}

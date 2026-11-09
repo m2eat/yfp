@@ -1,4 +1,4 @@
-import type { Actor, IssueKind, IssuePriority, IssueView } from '@yfp/contracts';
+import type { Actor, IssueKind, IssuePriority, IssueSeverity, IssueView } from '@yfp/contracts';
 import type { Runtime } from '@yfp/database';
 import { z } from 'zod';
 import type { AccessService } from './access.js';
@@ -35,9 +35,9 @@ export class DataExportService {
       items.push(...result.items);
       if (items.length >= result.total || result.items.length === 0) break;
     }
-    const header = ['编号', '标题', '类型', '状态', '优先级', '执行人', '模块', '里程碑', '标签', '估算工时', '目标日期', '承诺完成', '创建时间', '完成时间'];
+    const header = ['编号', '标题', '类型', '严重程度', '状态', '优先级', '执行人', '模块', '里程碑', '标签', '估算工时', '目标日期', '承诺完成', '创建时间', '完成时间'];
     const rows = items.map(issue => [
-      issue.key, issue.title, issue.kindLabel, issue.statusName, issue.priorityLabel, issue.assignee?.name ?? '',
+      issue.key, issue.title, issue.kindLabel, issue.severityLabel ?? '', issue.statusName, issue.priorityLabel, issue.assignee?.name ?? '',
       issue.moduleId ? moduleNames.get(issue.moduleId) ?? '' : '', issue.milestoneId ? milestoneNames.get(issue.milestoneId) ?? '' : '',
       issue.labels.join('、'), issue.estimateHours ?? '', issue.targetDate ?? '', issue.committedDueAt ?? '', issue.createdAt, issue.actualCompletedAt ?? '',
     ]);
@@ -75,12 +75,15 @@ export function parseCsv(text: string): string[][] {
 
 export const issueImportInputSchema = z.object({ csv: z.string().min(1).max(2_000_000), dryRun: z.boolean().default(true) }).strict();
 export type IssueImportRow = {
-  line: number; title: string; kind: IssueKind; priority: IssuePriority; labels: string[];
+  line: number; title: string; kind: IssueKind; severity: IssueSeverity | null; priority: IssuePriority; labels: string[];
   estimateHours: number | null; targetDate: string | null; moduleName: string | null; milestoneName: string | null; errors: string[];
 };
 export type IssueImportResult = { rows: IssueImportRow[]; valid: number; invalid: number; created: number; ignoredColumns: string[] };
 
 const MAX_IMPORT_ROWS = 500;
+const severityValues: Record<string, IssueSeverity> = {
+  致命: 'blocker', blocker: 'blocker', 严重: 'critical', critical: 'critical', 一般: 'major', major: 'major', 轻微: 'minor', minor: 'minor',
+};
 const kindValues: Record<string, IssueKind> = {
   需求: 'feature', feature: 'feature', 任务: 'task', task: 'task', 缺陷: 'bug', 问题: 'bug', issue: 'bug', bug: 'bug',
 };
@@ -89,7 +92,7 @@ const priorityValues: Record<string, IssuePriority> = {
   紧急: 'urgent', urgent: 'urgent', 高: 'high', high: 'high', 中: 'medium', medium: 'medium', 普通: 'medium', normal: 'medium',
   低: 'low', low: 'low', 无: 'none', none: 'none',
 };
-const importColumns = ['标题', '描述', '验收标准', '类型', '优先级', '标签', '估算工时', '目标日期', '模块', '里程碑'] as const;
+const importColumns = ['标题', '描述', '验收标准', '类型', '严重程度', '优先级', '标签', '估算工时', '目标日期', '模块', '里程碑'] as const;
 
 /** Reverses the export's formula guard so an exported file imports unchanged. */
 function unguard(value: string): string {
@@ -128,6 +131,9 @@ export class IssueImportService {
       ...kindValues, ...Object.fromEntries(workflow.kinds.map(kind => [kind.label.toLowerCase(), kind.kind])),
     };
     const disabledKinds = new Set(workflow.kinds.filter(kind => !kind.enabled).map(kind => kind.kind));
+    const projectSeverityValues: Record<string, IssueSeverity> = {
+      ...severityValues, ...Object.fromEntries(workflow.severities.map(level => [level.label.toLowerCase(), level.level])),
+    };
     const moduleIds = new Map(modules.filter(module => !module.archived).map(module => [module.name, module.id]));
     const milestoneIds = new Map(milestones.map(milestone => [milestone.name, milestone.id]));
     const rows: Array<IssueImportRow & { body: string; acceptance: string }> = body.map((row, index) => {
@@ -139,6 +145,10 @@ export class IssueImportService {
       const kind = kindText ? projectKindValues[kindText.toLowerCase()] : 'feature';
       if (!kind) errors.push(`类型“${kindText}”应为需求、任务或缺陷`);
       else if (disabledKinds.has(kind)) errors.push(`类型“${kindText}”在该项目中已停用`);
+      const severityText = column(row, '严重程度');
+      const severity = severityText ? projectSeverityValues[severityText.toLowerCase()] : undefined;
+      if (severityText && !severity) errors.push(`严重程度“${severityText}”应为致命、严重、一般或轻微`);
+      else if (severity && kind && kind !== 'bug') errors.push('只有缺陷有严重程度');
       const priorityText = column(row, '优先级');
       const priority = priorityText ? projectPriorityValues[priorityText.toLowerCase()] : 'medium';
       if (!priority) errors.push(`优先级“${priorityText}”应为紧急、高、中、低或无`);
@@ -155,7 +165,7 @@ export class IssueImportService {
       const labels = [...new Set(column(row, '标签').split(/[、，,;；]/).map(label => label.trim()).filter(Boolean))];
       if (labels.length > 20 || labels.some(label => label.length > 30)) errors.push('标签最多 20 个，每个不超过 30 字');
       return {
-        line: index + 2, title, kind: kind ?? 'feature', priority: priority ?? 'medium', labels, estimateHours: errors.length ? null : estimateHours,
+        line: index + 2, title, kind: kind ?? 'feature', severity: kind === 'bug' ? severity ?? 'major' : null, priority: priority ?? 'medium', labels, estimateHours: errors.length ? null : estimateHours,
         targetDate, moduleName, milestoneName, errors, body: column(row, '描述'), acceptance: column(row, '验收标准'),
       };
     });
@@ -170,7 +180,7 @@ export class IssueImportService {
     await tenantTransaction(this.runtime, actor, 'work', 'work.import_issues', async () => {
       for (const row of rows) {
         await this.work.createIssue(actor, projectId, {
-          title: row.title, body: row.body, acceptance: row.acceptance, kind: row.kind, priority: row.priority, labels: row.labels,
+          title: row.title, body: row.body, acceptance: row.acceptance, kind: row.kind, ...(row.severity ? { severity: row.severity } : {}), priority: row.priority, labels: row.labels,
           estimateHours: row.estimateHours, targetDate: row.targetDate,
           moduleId: row.moduleName ? moduleIds.get(row.moduleName)! : null,
           milestoneId: row.milestoneName ? milestoneIds.get(row.milestoneName)! : null,

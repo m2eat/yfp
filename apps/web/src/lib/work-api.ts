@@ -1,5 +1,7 @@
 import type {
   ClaimIssueInput,
+  IssueSeverity,
+  ProjectSeverityUpdateInput,
   ProjectKindUpdateInput,
   SendBackIssueInput,
   Duty,
@@ -98,6 +100,7 @@ export type WorkQuery = {
   overdue: boolean;
   priority: WorkPriority | null;
   kind: WorkKind | null;
+  severity?: IssueSeverity | null;
   search: string;
   schedule: WorkSchedule;
   sort?: "created" | "manual";
@@ -128,6 +131,7 @@ function appendBaseQuery(params: URLSearchParams, query: WorkSummaryQuery) {
   if (query.overdue) params.set("overdue", "true");
   if (query.priority) params.set("priority", query.priority);
   if (query.kind) params.set("kind", query.kind);
+  if (query.severity) params.set("severity", query.severity);
   if (query.search.trim()) params.set("search", query.search.trim());
 }
 
@@ -274,6 +278,8 @@ export const workApi = {
     request<BoardPreferencesView>(`/projects/${projectId}/board-preferences/me`, { method: "PUT", csrfToken, body: input }),
   updateStage: (projectId: string, stage: IssueStatus, input: ProjectStageUpdateInput, csrfToken: string) =>
     request<ProjectWorkflowView>(`/projects/${projectId}/workflow/stages/${stage}`, { method: "PUT", csrfToken, body: input }),
+  updateSeverityLevel: (projectId: string, level: IssueSeverity, input: ProjectSeverityUpdateInput, csrfToken: string) =>
+    request<ProjectWorkflowView>(`/projects/${projectId}/workflow/severities/${level}`, { method: "PUT", csrfToken, body: input }),
   updateKind: (projectId: string, kind: IssueKind, input: ProjectKindUpdateInput, csrfToken: string) =>
     request<ProjectWorkflowView>(`/projects/${projectId}/workflow/kinds/${kind}`, { method: "PUT", csrfToken, body: input }),
   updateRole: (projectId: string, role: IssueRole, input: ProjectRoleUpdateInput, csrfToken: string) =>

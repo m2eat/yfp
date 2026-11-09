@@ -4,6 +4,7 @@ import {
   workAnalysisQuerySchema,
   type Actor,
   type IssueKind,
+  type IssueSeverity,
   type IssuePriority,
   type ProjectStatusColor,
   type WorkAnalysisInput,
@@ -29,6 +30,7 @@ type PageIssue = {
   projectName: string;
   title: string;
   kind: IssueKind;
+  severity: IssueSeverity | null;
   priority: IssuePriority;
   status: WorkAnalysisIssue['status'];
   statusId: string;
@@ -224,6 +226,12 @@ export async function queryWorkAnalysis(
         low: number(summary.lowPriority),
         none: number(summary.nonePriority),
       },
+      bySeverity: {
+        blocker: number(summary.blockerSeverity),
+        critical: number(summary.criticalSeverity),
+        major: number(summary.majorSeverity),
+        minor: number(summary.minorSeverity),
+      },
       durations: {
         averageAgeSeconds: nullableNumber(summary.averageAgeSeconds),
         ageKnownCount: number(summary.ageKnownCount),
@@ -333,6 +341,7 @@ function issueWhere(actor: Actor, projectIds: string[], query: WorkAnalysisQuery
   if (query.personId) clauses.push(sql`(i.assignee_id = ${query.personId} or i.reviewer_id = ${query.personId} or i.acceptor_id = ${query.personId})`);
   if (query.kind) clauses.push(sql`i.kind = ${query.kind}`);
   if (query.priority) clauses.push(sql`i.priority = ${query.priority}`);
+  if (query.severity) clauses.push(sql`i.severity = ${query.severity}`);
   if (query.status) clauses.push(sql`i.status = ${query.status}`);
   if (query.search) {
     const pattern = `%${escapeLike(query.search)}%`;
@@ -458,6 +467,10 @@ async function summaryFor(
       count(*) filter (where b.priority = 'medium') as "mediumPriority",
       count(*) filter (where b.priority = 'low') as "lowPriority",
       count(*) filter (where b.priority = 'none') as "nonePriority",
+      count(*) filter (where b.severity = 'blocker') as "blockerSeverity",
+      count(*) filter (where b.severity = 'critical') as "criticalSeverity",
+      count(*) filter (where b.severity = 'major') as "majorSeverity",
+      count(*) filter (where b.severity = 'minor') as "minorSeverity",
       avg(extract(epoch from (${bounds.asOf}::timestamptz - b.actual_started_at))) filter (where b.status not in ('done', 'cancelled') and b.actual_started_at is not null) as "averageAgeSeconds",
       count(*) filter (where b.status not in ('done', 'cancelled') and b.actual_started_at is not null) as "ageKnownCount",
       count(*) filter (where b.status not in ('done', 'cancelled') and b.actual_started_at is null) as "ageUnknownCount",
@@ -613,7 +626,7 @@ async function pageFor(
   const offset = (query.page - 1) * query.pageSize;
   const result = await db.execute(sql`
     select
-      i.id, i.project_id as "projectId", project.name as "projectName", i.title, i.kind, i.priority, i.status,
+      i.id, i.project_id as "projectId", project.name as "projectName", i.title, i.kind, i.severity, i.priority, i.status,
       i.status_id as "statusId", status.name as "statusName", status.color as "statusColor",
       priority_setting.label as "priorityLabel", priority_setting.color as "priorityColor",
       i.assignment_status as "assignmentStatus", i.target_date as "targetDate", i.committed_due_at as "committedDueAt",
@@ -828,6 +841,7 @@ function toIssue(issue: PageIssue, history: IssueHistory | undefined, bounds: Bo
     projectName: issue.projectName,
     title: issue.title,
     kind: issue.kind,
+    severity: issue.severity,
     priority: issue.priority,
     status: issue.status,
     statusId: issue.statusId,
@@ -942,6 +956,7 @@ function emptyAnalysis(
     counts: zeroMetrics,
     byStatus: { triage: 0, backlog: 0, planned: 0, active: 0, review: 0, done: 0, cancelled: 0 },
     byPriority: { urgent: 0, high: 0, medium: 0, low: 0, none: 0 },
+    bySeverity: { blocker: 0, critical: 0, major: 0, minor: 0 },
     byProjectStatus: [],
     durations: {
       averageAgeSeconds: null, ageKnownCount: 0, ageUnknownCount: 0,

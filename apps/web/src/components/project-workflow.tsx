@@ -13,6 +13,7 @@ import {
   type ProjectPriorityView,
   type ProjectRecordView,
   type ProjectRoleView,
+  type ProjectSeverityView,
   type ProjectStageView,
   type ProjectStatusColor,
   type ProjectWorkflowStatusView,
@@ -219,7 +220,31 @@ function KindRow({ projectId, type, canEdit, onDialog }: { projectId: string; ty
   </li>;
 }
 
+function SeverityDialog({ projectId, level, onClose }: { projectId: string; level: ProjectSeverityView; onClose: () => void }) {
+  const save = useWorkflowChange<PriorityValues>(projectId, (values, csrf) => workApi.updateSeverityLevel(projectId, level.level, {
+    label: String(values.label ?? "").trim() || null, color: values.color ?? level.color, description: String(values.description ?? "").trim(),
+  }, csrf), "已更新严重程度");
+  return <Modal bodyStyle={modalBodyStyle} centered closable={!save.isPending} footer={null} maskClosable={!save.isPending} onCancel={() => { if (!save.isPending) onClose(); }}
+    title={`编辑严重程度 ${level.label}`} visible width={dialogWidth}>
+    <div className="project-dialog">
+      <p className="project-dialog__intro">四档的轻重顺序固定（这一档默认叫“{level.defaultLabel}”），可以改成团队习惯的叫法，如 S1–S4。留空恢复默认名。</p>
+      <Form<PriorityValues> className="project-dialog__form" initValues={{ label: level.label === level.defaultLabel ? "" : level.label, color: level.color, description: level.description }}
+        onSubmit={values => save.mutate(values, { onSuccess: onClose })}>
+        <Form.Input field="label" label="显示名称" maxLength={10} placeholder={level.defaultLabel} />
+        <Form.Select field="color" label="颜色" optionList={colorOptions} style={{ width: "100%" }} />
+        <Form.TextArea field="description" label="说明" maxLength={200} rows={2} placeholder="如：核心流程不可用，无法绕过" />
+        {save.isError ? <Banner bordered description={errorMessage(save.error, "保存失败")} fullMode={false} type="danger" /> : null}
+        <div className="project-dialog__actions">
+          <Button disabled={save.isPending} onClick={onClose} theme="borderless">取消</Button>
+          <Button htmlType="submit" loading={save.isPending} theme="solid">保存</Button>
+        </div>
+      </Form>
+    </div>
+  </Modal>;
+}
+
 type Dialog =
+  | { kind: "severity"; level: ProjectSeverityView }
   | { kind: "type"; type: ProjectKindView }
   | { kind: "status"; stage: ProjectStageView; status?: ProjectWorkflowStatusView }
   | { kind: "archive"; status: ProjectWorkflowStatusView }
@@ -336,6 +361,24 @@ export function ProjectWorkflowPanel({ project }: { project: ProjectRecordView }
         {view.kinds.map(type => <KindRow canEdit={view.canEdit} key={type.kind} onDialog={setDialog} projectId={project.id} type={type} />)}
       </ol>
     </section>
+    <section aria-labelledby="project-severity-heading" className="project-manage-section">
+      <div className="project-manage-section__header">
+        <div className="project-manage-section__copy">
+          <h2 id="project-severity-heading">严重程度</h2>
+          <p>只有缺陷有严重程度，描述缺陷的影响，与决定处理先后的优先级相互独立。四档从致命到轻微依次降低，可以改名称、颜色和说明；新缺陷默认“一般”。</p>
+        </div>
+      </div>
+      <ol className="project-workflow__statuses">
+        {view.severities.map(level => <li key={level.level}>
+          <Tag color={level.color} size="small" type="light">{level.label}</Tag>
+          {level.label !== level.defaultLabel ? <span className="text-xs text-muted-foreground">默认名：{level.defaultLabel}</span> : null}
+          <span className="project-workflow__description">{level.description}</span>
+          {view.canEdit ? <span className="project-workflow__status-actions">
+            <Button aria-label={`编辑严重程度 ${level.label}`} icon={<IconEditStroked />} onClick={() => setDialog({ kind: "severity", level })} size="small" theme="borderless" type="tertiary" />
+          </span> : null}
+        </li>)}
+      </ol>
+    </section>
     <section aria-labelledby="project-priority-heading" className="project-manage-section">
       <div className="project-manage-section__header">
         <div className="project-manage-section__copy">
@@ -364,6 +407,7 @@ export function ProjectWorkflowPanel({ project }: { project: ProjectRecordView }
         </li>)}
       </ol>
     </section>
+    {dialog?.kind === "severity" ? <SeverityDialog level={dialog.level} onClose={close} projectId={project.id} /> : null}
     {dialog?.kind === "type" ? <KindDialog onClose={close} projectId={project.id} type={dialog.type} /> : null}
     {dialog?.kind === "role" ? <RoleLabelDialog onClose={close} projectId={project.id} role={dialog.role} /> : null}
     {dialog?.kind === "status" ? <StatusDialog onClose={close} projectId={project.id} roles={view.roles} stage={dialog.stage} status={dialog.status} /> : null}

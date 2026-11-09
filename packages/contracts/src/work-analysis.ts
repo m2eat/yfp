@@ -1,7 +1,8 @@
 import { z } from 'zod';
 import { issuePrioritySchema, type IssuePriority } from './priorities.js';
 import type { ProjectStatusColor } from './project-statuses.js';
-import type { AssignmentStatus, IssueKind, IssueStatus } from './index.js';
+import type { AssignmentStatus, IssueStatus } from './index.js';
+import type { IssueKind, IssueSeverity } from './issue-kinds.js';
 
 export const workAnalysisMetricSchema = z.enum([
   'all', 'open', 'triage', 'overdue', 'targetRisk', 'pendingConfirmation', 'conflicts',
@@ -16,6 +17,7 @@ export const workAnalysisQuerySchema = z.object({
   weekStart: z.iso.date().refine(value => new Date(`${value}T00:00:00Z`).getUTCDay() === 1, '统计窗口必须从周一开始'),
   personId: z.uuid().optional(),
   kind: z.enum(['feature', 'task', 'bug']).optional(),
+  severity: z.enum(['blocker', 'critical', 'major', 'minor']).optional(),
   priority: issuePrioritySchema.optional(),
   status: z.enum(['triage', 'backlog', 'planned', 'active', 'review', 'done', 'cancelled']).optional(),
   search: z.string().trim().max(200).default(''),
@@ -42,6 +44,7 @@ export type WorkAnalysisIssue = {
   projectName: string;
   title: string;
   kind: IssueKind;
+  severity: IssueSeverity | null;
   priority: IssuePriority;
   status: IssueStatus;
   /** How the issue's project names its status and priority. */
@@ -99,6 +102,8 @@ export type WorkAnalysisView = {
   counts: Record<WorkAnalysisMetric, number>;
   byStatus: Record<IssueStatus, number>;
   byPriority: Record<IssuePriority, number>;
+  /** Defects by severity. */
+  bySeverity: Record<IssueSeverity, number>;
   /** Counts per project status, in stage order; statuses without work are left out. */
   byProjectStatus: Array<{ projectId: string; statusId: string; name: string; stage: IssueStatus; color: ProjectStatusColor; count: number }>;
   durations: {

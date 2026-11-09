@@ -41,10 +41,12 @@ import {
   issueInputSchema,
   issueRoleSchema,
   issueKindSchema,
+  issueSeveritySchema,
   claimIssueInputSchema,
   sendBackIssueInputSchema,
   projectRoleUpdateInputSchema,
   projectKindUpdateInputSchema,
+  projectSeverityUpdateInputSchema,
   issueQuerySchema,
   issueUpdateInputSchema,
   personalWorkQuerySchema,
@@ -91,6 +93,7 @@ const ISSUE_QUERY_KEYS: Record<string, true> = {
   assignmentStatus: true,
   overdue: true,
   kind: true,
+  severity: true,
   priority: true,
   search: true,
   schedule: true,
@@ -110,6 +113,7 @@ const WORK_SUMMARY_QUERY_KEYS: Record<string, true> = {
   assignmentStatus: true,
   overdue: true,
   kind: true,
+  severity: true,
   priority: true,
   search: true,
 };
@@ -148,6 +152,7 @@ function baseIssueQueryInput(query: Record<string, unknown>) {
     assignmentStatus: query.assignmentStatus,
     overdue: query.overdue === undefined ? undefined : query.overdue === 'true',
     kind: query.kind,
+    severity: query.severity,
     priority: query.priority,
     search: query.search,
   };
@@ -405,6 +410,12 @@ export class WorkController {
   @Get('projects/:projectId/workflow')
   getWorkflow(@Req() request: Request, @Param('projectId') projectId: unknown) {
     return this.work.getWorkflow(this.auth.requireActor(request), idSchema.parse(projectId));
+  }
+
+  @Put('projects/:projectId/workflow/severities/:level')
+  updateSeverityLevel(@Req() request: Request, @Param('projectId') projectId: unknown, @Param('level') level: unknown, @Body() body: unknown) {
+    return this.command(request, 'work.updateSeverityLevel', actor =>
+      this.work.updateSeverityLevel(actor, idSchema.parse(projectId), issueSeveritySchema.parse(level), projectSeverityUpdateInputSchema.parse(body)));
   }
 
   @Put('projects/:projectId/workflow/kinds/:kind')

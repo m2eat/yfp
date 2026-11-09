@@ -1225,6 +1225,29 @@ describe('工作项类型', () => {
   });
 });
 
+describe('严重程度', () => {
+  it('只有缺陷有严重程度：新缺陷默认一般，改为其他类型时清空，改回时恢复默认', async () => {
+    const f = await fixture(false);
+    await expect(work.createIssue(f.manager, f.projectId, { ...issueInput, kind: 'feature', severity: 'critical' })).rejects.toMatchObject({ code: 'SEVERITY_NOT_DEFECT' });
+    const bug = await work.createIssue(f.manager, f.projectId, { ...issueInput, kind: 'bug' });
+    expect(bug).toMatchObject({ severity: 'major', severityLabel: '一般', severityColor: 'blue' });
+    const blocker = await work.createIssue(f.manager, f.projectId, { ...issueInput, title: '支付失败', kind: 'bug', severity: 'blocker' });
+    expect(blocker.severity).toBe('blocker');
+    const task = await work.updateIssue(f.manager, bug.id, { version: bug.rowVersion, kind: 'task' });
+    expect(task).toMatchObject({ kind: 'task', severity: null, severityLabel: null });
+    await expect(work.updateIssue(f.manager, task.id, { version: task.rowVersion, severity: 'minor' })).rejects.toMatchObject({ code: 'SEVERITY_NOT_DEFECT' });
+    expect((await work.updateIssue(f.manager, task.id, { version: task.rowVersion, kind: 'bug' })).severity).toBe('major');
+    const teamId = (await runtime.db.select().from(projects).where(eq(projects.id, f.projectId)))[0]!.teamId;
+    const [direct] = await runtime.db.insert(issues).values({ tenantId: f.tenantId, projectId: f.projectId, teamId, title: '直接写入的缺陷', kind: 'bug' }).returning();
+    expect(direct!.severity).toBe('major');
+    await work.updateSeverityLevel(f.manager, f.projectId, 'blocker', { label: 'S1', color: 'red', description: '核心流程不可用' });
+    expect((await work.getIssue(f.manager, blocker.id)).severityLabel).toBe('S1');
+    const summary = await work.summarizeIssues(f.manager, f.projectId, {});
+    expect(summary.bySeverity).toEqual({ blocker: 1, critical: 0, major: 2, minor: 0 });
+    expect((await work.queryIssues(f.manager, f.projectId, { severity: 'blocker' })).items.map(item => item.id)).toEqual([blocker.id]);
+  });
+});
+
 describe('角色人员', () => {
   it('测试人与发布人只能指定有对应职责的项目成员', async () => {
     const f = await fixture(false);

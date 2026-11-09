@@ -168,6 +168,8 @@ export class AutomationService {
     if (row.conditions.priorities.length > 0 && !row.conditions.priorities.includes(issue.priority)) return false;
     const kinds = row.conditions.kinds ?? [];
     if (kinds.length > 0 && !kinds.includes(issue.kind)) return false;
+    const severities = row.conditions.severities ?? [];
+    if (severities.length > 0 && !(issue.severity && severities.includes(issue.severity))) return false;
     return true;
   }
 

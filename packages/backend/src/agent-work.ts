@@ -2,6 +2,7 @@ import { z } from 'zod';
 import {
   dutySchema,
   issueKindSchema,
+  issueSeveritySchema,
   handoffInputSchema,
   personalWorkFocusSchema,
   personalWorkRelationSchema,
@@ -93,6 +94,7 @@ const agentIssueFieldsSchema = z.object({
   acceptance: z.string().max(6_000).optional(),
   priority: issuePrioritySchema.optional(),
   kind: issueKindSchema.optional().describe('feature 需求、task 任务、bug 缺陷'),
+  severity: issueSeveritySchema.optional().describe('仅缺陷：blocker 致命、critical 严重、major 一般（默认）、minor 轻微；描述影响，与优先级无关'),
   estimateHours: z.number().positive().max(168).nullable().optional(),
   targetDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
   moduleId: idSchema.nullable().optional().describe('所属模块（来自 work_list_modules）；创建时未指定评审人则使用模块默认评审人'),
@@ -128,6 +130,7 @@ const scopedIssueQueryInputSchema = z.object({
   includeDescendants: z.boolean().default(false),
   label: z.string().trim().min(1).max(30).optional().describe('只看带此标签的工作项'),
   handlerId: idSchema.optional().describe('只看当前处理人是此人的工作项'),
+  severity: issueSeveritySchema.optional().describe('只看此严重程度的缺陷'),
 }).strict();
 const setDependenciesToolInputSchema = z.object({
   issueId: idSchema,
@@ -569,6 +572,7 @@ export function createWorkAgentContribution(runtime: Runtime, work: WorkService,
               statusId: parsed.statuses.length ? await resolveStatusIds(work, context.actor, data.projectId, parsed.statuses) : [],
               ...(parsed.label ? { label: parsed.label } : {}),
               ...(parsed.handlerId ? { handlerId: parsed.handlerId } : {}),
+              ...(parsed.severity ? { severity: parsed.severity } : {}),
               page: parsed.page,
               pageSize: 100,
             }),

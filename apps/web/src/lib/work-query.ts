@@ -1,3 +1,4 @@
+import type { IssueSeverity } from "@yfp/contracts";
 import type { WorkKind, WorkPriority, WorkScopeMode, WorkStatus } from "@/lib/work-api";
 
 export const workStatuses = ["triage", "backlog", "planned", "active", "review", "done", "cancelled"] as const satisfies readonly WorkStatus[];
@@ -6,6 +7,7 @@ export const openWorkStatuses = ["triage", "backlog", "planned", "active", "revi
 const statusLookup: Record<string, true> = { triage: true, backlog: true, planned: true, active: true, review: true, done: true, cancelled: true };
 const priorityLookup: Record<WorkPriority, true> = { urgent: true, high: true, medium: true, low: true, none: true };
 const kindLookup: Record<WorkKind, true> = { feature: true, task: true, bug: true };
+const severityLookup: Record<IssueSeverity, true> = { blocker: true, critical: true, major: true, minor: true };
 const assignmentLookup: Record<NonNullable<WorkUrlState["assignmentStatus"]>, true> = { pending_ack: true, accepted: true, conflict: true };
 
 export type WorkViewKind = "table" | "board" | "gantt";
@@ -22,6 +24,7 @@ export type WorkUrlState = {
   overdue: boolean;
   priority: WorkPriority | null;
   kind: WorkKind | null;
+  severity: IssueSeverity | null;
   search: string;
   sort: WorkSort;
   view: WorkViewKind;
@@ -70,6 +73,7 @@ export function defaultWorkUrlState(mode: WorkScopeMode, now = new Date(), defau
     overdue: false,
     priority: null,
     kind: null,
+    severity: null,
     search: "",
     sort: "created",
     view: defaultView,
@@ -138,6 +142,9 @@ export function parseWorkUrlState(params: URLSearchParams, options: {
   const rawKind = params.get("kind");
   const kind = rawKind && Object.hasOwn(kindLookup, rawKind) ? rawKind as WorkKind : null;
   if (rawKind !== null && !kind) normalized = true;
+  const rawSeverity = params.get("severity");
+  const severity = rawSeverity && Object.hasOwn(severityLookup, rawSeverity) ? rawSeverity as IssueSeverity : null;
+  if (rawSeverity !== null && !severity) normalized = true;
   const rawAssignment = params.get("assignment");
   const assignmentStatus = rawAssignment && Object.hasOwn(assignmentLookup, rawAssignment)
     ? rawAssignment as WorkUrlState["assignmentStatus"]
@@ -188,6 +195,7 @@ export function parseWorkUrlState(params: URLSearchParams, options: {
       overdue,
       priority,
       kind,
+      severity,
       search,
       sort,
       view,
@@ -207,7 +215,7 @@ function statusParameter(statuses: WorkStatus[]): string {
 
 export function serializeWorkUrlState(current: URLSearchParams, state: WorkUrlState): URLSearchParams {
   const next = new URLSearchParams(current);
-  for (const key of ["mode", "descendants", "view", "status", "assignee", "assignment", "overdue", "priority", "kind", "q", "sort", "page", "from", "to", "scale"]) next.delete(key);
+  for (const key of ["mode", "descendants", "view", "status", "assignee", "assignment", "overdue", "priority", "kind", "severity", "q", "sort", "page", "from", "to", "scale"]) next.delete(key);
   next.set("mode", state.mode);
   next.set("view", state.view);
   next.set("status", statusParameter(state.statuses));
@@ -217,6 +225,7 @@ export function serializeWorkUrlState(current: URLSearchParams, state: WorkUrlSt
   if (state.overdue) next.set("overdue", "1");
   if (state.priority) next.set("priority", state.priority);
   if (state.kind) next.set("kind", state.kind);
+  if (state.severity) next.set("severity", state.severity);
   if (state.search) next.set("q", state.search);
   if (state.sort === "manual") next.set("sort", "manual");
   if (state.page > 1) next.set("page", String(state.page));

@@ -6,7 +6,7 @@ import type { IssueWorkflow, WorkScenario } from './work-scenarios.js';
 import { issuePrioritySchema, type IssuePriority } from './priorities.js';
 import { handoffInputSchema, type ProjectStatusColor } from './project-statuses.js';
 import { dutySchema, type Duty, type IssueRole } from './issue-roles.js';
-import { issueKindSchema, type IssueKind } from './issue-kinds.js';
+import { issueKindSchema, issueSeveritySchema, type IssueKind, type IssueSeverity } from './issue-kinds.js';
 export const idSchema = z.uuid();
 export const dateSchema = z.iso.date();
 export const dateTimeSchema = z.iso.datetime({ offset: true });
@@ -33,6 +33,8 @@ export const issueLabelsSchema = z.array(z.string().trim().min(1).max(30)).max(1
 export const issueInputSchema = z.object({
   title: text(200).min(1), body: text(12_000).default(''), acceptance: text(6_000).default(''),
   priority: issuePrioritySchema.default('medium'), kind: issueKindSchema.default('feature'),
+  /** Defects only; a defect without one starts at `major`. */
+  severity: issueSeveritySchema.optional(),
   estimateHours: hours.positive().nullable().default(null), targetDate: dateSchema.nullable().default(null),
   reviewerId: idSchema.nullable().default(null), testerId: idSchema.nullable().default(null),
   acceptorId: idSchema.nullable().default(null), releaserId: idSchema.nullable().default(null),
@@ -45,7 +47,7 @@ export const issueInputSchema = z.object({
 export const issueUpdateInputSchema = z.object({
   version: z.number().int().positive(), title: text(200).min(1).optional(), body: text(12_000).optional(),
   acceptance: text(6_000).optional(), priority: issuePrioritySchema.optional(),
-  kind: issueKindSchema.optional(), estimateHours: hours.positive().nullable().optional(),
+  kind: issueKindSchema.optional(), severity: issueSeveritySchema.optional(), estimateHours: hours.positive().nullable().optional(),
   targetDate: dateSchema.nullable().optional(), reviewerId: idSchema.nullable().optional(), testerId: idSchema.nullable().optional(),
   acceptorId: idSchema.nullable().optional(), releaserId: idSchema.nullable().optional(), moduleId: idSchema.nullable().optional(), milestoneId: idSchema.nullable().optional(),
   labels: issueLabelsSchema.optional(),
@@ -58,7 +60,7 @@ const issueBaseQuerySchema = z.object({
   statusId: z.array(idSchema).max(50).default([]),
   handlerId: idSchema.optional(),
   assignmentStatus: z.enum(['pending_ack', 'accepted', 'conflict']).optional(), overdue: z.boolean().optional(),
-  kind: issueKindSchema.optional(), priority: issuePrioritySchema.optional(), search: text(200).optional(),
+  kind: issueKindSchema.optional(), severity: issueSeveritySchema.optional(), priority: issuePrioritySchema.optional(), search: text(200).optional(),
   label: text(30).min(1).optional(),
 }).strict();
 export const issueQuerySchema = issueBaseQuerySchema.extend({
@@ -430,6 +432,8 @@ export type IssueView = {
   /** The project's status and how the project names and colors it and the priority. */
   statusId: string; statusName: string; statusColor: ProjectStatusColor; priorityLabel: string; priorityColor: ProjectStatusColor;
   kindLabel: string; kindColor: ProjectStatusColor;
+  /** Defects only, with the project's name and color for the level. */
+  severity: IssueSeverity | null; severityLabel: string | null; severityColor: ProjectStatusColor | null;
   /** Who handles the issue in its current status; with a handler role but nobody in it, the issue awaits a claim. */
   handlerRole: IssueRole | null; handlerId: string | null; handler: PersonView | null; awaitingClaim: boolean;
   /** How many times the issue was sent back, returns from review included. */
@@ -446,7 +450,9 @@ export type WorkQueryView = {
 };
 export type WorkSummaryView = {
   asOf: string; scope: { projectId: string; includeDescendants: boolean; mode: 'project' | 'personal' };
-  total: number; byStatus: Record<IssueStatus, number>; byStatusId: Record<string, number>; pendingConfirmation: number; conflicts: number; overdue: number;
+  total: number; byStatus: Record<IssueStatus, number>; byStatusId: Record<string, number>;
+  /** Defects in the set by severity. */
+  bySeverity: Record<IssueSeverity, number>; pendingConfirmation: number; conflicts: number; overdue: number;
   scheduled: number; unscheduled: number; earliestPlannedStart: string | null;
 };
 export type ProjectWorkSummariesView = {

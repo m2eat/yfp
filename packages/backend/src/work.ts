@@ -149,6 +149,13 @@ import {
   claimIssueInputSchema,
   defaultHandlerRoles,
   defaultKindColors,
+  defaultSeverityColors,
+  issueSeverities,
+  issueSeverityLabels,
+  issueSeveritySchema,
+  projectSeverityUpdateInputSchema,
+  type IssueSeverity,
+  type ProjectSeverityUpdateInput,
   issueKindLabels,
   issueKinds,
   issueKindSchema,
@@ -184,6 +191,7 @@ import {
   personBoardPreferences,
   projectKindSettings,
   projectPrioritySettings,
+  projectSeveritySettings,
   projectRoleSettings,
   projectStageSettings,
   projectStatuses,
@@ -335,7 +343,7 @@ const toIntakeView = (intake: typeof workIntakes.$inferSelect): IntakeView => ({
 
 type IssueScopeInput = Pick<IssueQuery,
   'mode' | 'includeDescendants' | 'status' | 'assigneeId' | 'assignmentStatus' | 'overdue' | 'kind' | 'priority' | 'search' | 'label'
-> & Partial<Pick<IssueQuery, 'schedule' | 'windowStart' | 'windowEnd' | 'statusId' | 'handlerId'>>;
+> & Partial<Pick<IssueQuery, 'schedule' | 'windowStart' | 'windowEnd' | 'statusId' | 'handlerId' | 'severity'>>;
 
 type PersonalWorkScopeInput = Pick<PersonalWorkSummaryQuery, 'projectId' | 'relation' | 'focus' | 'search'> & {
   status?: PersonalWorkQuery['status'];
@@ -430,6 +438,18 @@ function handoffNeed(issue: IssueRecord, status: Pick<ProjectStatusView, 'handle
   if (!role) return null;
   const personId = issue[`${role}Id`];
   return { role, personId, mustChoose: personId === null && !status.claimable, claimable: status.claimable };
+}
+
+/**
+ * The severity to store: only defects have one. A defect keeps its own unless one is named; null lets the database start
+ * a new defect at `major`.
+ */
+function severityFor(kind: IssueKind, requested: IssueSeverity | undefined, current: IssueSeverity | null): IssueSeverity | null {
+  if (kind !== 'bug') {
+    if (requested) throw new DomainError(400, 'SEVERITY_NOT_DEFECT', '只有缺陷有严重程度');
+    return null;
+  }
+  return requested ?? current;
 }
 
 /** Finished work has nobody to hand it to. */
@@ -1119,13 +1139,18 @@ export class WorkService {
       unscheduled: sql<number>`count(*) filter (where ${issues.plannedStart} is null or ${issues.plannedEnd} is null)`,
       earliestPlannedStart: sql<string | null>`min(${issues.plannedStart}) filter (where ${issues.plannedStart} is not null and ${issues.plannedEnd} is not null)`,
     }).from(issues).where(resolved.predicate);
-    const statusCounts = await moduleReadDatabase(this.runtime).select({ statusId: issues.statusId, count: sql<number>`count(*)` })
-      .from(issues).where(resolved.predicate).groupBy(issues.statusId);
+    const [statusCounts, severityCounts] = await Promise.all([
+      moduleReadDatabase(this.runtime).select({ statusId: issues.statusId, count: sql<number>`count(*)` })
+        .from(issues).where(resolved.predicate).groupBy(issues.statusId),
+      moduleReadDatabase(this.runtime).select({ severity: issues.severity, count: sql<number>`count(*)` })
+        .from(issues).where(and(resolved.predicate, sql`${issues.severity} is not null`)).groupBy(issues.severity),
+    ]);
     return {
       asOf: new Date(summary!.asOf).toISOString(),
       scope: resolved.scope,
       total: Number(summary?.total ?? 0),
       byStatusId: Object.fromEntries(statusCounts.map(row => [row.statusId, Number(row.count)])),
+      bySeverity: Object.fromEntries(issueSeverities.map(level => [level, Number(severityCounts.find(row => row.severity === level)?.count ?? 0)])) as Record<IssueSeverity, number>,
       byStatus: {
         triage: Number(summary?.triage ?? 0),
         backlog: Number(summary?.backlog ?? 0),
@@ -1380,6 +1405,7 @@ export class WorkService {
         sql`${issues.committedDueAt} < now()`,
       ) : undefined,
       input.kind ? eq(issues.kind, input.kind) : undefined,
+      input.severity ? eq(issues.severity, input.severity) : undefined,
       input.priority ? eq(issues.priority, input.priority) : undefined,
       input.label ? sql`${input.label} = any(${issues.labels})` : undefined,
       input.search ? this.issueSearch(input.search) : undefined,
@@ -1750,6 +1776,7 @@ export class WorkService {
         labels: parsed.labels,
         id: randomUUID(), tenantId: actor.tenantId, projectId: authorization.project.id, teamId: authorization.project.teamId,
         title: parsed.title, body: parsed.body, acceptance: parsed.acceptance, ownerId: actor.personId, priority: parsed.priority, kind: parsed.kind,
+        severity: severityFor(parsed.kind, parsed.severity, null),
         estimateHours: parsed.estimateHours, targetDate: parsed.targetDate, reviewerId, testerId: parsed.testerId, acceptorId: parsed.acceptorId,
         releaserId: parsed.releaserId, status: 'backlog', assigneeId: null, assignmentStatus: null,
         workflow,
@@ -1781,7 +1808,9 @@ export class WorkService {
         milestoneId: parsed.milestoneId === undefined ? issue.milestoneId : parsed.milestoneId,
         labels: parsed.labels ?? issue.labels,
         title: parsed.title ?? issue.title, body: parsed.body ?? issue.body, acceptance: parsed.acceptance ?? issue.acceptance,
-        priority: parsed.priority ?? issue.priority, kind: parsed.kind ?? issue.kind, estimateHours: parsed.estimateHours === undefined ? issue.estimateHours : parsed.estimateHours,
+        priority: parsed.priority ?? issue.priority, kind: parsed.kind ?? issue.kind,
+        severity: severityFor(parsed.kind ?? issue.kind, parsed.severity, issue.severity),
+        estimateHours: parsed.estimateHours === undefined ? issue.estimateHours : parsed.estimateHours,
         targetDate: parsed.targetDate === undefined ? issue.targetDate : parsed.targetDate,
         reviewerId: parsed.reviewerId === undefined ? issue.reviewerId : parsed.reviewerId,
         testerId: parsed.testerId === undefined ? issue.testerId : parsed.testerId,
@@ -2238,6 +2267,20 @@ export class WorkService {
       await tx.insert(projectKindSettings).values({ tenantId: actor.tenantId, projectId, kind: target, ...values })
         .onConflictDoUpdate({ target: [projectKindSettings.tenantId, projectKindSettings.projectId, projectKindSettings.kind], set: values });
       await this.audit(tx, actor, 'workflow.kind_updated', projectId, { kind: target, ...values });
+      return this.workflowView(tx, actor.tenantId, projectId, true);
+    });
+  }
+
+  /** Changes how a severity level is shown; the levels are fixed and always available. */
+  async updateSeverityLevel(actor: Actor, projectId: string, level: IssueSeverity, input: ProjectSeverityUpdateInput): Promise<ProjectWorkflowView> {
+    const parsed = projectSeverityUpdateInputSchema.parse(input);
+    const target = issueSeveritySchema.parse(level);
+    return tenantTransaction(this.runtime, actor, 'work', 'work.update_severity_level', async tx => {
+      await this.requireWritableProject(actor, projectId, true, tx);
+      const values = { label: parsed.label, color: parsed.color, description: parsed.description };
+      await tx.insert(projectSeveritySettings).values({ tenantId: actor.tenantId, projectId, level: target, ...values })
+        .onConflictDoUpdate({ target: [projectSeveritySettings.tenantId, projectSeveritySettings.projectId, projectSeveritySettings.level], set: values });
+      await this.audit(tx, actor, 'workflow.severity_updated', projectId, { level: target, ...values });
       return this.workflowView(tx, actor.tenantId, projectId, true);
     });
   }
@@ -3024,7 +3067,8 @@ export class WorkService {
       const [issue] = await tx.insert(issues).values({
         id: randomUUID(), tenantId: actor.tenantId, projectId: project.id, teamId: project.teamId,
         title: parsed.issue.title, body: parsed.issue.body, acceptance: parsed.issue.acceptance, ownerId: actor.personId, priority: parsed.issue.priority,
-        kind: parsed.issue.kind, estimateHours: parsed.issue.estimateHours, targetDate: parsed.issue.targetDate,
+        kind: parsed.issue.kind, severity: severityFor(parsed.issue.kind, parsed.issue.severity, null),
+        estimateHours: parsed.issue.estimateHours, targetDate: parsed.issue.targetDate,
         reviewerId: parsed.issue.reviewerId, testerId: parsed.issue.testerId, acceptorId: parsed.issue.acceptorId,
         releaserId: parsed.issue.releaserId, status: 'backlog',
         workflow,
@@ -3125,7 +3169,7 @@ export class WorkService {
     const assigneeIds = [...new Set(records.flatMap(issue => [issue.assigneeId, issue.handlerId]).filter((id): id is string => id !== null))];
     const statusIds = [...new Set(records.map(issue => issue.statusId))];
     const projectIds = [...new Set(records.map(issue => issue.projectId))];
-    const [assignees, dependencies, statusRows, priorityRows, sendBacks, kindRows] = await Promise.all([
+    const [assignees, dependencies, statusRows, priorityRows, sendBacks, kindRows, severityRows] = await Promise.all([
       assigneeIds.length > 0
         ? db.select().from(people).where(and(eq(people.tenantId, actor.tenantId), inArray(people.id, assigneeIds)))
         : Promise.resolve([]),
@@ -3141,8 +3185,11 @@ export class WorkService {
         .groupBy(issueStatusChanges.issueId),
       db.select().from(projectKindSettings)
         .where(and(eq(projectKindSettings.tenantId, actor.tenantId), inArray(projectKindSettings.projectId, projectIds))),
+      db.select().from(projectSeveritySettings)
+        .where(and(eq(projectSeveritySettings.tenantId, actor.tenantId), inArray(projectSeveritySettings.projectId, projectIds))),
     ]);
     const kindSetting = (projectId: string, kind: IssueKind) => kindRows.find(row => row.projectId === projectId && row.kind === kind);
+    const severitySetting = (projectId: string, level: IssueSeverity) => severityRows.find(row => row.projectId === projectId && row.level === level);
     const sendBackCounts = new Map(sendBacks.map(row => [row.issueId, Number(row.count)]));
     const statusMap = new Map(statusRows.map(status => [status.id, status]));
     const prioritySetting = (projectId: string, level: IssuePriority) => priorityRows.find(row => row.projectId === projectId && row.level === level);
@@ -3161,8 +3208,12 @@ export class WorkService {
       const status = statusMap.get(issue.statusId)!;
       const priority = prioritySetting(issue.projectId, issue.priority);
       const kind = kindSetting(issue.projectId, issue.kind);
+      const severity = issue.severity ? severitySetting(issue.projectId, issue.severity) : undefined;
       return {
         kindLabel: kind?.label ?? issueKindLabels[issue.kind], kindColor: kind?.color ?? defaultKindColors[issue.kind],
+        severity: issue.severity,
+        severityLabel: issue.severity ? severity?.label ?? issueSeverityLabels[issue.severity] : null,
+        severityColor: issue.severity ? severity?.color ?? defaultSeverityColors[issue.severity] : null,
         statusName: status.name, statusColor: status.color,
         handlerRole: issue.handlerRole, handlerId: issue.handlerId, handler: handler ? toPersonView(handler) : null,
         awaitingClaim: issue.handlerId === null && appointedRole(issue.handlerRole) !== null, sendBackCount: sendBackCounts.get(issue.id) ?? 0,
@@ -3319,13 +3370,14 @@ export class WorkService {
   }
 
   private async workflowView(db: Executor, tenantId: string, projectId: string, canEdit: boolean): Promise<ProjectWorkflowView> {
-    const [statusRows, stageRows, priorityRows, roleRows, kindRows, counts] = await Promise.all([
+    const [statusRows, stageRows, priorityRows, roleRows, kindRows, severityRows, counts] = await Promise.all([
       db.select().from(projectStatuses).where(and(eq(projectStatuses.tenantId, tenantId), eq(projectStatuses.projectId, projectId)))
         .orderBy(asc(projectStatuses.position), asc(projectStatuses.createdAt), asc(projectStatuses.id)),
       db.select().from(projectStageSettings).where(and(eq(projectStageSettings.tenantId, tenantId), eq(projectStageSettings.projectId, projectId))),
       db.select().from(projectPrioritySettings).where(and(eq(projectPrioritySettings.tenantId, tenantId), eq(projectPrioritySettings.projectId, projectId))),
       db.select().from(projectRoleSettings).where(and(eq(projectRoleSettings.tenantId, tenantId), eq(projectRoleSettings.projectId, projectId))),
       db.select().from(projectKindSettings).where(and(eq(projectKindSettings.tenantId, tenantId), eq(projectKindSettings.projectId, projectId))),
+      db.select().from(projectSeveritySettings).where(and(eq(projectSeveritySettings.tenantId, tenantId), eq(projectSeveritySettings.projectId, projectId))),
       db.select({ statusId: issues.statusId, count: sql<number>`count(*)::int` }).from(issues)
         .where(and(eq(issues.tenantId, tenantId), eq(issues.projectId, projectId))).groupBy(issues.statusId),
     ]);
@@ -3360,6 +3412,13 @@ export class WorkService {
         return {
           kind, label: setting?.label ?? issueKindLabels[kind], defaultLabel: issueKindLabels[kind], color: setting?.color ?? defaultKindColors[kind],
           enabled: setting?.enabled ?? true, required: kind === 'feature',
+        };
+      }),
+      severities: issueSeverities.map(level => {
+        const setting = severityRows.find(row => row.level === level);
+        return {
+          level, label: setting?.label ?? issueSeverityLabels[level], defaultLabel: issueSeverityLabels[level],
+          color: setting?.color ?? defaultSeverityColors[level], description: setting?.description ?? '',
         };
       }),
       roles: issueRoles.map(role => ({

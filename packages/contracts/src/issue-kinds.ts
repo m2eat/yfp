@@ -25,3 +25,19 @@ export const projectKindUpdateInputSchema = z.object({
   color: z.enum(projectStatusColors), enabled: z.boolean(),
 }).strict();
 export type ProjectKindUpdateInput = z.input<typeof projectKindUpdateInputSchema>;
+
+/** How badly a defect affects use, worst first; only defects have one, and it is independent of priority. */
+export const issueSeverities = ['blocker', 'critical', 'major', 'minor'] as const;
+export const issueSeveritySchema = z.enum(issueSeverities);
+export type IssueSeverity = z.infer<typeof issueSeveritySchema>;
+export const issueSeverityLabels: Record<IssueSeverity, string> = { blocker: '致命', critical: '严重', major: '一般', minor: '轻微' };
+export const defaultSeverityColors: Record<IssueSeverity, ProjectStatusColor> = { blocker: 'red', critical: 'orange', major: 'blue', minor: 'grey' };
+/** New defects, and work changed into a defect, start here. */
+export const defaultSeverity: IssueSeverity = 'major';
+
+export type ProjectSeverityView = { level: IssueSeverity; label: string; defaultLabel: string; color: ProjectStatusColor; description: string };
+export const projectSeverityUpdateInputSchema = z.object({
+  label: z.string().trim().max(10).nullable().transform(value => value ? value : null),
+  color: z.enum(projectStatusColors), description: z.string().trim().max(200),
+}).strict();
+export type ProjectSeverityUpdateInput = z.input<typeof projectSeverityUpdateInputSchema>;

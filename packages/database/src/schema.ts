@@ -2,7 +2,7 @@ import { sql } from 'drizzle-orm';
 import { pgTable, uuid, text, boolean, integer, doublePrecision, timestamp, date, jsonb, bigserial, primaryKey, unique, uniqueIndex, foreignKey, check, index } from 'drizzle-orm/pg-core';
 import type { PgTableExtraConfigValue } from 'drizzle-orm/pg-core';
 import type { DomainEventVia } from './event-schema.js';
-import type { ProposalContent, IssueStatus, AssignmentStatus, RunStatus, IssueKind, IssuePriority, ProjectStatusColor, CardField, Duty, IssueRole, AssistantScope, ResourceRef, AssistantCapabilitySnapshot, AssistantTaskInput, NotificationSource, WorkScenario, IssueWorkflow } from '@yfp/contracts';
+import type { ProposalContent, IssueStatus, AssignmentStatus, RunStatus, IssueKind, IssuePriority, ProjectStatusColor, CardField, Duty, IssueRole, IssueSeverity, AssistantScope, ResourceRef, AssistantCapabilitySnapshot, AssistantTaskInput, NotificationSource, WorkScenario, IssueWorkflow } from '@yfp/contracts';
 
 export const tenants = pgTable('tenants', {
   id: uuid().defaultRandom().primaryKey(), name: text().notNull(),
@@ -149,7 +149,7 @@ export const projects = pgTable('projects', {
   check('project_status', sql`${t.status} in ('planning','active','paused')`),
   unique('projects_key_unique').on(t.tenantId, t.key),
   check('project_key', sql`${t.key} ~ '^[A-Z][A-Z0-9]{1,9}$'`),
-  check('project_card_fields', sql`${t.cardFields} is null or ${t.cardFields} <@ array['kind','priority','labels','assignee','handler','due','module','milestone','estimate']::text[]`),
+  check('project_card_fields', sql`${t.cardFields} is null or ${t.cardFields} <@ array['kind','severity','priority','labels','assignee','handler','due','module','milestone','estimate']::text[]`),
   check('project_dates', sql`${t.startDate} is null or ${t.endDate} is null or ${t.startDate} <= ${t.endDate}`),
   check('project_parent_not_self', sql`${t.parentId} is null or ${t.parentId} <> ${t.id}`),
   check('project_scenario', sql`jsonb_typeof(${t.scenario}) = 'object'
@@ -231,6 +231,17 @@ export const projectKindSettings = pgTable('project_kind_settings', {
   check('project_kind_setting_label', sql`${t.label} is null or char_length(${t.label}) between 1 and 10`),
   check('project_kind_setting_color', sql`${t.color} in ('grey','blue','cyan','green','orange','red','purple','violet','indigo','teal','amber','pink')`),
 ]);
+/** A project's changes to how a severity level is shown; the levels and their order are fixed. */
+export const projectSeveritySettings = pgTable('project_severity_settings', {
+  tenantId: uuid('tenant_id').notNull(), projectId: uuid('project_id').notNull(), level: text().$type<IssueSeverity>().notNull(),
+  label: text(), color: text().$type<ProjectStatusColor>().notNull(), description: text().notNull().default(''),
+}, t => [primaryKey({ columns: [t.tenantId, t.projectId, t.level] }),
+  foreignKey({ columns: [t.tenantId, t.projectId], foreignColumns: [projects.tenantId, projects.id] }).onDelete('cascade'),
+  check('project_severity_setting_level', sql`${t.level} in ('blocker','critical','major','minor')`),
+  check('project_severity_setting_label', sql`${t.label} is null or char_length(${t.label}) between 1 and 10`),
+  check('project_severity_setting_color', sql`${t.color} in ('grey','blue','cyan','green','orange','red','purple','violet','indigo','teal','amber','pink')`),
+  check('project_severity_setting_description', sql`char_length(${t.description}) <= 200`),
+]);
 /** A project's display names for the fixed issue roles; only renamed roles have a row. */
 export const projectRoleSettings = pgTable('project_role_settings', {
   tenantId: uuid('tenant_id').notNull(), projectId: uuid('project_id').notNull(), role: text().$type<IssueRole>().notNull(),
@@ -263,12 +274,14 @@ export const personBoardPreferences = pgTable('person_board_preferences', {
 }, t => [primaryKey({ columns: [t.tenantId, t.personId, t.projectId] }),
   foreignKey({ columns: [t.tenantId, t.projectId], foreignColumns: [projects.tenantId, projects.id] }).onDelete('cascade'),
   foreignKey({ columns: [t.tenantId, t.personId], foreignColumns: [people.tenantId, people.id] }).onDelete('cascade'),
-  check('person_board_card_fields', sql`${t.cardFields} is null or ${t.cardFields} <@ array['kind','priority','labels','assignee','handler','due','module','milestone','estimate']::text[]`),
+  check('person_board_card_fields', sql`${t.cardFields} is null or ${t.cardFields} <@ array['kind','severity','priority','labels','assignee','handler','due','module','milestone','estimate']::text[]`),
 ]);
 export const issues = pgTable('issues', {
   id: uuid().defaultRandom().primaryKey(), tenantId: uuid('tenant_id').notNull(), projectId: uuid('project_id').notNull(), teamId: uuid('team_id').notNull(),
   title: text().notNull(), body: text().notNull().default(''), acceptance: text().notNull().default(''), ownerId: uuid('owner_id'),
   priority: text().$type<IssuePriority>().notNull().default('medium'), kind: text().$type<IssueKind>().notNull().default('feature'),
+  /** Defects only; the database fills in `major` for a defect without one and clears it for other types. */
+  severity: text().$type<IssueSeverity>(),
   estimateHours: doublePrecision('estimate_hours'), status: text().$type<IssueStatus>().notNull().default('triage'), assigneeId: uuid('assignee_id'),
   reviewerId: uuid('reviewer_id'), testerId: uuid('tester_id'), acceptorId: uuid('acceptor_id'), releaserId: uuid('releaser_id'), assignmentStatus: text('assignment_status').$type<AssignmentStatus>(), targetDate: date('target_date'),
   plannedStart: date('planned_start'), plannedEnd: date('planned_end'), proposedDueAt: timestamp('proposed_due_at', { withTimezone: true, mode: 'string' }),
@@ -311,7 +324,8 @@ export const issues = pgTable('issues', {
   foreignKey({ columns: [t.tenantId, t.testerId], foreignColumns: [people.tenantId, people.id] }),
   foreignKey({ columns: [t.tenantId, t.releaserId], foreignColumns: [people.tenantId, people.id] }),
   check('issue_status', sql`${t.status} in ('triage','backlog','planned','active','review','done','cancelled')`),
-  check('issue_kind', sql`${t.kind} in ('feature','task','bug')`), check('issue_priority', sql`${t.priority} in ('urgent','high','medium','low','none')`),
+  check('issue_kind', sql`${t.kind} in ('feature','task','bug')`),
+  check('issue_severity', sql`(${t.kind} = 'bug') = (${t.severity} is not null) and (${t.severity} is null or ${t.severity} in ('blocker','critical','major','minor'))`), check('issue_priority', sql`${t.priority} in ('urgent','high','medium','low','none')`),
   check('issue_estimate', sql`${t.estimateHours} is null or ${t.estimateHours} > 0 and ${t.estimateHours} <= 168`),
   check('issue_assignment', sql`(${t.assigneeId} is null and ${t.assignmentStatus} is null) or (${t.assigneeId} is not null and ${t.assignmentStatus} in ('pending_ack','accepted','conflict'))`),
   check('issue_plan_range', sql`${t.plannedStart} is null or ${t.plannedEnd} is null or ${t.plannedStart} <= ${t.plannedEnd}`),

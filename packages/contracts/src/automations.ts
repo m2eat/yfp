@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { issuePrioritySchema } from './priorities.js';
-import { issueKindSchema } from './issue-kinds.js';
+import { issueKindSchema, issueSeveritySchema } from './issue-kinds.js';
 
 export const automationRecipientRoleSchema = z.enum([
   'assignee', 'reviewer', 'tester', 'acceptor', 'releaser', 'creator', 'project_lead', 'project_managers', 'module_owner', 'assignee_manager', 'actor_manager',
@@ -18,6 +18,7 @@ export const automationConditionsSchema = z.object({
   labels: z.array(z.string().trim().min(1).max(30)).max(10).default([]),
   priorities: z.array(issuePrioritySchema).max(5).default([]),
   kinds: z.array(issueKindSchema).max(3).default([]),
+  severities: z.array(issueSeveritySchema).max(4).default([]),
 }).strict();
 
 export const automationActionSchema = z.discriminatedUnion('kind', [
@@ -31,7 +32,7 @@ export const automationInputSchema = z.object({
   name: z.string().trim().min(1).max(80),
   projectId: z.uuid().nullable().default(null),
   trigger: automationTriggerSchema,
-  conditions: automationConditionsSchema.default({ labels: [], priorities: [], kinds: [] }),
+  conditions: automationConditionsSchema.default({ labels: [], priorities: [], kinds: [], severities: [] }),
   action: automationActionSchema,
   enabled: z.boolean().default(true),
 }).strict().refine(input => input.action.kind !== 'notify' || input.trigger.kind === 'event', '按角色通知只能由工作项事件触发');

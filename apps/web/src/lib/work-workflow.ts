@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { issueKindLabels, issueKinds, issuePriorities, issuePriorityLabels, issueRoleLabels, type IssueKind, type IssuePriority, type IssueRole, type IssueStatus, type ProjectWorkflowView } from "@yfp/contracts";
+import { issueKindLabels, issueKinds, issueSeverities, issueSeverityLabels, type IssueSeverity, issuePriorities, issuePriorityLabels, issueRoleLabels, type IssueKind, type IssuePriority, type IssueRole, type IssueStatus, type ProjectWorkflowView } from "@yfp/contracts";
 
 import { workApi } from "@/lib/work-api";
 
@@ -27,6 +27,14 @@ export function kindChoices(workflow: ProjectWorkflowView | undefined, current?:
 
 export function kindName(workflow: ProjectWorkflowView | undefined, kind: IssueKind): string {
   return workflow?.kinds.find(entry => entry.kind === kind)?.label ?? issueKindLabels[kind];
+}
+
+export function severityChoices(workflow: ProjectWorkflowView | undefined) {
+  return issueSeverities.map(level => ({ value: level, label: severityName(workflow, level) }));
+}
+
+export function severityName(workflow: ProjectWorkflowView | undefined, level: IssueSeverity): string {
+  return workflow?.severities.find(entry => entry.level === level)?.label ?? issueSeverityLabels[level];
 }
 
 export function priorityName(workflow: ProjectWorkflowView | undefined, level: IssuePriority): string {

@@ -4,10 +4,10 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { QueryClient } from "@tanstack/react-query";
 import { Avatar, Banner, Button, Checkbox, Dropdown, Form, Input, Pagination, Select, Table, Tag, Toast } from "@douyinfe/semi-ui";
 import type { ColumnProps } from "@douyinfe/semi-ui/lib/es/table/interface";
-import { issueKindLabels, issueKinds, issuePriorities, issuePriorityLabels, issueStageLabels, type CardField, type IssueTransitionsView, type ProjectStatusColor, type ProjectWorkflowStatusView, type ProjectWorkflowView, type WorkScenarioField, type WorkSummaryView } from "@yfp/contracts";
+import { issueKindLabels, issueKinds, issueSeverities, type IssueSeverity, issuePriorities, issuePriorityLabels, issueStageLabels, type CardField, type IssueTransitionsView, type ProjectStatusColor, type ProjectWorkflowStatusView, type ProjectWorkflowView, type WorkScenarioField, type WorkSummaryView } from "@yfp/contracts";
 import { MoveMenu, useBoardMoves } from "@/components/board-moves";
 import { BoardSettingsDialog } from "@/components/board-settings";
-import { kindName, priorityName, stageName, useBoardPreferences, useProjectWorkflow } from "@/lib/work-workflow";
+import { kindName, priorityName, severityName, stageName, useBoardPreferences, useProjectWorkflow } from "@/lib/work-workflow";
 import { IconCalendarClock, IconChevronLeft, IconChevronRight, IconRefresh } from "@douyinfe/semi-icons";
 
 import { GanttView } from "@/components/gantt-view";
@@ -53,7 +53,7 @@ export const workPriorityMeta: Record<WorkPriority, { label: string; color: "red
 export const workKindMeta: Record<WorkKind, string> = issueKindLabels;
 
 
-type WorkFilters = Pick<WorkUrlState, "mode" | "includeDescendants" | "statuses" | "assigneeId" | "assignmentStatus" | "overdue" | "priority" | "kind" | "search" | "sort">;
+type WorkFilters = Pick<WorkUrlState, "mode" | "includeDescendants" | "statuses" | "assigneeId" | "assignmentStatus" | "overdue" | "priority" | "kind" | "severity" | "search" | "sort">;
 type ScheduleDates = { start: string; end: string };
 
 function apiError(error: unknown, fallback: string): string {
@@ -77,6 +77,7 @@ function effectiveQuery(projectId: string, filters: WorkFilters, extra: Pick<Wor
     overdue: filters.overdue,
     priority: filters.priority,
     kind: filters.kind,
+    severity: filters.severity,
     search: filters.search,
     sort: filters.sort,
     ...extra,
@@ -152,6 +153,7 @@ function FilterControls({ value, canUseManager, canIncludeDescendants, people, w
   const selectedFilters = [
     value.priority ? { key: "priority", label: `优先级：${priorityName(workflow, value.priority)}`, clear: () => onChange({ ...value, priority: null }) } : null,
     value.kind ? { key: "kind", label: `类型：${kindName(workflow, value.kind)}`, clear: () => onChange({ ...value, kind: null }) } : null,
+    value.severity ? { key: "severity", label: `严重程度：${severityName(workflow, value.severity)}`, clear: () => onChange({ ...value, severity: null }) } : null,
     value.assignmentStatus ? { key: "assignment", label: value.assignmentStatus === "pending_ack" ? "待确认安排" : value.assignmentStatus === "conflict" ? "安排冲突" : "已确认安排", clear: () => onChange({ ...value, assignmentStatus: null }) } : null,
     value.overdue ? { key: "overdue", label: "承诺逾期", clear: () => onChange({ ...value, overdue: false }) } : null,
     value.includeDescendants ? { key: "descendants", label: "含获授权子项目", clear: () => onChange({ ...value, includeDescendants: false }) } : null,
@@ -169,6 +171,7 @@ function FilterControls({ value, canUseManager, canIncludeDescendants, people, w
       <Dropdown position="bottomRight" trigger="click" render={<Dropdown.Menu>
         <div className="work-filters__more">
           <Select aria-label="类型筛选" onChange={next => onChange({ ...value, kind: next ? next as WorkKind : null })} optionList={[{ value: "", label: "全部类型" }, ...issueKinds.map(kind => ({ value: kind, label: kindName(workflow, kind) }))]} value={value.kind ?? ""} />
+          <Select aria-label="严重程度筛选" onChange={next => onChange({ ...value, severity: next ? next as IssueSeverity : null })} optionList={[{ value: "", label: "全部严重程度" }, ...issueSeverities.map(level => ({ value: level, label: severityName(workflow, level) }))]} value={value.severity ?? ""} />
           <Select aria-label="优先级筛选" onChange={next => onChange({ ...value, priority: next ? next as WorkPriority : null })} optionList={[{ value: "", label: "全部优先级" }, ...issuePriorities.map(level => ({ value: level, label: priorityName(workflow, level) }))]} value={value.priority ?? ""} />
           <Select aria-label="安排反馈筛选" onChange={next => onChange({ ...value, assignmentStatus: next ? next as WorkFilters["assignmentStatus"] : null })} optionList={[{ value: "", label: "全部安排" }, { value: "pending_ack", label: "待确认安排" }, { value: "accepted", label: "已确认安排" }, { value: "conflict", label: "安排冲突" }]} value={value.assignmentStatus ?? ""} />
           <Checkbox checked={value.overdue} onChange={event => onChange({ ...value, overdue: Boolean(event.target.checked) })}>仅承诺逾期</Checkbox>
@@ -180,7 +183,7 @@ function FilterControls({ value, canUseManager, canIncludeDescendants, people, w
         {value.mode === "personal" ? <Button aria-pressed={value.assignmentStatus === "pending_ack"} className="work-filter-quick" data-active={value.assignmentStatus === "pending_ack" || undefined} onClick={() => onChange({ ...value, assignmentStatus: "pending_ack" })} size="small" theme="borderless">待我确认</Button> : null}
         {canUseManager ? <Button aria-pressed={value.statuses.length === 1 && value.statuses[0] === "review"} className="work-filter-quick" data-active={value.statuses.length === 1 && value.statuses[0] === "review" || undefined} onClick={() => onChange({ ...value, statuses: ["review"] })} size="small" theme="borderless">待审核</Button> : null}
         <Button aria-pressed={value.overdue} className="work-filter-quick" data-active={value.overdue || undefined} onClick={() => onChange({ ...value, overdue: true })} size="small" theme="borderless">承诺逾期</Button>
-        {(value.statuses.length > 0 || value.assigneeId || value.assignmentStatus || value.overdue || value.priority || value.kind || value.search) ? <Button className="work-filter-clear" onClick={() => onChange({ ...value, assigneeId: null, assignmentStatus: null, overdue: false, priority: null, kind: null, search: "", statuses: [] })} size="small" theme="borderless">清除筛选</Button> : null}
+        {(value.statuses.length > 0 || value.assigneeId || value.assignmentStatus || value.overdue || value.priority || value.kind || value.severity || value.search) ? <Button className="work-filter-clear" onClick={() => onChange({ ...value, assigneeId: null, assignmentStatus: null, overdue: false, priority: null, kind: null, severity: null, search: "", statuses: [] })} size="small" theme="borderless">清除筛选</Button> : null}
       </div>
     </div>
     {selectedFilters.length ? <div className="work-filters__tags" aria-label="已选筛选条件">{selectedFilters.map(filter => <Tag closable key={filter.key} onClose={filter.clear}>{filter.label}</Tag>)}</div> : null}
@@ -259,6 +262,7 @@ export function WorkCard({ item, canSchedule = false, onOpenDetail, onSchedule, 
     {context}
     <div className="work-item-card__tags">
       {shows("kind") ? <Tag color={item.kindColor} size="small" type="light">{item.kindLabel}</Tag> : null}
+      {shows("severity") && item.severity ? <Tag color={item.severityColor ?? "grey"} size="small" type="ghost">{item.severityLabel}</Tag> : null}
       {showPriority ? <ItemPriorityTag item={item} suffix="优先级" /> : null}
       {moduleName ? <Tag color="grey" size="small" type="ghost">{moduleName}</Tag> : null}
       {milestoneName ? <Tag color="grey" size="small" type="ghost">◆ {milestoneName}</Tag> : null}

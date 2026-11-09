@@ -516,3 +516,4 @@ export * from './access.js';
 export * from './automations.js';
 export * from './priorities.js';
 export * from './project-statuses.js';
+export * from './board-preferences.js';

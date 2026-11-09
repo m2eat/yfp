@@ -512,6 +512,13 @@
       "when": 1794215200035,
       "tag": "0072_m8_7_issue_rank",
       "breakpoints": true
+    },
+    {
+      "idx": 73,
+      "version": "7",
+      "when": 1794215607387,
+      "tag": "0073_m8_8_board_preferences",
+      "breakpoints": true
     }
   ]
 }

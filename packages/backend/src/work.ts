@@ -111,7 +111,13 @@ import {
   issueStageLabels,
   issueStatusSchema,
   moveIssueStatusInputSchema,
+  personalBoardPreferencesInputSchema,
+  projectCardFieldsInputSchema,
   reorderIssueInputSchema,
+  type BoardPreferencesView,
+  type CardField,
+  type PersonalBoardPreferencesInput,
+  type ProjectCardFieldsInput,
   type ReorderIssueInput,
   optionalStages,
   projectPriorityUpdateInputSchema,
@@ -150,6 +156,7 @@ import {
   issueFeatureHistories,
   issueFeatureHistoryLinks,
   issues,
+  personBoardPreferences,
   projectPrioritySettings,
   projectStageSettings,
   projectStatuses,
@@ -2020,6 +2027,43 @@ export class WorkService {
     });
   }
 
+  /** The project's card fields and the viewer's own board choices. */
+  async getBoardPreferences(actor: Actor, projectId: string): Promise<BoardPreferencesView> {
+    const { project, membership } = await this.requireProject(actor, projectId);
+    return this.boardPreferencesView(moduleReadDatabase(this.runtime), actor, project, membership.role === 'manager' && !project.archived);
+  }
+
+  /** Sets which fields the project's cards show by default (project managers). */
+  async updateProjectCardFields(actor: Actor, projectId: string, input: ProjectCardFieldsInput): Promise<BoardPreferencesView> {
+    const parsed = projectCardFieldsInputSchema.parse(input);
+    return tenantTransaction(this.runtime, actor, 'work', 'work.update_card_fields', async tx => {
+      const { project } = await this.requireWritableProject(actor, projectId, true, tx);
+      const [updated] = await tx.update(projects).set({ cardFields: parsed.fields })
+        .where(and(eq(projects.tenantId, actor.tenantId), eq(projects.id, projectId))).returning();
+      await this.audit(tx, actor, 'project.card_fields_changed', projectId, { before: project.cardFields, after: parsed.fields });
+      return this.boardPreferencesView(tx, actor, updated!, true);
+    });
+  }
+
+  /** The viewer's own card fields and hidden or collapsed columns; statuses of other projects are dropped. */
+  async updatePersonalBoardPreferences(actor: Actor, projectId: string, input: PersonalBoardPreferencesInput): Promise<BoardPreferencesView> {
+    const parsed = personalBoardPreferencesInputSchema.parse(input);
+    return tenantTransaction(this.runtime, actor, 'work', 'work.update_board_preferences', async tx => {
+      const { project, membership } = await this.requireProject(actor, projectId, false, tx);
+      const own = new Set((await tx.select({ id: projectStatuses.id }).from(projectStatuses)
+        .where(and(eq(projectStatuses.tenantId, actor.tenantId), eq(projectStatuses.projectId, projectId)))).map(row => row.id));
+      const values = {
+        cardFields: parsed.fields,
+        hiddenStatusIds: [...new Set(parsed.hiddenStatusIds)].filter(id => own.has(id)),
+        collapsedStatusIds: [...new Set(parsed.collapsedStatusIds)].filter(id => own.has(id)),
+        updatedAt: new Date().toISOString(),
+      };
+      await tx.insert(personBoardPreferences).values({ tenantId: actor.tenantId, personId: actor.personId, projectId, ...values })
+        .onConflictDoUpdate({ target: [personBoardPreferences.tenantId, personBoardPreferences.personId, personBoardPreferences.projectId], set: values });
+      return this.boardPreferencesView(tx, actor, project, membership.role === 'manager' && !project.archived);
+    });
+  }
+
   /** A project's statuses, archived ones included, in stage order and then position. */
   async listStatuses(actor: Actor, projectId: string): Promise<ProjectStatusView[]> {
     await this.requireProject(actor, projectId);
@@ -3010,6 +3054,18 @@ export class WorkService {
       if (used) continue;
       await tx.insert(projectStageSettings).values({ tenantId, projectId, stage, enabled: false }).onConflictDoNothing();
     }
+  }
+
+  private async boardPreferencesView(db: Executor, actor: Actor, project: ProjectRecord, canEditProject: boolean): Promise<BoardPreferencesView> {
+    const [row] = await db.select().from(personBoardPreferences).where(and(
+      eq(personBoardPreferences.tenantId, actor.tenantId), eq(personBoardPreferences.personId, actor.personId), eq(personBoardPreferences.projectId, project.id),
+    ));
+    // Until a manager chooses, cards show what they always have: kind, priority where the scenario shows it, assignee and due date.
+    const projectFields: CardField[] = project.cardFields ?? ['kind', ...(project.scenario.visibleFields.includes('priority') ? ['priority' as const] : []), 'assignee', 'due'];
+    return {
+      projectId: project.id, projectFields, personalFields: row?.cardFields ?? null, fields: row?.cardFields ?? projectFields,
+      hiddenStatusIds: row?.hiddenStatusIds ?? [], collapsedStatusIds: row?.collapsedStatusIds ?? [], canEditProject,
+    };
   }
 
   private async lockStatus(tx: Transaction, tenantId: string, projectId: string, statusId: string, version: number): Promise<ProjectStatusRecord> {

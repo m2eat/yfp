@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { QueryClient } from "@tanstack/react-query";
 import { Avatar, Banner, Button, Checkbox, Dropdown, Form, Input, Pagination, Select, Table, Tag, Toast } from "@douyinfe/semi-ui";
 import type { ColumnProps } from "@douyinfe/semi-ui/lib/es/table/interface";
-import { issuePriorities, issuePriorityLabels, issueStageLabels, type IssueTransitionsView, type ProjectStatusColor, type ProjectWorkflowStatusView, type ProjectWorkflowView, type WorkScenarioField, type WorkSummaryView } from "@yfp/contracts";
+import { issuePriorities, issuePriorityLabels, issueStageLabels, type CardField, type IssueTransitionsView, type ProjectStatusColor, type ProjectWorkflowStatusView, type ProjectWorkflowView, type WorkScenarioField, type WorkSummaryView } from "@yfp/contracts";
 import { MoveMenu, useBoardMoves } from "@/components/board-moves";
-import { priorityName, stageName, useProjectWorkflow } from "@/lib/work-workflow";
-import { IconCalendarClock, IconRefresh } from "@douyinfe/semi-icons";
+import { BoardSettingsDialog } from "@/components/board-settings";
+import { priorityName, stageName, useBoardPreferences, useProjectWorkflow } from "@/lib/work-workflow";
+import { IconCalendarClock, IconChevronLeft, IconChevronRight, IconRefresh } from "@douyinfe/semi-icons";
 
 import { GanttView } from "@/components/gantt-view";
 import { ErrorPanel, IssueKey, LoadingPanel } from "@/components/states";
@@ -231,8 +232,13 @@ function emptyColumn(): BoardColumnState {
 
 const cardDateFormatter = new Intl.DateTimeFormat("zh-CN", { month: "numeric", day: "numeric" });
 
-export function WorkCard({ item, canSchedule = false, onOpenDetail, onSchedule, context, action }: {
+/** Card fields chosen for a board, with the names of the project's modules and milestones. */
+export type CardDisplay = { fields: CardField[]; moduleNames: Map<string, string>; milestoneNames: Map<string, string> };
+
+export function WorkCard({ item, canSchedule = false, onOpenDetail, onSchedule, context, action, display }: {
   item: WorkItem;
+  /** Without it the card shows kind, high priorities, assignee and due date as the scenario allows. */
+  display?: CardDisplay;
   canSchedule?: boolean;
   onOpenDetail: (id: string, intent?: { kind: "schedule"; dates?: ScheduleDates }) => void;
   onSchedule?: (item: WorkItem) => void;
@@ -244,18 +250,26 @@ export function WorkCard({ item, canSchedule = false, onOpenDetail, onSchedule, 
   const due = item.committedDueAt ?? (visibleFields?.includes("targetDate") ? item.targetDate : null);
   const overdue = item.status !== "done" && item.status !== "cancelled" && Boolean(item.committedDueAt && new Date(item.committedDueAt).getTime() < Date.now());
   const canScheduleItem = canSchedule && item.workflow.preset === "strict";
+  const shows = (field: CardField) => display ? display.fields.includes(field) : field === "kind" || field === "assignee" || field === "due" || field === "priority";
+  const showPriority = display ? shows("priority") && item.priority !== "none" : visibleFields?.includes("priority") && (item.priority === "urgent" || item.priority === "high");
+  const moduleName = shows("module") && item.moduleId ? display?.moduleNames.get(item.moduleId) : undefined;
+  const milestoneName = shows("milestone") && item.milestoneId ? display?.milestoneNames.get(item.milestoneId) : undefined;
   return <article className="work-item-card">
     <Button className="work-item-card__title" title={`${item.key} ${item.title}`} onClick={() => onOpenDetail(item.id)} type="tertiary" theme="borderless"><IssueKey value={item.key} />{item.title}</Button>
     {context}
     <div className="work-item-card__tags">
-      <Tag color={item.kind === "feature" ? "blue" : "purple"} size="small" type="light">{workKindMeta[item.kind]}</Tag>
-      {visibleFields?.includes("priority") && (item.priority === "urgent" || item.priority === "high") ? <ItemPriorityTag item={item} suffix="优先级" /> : null}
+      {shows("kind") ? <Tag color={item.kind === "feature" ? "blue" : "purple"} size="small" type="light">{workKindMeta[item.kind]}</Tag> : null}
+      {showPriority ? <ItemPriorityTag item={item} suffix="优先级" /> : null}
+      {moduleName ? <Tag color="grey" size="small" type="ghost">{moduleName}</Tag> : null}
+      {milestoneName ? <Tag color="grey" size="small" type="ghost">◆ {milestoneName}</Tag> : null}
+      {shows("labels") ? item.labels.map(label => <Tag className="work-label" color="grey" key={label} size="small" type="ghost">{label}</Tag>) : null}
+      {shows("estimate") && item.estimateHours !== null ? <Tag color="grey" size="small" type="ghost">{item.estimateHours} 小时</Tag> : null}
       {item.blockedReason ? <Tag color="red" size="small">已阻塞</Tag> : null}
       {item.assignmentStatus === "pending_ack" ? <Tag color="orange" size="small">待确认</Tag> : null}
     </div>
     <div className="work-item-card__footer">
-      <span className="work-item-card__person"><Avatar size="extra-extra-small" color={item.assignee ? "blue" : "grey"}>{item.assignee?.name.slice(0, 1) ?? "?"}</Avatar><span>{item.assignee?.name ?? "未分配"}</span></span>
-      {due ? <span className={`work-item-card__due${overdue ? " work-item-card__due--overdue" : ""}`} title={`${item.committedDueAt ? "承诺截止" : "目标日期"}：${item.committedDueAt ? formatDateTime(item.committedDueAt) : formatDate(item.targetDate)}`}>
+      {shows("assignee") ? <span className="work-item-card__person"><Avatar size="extra-extra-small" color={item.assignee ? "blue" : "grey"}>{item.assignee?.name.slice(0, 1) ?? "?"}</Avatar><span>{item.assignee?.name ?? "未分配"}</span></span> : <span />}
+      {shows("due") && due ? <span className={`work-item-card__due${overdue ? " work-item-card__due--overdue" : ""}`} title={`${item.committedDueAt ? "承诺截止" : "目标日期"}：${item.committedDueAt ? formatDateTime(item.committedDueAt) : formatDate(item.targetDate)}`}>
         {overdue ? "逾期 · " : item.committedDueAt ? "承诺 " : "目标 "}{cardDateFormatter.format(new Date(item.committedDueAt ?? `${item.targetDate}T12:00:00`))}
       </span> : null}
     </div>
@@ -275,15 +289,38 @@ function WorkBoard({ projectId, filters, summary, canSchedule, onOpenDetail, onS
   refreshNonce: number;
 }) {
   const queryClient = useQueryClient();
+  const { session } = useWorkspace();
   const workflow = useProjectWorkflow(projectId);
+  const preferences = useBoardPreferences(projectId);
+  const fields = preferences.data?.fields;
+  const modules = useQuery({ queryKey: ["projectModules", projectId], queryFn: () => workApi.modules(projectId), enabled: Boolean(fields?.includes("module")), staleTime: 30_000 });
+  const milestones = useQuery({ queryKey: ["projectMilestones", projectId], queryFn: () => workApi.milestones(projectId), enabled: Boolean(fields?.includes("milestone")), staleTime: 30_000 });
+  const display = useMemo<CardDisplay | undefined>(() => fields ? {
+    fields,
+    moduleNames: new Map((modules.data ?? []).map(module => [module.id, module.name])),
+    milestoneNames: new Map((milestones.data ?? []).map(milestone => [milestone.id, milestone.name])),
+  } : undefined, [fields, milestones.data, modules.data]);
+  const hiddenIds = preferences.data?.hiddenStatusIds.join(",") ?? "";
+  const collapsed = new Set(preferences.data?.collapsedStatusIds ?? []);
   const statuses = useMemo<ProjectWorkflowStatusView[]>(() => {
     if (!workflow.data) return [];
     const enabled = new Set(workflow.data.stages.filter(stage => stage.enabled).map(stage => stage.stage));
+    const hidden = new Set(hiddenIds.split(","));
     // A switched-off stage still shows while work sits in it, e.g. a reopened strict item back in review.
-    return workflow.data.statuses.filter(status => !status.archived
+    return workflow.data.statuses.filter(status => !status.archived && !hidden.has(status.id)
       && (enabled.has(status.stage) || status.issueCount > 0)
       && (filters.statuses.length === 0 || filters.statuses.includes(status.stage)));
-  }, [filters.statuses, workflow.data]);
+  }, [filters.statuses, hiddenIds, workflow.data]);
+  const setCollapsed = useMutation({
+    mutationFn: ({ statusId, folded }: { statusId: string; folded: boolean }) => {
+      const current = preferences.data!;
+      const next = new Set(current.collapsedStatusIds);
+      if (folded) next.add(statusId); else next.delete(statusId);
+      return workApi.updateBoardPreferences(projectId, { fields: current.personalFields, hiddenStatusIds: current.hiddenStatusIds, collapsedStatusIds: [...next] }, session.csrfToken);
+    },
+    onSuccess: view => queryClient.setQueryData(["boardPreferences", projectId], view),
+    onError: error => Toast.error(apiError(error, "无法保存列的折叠状态")),
+  });
   const statusIds = statuses.map(status => status.id).join(",");
   const signature = `${projectId}:${workFiltersKey(filters)}:${statusIds}:${refreshNonce}`;
   const generationRef = useRef(0);
@@ -296,7 +333,6 @@ function WorkBoard({ projectId, filters, summary, canSchedule, onOpenDetail, onS
   const draggingOptions = useRef<Promise<IssueTransitionsView> | null>(null);
   const [dropTarget, setDropTarget] = useState<string | null>(null);
   const [cardTarget, setCardTarget] = useState<{ itemId: string; after: boolean } | null>(null);
-  const { session } = useWorkspace();
   const moves = useBoardMoves(item => invalidateWorkData(queryClient, projectId, item.id));
   const manual = filters.sort === "manual";
 
@@ -414,7 +450,7 @@ function WorkBoard({ projectId, filters, summary, canSchedule, onOpenDetail, onS
         const option = dragging && status.id !== dragging.item.statusId ? optionFor(status.id) : undefined;
         const dropState = !dragging || status.id === dragging.item.statusId ? undefined : !dragging.options ? "pending" : option?.available ? "allowed" : "blocked";
         const firstOfStage = index === 0 || statuses[index - 1]!.stage !== status.stage;
-        return <section aria-label={`${stageOf(status)} · ${status.name}`} className="workbench-column" data-drop={dropState} data-drop-over={dropTarget === status.id || undefined}
+        return <section aria-label={`${stageOf(status)} · ${status.name}`} className="workbench-column" data-collapsed={collapsed.has(status.id) || undefined} data-drop={dropState} data-drop-over={dropTarget === status.id || undefined}
           data-mobile-active={mobileStatus === status.id} key={status.id} title={dropState === "blocked" ? option?.reason ?? `不能移到「${status.name}」` : undefined}
           onDragLeave={() => setDropTarget(current => current === status.id ? null : current)}
           onDragOver={event => { if (!dragging) return; event.preventDefault(); setDropTarget(status.id); }}
@@ -424,9 +460,13 @@ function WorkBoard({ projectId, filters, summary, canSchedule, onOpenDetail, onS
               {firstOfStage ? <span className="workbench-column__stage">{stageOf(status)}</span> : null}
               <Tag color={status.color} size="small" type="light">{status.name}</Tag>
             </span>
-            <span>{total === null ? "统计加载中" : `${total} 项`}</span>
+            <span className="inline-flex items-center gap-1">{total === null ? "统计加载中" : `${total} 项`}
+              {preferences.data ? <Button aria-label={collapsed.has(status.id) ? `展开 ${status.name}` : `折叠 ${status.name}`} disabled={setCollapsed.isPending}
+                icon={collapsed.has(status.id) ? <IconChevronRight /> : <IconChevronLeft />} onClick={() => setCollapsed.mutate({ statusId: status.id, folded: !collapsed.has(status.id) })}
+                size="small" theme="borderless" type="tertiary" /> : null}
+            </span>
           </header>
-          <div className="workbench-column__cards">{column.items.map(item => <div className="workbench-card" data-dragging={dragging?.item.id === item.id || undefined} draggable={!moves.saving}
+          {collapsed.has(status.id) ? null : <><div className="workbench-column__cards">{column.items.map(item => <div className="workbench-card" data-dragging={dragging?.item.id === item.id || undefined} draggable={!moves.saving}
             data-insert={cardTarget?.itemId === item.id ? cardTarget.after ? "after" : "before" : undefined}
             key={item.id} onDragEnd={endDrag} onDragStart={event => { event.dataTransfer.effectAllowed = "move"; event.dataTransfer.setData("text/plain", item.id); startDrag(item); }}
             onDragOver={event => {
@@ -441,7 +481,7 @@ function WorkBoard({ projectId, filters, summary, canSchedule, onOpenDetail, onS
               const box = event.currentTarget.getBoundingClientRect();
               void reorder(status, item.id, event.clientY > box.top + box.height / 2);
             }}>
-            <WorkCard action={<span className="inline-flex items-center gap-1">
+            <WorkCard display={display} action={<span className="inline-flex items-center gap-1">
               {canSchedule && item.workflow.preset === "strict" ? <Button icon={<IconCalendarClock />} onClick={() => onSchedule(item)} size="small" theme="borderless">安排</Button> : null}
               <MoveMenu item={item} onPick={option => moves.perform(item, option)} />
             </span>} canSchedule={canSchedule} item={item} onOpenDetail={onOpenDetail} onSchedule={onSchedule} />
@@ -450,6 +490,7 @@ function WorkBoard({ projectId, filters, summary, canSchedule, onOpenDetail, onS
           {column.loading ? <p className="p-3 text-xs text-muted-foreground">正在加载…</p> : null}
           {!column.loading && column.total !== null && column.items.length < column.total ? <Button onClick={() => requestPage(status, column.nextPage)} theme="borderless">加载更多（已加载 {column.items.length} / {column.total}）</Button> : null}
           {!column.loading && !column.error && column.items.length === 0 && column.total === 0 ? <p className="p-3 text-sm text-muted-foreground">此状态暂无需求。</p> : null}
+          </>}
         </section>;
       })}
     </div>
@@ -599,6 +640,8 @@ export function WorkSurface({ projectId, value, onChange, canUseManager, canIncl
 }) {
   const queryClient = useQueryClient();
   const workflow = useProjectWorkflow(projectId);
+  const boardPreferences = useBoardPreferences(value.view === "board" ? projectId : null);
+  const [boardSettingsOpen, setBoardSettingsOpen] = useState(false);
   const boardRefresh = useQuery({ queryKey: ["work-board-refresh"], queryFn: () => 0, initialData: 0, staleTime: Infinity });
   const [refreshNonce, setRefreshNonce] = useState(0);
   const filters: WorkFilters = value;
@@ -634,6 +677,7 @@ export function WorkSurface({ projectId, value, onChange, canUseManager, canIncl
           <Button aria-pressed={value.view === "board"} className="work-view-tab" data-active={value.view === "board" || undefined} onClick={() => onChange({ ...value, view: "board", page: 1 })} theme="borderless">看板</Button>
           <Button aria-pressed={value.view === "gantt"} className="work-view-tab" data-active={value.view === "gantt" || undefined} onClick={() => onChange({ ...value, view: "gantt", page: 1 })} theme="borderless">排期</Button>
         </div>
+        {value.view === "board" && workflow.data && boardPreferences.data ? <Button onClick={() => setBoardSettingsOpen(true)} size="small" theme="borderless">卡片配置</Button> : null}
         {value.view !== "gantt" ? <Select aria-label="排序" className="work-view-sort" onChange={next => onChange({ ...value, sort: next === "manual" ? "manual" : "created", page: 1 })}
           optionList={[{ value: "created", label: "最新创建" }, { value: "manual", label: "手动排序" }]} size="small" value={value.sort} /> : null}
         <div className="work-view-toolbar__facts" aria-live="polite">
@@ -647,6 +691,7 @@ export function WorkSurface({ projectId, value, onChange, canUseManager, canIncl
     <div className="work-view-content">
       {value.view === "table" ? table.isPending ? <LoadingPanel rows={5} /> : table.isError ? <ErrorPanel error={table.error} onRetry={() => table.refetch()} title="无法加载需求列表" /> : <>{table.data.items.length === 0 ? <div className="work-empty">没有符合当前筛选条件的需求。可清除筛选或改变范围。</div> : <WorkTable key={`${projectId}:${workFiltersKey(filters)}:${value.page}`} canSchedule={canSchedule} includeDescendants={value.includeDescendants} items={table.data.items} onOpenDetail={onOpenDetail} onSchedule={schedule} visibleFields={visibleFields} />}{table.data.total > 0 ? <div className="work-pagination"><Pagination currentPage={value.page} onPageChange={page => onChange({ ...value, page })} pageSize={50} showQuickJumper showTotal total={table.data.total} /></div> : null}{table.data.items.length === 0 && table.data.total > 0 ? <Banner bordered description="当前页已超出可用范围；请返回最后一个有效页。" fullMode={false} title="当前页无结果" type="warning" /> : null}</> : null}
       {value.view === "board" ? <WorkBoard canSchedule={canSchedule} filters={filters} onLoadedItems={onLoadedItems} onOpenDetail={onOpenDetail} onSchedule={schedule} projectId={projectId} refreshNonce={refreshNonce + (boardRefresh.data ?? 0)} summary={summary.data} /> : null}
+      {boardSettingsOpen && workflow.data && boardPreferences.data ? <BoardSettingsDialog onClose={() => setBoardSettingsOpen(false)} preferences={boardPreferences.data} projectId={projectId} workflow={workflow.data} /> : null}
       {value.view === "gantt" ? (
         scheduled.isPending || unscheduled.isPending ? <LoadingPanel rows={5} /> : scheduled.isError || unscheduled.isError ? <ErrorPanel error={scheduled.error ?? unscheduled.error} onRetry={() => { void scheduled.refetch(); void unscheduled.refetch(); }} title="无法加载排期" /> : <GanttView
           canSchedule={canSchedule}

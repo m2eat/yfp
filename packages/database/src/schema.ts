@@ -2,7 +2,7 @@ import { sql } from 'drizzle-orm';
 import { pgTable, uuid, text, boolean, integer, doublePrecision, timestamp, date, jsonb, bigserial, primaryKey, unique, uniqueIndex, foreignKey, check, index } from 'drizzle-orm/pg-core';
 import type { PgTableExtraConfigValue } from 'drizzle-orm/pg-core';
 import type { DomainEventVia } from './event-schema.js';
-import type { ProposalContent, IssueStatus, AssignmentStatus, RunStatus, IssueKind, IssuePriority, ProjectStatusColor, AssistantScope, ResourceRef, AssistantCapabilitySnapshot, AssistantTaskInput, NotificationSource, WorkScenario, IssueWorkflow } from '@yfp/contracts';
+import type { ProposalContent, IssueStatus, AssignmentStatus, RunStatus, IssueKind, IssuePriority, ProjectStatusColor, CardField, AssistantScope, ResourceRef, AssistantCapabilitySnapshot, AssistantTaskInput, NotificationSource, WorkScenario, IssueWorkflow } from '@yfp/contracts';
 
 export const tenants = pgTable('tenants', {
   id: uuid().defaultRandom().primaryKey(), name: text().notNull(),
@@ -139,6 +139,8 @@ export const projects = pgTable('projects', {
   key: text().notNull().default(''),
   /** Next work-item number, advanced by the issue insert trigger. */
   nextIssueNumber: integer('next_issue_number').notNull().default(1),
+  /** Fields the project's work cards show; null derives them from the scenario. */
+  cardFields: text('card_fields').array().$type<CardField[]>(),
   scenario: jsonb().$type<WorkScenario>().notNull().default(sql`'{"version":1,"preset":"strict","defaultView":"table","visibleFields":["priority","targetDate","acceptance"],"enabledChecks":["overdue","blocked","unassigned","intake","review","capacity","dependency","report"]}'::jsonb`),
 }, (t): PgTableExtraConfigValue[] => [unique().on(t.tenantId, t.id), unique().on(t.tenantId, t.id, t.teamId),
   foreignKey({ columns: [t.tenantId, t.teamId], foreignColumns: [teams.tenantId, teams.id] }),
@@ -147,6 +149,7 @@ export const projects = pgTable('projects', {
   check('project_status', sql`${t.status} in ('planning','active','paused')`),
   unique('projects_key_unique').on(t.tenantId, t.key),
   check('project_key', sql`${t.key} ~ '^[A-Z][A-Z0-9]{1,9}$'`),
+  check('project_card_fields', sql`${t.cardFields} is null or ${t.cardFields} <@ array['kind','priority','labels','assignee','due','module','milestone','estimate']::text[]`),
   check('project_dates', sql`${t.startDate} is null or ${t.endDate} is null or ${t.startDate} <= ${t.endDate}`),
   check('project_parent_not_self', sql`${t.parentId} is null or ${t.parentId} <> ${t.id}`),
   check('project_scenario', sql`jsonb_typeof(${t.scenario}) = 'object'
@@ -220,6 +223,18 @@ export const projectPrioritySettings = pgTable('project_priority_settings', {
   check('project_priority_setting_label', sql`${t.label} is null or char_length(${t.label}) between 1 and 10`),
   check('project_priority_setting_color', sql`${t.color} in ('grey','blue','cyan','green','orange','red','purple','violet','indigo','teal','amber','pink')`),
   check('project_priority_setting_description', sql`char_length(${t.description}) <= 200`),
+]);
+/** One person's board choices in one project, visible only to them. */
+export const personBoardPreferences = pgTable('person_board_preferences', {
+  tenantId: uuid('tenant_id').notNull(), personId: uuid('person_id').notNull(), projectId: uuid('project_id').notNull(),
+  cardFields: text('card_fields').array().$type<CardField[]>(),
+  hiddenStatusIds: uuid('hidden_status_ids').array().notNull().default(sql`'{}'::uuid[]`),
+  collapsedStatusIds: uuid('collapsed_status_ids').array().notNull().default(sql`'{}'::uuid[]`),
+  updatedAt: timestamp('updated_at', { withTimezone: true, mode: 'string' }).notNull().defaultNow(),
+}, t => [primaryKey({ columns: [t.tenantId, t.personId, t.projectId] }),
+  foreignKey({ columns: [t.tenantId, t.projectId], foreignColumns: [projects.tenantId, projects.id] }).onDelete('cascade'),
+  foreignKey({ columns: [t.tenantId, t.personId], foreignColumns: [people.tenantId, people.id] }).onDelete('cascade'),
+  check('person_board_card_fields', sql`${t.cardFields} is null or ${t.cardFields} <@ array['kind','priority','labels','assignee','due','module','milestone','estimate']::text[]`),
 ]);
 export const issues = pgTable('issues', {
   id: uuid().defaultRandom().primaryKey(), tenantId: uuid('tenant_id').notNull(), projectId: uuid('project_id').notNull(), teamId: uuid('team_id').notNull(),

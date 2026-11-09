@@ -53,7 +53,7 @@ import type {
   WorkScenarioView,
   WorkSummaryView,
   WorkItemVersionView, MilestoneInput, MilestoneUpdateInput, MilestoneView, ProjectCandidateView, ProjectModuleInput, ProjectModuleUpdateInput, ProjectModuleView,
-  IssuePriority, IssueTransitionsView, MoveIssueStatusInput, ReorderIssueInput, ProjectPriorityUpdateInput, ProjectStageUpdateInput, ProjectStatusArchiveInput, ProjectStatusCreateInput,
+  BoardPreferencesView, IssuePriority, IssueTransitionsView, PersonalBoardPreferencesInput, ProjectCardFieldsInput, MoveIssueStatusInput, ReorderIssueInput, ProjectPriorityUpdateInput, ProjectStageUpdateInput, ProjectStatusArchiveInput, ProjectStatusCreateInput,
   ProjectStatusReorderInput, ProjectStatusRestoreInput, ProjectStatusUpdateInput, ProjectWorkflowView } from "@yfp/contracts";
 
 import { request } from "@/lib/api";
@@ -259,6 +259,11 @@ export const workApi = {
     request<MilestoneView>(`/projects/${projectId}/milestones/${milestoneId}`, { method: "PUT", csrfToken, body: input }),
   modules: (projectId: string) => request<ProjectModuleView[]>(`/projects/${projectId}/modules`),
   workflow: (projectId: string) => request<ProjectWorkflowView>(`/projects/${projectId}/workflow`),
+  boardPreferences: (projectId: string) => request<BoardPreferencesView>(`/projects/${projectId}/board-preferences`),
+  updateProjectCardFields: (projectId: string, input: ProjectCardFieldsInput, csrfToken: string) =>
+    request<BoardPreferencesView>(`/projects/${projectId}/board-preferences/project`, { method: "PUT", csrfToken, body: input }),
+  updateBoardPreferences: (projectId: string, input: PersonalBoardPreferencesInput, csrfToken: string) =>
+    request<BoardPreferencesView>(`/projects/${projectId}/board-preferences/me`, { method: "PUT", csrfToken, body: input }),
   updateStage: (projectId: string, stage: IssueStatus, input: ProjectStageUpdateInput, csrfToken: string) =>
     request<ProjectWorkflowView>(`/projects/${projectId}/workflow/stages/${stage}`, { method: "PUT", csrfToken, body: input }),
   updatePriorityLevel: (projectId: string, level: IssuePriority, input: ProjectPriorityUpdateInput, csrfToken: string) =>

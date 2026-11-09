@@ -26,3 +26,13 @@ export function priorityName(workflow: ProjectWorkflowView | undefined, level: I
 export function stageName(workflow: ProjectWorkflowView | undefined, stage: IssueStatus): string | undefined {
   return workflow?.stages.find(entry => entry.stage === stage)?.label;
 }
+
+/** The viewer's card fields and column choices for a project's board. */
+export function useBoardPreferences(projectId: string | null | undefined) {
+  return useQuery({
+    queryKey: ["boardPreferences", projectId],
+    queryFn: () => workApi.boardPreferences(projectId!),
+    enabled: Boolean(projectId),
+    staleTime: 60_000,
+  });
+}

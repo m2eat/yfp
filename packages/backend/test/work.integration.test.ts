@@ -1156,3 +1156,26 @@ describe('手动排序', () => {
     expect(await order(f)).toEqual(['B', 'C', 'A']);
   });
 });
+
+describe('卡片配置与列偏好', () => {
+  it('项目默认取自场景，负责人可改；个人覆盖只影响自己，可恢复跟随项目；列偏好只接受本项目的状态', async () => {
+    const f = await fixture(false);
+    expect(await work.getBoardPreferences(f.employee, f.projectId)).toMatchObject({
+      projectFields: ['kind', 'priority', 'assignee', 'due'], personalFields: null, fields: ['kind', 'priority', 'assignee', 'due'], canEditProject: false,
+    });
+    await expect(work.updateProjectCardFields(f.employee, f.projectId, { fields: ['kind'] })).rejects.toMatchObject({ status: 403 });
+    expect(await work.updateProjectCardFields(f.manager, f.projectId, { fields: ['priority', 'labels', 'module'] })).toMatchObject({ canEditProject: true, fields: ['priority', 'labels', 'module'] });
+    expect((await work.getBoardPreferences(f.employee, f.projectId)).fields).toEqual(['priority', 'labels', 'module']);
+
+    const statuses = await work.listStatuses(f.manager, f.projectId);
+    const foreign = (await work.listStatuses(f.outsider, f.privateProjectId))[0]!;
+    const mine = await work.updatePersonalBoardPreferences(f.employee, f.projectId, {
+      fields: ['assignee', 'estimate'], hiddenStatusIds: [statuses[0]!.id, foreign.id], collapsedStatusIds: [statuses.at(-1)!.id],
+    });
+    expect(mine).toMatchObject({ personalFields: ['assignee', 'estimate'], fields: ['assignee', 'estimate'], hiddenStatusIds: [statuses[0]!.id], collapsedStatusIds: [statuses.at(-1)!.id] });
+    expect(await work.getBoardPreferences(f.manager, f.projectId)).toMatchObject({ fields: ['priority', 'labels', 'module'], hiddenStatusIds: [] });
+    const reset = await work.updatePersonalBoardPreferences(f.employee, f.projectId, { fields: null, hiddenStatusIds: [], collapsedStatusIds: [] });
+    expect(reset).toMatchObject({ personalFields: null, fields: ['priority', 'labels', 'module'] });
+    await expect(work.getBoardPreferences(f.outsider, f.projectId)).rejects.toMatchObject({ status: 403 });
+  });
+});

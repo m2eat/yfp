@@ -19,6 +19,8 @@ import {
   projectModuleInputSchema,
   projectModuleUpdateInputSchema,
   moveIssueStatusInputSchema,
+  personalBoardPreferencesInputSchema,
+  projectCardFieldsInputSchema,
   reorderIssueInputSchema,
   issuePrioritySchema,
   issueStatusSchema,
@@ -372,6 +374,23 @@ export class WorkController {
   updateModule(@Req() request: Request, @Param('projectId') projectId: unknown, @Param('moduleId') moduleId: unknown, @Body() body: unknown) {
     return this.command(request, 'work.updateModule', actor =>
       this.work.updateModule(actor, idSchema.parse(projectId), idSchema.parse(moduleId), projectModuleUpdateInputSchema.parse(body)));
+  }
+
+  @Get('projects/:projectId/board-preferences')
+  getBoardPreferences(@Req() request: Request, @Param('projectId') projectId: unknown) {
+    return this.work.getBoardPreferences(this.auth.requireActor(request), idSchema.parse(projectId));
+  }
+
+  @Put('projects/:projectId/board-preferences/project')
+  updateProjectCardFields(@Req() request: Request, @Param('projectId') projectId: unknown, @Body() body: unknown) {
+    return this.command(request, 'work.updateProjectCardFields', actor =>
+      this.work.updateProjectCardFields(actor, idSchema.parse(projectId), projectCardFieldsInputSchema.parse(body)));
+  }
+
+  @Put('projects/:projectId/board-preferences/me')
+  updatePersonalBoardPreferences(@Req() request: Request, @Param('projectId') projectId: unknown, @Body() body: unknown) {
+    return this.command(request, 'work.updatePersonalBoardPreferences', actor =>
+      this.work.updatePersonalBoardPreferences(actor, idSchema.parse(projectId), personalBoardPreferencesInputSchema.parse(body)));
   }
 
   @Get('projects/:projectId/workflow')

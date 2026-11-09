@@ -3,6 +3,7 @@ import { Link, useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { IconEditStroked, IconUserAdd, IconUserGroup } from "@douyinfe/semi-icons";
 import { Banner, Button, Form, Input, Modal, Tag, Toast } from "@douyinfe/semi-ui";
+import { dutyLabels } from "@yfp/contracts";
 import type { CapacityInput, CapacityView, PersonInput, PersonProfileView, ProjectMemberView, ProjectView, TeamView } from "@yfp/contracts";
 
 import { api } from "@/lib/api";
@@ -257,12 +258,6 @@ function CapacityEditDialog({ capacity, project, weekStart }: { capacity: Capaci
   );
 }
 
-const dutyLabel: Record<ProjectMemberView["duties"][number], string> = {
-  executor: "执行",
-  reviewer: "审核",
-  acceptor: "验收",
-  backup: "备援",
-};
 
 /** Position, grade and department when set, otherwise the synced job title. */
 function profileRole(profile: PersonProfileView | undefined, jobTitle: string) {
@@ -317,7 +312,7 @@ function MemberOverviewCard({
           <div className="member-card__duties">
             <Tag color={member.role === "manager" ? "green" : "grey"} size="small">{member.role === "manager" ? "项目管理员" : "项目成员"}</Tag>
             {member.duties.length > 0
-              ? member.duties.map(duty => <Tag color="blue" key={duty} size="small" type="ghost">{dutyLabel[duty]}</Tag>)
+              ? member.duties.map(duty => <Tag color="blue" key={duty} size="small" type="ghost">{dutyLabels[duty]}</Tag>)
               : <span className="text-xs text-muted-foreground">未指定职责</span>}
           </div>
           <p className="member-card__scope">{member.responsibleModules ? `负责范围：${member.responsibleModules}` : "未指定负责范围"}</p>

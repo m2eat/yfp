@@ -7,6 +7,7 @@ import {
   type IssueStatus,
   type ProjectPriorityView,
   type ProjectRecordView,
+  type ProjectRoleView,
   type ProjectStageView,
   type ProjectStatusColor,
   type ProjectWorkflowStatusView,
@@ -88,6 +89,26 @@ function ArchiveDialog({ projectId, status, siblings, onClose }: { projectId: st
   </Modal>;
 }
 
+function RoleLabelDialog({ projectId, role, onClose }: { projectId: string; role: ProjectRoleView; onClose: () => void }) {
+  const save = useWorkflowChange<{ label?: string }>(projectId, (values, csrf) =>
+    workApi.updateRole(projectId, role.role, { label: String(values.label ?? "").trim() || null }, csrf), "已更新角色名称");
+  return <Modal bodyStyle={modalBodyStyle} centered closable={!save.isPending} footer={null} maskClosable={!save.isPending} onCancel={() => { if (!save.isPending) onClose(); }}
+    title={`重命名角色 ${role.label}`} visible width={dialogWidth}>
+    <div className="project-dialog">
+      <p className="project-dialog__intro">角色的职责固定（默认名“{role.defaultLabel}”），这里只改变显示名称。留空恢复默认名。</p>
+      <Form<{ label?: string }> className="project-dialog__form" initValues={{ label: role.label === role.defaultLabel ? "" : role.label }}
+        onSubmit={values => save.mutate(values, { onSuccess: onClose })}>
+        <Form.Input field="label" label="显示名称" maxLength={10} placeholder={role.defaultLabel} />
+        {save.isError ? <Banner bordered description={errorMessage(save.error, "保存失败")} fullMode={false} type="danger" /> : null}
+        <div className="project-dialog__actions">
+          <Button disabled={save.isPending} onClick={onClose} theme="borderless">取消</Button>
+          <Button htmlType="submit" loading={save.isPending} theme="solid">保存</Button>
+        </div>
+      </Form>
+    </div>
+  </Modal>;
+}
+
 function StageLabelDialog({ projectId, stage, onClose }: { projectId: string; stage: ProjectStageView; onClose: () => void }) {
   const save = useWorkflowChange<{ label?: string }>(projectId, (values, csrf) =>
     workApi.updateStage(projectId, stage.stage, { label: String(values.label ?? "").trim() || null, enabled: stage.enabled }, csrf), "已更新阶段名称");
@@ -137,7 +158,8 @@ type Dialog =
   | { kind: "status"; stage: ProjectStageView; status?: ProjectWorkflowStatusView }
   | { kind: "archive"; status: ProjectWorkflowStatusView }
   | { kind: "stage"; stage: ProjectStageView }
-  | { kind: "priority"; level: ProjectPriorityView };
+  | { kind: "priority"; level: ProjectPriorityView }
+  | { kind: "role"; role: ProjectRoleView };
 
 function StageBlock({ projectId, stage, statuses, canEdit, onDialog }: {
   projectId: string; stage: ProjectStageView; statuses: ProjectWorkflowStatusView[]; canEdit: boolean; onDialog: (dialog: Dialog) => void;
@@ -212,7 +234,7 @@ function PriorityRow({ projectId, level, canEdit, onDialog }: { projectId: strin
   </li>;
 }
 
-/** Stages, statuses and priority levels of a project; managers of an active project change them. */
+/** Stages, statuses, priority levels and role names of a project; managers of an active project change them. */
 export function ProjectWorkflowPanel({ project }: { project: ProjectRecordView }) {
   const workflow = useQuery({ queryKey: ["projectWorkflow", project.id], queryFn: () => workApi.workflow(project.id) });
   const [dialog, setDialog] = useState<Dialog | null>(null);
@@ -244,6 +266,24 @@ export function ProjectWorkflowPanel({ project }: { project: ProjectRecordView }
         {view.priorities.map(level => <PriorityRow canEdit={view.canEdit} key={level.level} level={level} onDialog={setDialog} projectId={project.id} />)}
       </ol>
     </section>
+    <section aria-labelledby="project-role-heading" className="project-manage-section">
+      <div className="project-manage-section__header">
+        <div className="project-manage-section__copy">
+          <h2 id="project-role-heading">角色</h2>
+          <p>每个工作项有六个固定角色。评审人、测试人、验收人、发布人只能指定具有对应职责的项目成员；名称可以按团队习惯修改。</p>
+        </div>
+      </div>
+      <ol className="project-workflow__statuses">
+        {view.roles.map(role => <li key={role.role}>
+          <span>{role.label}</span>
+          {role.label !== role.defaultLabel ? <span className="text-xs text-muted-foreground">默认名：{role.defaultLabel}</span> : null}
+          {view.canEdit ? <span className="project-workflow__status-actions">
+            <Button aria-label={`重命名角色 ${role.label}`} icon={<IconEditStroked />} onClick={() => setDialog({ kind: "role", role })} size="small" theme="borderless" type="tertiary" />
+          </span> : null}
+        </li>)}
+      </ol>
+    </section>
+    {dialog?.kind === "role" ? <RoleLabelDialog onClose={close} projectId={project.id} role={dialog.role} /> : null}
     {dialog?.kind === "status" ? <StatusDialog onClose={close} projectId={project.id} stage={dialog.stage} status={dialog.status} /> : null}
     {dialog?.kind === "archive" ? <ArchiveDialog onClose={close} projectId={project.id} siblings={statusesOf(dialog.status.stage).filter(status => !status.archived && status.id !== dialog.status.id)} status={dialog.status} /> : null}
     {dialog?.kind === "stage" ? <StageLabelDialog onClose={close} projectId={project.id} stage={dialog.stage} /> : null}

@@ -16,7 +16,7 @@ import "@/pages/automations-page.css";
 
 const weekdayNames = ["", "一", "二", "三", "四", "五", "六", "日"];
 const roleLabels: Record<string, string> = {
-  assignee: "执行人", reviewer: "评审人", acceptor: "验收人", creator: "创建人", project_lead: "项目负责人",
+  assignee: "执行人", reviewer: "评审人", tester: "测试人", acceptor: "验收人", releaser: "发布人", creator: "创建人", project_lead: "项目负责人",
   project_managers: "项目管理员", module_owner: "模块负责人", assignee_manager: "执行人的直属上级", actor_manager: "操作人的直属上级",
 };
 const eventOptions = [

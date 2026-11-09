@@ -1042,6 +1042,33 @@ describe('项目流程配置', () => {
   });
 });
 
+describe('角色人员', () => {
+  it('测试人与发布人只能指定有对应职责的项目成员', async () => {
+    const f = await fixture(false);
+    await expect(work.createIssue(f.manager, f.projectId, { ...issueInput, testerId: f.employee.personId })).rejects.toMatchObject({ code: 'ASSIGNEE_NOT_ELIGIBLE' });
+    await runtime.db.update(memberships).set({ duties: ['executor', 'tester'] })
+      .where(and(eq(memberships.tenantId, f.tenantId), eq(memberships.projectId, f.projectId), eq(memberships.personId, f.employee.personId)));
+    const issue = await work.createIssue(f.manager, f.projectId, { ...issueInput, testerId: f.employee.personId });
+    expect(issue).toMatchObject({ testerId: f.employee.personId, releaserId: null });
+    await expect(work.updateIssue(f.manager, issue.id, { version: issue.rowVersion, releaserId: f.employee.personId })).rejects.toMatchObject({ code: 'ASSIGNEE_NOT_ELIGIBLE' });
+    await expect(work.updateIssue(f.manager, issue.id, { version: issue.rowVersion, testerId: f.outsider.personId })).rejects.toMatchObject({ code: 'ASSIGNEE_NOT_ELIGIBLE' });
+    await runtime.db.update(memberships).set({ duties: ['executor', 'tester', 'releaser'] })
+      .where(and(eq(memberships.tenantId, f.tenantId), eq(memberships.projectId, f.projectId), eq(memberships.personId, f.employee.personId)));
+    const updated = await work.updateIssue(f.manager, issue.id, { version: issue.rowVersion, releaserId: f.employee.personId });
+    expect(updated).toMatchObject({ testerId: f.employee.personId, releaserId: f.employee.personId });
+    expect((await work.updateIssue(f.manager, issue.id, { version: updated.rowVersion, testerId: null })).testerId).toBeNull();
+  });
+
+  it('项目负责人可以修改角色的显示名，留空恢复默认名', async () => {
+    const f = await fixture(false);
+    expect((await work.getWorkflow(f.employee, f.projectId)).roles.map(role => role.label)).toEqual(['创建人', '负责人', '评审人', '测试人', '验收人', '发布人']);
+    await expect(work.updateRole(f.employee, f.projectId, 'tester', { label: 'QA' })).rejects.toMatchObject({ status: 403 });
+    const renamed = await work.updateRole(f.manager, f.projectId, 'tester', { label: 'QA' });
+    expect(renamed.roles.find(role => role.role === 'tester')).toEqual({ role: 'tester', label: 'QA', defaultLabel: '测试人' });
+    expect((await work.updateRole(f.manager, f.projectId, 'tester', { label: '' })).roles.find(role => role.role === 'tester')!.label).toBe('测试人');
+  });
+});
+
 describe('可执行流转', () => {
   type Options = Awaited<ReturnType<WorkService['listTransitions']>>['options'];
   const byName = (options: Options, name: string) => options.find(option => option.statusName === name)!;

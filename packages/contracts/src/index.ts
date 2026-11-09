@@ -5,6 +5,7 @@ import type { TenantModuleAvailabilityView } from './tenant-modules.js';
 import type { IssueWorkflow, WorkScenario } from './work-scenarios.js';
 import { issuePrioritySchema, type IssuePriority } from './priorities.js';
 import type { ProjectStatusColor } from './project-statuses.js';
+import { dutySchema, type Duty } from './issue-roles.js';
 export const idSchema = z.uuid();
 export const dateSchema = z.iso.date();
 export const dateTimeSchema = z.iso.datetime({ offset: true });
@@ -13,7 +14,6 @@ const hours = z.number().finite().min(0).max(168);
 const text = (max: number) => z.string().trim().max(max);
 export const issueStatusSchema = z.enum(['triage', 'backlog', 'planned', 'active', 'review', 'done', 'cancelled']);
 export const issueKindSchema = z.enum(['feature', 'issue']);
-export const dutySchema = z.enum(['executor', 'reviewer', 'acceptor', 'backup']);
 /** 1 familiar, 2 proficient, 3 expert. */
 export const skillLevelSchema = z.union([z.literal(1), z.literal(2), z.literal(3)]);
 export const skillLevelsSchema = z.record(z.string().trim().min(1).max(80), skillLevelSchema);
@@ -34,7 +34,8 @@ export const issueInputSchema = z.object({
   title: text(200).min(1), body: text(12_000).default(''), acceptance: text(6_000).default(''),
   priority: issuePrioritySchema.default('medium'), kind: issueKindSchema.default('feature'),
   estimateHours: hours.positive().nullable().default(null), targetDate: dateSchema.nullable().default(null),
-  reviewerId: idSchema.nullable().default(null), acceptorId: idSchema.nullable().default(null),
+  reviewerId: idSchema.nullable().default(null), testerId: idSchema.nullable().default(null),
+  acceptorId: idSchema.nullable().default(null), releaserId: idSchema.nullable().default(null),
   /** With a module and no reviewer, the module's default reviewer is used. */
   moduleId: idSchema.nullable().default(null),
   milestoneId: idSchema.nullable().default(null),
@@ -45,8 +46,8 @@ export const issueUpdateInputSchema = z.object({
   version: z.number().int().positive(), title: text(200).min(1).optional(), body: text(12_000).optional(),
   acceptance: text(6_000).optional(), priority: issuePrioritySchema.optional(),
   kind: issueKindSchema.optional(), estimateHours: hours.positive().nullable().optional(),
-  targetDate: dateSchema.nullable().optional(), reviewerId: idSchema.nullable().optional(),
-  acceptorId: idSchema.nullable().optional(), moduleId: idSchema.nullable().optional(), milestoneId: idSchema.nullable().optional(),
+  targetDate: dateSchema.nullable().optional(), reviewerId: idSchema.nullable().optional(), testerId: idSchema.nullable().optional(),
+  acceptorId: idSchema.nullable().optional(), releaserId: idSchema.nullable().optional(), moduleId: idSchema.nullable().optional(), milestoneId: idSchema.nullable().optional(),
   labels: issueLabelsSchema.optional(),
 }).strict().refine(input => Object.keys(input).length > 1, '请至少修改一个工作项字段');
 const issueBaseQuerySchema = z.object({
@@ -152,7 +153,7 @@ export const projectUpdateInputSchema = z.object({
 }).strict().refine(projectDatesInOrder, '结束日期不能早于开始日期');
 export const membershipInputSchema = z.object({
   personId: idSchema, role: z.enum(['manager', 'member']), expectedVersion: z.number().int().positive().nullable(),
-  includeDescendants: z.boolean().optional(), duties: z.array(dutySchema).max(4).optional(),
+  includeDescendants: z.boolean().optional(), duties: z.array(dutySchema).max(6).optional(),
   responsibleModules: text(1000).optional(), acceptingWork: z.boolean().optional(), validUntil: dateTimeSchema.nullable().optional(),
 }).strict().refine(input => input.role === 'manager' || input.includeDescendants !== true, '只有项目负责人可以获得子项目管理范围');
 export const adminPersonCreateInputSchema = personInputSchema.extend({ isAdmin: z.boolean() }).strict();
@@ -179,7 +180,7 @@ export const profileUpdateInputSchema = z.object({
   defaultPage: z.enum(['agent', 'home', 'projects', 'tasks']),
 }).strict();
 export const positionInputSchema = z.object({
-  name: text(60).min(1), description: text(500), defaultDuties: z.array(dutySchema).max(4),
+  name: text(60).min(1), description: text(500), defaultDuties: z.array(dutySchema).max(6),
   skills: z.array(text(80).min(1)).max(30), sortOrder: z.number().int().min(0).max(10_000),
 }).strict();
 export const positionUpdateInputSchema = positionInputSchema.extend({ version: z.number().int().positive(), archived: z.boolean() }).strict();
@@ -330,7 +331,7 @@ export type ProjectRecordView = ProjectProfileView & {
 };
 export type ProjectTreeNode = ProjectRecordView & { children: ProjectTreeNode[] };
 export type ProjectMemberView = PersonView & {
-  role: 'manager' | 'member'; membershipVersion: number; includeDescendants: boolean; duties: Array<'executor' | 'reviewer' | 'acceptor' | 'backup'>;
+  role: 'manager' | 'member'; membershipVersion: number; includeDescendants: boolean; duties: Duty[];
   responsibleModules: string; acceptingWork: boolean; validUntil: string | null;
 };
 export type AdminPersonView = PersonView & {
@@ -392,7 +393,7 @@ export type ProjectCandidateView = {
   person: PersonView;
   membership: {
     role: 'manager' | 'member';
-    duties: Array<'executor' | 'reviewer' | 'acceptor' | 'backup'>;
+    duties: Duty[];
     responsibleModules: string;
     acceptingWork: boolean;
     validUntil: string | null;
@@ -417,7 +418,7 @@ export type IssueView = {
   number: number; key: string; moduleId: string | null; milestoneId: string | null; labels: string[];
   id: string; projectId: string; teamId: string; title: string; body: string; acceptance: string;
   ownerId: string | null; priority: IssuePriority; kind: IssueKind; estimateHours: number | null; targetDate: string | null;
-  reviewerId: string | null; acceptorId: string | null; status: IssueStatus; assigneeId: string | null; assignee: PersonView | null;
+  reviewerId: string | null; testerId: string | null; acceptorId: string | null; releaserId: string | null; status: IssueStatus; assigneeId: string | null; assignee: PersonView | null;
   /** The project's status and how the project names and colors it and the priority. */
   statusId: string; statusName: string; statusColor: ProjectStatusColor; priorityLabel: string; priorityColor: ProjectStatusColor;
   assignmentStatus: AssignmentStatus | null; proposedDueAt: string | null; committedDueAt: string | null; responseNote: string | null;
@@ -517,3 +518,4 @@ export * from './automations.js';
 export * from './priorities.js';
 export * from './project-statuses.js';
 export * from './board-preferences.js';
+export * from './issue-roles.js';

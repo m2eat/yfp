@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import {
+  appointedIssueRoles,
   approveInputSchema,
   blockInputSchema,
   capacityInputSchema,
@@ -143,6 +144,14 @@ import {
   type MoveIssueStatusInput,
   type ProjectStatusView,
   type StatusChangeVia,
+  issueRoleLabels,
+  issueRoleSchema,
+  issueRoles,
+  projectRoleUpdateInputSchema,
+  type AppointedIssueRole,
+  type Duty,
+  type IssueRole,
+  type ProjectRoleUpdateInput,
 } from '@yfp/contracts';
 import {
   allocations,
@@ -158,6 +167,7 @@ import {
   issues,
   personBoardPreferences,
   projectPrioritySettings,
+  projectRoleSettings,
   projectStageSettings,
   projectStatuses,
   memberships,
@@ -1657,8 +1667,7 @@ export class WorkService {
       await this.assertPriorityEnabled(tx, actor.tenantId, projectId, parsed.priority);
       const module = parsed.moduleId ? await this.requireActiveModule(tx, actor.tenantId, projectId, parsed.moduleId) : null;
       const reviewerId = parsed.reviewerId ?? module?.reviewerId ?? null;
-      await this.assertIssueRoleEligibility(tx, actor.tenantId, projectId, reviewerId, 'reviewer');
-      await this.assertIssueRoleEligibility(tx, actor.tenantId, projectId, parsed.acceptorId, 'acceptor');
+      await this.assertIssueRolesEligible(tx, actor.tenantId, projectId, { ...parsed, reviewerId });
       if (parsed.milestoneId) await this.requireOpenMilestone(tx, actor.tenantId, projectId, parsed.milestoneId);
       const [issue] = await tx.insert(issues).values({
         moduleId: module?.id ?? null,
@@ -1666,8 +1675,8 @@ export class WorkService {
         labels: parsed.labels,
         id: randomUUID(), tenantId: actor.tenantId, projectId: authorization.project.id, teamId: authorization.project.teamId,
         title: parsed.title, body: parsed.body, acceptance: parsed.acceptance, ownerId: actor.personId, priority: parsed.priority, kind: parsed.kind,
-        estimateHours: parsed.estimateHours, targetDate: parsed.targetDate, reviewerId, acceptorId: parsed.acceptorId,
-        status: 'backlog', assigneeId: null, assignmentStatus: null,
+        estimateHours: parsed.estimateHours, targetDate: parsed.targetDate, reviewerId, testerId: parsed.testerId, acceptorId: parsed.acceptorId,
+        releaserId: parsed.releaserId, status: 'backlog', assigneeId: null, assignmentStatus: null,
         workflow,
       }).returning();
       await this.recordStatusChange(tx, actor, null, issue!);
@@ -1687,8 +1696,7 @@ export class WorkService {
       if (!issue) throw new DomainError(404, 'ISSUE_NOT_FOUND', '任务不存在');
       await this.requireWritableProject(actor, issue.projectId, true, tx);
       if (issue.rowVersion !== parsed.version) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
-      await this.assertIssueRoleEligibility(tx, actor.tenantId, issue.projectId, parsed.reviewerId, 'reviewer');
-      await this.assertIssueRoleEligibility(tx, actor.tenantId, issue.projectId, parsed.acceptorId, 'acceptor');
+      await this.assertIssueRolesEligible(tx, actor.tenantId, issue.projectId, parsed);
       if (parsed.priority && parsed.priority !== issue.priority) await this.assertPriorityEnabled(tx, actor.tenantId, issue.projectId, parsed.priority);
       if (parsed.moduleId && parsed.moduleId !== issue.moduleId) await this.requireActiveModule(tx, actor.tenantId, issue.projectId, parsed.moduleId);
       if (parsed.milestoneId && parsed.milestoneId !== issue.milestoneId) await this.requireOpenMilestone(tx, actor.tenantId, issue.projectId, parsed.milestoneId);
@@ -1700,7 +1708,9 @@ export class WorkService {
         priority: parsed.priority ?? issue.priority, kind: parsed.kind ?? issue.kind, estimateHours: parsed.estimateHours === undefined ? issue.estimateHours : parsed.estimateHours,
         targetDate: parsed.targetDate === undefined ? issue.targetDate : parsed.targetDate,
         reviewerId: parsed.reviewerId === undefined ? issue.reviewerId : parsed.reviewerId,
+        testerId: parsed.testerId === undefined ? issue.testerId : parsed.testerId,
         acceptorId: parsed.acceptorId === undefined ? issue.acceptorId : parsed.acceptorId,
+        releaserId: parsed.releaserId === undefined ? issue.releaserId : parsed.releaserId,
         rowVersion: sql`${issues.rowVersion} + 1`, updatedAt: new Date().toISOString(),
       }).where(and(eq(issues.tenantId, actor.tenantId), eq(issues.id, issueId), eq(issues.rowVersion, parsed.version))).returning();
       if (!updated) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
@@ -2109,6 +2119,24 @@ export class WorkService {
       await tx.insert(projectStageSettings).values({ tenantId: actor.tenantId, projectId, stage: target, label: parsed.label, enabled: parsed.enabled })
         .onConflictDoUpdate({ target: [projectStageSettings.tenantId, projectStageSettings.projectId, projectStageSettings.stage], set: { label: parsed.label, enabled: parsed.enabled } });
       await this.audit(tx, actor, 'workflow.stage_updated', projectId, { stage: target, label: parsed.label, enabled: parsed.enabled });
+      return this.workflowView(tx, actor.tenantId, projectId, true);
+    });
+  }
+
+  /** Renames one of the fixed issue roles in the project; an empty label restores the default name. */
+  async updateRole(actor: Actor, projectId: string, role: IssueRole, input: ProjectRoleUpdateInput): Promise<ProjectWorkflowView> {
+    const parsed = projectRoleUpdateInputSchema.parse(input);
+    const target = issueRoleSchema.parse(role);
+    return tenantTransaction(this.runtime, actor, 'work', 'work.update_role', async tx => {
+      await this.requireWritableProject(actor, projectId, true, tx);
+      const key = and(eq(projectRoleSettings.tenantId, actor.tenantId), eq(projectRoleSettings.projectId, projectId), eq(projectRoleSettings.role, target));
+      if (parsed.label) {
+        await tx.insert(projectRoleSettings).values({ tenantId: actor.tenantId, projectId, role: target, label: parsed.label })
+          .onConflictDoUpdate({ target: [projectRoleSettings.tenantId, projectRoleSettings.projectId, projectRoleSettings.role], set: { label: parsed.label } });
+      } else {
+        await tx.delete(projectRoleSettings).where(key);
+      }
+      await this.audit(tx, actor, 'workflow.role_updated', projectId, { role: target, label: parsed.label });
       return this.workflowView(tx, actor.tenantId, projectId, true);
     });
   }
@@ -2709,14 +2737,14 @@ export class WorkService {
       const { project } = await this.requireWritableProject(actor, intake.projectId, true, tx);
       const workflow = this.captureIssueWorkflow(project, parsed.issue.scenarioVersion);
       if (intake.status !== 'open' || intake.rowVersion !== parsed.version) throw new DomainError(409, 'INTAKE_CHANGED', '分诊输入已被处理，请刷新后重试');
-      await this.assertIssueRoleEligibility(tx, actor.tenantId, intake.projectId, parsed.issue.reviewerId, 'reviewer');
-      await this.assertIssueRoleEligibility(tx, actor.tenantId, intake.projectId, parsed.issue.acceptorId, 'acceptor');
+      await this.assertIssueRolesEligible(tx, actor.tenantId, intake.projectId, parsed.issue);
       await this.assertPriorityEnabled(tx, actor.tenantId, intake.projectId, parsed.issue.priority);
       const [issue] = await tx.insert(issues).values({
         id: randomUUID(), tenantId: actor.tenantId, projectId: project.id, teamId: project.teamId,
         title: parsed.issue.title, body: parsed.issue.body, acceptance: parsed.issue.acceptance, ownerId: actor.personId, priority: parsed.issue.priority,
         kind: parsed.issue.kind, estimateHours: parsed.issue.estimateHours, targetDate: parsed.issue.targetDate,
-        reviewerId: parsed.issue.reviewerId, acceptorId: parsed.issue.acceptorId, status: 'backlog',
+        reviewerId: parsed.issue.reviewerId, testerId: parsed.issue.testerId, acceptorId: parsed.issue.acceptorId,
+        releaserId: parsed.issue.releaserId, status: 'backlog',
         workflow,
       }).returning();
       await tx.update(workIntakes).set({ status: 'accepted', issueId: issue.id, rowVersion: sql`${workIntakes.rowVersion} + 1` }).where(and(
@@ -2848,7 +2876,8 @@ export class WorkService {
         number: issue.number, key: issue.key, moduleId: issue.moduleId, milestoneId: issue.milestoneId, labels: issue.labels,
         id: issue.id, projectId: issue.projectId, teamId: issue.teamId, title: issue.title, body: issue.body, acceptance: issue.acceptance,
         ownerId: issue.ownerId, priority: issue.priority, kind: issue.kind, estimateHours: issue.estimateHours, targetDate: issue.targetDate,
-        reviewerId: issue.reviewerId, acceptorId: issue.acceptorId, status: issue.status, statusId: issue.statusId, assigneeId: issue.assigneeId,
+        reviewerId: issue.reviewerId, testerId: issue.testerId, acceptorId: issue.acceptorId, releaserId: issue.releaserId, status: issue.status,
+        statusId: issue.statusId, assigneeId: issue.assigneeId,
         assignee: assignee ? toPersonView(assignee) : null, assignmentStatus: issue.assignmentStatus, proposedDueAt: issue.proposedDueAt,
         committedDueAt: issue.committedDueAt, responseNote: issue.responseNote, plannedStart: issue.plannedStart, plannedEnd: issue.plannedEnd,
         blockedReason: issue.blockedReason, actualStartedAt: issue.actualStartedAt, actualCompletedAt: issue.actualCompletedAt,
@@ -2908,15 +2937,14 @@ export class WorkService {
   }
 
 
-  private async assertIssueRoleEligibility(
-    tx: Transaction,
-    tenantId: string,
-    projectId: string,
-    personId: string | null | undefined,
-    duty: 'reviewer' | 'acceptor',
+  /** Each appointed role must go to a writable project member holding the duty of the same name. */
+  private async assertIssueRolesEligible(
+    tx: Transaction, tenantId: string, projectId: string, roles: Partial<Record<`${AppointedIssueRole}Id`, string | null>>,
   ): Promise<void> {
-    if (!personId) return;
-    await this.eligibleMember(tx, tenantId, projectId, personId, duty);
+    for (const role of appointedIssueRoles) {
+      const personId = roles[`${role}Id`];
+      if (personId) await this.eligibleMember(tx, tenantId, projectId, personId, role);
+    }
   }
 
   private async eligibleMember(
@@ -2924,7 +2952,7 @@ export class WorkService {
     tenantId: string,
     projectId: string,
     personId: string,
-    duty: 'executor' | 'reviewer' | 'acceptor',
+    duty: Exclude<Duty, 'backup'>,
   ): Promise<typeof people.$inferSelect> {
     const [row] = await tx.select({ person: people, membership: memberships }).from(people)
       .innerJoin(memberships, and(eq(memberships.tenantId, people.tenantId), eq(memberships.personId, people.id)))
@@ -2996,11 +3024,12 @@ export class WorkService {
   }
 
   private async workflowView(db: Executor, tenantId: string, projectId: string, canEdit: boolean): Promise<ProjectWorkflowView> {
-    const [statusRows, stageRows, priorityRows, counts] = await Promise.all([
+    const [statusRows, stageRows, priorityRows, roleRows, counts] = await Promise.all([
       db.select().from(projectStatuses).where(and(eq(projectStatuses.tenantId, tenantId), eq(projectStatuses.projectId, projectId)))
         .orderBy(asc(projectStatuses.position), asc(projectStatuses.createdAt), asc(projectStatuses.id)),
       db.select().from(projectStageSettings).where(and(eq(projectStageSettings.tenantId, tenantId), eq(projectStageSettings.projectId, projectId))),
       db.select().from(projectPrioritySettings).where(and(eq(projectPrioritySettings.tenantId, tenantId), eq(projectPrioritySettings.projectId, projectId))),
+      db.select().from(projectRoleSettings).where(and(eq(projectRoleSettings.tenantId, tenantId), eq(projectRoleSettings.projectId, projectId))),
       db.select({ statusId: issues.statusId, count: sql<number>`count(*)::int` }).from(issues)
         .where(and(eq(issues.tenantId, tenantId), eq(issues.projectId, projectId))).groupBy(issues.statusId),
     ]);
@@ -3029,6 +3058,9 @@ export class WorkService {
           required: level === 'medium',
         };
       }),
+      roles: issueRoles.map(role => ({
+        role, label: roleRows.find(row => row.role === role)?.label ?? issueRoleLabels[role], defaultLabel: issueRoleLabels[role],
+      })),
     };
   }
 

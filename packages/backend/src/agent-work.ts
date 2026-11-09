@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import {
+  dutySchema,
   idSchema,
   issuePrioritySchema,
   personalAssistantScopeDataSchema,
@@ -54,7 +55,7 @@ const personalWorkToolInputSchema = z.object({
 }).strict();
 const capacityToolInputSchema = z.object({ weekStart: z.iso.date() }).strict();
 const projectCandidateToolInputSchema = z.object({
-  duty: z.enum(['executor', 'reviewer', 'acceptor', 'backup']).optional(),
+  duty: dutySchema.optional(),
   weekStart: z.iso.date().optional(),
   issueId: idSchema.optional().describe('为该工作项排序候选人：模块负责人、技能与熟练度、岗位、容量、职级与当前负载'),
 }).strict();
@@ -81,6 +82,10 @@ const agentIssueFieldsSchema = z.object({
   moduleId: idSchema.nullable().optional().describe('所属模块（来自 work_list_modules）；创建时未指定评审人则使用模块默认评审人'),
   milestoneId: idSchema.nullable().optional().describe('所属里程碑（来自 work_list_milestones，须未关闭）'),
   labels: z.array(z.string().trim().min(1).max(30)).max(10).optional().describe('标签，最多 10 个；修改时整体替换'),
+  reviewerId: idSchema.nullable().optional().describe('评审人，须是有评审职责的项目成员（可用 work_list_project_candidates 按 duty 查找）'),
+  testerId: idSchema.nullable().optional().describe('测试人，须有测试职责'),
+  acceptorId: idSchema.nullable().optional().describe('验收人，须有验收职责'),
+  releaserId: idSchema.nullable().optional().describe('发布人，须有发布职责'),
 }).strict();
 const createIssueToolInputSchema = agentIssueFieldsSchema;
 const updateIssueToolInputSchema = agentIssueFieldsSchema.partial().extend({

@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import type { IssueStatus } from './index.js';
 import type { IssuePriority } from './priorities.js';
+import type { ProjectRoleView } from './issue-roles.js';
 
 /** Tag colors a project status may use. */
 export const projectStatusColors = ['grey', 'blue', 'cyan', 'green', 'orange', 'red', 'purple', 'violet', 'indigo', 'teal', 'amber', 'pink'] as const;
@@ -40,10 +41,10 @@ export type ProjectPriorityView = {
   /** `medium` is the default level and stays enabled. */
   required: boolean;
 };
-/** How a project names and shows its stages, statuses and priority levels. */
+/** How a project names and shows its stages, statuses, priority levels and roles. */
 export type ProjectWorkflowView = {
   projectId: string; canEdit: boolean;
-  stages: ProjectStageView[]; statuses: ProjectWorkflowStatusView[]; priorities: ProjectPriorityView[];
+  stages: ProjectStageView[]; statuses: ProjectWorkflowStatusView[]; priorities: ProjectPriorityView[]; roles: ProjectRoleView[];
 };
 
 const label = (max: number) => z.string().trim().max(max).nullable().transform(value => value ? value : null);

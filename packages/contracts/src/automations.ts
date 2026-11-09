@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { issuePrioritySchema } from './priorities.js';
 
 export const automationRecipientRoleSchema = z.enum([
-  'assignee', 'reviewer', 'acceptor', 'creator', 'project_lead', 'project_managers', 'module_owner', 'assignee_manager', 'actor_manager',
+  'assignee', 'reviewer', 'tester', 'acceptor', 'releaser', 'creator', 'project_lead', 'project_managers', 'module_owner', 'assignee_manager', 'actor_manager',
 ]);
 const hhmm = z.string().regex(/^([01][0-9]|2[0-3]):[0-5][0-9]$/, '时间格式为 HH:MM');
 

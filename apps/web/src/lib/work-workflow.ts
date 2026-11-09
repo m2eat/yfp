@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { issuePriorities, issuePriorityLabels, type IssuePriority, type IssueStatus, type ProjectWorkflowView } from "@yfp/contracts";
+import { issuePriorities, issuePriorityLabels, issueRoleLabels, type IssuePriority, type IssueRole, type IssueStatus, type ProjectWorkflowView } from "@yfp/contracts";
 
 import { workApi } from "@/lib/work-api";
 
@@ -21,6 +21,10 @@ export function priorityChoices(workflow: ProjectWorkflowView | undefined, curre
 
 export function priorityName(workflow: ProjectWorkflowView | undefined, level: IssuePriority): string {
   return workflow?.priorities.find(entry => entry.level === level)?.label ?? issuePriorityLabels[level];
+}
+
+export function roleName(workflow: ProjectWorkflowView | undefined, role: IssueRole): string {
+  return workflow?.roles.find(entry => entry.role === role)?.label ?? issueRoleLabels[role];
 }
 
 export function stageName(workflow: ProjectWorkflowView | undefined, stage: IssueStatus): string | undefined {

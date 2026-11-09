@@ -1,4 +1,7 @@
 import type {
+  Duty,
+  IssueRole,
+  ProjectRoleUpdateInput,
   BlockInput,
   CodeConnectionList,
   CodeConnectionView,
@@ -249,7 +252,7 @@ export const workApi = {
     request<{ secret: string; view: CodeWebhookView }>(`/code-connections/${connectionId}/webhook/secret`, { method: "POST", csrfToken }),
   setCodeWebhookAutoAdvance: (connectionId: string, autoAdvance: boolean, csrfToken: string) =>
     request<CodeWebhookView>(`/code-connections/${connectionId}/webhook`, { method: "PUT", csrfToken, body: { autoAdvance } }),
-  candidates: (projectId: string, issueId: string, duty: "executor" | "reviewer" | "acceptor" | "backup" = "executor") =>
+  candidates: (projectId: string, issueId: string, duty: Duty = "executor") =>
     request<ProjectCandidateView[]>(`/projects/${projectId}/candidates?issueId=${encodeURIComponent(issueId)}&duty=${duty}`),
   labels: (projectId: string) => request<Array<{ label: string; count: number }>>(`/projects/${projectId}/labels`),
   milestones: (projectId: string) => request<MilestoneView[]>(`/projects/${projectId}/milestones`),
@@ -266,6 +269,8 @@ export const workApi = {
     request<BoardPreferencesView>(`/projects/${projectId}/board-preferences/me`, { method: "PUT", csrfToken, body: input }),
   updateStage: (projectId: string, stage: IssueStatus, input: ProjectStageUpdateInput, csrfToken: string) =>
     request<ProjectWorkflowView>(`/projects/${projectId}/workflow/stages/${stage}`, { method: "PUT", csrfToken, body: input }),
+  updateRole: (projectId: string, role: IssueRole, input: ProjectRoleUpdateInput, csrfToken: string) =>
+    request<ProjectWorkflowView>(`/projects/${projectId}/workflow/roles/${role}`, { method: "PUT", csrfToken, body: input }),
   updatePriorityLevel: (projectId: string, level: IssuePriority, input: ProjectPriorityUpdateInput, csrfToken: string) =>
     request<ProjectWorkflowView>(`/projects/${projectId}/workflow/priorities/${level}`, { method: "PUT", csrfToken, body: input }),
   createStatus: (projectId: string, input: ProjectStatusCreateInput, csrfToken: string) =>

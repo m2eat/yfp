@@ -5,6 +5,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { IconEditStroked, IconFolderOpenStroked, IconPlus, IconUserAdd } from "@douyinfe/semi-icons";
 import { Banner, Button, Card, Form, Input, Modal, Pagination, Select, Table, Tabs, Tag, Toast } from "@douyinfe/semi-ui";
 import type { ColumnProps } from "@douyinfe/semi-ui/lib/es/table/interface";
+import { duties, dutyLabels } from "@yfp/contracts";
 import type { MembershipInput, PersonInput, ProjectCreateInput, ProjectMemberView, ProjectRecordView, ProjectStatus, ProjectUpdateInput, ProjectView, TeamView, WorkScenarioCheck, WorkScenarioField, WorkScenarioUpdateInput } from "@yfp/contracts";
 
 import { getProjectIntegrationSlots } from "@/lib/ui-contributions";
@@ -900,12 +901,6 @@ type DutyValues = {
   acceptingWork?: "yes" | "no";
   validUntil?: Date | string | null;
 };
-const dutyLabels: Record<ProjectMemberDuty["duties"][number], string> = {
-  executor: "执行",
-  reviewer: "审核",
-  acceptor: "验收",
-  backup: "备援",
-};
 
 
 function ProjectDutyDialog({ member, project, onSaved }: { member: ProjectMemberDuty; project: ProjectRecordView; onSaved: () => void }) {
@@ -997,9 +992,9 @@ function ProjectDutyDialog({ member, project, onSaved }: { member: ProjectMember
                 extraText="职责用于当前项目的派单和审核资格。"
                 field="duties"
                 label="职责"
-                maxTagCount={4}
+                maxTagCount={6}
                 multiple
-                optionList={[{ label: "执行", value: "executor" }, { label: "审核", value: "reviewer" }, { label: "验收", value: "acceptor" }, { label: "备援", value: "backup" }]}
+                optionList={duties.map(duty => ({ label: dutyLabels[duty], value: duty }))}
               />
               <Form.Input
                 extraText="仅作协作说明，不会形成硬性派单资格。"

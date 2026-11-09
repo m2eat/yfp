@@ -4,7 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { FormApi } from "@douyinfe/semi-ui/lib/es/form/interface";
 import { Banner, Button, Card, Dropdown, Form, Modal, TabPane, Tabs, Tag, Toast } from "@douyinfe/semi-ui";
 import { IconAlertCircle, IconArrowLeft, IconCalendarClock, IconChevronDown, IconEditStroked, IconPlus, IconTickCircle } from "@douyinfe/semi-icons";
-import { workScenarioDefaults, type IssueTransitionOption, type MilestoneView, type ProjectModuleView, type WorkScenario } from "@yfp/contracts";
+import { workScenarioDefaults, type IssueRole, type IssueTransitionOption, type MilestoneView, type ProjectModuleView, type WorkScenario } from "@yfp/contracts";
 
 import { MarkdownSourceField, MarkdownView, type MarkdownViewSource } from "@/components/markdown-view";
 import { ReminderDialog } from "@/components/project-integrations";
@@ -41,7 +41,7 @@ import {
   workApi,
 } from "@/lib/work-api";
 import "./tasks-page.css";
-import { priorityChoices, useProjectWorkflow } from "@/lib/work-workflow";
+import { priorityChoices, roleName, useProjectWorkflow } from "@/lib/work-workflow";
 import { endpoint } from "@/lib/api";
 import { IssueImportDialog } from "@/components/issue-import-dialog";
 
@@ -56,7 +56,9 @@ type IssueFormValues = {
   estimateHours?: string;
   targetDate?: Date | string | null;
   reviewerId?: string | null;
+  testerId?: string | null;
   acceptorId?: string | null;
+  releaserId?: string | null;
   moduleId?: string | null;
   milestoneId?: string | null;
   labels?: string[];
@@ -88,7 +90,9 @@ function issueInput(values: IssueFormValues): IssuePayloadValues | null {
     estimateHours,
     targetDate: asDateString(values.targetDate),
     reviewerId: values.reviewerId || null,
+    testerId: values.testerId || null,
     acceptorId: values.acceptorId || null,
+    releaserId: values.releaserId || null,
     moduleId: values.moduleId || null,
     milestoneId: values.milestoneId || null,
     labels: (values.labels ?? []).map(label => label.trim()).filter(Boolean).slice(0, 10),
@@ -159,9 +163,13 @@ function IssueFields({ projectId, currentPriority, people, scenario, disabled = 
     {strict ? <div className="grid gap-4 sm:grid-cols-2">
       <Form.Input allowEmptyString disabled={disabled} field="estimateHours" label="估算工时" min="0" step="0.5" type="number" />
       {visible.has("targetDate") ? <Form.DatePicker disabled={disabled} field="targetDate" format="yyyy-MM-dd" label="目标日期" /> : null}
-      {includePeople ? <Form.Select disabled={disabled} field="reviewerId" filter label="评审人" optionList={peopleOptions} /> : null}
-      {includePeople ? <Form.Select disabled={disabled} field="acceptorId" filter label="验收人" optionList={peopleOptions} /> : null}
+      {includePeople ? <Form.Select disabled={disabled} field="reviewerId" filter label={roleName(workflow.data, "reviewer")} optionList={peopleOptions} /> : null}
+      {includePeople ? <Form.Select disabled={disabled} field="acceptorId" filter label={roleName(workflow.data, "acceptor")} optionList={peopleOptions} /> : null}
     </div> : visible.has("targetDate") ? <Form.DatePicker disabled={disabled} field="targetDate" format="yyyy-MM-dd" label="目标日期" /> : null}
+    {includePeople ? <div className="grid gap-4 sm:grid-cols-2">
+      <Form.Select disabled={disabled} extraText="须有测试职责。" field="testerId" filter label={roleName(workflow.data, "tester")} optionList={peopleOptions} />
+      <Form.Select disabled={disabled} extraText="须有发布职责。" field="releaserId" filter label={roleName(workflow.data, "releaser")} optionList={peopleOptions} />
+    </div> : null}
   </>;
 }
 
@@ -412,7 +420,7 @@ function DetailEditor({ item, people, scenario, onSaved }: { item: WorkItem; peo
   }
   if (!draftItem) return <Button icon={<IconEditStroked />} onClick={() => { setError(null); setDraftItem(item); }} theme="outline">编辑详情</Button>;
   return <Form<IssueFormValues> autoScrollToError onSubmitFail={focusFirstInvalidField} className="work-detail-editor"
-    initValues={{ title: draftItem.title, body: draftItem.body, acceptance: draftItem.acceptance, kind: draftItem.kind, priority: draftItem.priority, estimateHours: draftItem.estimateHours === null ? "" : String(draftItem.estimateHours), targetDate: draftItem.targetDate ?? undefined, reviewerId: draftItem.reviewerId, acceptorId: draftItem.acceptorId, moduleId: draftItem.moduleId ?? "", milestoneId: draftItem.milestoneId ?? "", labels: draftItem.labels }}
+    initValues={{ title: draftItem.title, body: draftItem.body, acceptance: draftItem.acceptance, kind: draftItem.kind, priority: draftItem.priority, estimateHours: draftItem.estimateHours === null ? "" : String(draftItem.estimateHours), targetDate: draftItem.targetDate ?? undefined, reviewerId: draftItem.reviewerId, testerId: draftItem.testerId, acceptorId: draftItem.acceptorId, releaserId: draftItem.releaserId, moduleId: draftItem.moduleId ?? "", milestoneId: draftItem.milestoneId ?? "", labels: draftItem.labels }}
     key={`${draftItem.id}:${draftItem.rowVersion}`} onValueChange={() => setDirty(true)} onSubmit={submit}>{draftItem.rowVersion !== item.rowVersion ? <Banner closeIcon={null} fullMode={false} type="warning" title="内容已被更新" description="上方详情已显示最新事实；你的输入和原始版本仍保留。核对后可取消本次编辑，再从最新版本重新编辑。" /> : null}
   <IssueFields currentMilestoneId={item.milestoneId} currentModuleId={item.moduleId} currentPriority={item.priority} projectId={item.projectId} includePeople labels={(projectLabels.data ?? []).map(entry => entry.label)} milestones={milestones.data ?? []} markdown={{ body: draftItem.body, acceptance: draftItem.acceptance }} modules={modules.data ?? []} people={people} scenario={scenario} source={issueResource(item.id)} />
   {error ? <Banner bordered description={error} fullMode={false} title="未保存" type="danger" /> : null}
@@ -603,6 +611,17 @@ function RequirementContent({ item, scenario }: { item: WorkItem; scenario: Work
   </div>;
 }
 
+/** The item's people after the assignee, in role order; simple work has no review or acceptance. */
+function issueRolePeople(item: WorkItem, simple: boolean): Array<{ role: IssueRole; personId: string | null }> {
+  return [
+    { role: "creator" as const, personId: item.ownerId },
+    ...simple ? [] : [{ role: "reviewer" as const, personId: item.reviewerId }],
+    { role: "tester" as const, personId: item.testerId },
+    ...simple ? [] : [{ role: "acceptor" as const, personId: item.acceptorId }],
+    { role: "releaser" as const, personId: item.releaserId },
+  ];
+}
+
 export function TaskDetailSurface({ taskId, initialIntent, embedded = false }: { taskId: string; initialIntent?: DetailIntent; embedded?: boolean }) {
   const { project, projectId: collectionProjectId, session, workAvailable, workContext } = useWorkspace();
   const projectAncestors = workContext?.projectAncestors ?? [];
@@ -631,6 +650,7 @@ export function TaskDetailSurface({ taskId, initialIntent, embedded = false }: {
     enabled: workAvailable && Boolean(detail.data?.projectId),
   });
   const commitments = useQuery({ queryKey: ["commitments", taskId], queryFn: () => workApi.commitments(taskId), enabled: Boolean(taskId) });
+  const workflow = useProjectWorkflow(detail.data?.projectId);
 
   useEffect(() => { setScheduleOpen(requestedSchedule); if (requestedSchedule) setScheduleVisited(true); }, [requestedSchedule, taskId]);
   if (detail.isPending) return <LoadingPanel rows={5} />;
@@ -718,15 +738,16 @@ export function TaskDetailSurface({ taskId, initialIntent, embedded = false }: {
         <TabPane itemKey="info" tab="基本信息">
           <section className="work-detail-overview" aria-label="需求基本信息">
             <dl className="work-plan-dates work-detail-facts">
-              <div><dt>执行负责人</dt><dd>{item.assignee?.name ?? "未分配"}</dd></div>
+              <div><dt>{roleName(workflow.data, "assignee")}</dt><dd>{item.assignee?.name ?? "未分配"}</dd></div>
               {item.committedDueAt || itemScenario.visibleFields.includes("targetDate") ? <div><dt>{item.committedDueAt ? "承诺截止" : "目标日期"}</dt><dd>{item.committedDueAt ? formatDateTime(item.committedDueAt) : formatDate(item.targetDate)}</dd></div> : null}
               <div><dt>所属项目</dt><dd>{projectLabel}</dd></div>
               <div><dt>固定流程</dt><dd>{simpleWorkflow ? "简洁协作" : "严格安排"} · 契约 v{item.workflow.contractVersion} · 配置 v{item.workflow.scenarioVersion}</dd></div>
               <div><dt>创建时间</dt><dd>{formatDateTime(item.createdAt)}</dd></div>
               {item.committedDueAt && itemScenario.visibleFields.includes("targetDate") ? <div><dt>目标日期</dt><dd>{formatDate(item.targetDate)}</dd></div> : null}
               <div><dt>计划区间</dt><dd>{formatDate(item.plannedStart)} — {formatDate(item.plannedEnd)}</dd></div>
-              {!simpleWorkflow ? <div><dt>评审人</dt><dd>{item.reviewerId ? people.find(person => person.id === item.reviewerId)?.name ?? item.reviewerId : "未指定"}</dd></div> : null}
-              {!simpleWorkflow ? <div><dt>验收人</dt><dd>{item.acceptorId ? people.find(person => person.id === item.acceptorId)?.name ?? item.acceptorId : "未指定"}</dd></div> : null}
+              {issueRolePeople(item, simpleWorkflow).map(({ role, personId }) => <div key={role}>
+                <dt>{roleName(workflow.data, role)}</dt><dd>{personId ? people.find(person => person.id === personId)?.name ?? personId : "未指定"}</dd>
+              </div>)}
             </dl>
             {simpleWorkflow ? <Banner bordered closeIcon={null} description="此工作项固定为简洁协作：项目管理者直接分派，实际负责人确认后开始并完成；不会要求工时、容量、评审或验收。" fullMode={false} title="简洁协作流程" type="info" /> : null}
             <fieldset className="work-detail-actions work-detail-actions--primary" disabled={!workAvailable} style={{ border: 0, padding: 0, minWidth: 0 }}>

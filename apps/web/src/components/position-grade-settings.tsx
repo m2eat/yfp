@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { IconEditStroked, IconPlus } from "@douyinfe/semi-icons";
 import { Banner, Button, Form, Modal, Table, Tag, Toast } from "@douyinfe/semi-ui";
 import type { ColumnProps } from "@douyinfe/semi-ui/lib/es/table/interface";
+import { dutyLabels, type Duty } from "@yfp/contracts";
 import type { GradeView, PositionView } from "@yfp/contracts";
 
 import { api } from "@/lib/api";
@@ -11,8 +12,6 @@ import { useWorkspace } from "@/components/workspace";
 import { ErrorPanel, LoadingPanel } from "@/components/states";
 
 const dialogWidth = "min(560px, calc(100vw - 32px))";
-type Duty = PositionView["defaultDuties"][number];
-const dutyLabels: Record<Duty, string> = { executor: "执行", reviewer: "评审", acceptor: "验收", backup: "备份" };
 const dutyOptions = (Object.keys(dutyLabels) as Duty[]).map((value) => ({ label: dutyLabels[value], value }));
 
 type PositionValues = { name?: string; description?: string; defaultDuties?: Duty[]; skills?: string; sortOrder?: number; archived?: boolean };

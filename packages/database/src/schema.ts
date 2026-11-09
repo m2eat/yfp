@@ -2,7 +2,7 @@ import { sql } from 'drizzle-orm';
 import { pgTable, uuid, text, boolean, integer, doublePrecision, timestamp, date, jsonb, bigserial, primaryKey, unique, uniqueIndex, foreignKey, check, index } from 'drizzle-orm/pg-core';
 import type { PgTableExtraConfigValue } from 'drizzle-orm/pg-core';
 import type { DomainEventVia } from './event-schema.js';
-import type { ProposalContent, IssueStatus, AssignmentStatus, RunStatus, IssueKind, IssuePriority, ProjectStatusColor, CardField, AssistantScope, ResourceRef, AssistantCapabilitySnapshot, AssistantTaskInput, NotificationSource, WorkScenario, IssueWorkflow } from '@yfp/contracts';
+import type { ProposalContent, IssueStatus, AssignmentStatus, RunStatus, IssueKind, IssuePriority, ProjectStatusColor, CardField, Duty, IssueRole, AssistantScope, ResourceRef, AssistantCapabilitySnapshot, AssistantTaskInput, NotificationSource, WorkScenario, IssueWorkflow } from '@yfp/contracts';
 
 export const tenants = pgTable('tenants', {
   id: uuid().defaultRandom().primaryKey(), name: text().notNull(),
@@ -85,12 +85,12 @@ export const projectKeyAliases = pgTable('project_key_aliases', {
 export const positions = pgTable('positions', {
   id: uuid().defaultRandom().primaryKey(), tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
   name: text().notNull(), description: text().notNull().default(''),
-  defaultDuties: text('default_duties').array().$type<Array<'executor' | 'reviewer' | 'acceptor' | 'backup'>>().notNull().default(sql`'{}'::text[]`),
+  defaultDuties: text('default_duties').array().$type<Duty[]>().notNull().default(sql`'{}'::text[]`),
   skills: text().array().notNull().default(sql`'{}'::text[]`),
   sortOrder: integer('sort_order').notNull().default(0), archived: boolean().notNull().default(false),
   rowVersion: integer('row_version').notNull().default(1),
 }, t => [unique().on(t.tenantId, t.id), unique('positions_name_unique').on(t.tenantId, t.name),
-  check('position_default_duties', sql`${t.defaultDuties} <@ array['executor','reviewer','acceptor','backup']::text[]`),
+  check('position_default_duties', sql`${t.defaultDuties} <@ array['executor','reviewer','tester','acceptor','releaser','backup']::text[]`),
 ]);
 /** Ordered seniority levels; a higher rank is more senior. */
 export const grades = pgTable('grades', {
@@ -164,13 +164,13 @@ export const projects = pgTable('projects', {
 ]);
 export const memberships = pgTable('memberships', {
   tenantId: uuid('tenant_id').notNull(), projectId: uuid('project_id').notNull(), personId: uuid('person_id').notNull(),
-  duties: text().array().$type<Array<'executor' | 'reviewer' | 'acceptor' | 'backup'>>().notNull().default(sql`array['executor']::text[]`),
+  duties: text().array().$type<Duty[]>().notNull().default(sql`array['executor']::text[]`),
   responsibleModules: text('responsible_modules').notNull().default(''), acceptingWork: boolean('accepting_work').notNull().default(true),
   rowVersion: integer('row_version').notNull().default(1),
 }, t => [primaryKey({ columns: [t.tenantId, t.projectId, t.personId] }),
   foreignKey({ columns: [t.tenantId, t.projectId], foreignColumns: [projects.tenantId, projects.id] }),
   foreignKey({ columns: [t.tenantId, t.personId], foreignColumns: [people.tenantId, people.id] }),
-  check('membership_duties', sql`${t.duties} <@ array['executor','reviewer','acceptor','backup']::text[]`),
+  check('membership_duties', sql`${t.duties} <@ array['executor','reviewer','tester','acceptor','releaser','backup']::text[]`),
 ]);
 export const capacityWindows = pgTable('capacity_windows', {
   tenantId: uuid('tenant_id').notNull(), personId: uuid('person_id').notNull(), weekStart: date('week_start').notNull(),
@@ -211,6 +211,15 @@ export const projectStageSettings = pgTable('project_stage_settings', {
   check('project_stage_setting_optional', sql`${t.enabled} or ${t.stage} in ('triage','review')`),
   check('project_stage_setting_label', sql`${t.label} is null or char_length(${t.label}) between 1 and 20`),
 ]);
+/** A project's display names for the fixed issue roles; only renamed roles have a row. */
+export const projectRoleSettings = pgTable('project_role_settings', {
+  tenantId: uuid('tenant_id').notNull(), projectId: uuid('project_id').notNull(), role: text().$type<IssueRole>().notNull(),
+  label: text().notNull(),
+}, t => [primaryKey({ columns: [t.tenantId, t.projectId, t.role] }),
+  foreignKey({ columns: [t.tenantId, t.projectId], foreignColumns: [projects.tenantId, projects.id] }).onDelete('cascade'),
+  check('project_role_setting_role', sql`${t.role} in ('creator','assignee','reviewer','tester','acceptor','releaser')`),
+  check('project_role_setting_label', sql`char_length(${t.label}) between 1 and 10`),
+]);
 /** A project's changes to how a priority level is shown and whether it can be chosen; the levels and their order are fixed. */
 export const projectPrioritySettings = pgTable('project_priority_settings', {
   tenantId: uuid('tenant_id').notNull(), projectId: uuid('project_id').notNull(), level: text().$type<IssuePriority>().notNull(),
@@ -241,7 +250,7 @@ export const issues = pgTable('issues', {
   title: text().notNull(), body: text().notNull().default(''), acceptance: text().notNull().default(''), ownerId: uuid('owner_id'),
   priority: text().$type<IssuePriority>().notNull().default('medium'), kind: text().$type<IssueKind>().notNull().default('feature'),
   estimateHours: doublePrecision('estimate_hours'), status: text().$type<IssueStatus>().notNull().default('triage'), assigneeId: uuid('assignee_id'),
-  reviewerId: uuid('reviewer_id'), acceptorId: uuid('acceptor_id'), assignmentStatus: text('assignment_status').$type<AssignmentStatus>(), targetDate: date('target_date'),
+  reviewerId: uuid('reviewer_id'), testerId: uuid('tester_id'), acceptorId: uuid('acceptor_id'), releaserId: uuid('releaser_id'), assignmentStatus: text('assignment_status').$type<AssignmentStatus>(), targetDate: date('target_date'),
   plannedStart: date('planned_start'), plannedEnd: date('planned_end'), proposedDueAt: timestamp('proposed_due_at', { withTimezone: true, mode: 'string' }),
   committedDueAt: timestamp('committed_due_at', { withTimezone: true, mode: 'string' }), responseNote: text('response_note'), blockedReason: text('blocked_reason'),
   actualStartedAt: timestamp('actual_started_at', { withTimezone: true, mode: 'string' }), actualCompletedAt: timestamp('actual_completed_at', { withTimezone: true, mode: 'string' }),
@@ -271,6 +280,8 @@ export const issues = pgTable('issues', {
   foreignKey({ columns: [t.tenantId, t.assigneeId], foreignColumns: [people.tenantId, people.id] }),
   foreignKey({ columns: [t.tenantId, t.reviewerId], foreignColumns: [people.tenantId, people.id] }),
   foreignKey({ columns: [t.tenantId, t.acceptorId], foreignColumns: [people.tenantId, people.id] }),
+  foreignKey({ columns: [t.tenantId, t.testerId], foreignColumns: [people.tenantId, people.id] }),
+  foreignKey({ columns: [t.tenantId, t.releaserId], foreignColumns: [people.tenantId, people.id] }),
   check('issue_status', sql`${t.status} in ('triage','backlog','planned','active','review','done','cancelled')`),
   check('issue_kind', sql`${t.kind} in ('feature','issue')`), check('issue_priority', sql`${t.priority} in ('urgent','high','medium','low','none')`),
   check('issue_estimate', sql`${t.estimateHours} is null or ${t.estimateHours} > 0 and ${t.estimateHours} <= 168`),

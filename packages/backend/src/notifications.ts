@@ -456,6 +456,14 @@ export class NotificationService {
     if (record.targetType === 'person' && record.action === 'accept_review' && access.assignment) {
       elements.push({ behaviors: [{ type: 'callback', value: { action: 'accept_review', idempotencyKey: record.id, objectId: access.assignment.objectId, version: access.assignment.version } }], element_id: 'acceptReview', tag: 'button', text: { content: '验收通过', tag: 'plain_text' }, type: 'primary_filled' });
       elements.push({ behaviors: [{ default_url: targetUrl, type: 'open_url' }], element_id: 'openObject', tag: 'button', text: { content: '查看并退回', tag: 'plain_text' }, type: 'default' });
+    } else if (record.targetType === 'person' && record.action === 'pass_handoff' && access.assignment) {
+      // Passing needs nothing more than the click; sending back needs a reason, so it opens the page.
+      if (access.pass) {
+        elements.push({ behaviors: [{ type: 'callback', value: { action: 'pass_handoff', idempotencyKey: record.id, objectId: access.assignment.objectId, version: access.assignment.version } }], element_id: 'passHandoff', tag: 'button', text: { content: `通过，移到「${access.pass.statusName}」`, tag: 'plain_text' }, type: 'primary_filled' });
+      } else {
+        elements.push({ behaviors: [{ default_url: targetUrl, type: 'open_url' }], element_id: 'openObject', tag: 'button', text: { content: '打开详情', tag: 'plain_text' }, type: 'primary_filled' });
+      }
+      elements.push({ behaviors: [{ default_url: this.intentUrl(targetUrl, access.assignment.version, 'send-back'), type: 'open_url' }], element_id: 'sendBack', tag: 'button', text: { content: '打回', tag: 'plain_text' }, type: 'default' });
     } else if (record.targetType === 'person' && record.action === 'respond_assignment' && access.assignment) {
       elements.push({ behaviors: [{ type: 'callback', value: { action: 'accept_assignment', idempotencyKey: record.id, objectId: access.assignment.objectId, version: access.assignment.version } }], element_id: 'acceptTask', tag: 'button', text: { content: '确认接受任务', tag: 'plain_text' }, type: 'primary_filled' });
       elements.push({ behaviors: [{ default_url: this.intentUrl(targetUrl, access.assignment.version, 'report-conflict'), type: 'open_url' }], element_id: 'reportConflict', tag: 'button', text: { content: '反馈冲突', tag: 'plain_text' }, type: 'default' });
@@ -465,7 +473,7 @@ export class NotificationService {
     return { msgType: 'interactive', content: { body: { elements }, config: { enable_forward: false, enable_forward_interaction: false, width_mode: 'fill' }, header: { template: 'blue', title: { content: '协作提醒', tag: 'plain_text' } }, schema: '2.0' } };
   }
 
-  private intentUrl(targetUrl: string, version: number | null, intent: 'report-conflict' | 'submit-review'): string {
+  private intentUrl(targetUrl: string, version: number | null, intent: 'report-conflict' | 'submit-review' | 'send-back'): string {
     const url = new URL(targetUrl);
     url.searchParams.set('intent', intent);
     if (version !== null) url.searchParams.set('version', String(version));

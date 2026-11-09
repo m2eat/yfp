@@ -21,6 +21,8 @@ export type NotificationSourceAccess = { objectPath: string };
 export type NotificationDispatchAccess = NotificationSourceAccess & {
   assignment: { objectId: string; version: number } | null;
   groupReceiveId: string | null;
+  /** For a handoff card, the status "通过" moves the work to; null when the card cannot move it. */
+  pass?: { statusName: string } | null;
 };
 export type NotificationPreviewQualification = NotificationSourceAccess & {
   bindings: Array<{ id: string; name: string }>;

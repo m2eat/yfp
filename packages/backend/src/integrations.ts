@@ -1,7 +1,7 @@
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, desc, eq, inArray } from 'drizzle-orm';
 import { cardActionInputSchema, notificationSourceSchema, type Actor } from '@yfp/contracts';
 import type { Runtime } from '@yfp/database';
-import { externalIdentities, feishuCallbackEvents, moduleJobs, notificationDeliveries, people, tenants } from '@yfp/database';
+import { externalIdentities, feishuCallbackEvents, issueStatusChanges, moduleJobs, notificationDeliveries, people, tenants } from '@yfp/database';
 import { DomainError } from './errors.js';
 import { tenantTransaction, type ModuleTransaction } from './tenant-transaction.js';
 import {
@@ -33,9 +33,18 @@ type CallbackEvent = typeof feishuCallbackEvents.$inferSelect;
 type JobRecord = { id: string; tenantId: string; payload: Record<string, unknown> };
 
 /** The delivery a card action must come from. */
-function deliveryActionFor(action: 'accept_assignment' | 'accept_review' | string): 'respond_assignment' | 'accept_review' {
-  return action === 'accept_review' ? 'accept_review' : 'respond_assignment';
+function deliveryActionFor(action: 'accept_assignment' | 'accept_review' | 'pass_handoff' | string): 'respond_assignment' | 'accept_review' | 'pass_handoff' {
+  return action === 'accept_review' || action === 'pass_handoff' ? action : 'respond_assignment';
 }
+
+/** Actions that may complete work, which refreshes code evidence outside any transaction, so they run once validated. */
+function appliedAfterValidation(action: string): boolean {
+  return action === 'accept_review' || action === 'pass_handoff';
+}
+
+const receivedToast: Record<string, string> = {
+  accept_review: '已收到验收请求，正在处理。', pass_handoff: '已收到，正在推进到下一步。', accept_assignment: '已收到确认请求，正在处理。',
+};
 
 export class IntegrationService {
   private bot?: FeishuBotService;
@@ -114,6 +123,15 @@ export class IntegrationService {
     if (!identity) throw new DomainError(403, 'FEISHU_OPERATOR_UNKNOWN', '飞书卡片操作者未映射为当前在职系统人员。');
 
     const command = parsedAction.data;
+    if (command.action === 'pass_handoff') {
+      // Answer a stale card or a refused gate on the card itself instead of queueing a move that will fail.
+      try {
+        await this.workService().handoffPass({ tenantId: identity.tenantId, personId: identity.personId }, command.objectId, command.version);
+      } catch (error) {
+        if (error instanceof DomainError) return { toast: { type: 'warning', content: error.message } };
+        throw error;
+      }
+    }
     const frozenWorkEpoch = await this.deliveryWorkEpoch(identity.tenantId, command.idempotencyKey);
     const inserted = await tenantTransaction(
       this.runtime,
@@ -198,7 +216,7 @@ export class IntegrationService {
       },
     );
     return inserted
-      ? { toast: { type: 'success', content: command.action === 'accept_review' ? '已收到验收请求，正在处理。' : '已收到确认请求，正在处理。' } }
+      ? { toast: { type: 'success', content: receivedToast[command.action]! } }
       : { toast: { type: 'info', content: '该卡片动作已处理或正在处理，请回到工作项查看当前状态。' } };
   }
 
@@ -222,7 +240,7 @@ export class IntegrationService {
     }
     if (event.status === 'accepted' || event.status === 'rejected') return;
     // An acceptance runs after its own validation commits, so a retry may find it `processing`.
-    if (event.status !== 'queued' && !(event.status === 'processing' && event.action === 'accept_review')) {
+    if (event.status !== 'queued' && !(event.status === 'processing' && appliedAfterValidation(event.action))) {
       quarantineModuleJob('飞书回调事件不是可执行的排队状态。');
     }
 
@@ -254,7 +272,7 @@ export class IntegrationService {
             eq(feishuCallbackEvents.jobId, execution.id),
           )).for('update');
           if (!current || current.status === 'accepted' || current.status === 'rejected') return;
-          if (current.status !== 'queued' && !(current.status === 'processing' && current.action === 'accept_review')) {
+          if (current.status !== 'queued' && !(current.status === 'processing' && appliedAfterValidation(current.action))) {
             quarantineModuleJob('飞书回调事件状态与任务执行不匹配。');
           }
 
@@ -263,7 +281,7 @@ export class IntegrationService {
             quarantineModuleJob('飞书回调当前身份不再与任务原始操作者匹配。');
           }
           await this.assertCallbackDelivery(current, actor, frozenWorkEpoch, tx);
-          if (current.action === 'accept_review') {
+          if (appliedAfterValidation(current.action)) {
             // Acceptance refreshes code evidence outside any transaction; it runs once this validation commits.
             await tx.update(feishuCallbackEvents).set({ status: 'processing' }).where(and(
               eq(feishuCallbackEvents.eventId, current.eventId), eq(feishuCallbackEvents.tenantId, execution.tenantId),
@@ -284,7 +302,7 @@ export class IntegrationService {
           ));
         },
       );
-      if (acceptAs) await this.applyAcceptance(execution, event, acceptAs);
+      if (acceptAs) await (event.action === 'pass_handoff' ? this.applyPass(execution, event, acceptAs) : this.applyAcceptance(execution, event, acceptAs));
     } catch (error) {
       if (error instanceof DomainError) {
         await this.rejectCallback(execution, event, error.message);
@@ -303,6 +321,27 @@ export class IntegrationService {
       // A retry after the acceptance already went through finds the item done at the next version.
       const issue = await work.getIssue(actor, event.objectId).catch(() => null);
       if (!(issue?.status === 'done' && issue.rowVersion === event.objectVersion + 1)) throw error;
+    }
+    await this.runtime.db.update(feishuCallbackEvents).set({ status: 'accepted', error: null }).where(and(
+      eq(feishuCallbackEvents.eventId, event.eventId),
+      eq(feishuCallbackEvents.tenantId, execution.tenantId),
+      eq(feishuCallbackEvents.jobId, execution.id),
+      eq(feishuCallbackEvents.status, 'processing'),
+    ));
+  }
+
+  /** Moves handed-off work on as its verified handler, then settles the callback event. */
+  private async applyPass(execution: ModuleJobExecution, event: CallbackEvent, actor: Actor): Promise<void> {
+    const work = this.workService();
+    try {
+      await work.passHandoff(actor, event.objectId, event.objectVersion);
+    } catch (error) {
+      // A retry after the move already went through finds the item one version on, moved by this person from the card.
+      const [change] = await this.runtime.db.select({ actorId: issueStatusChanges.actorId, via: issueStatusChanges.via }).from(issueStatusChanges)
+        .where(and(eq(issueStatusChanges.tenantId, execution.tenantId), eq(issueStatusChanges.issueId, event.objectId)))
+        .orderBy(desc(issueStatusChanges.createdAt)).limit(1);
+      const issue = await work.getIssue(actor, event.objectId).catch(() => null);
+      if (!(issue?.rowVersion === event.objectVersion + 1 && change?.actorId === actor.personId && change.via === 'webhook')) throw error;
     }
     await this.runtime.db.update(feishuCallbackEvents).set({ status: 'accepted', error: null }).where(and(
       eq(feishuCallbackEvents.eventId, event.eventId),

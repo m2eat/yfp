@@ -4,7 +4,8 @@ import { resourceRefSchema, type NotificationSource } from './resources.js';
 const id = z.uuid();
 const shortText = (max: number) => z.string().trim().min(1).max(max);
 
-export const notificationActionSchema = z.enum(['open', 'respond_assignment', 'review', 'accept_review']).nullable();
+/** `pass_handoff` lets the new handler move the work on to the next status from the card. */
+export const notificationActionSchema = z.enum(['open', 'respond_assignment', 'review', 'accept_review', 'pass_handoff']).nullable();
 export const notificationDeliveryStatusSchema = z.enum([
   'queued',
   'accepted',
@@ -39,9 +40,12 @@ export const notificationPreviewConfirmInputSchema = z.object({
   confirmationHash: z.string().regex(/^[a-f0-9]{64}$/),
 }).strict();
 
-/** `accept_assignment` answers an assignment card; `accept_review` accepts a work item in review as its acceptor. */
+/**
+ * `accept_assignment` answers an assignment card; `accept_review` accepts a work item in review as its acceptor;
+ * `pass_handoff` moves handed-off work on to the next status as its handler.
+ */
 export const cardActionInputSchema = z.object({
-  action: z.enum(['accept_assignment', 'accept_review']),
+  action: z.enum(['accept_assignment', 'accept_review', 'pass_handoff']),
   idempotencyKey: id,
   objectId: id,
   version: z.number().int().positive(),

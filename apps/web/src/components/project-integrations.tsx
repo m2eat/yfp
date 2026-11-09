@@ -33,7 +33,7 @@ type BindingValues = {
   purpose?: ProjectChatBindingInput["purpose"];
 };
 type ReminderValues = {
-  action?: Exclude<NotificationAction, null | "accept_review">;
+  action?: Exclude<NotificationAction, null | "accept_review" | "pass_handoff">;
   attachmentIds?: string[];
   bindingIds?: string[];
   content?: string;

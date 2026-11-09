@@ -138,6 +138,7 @@ import {
   type ProjectStatusRestoreInput,
   type ProjectStatusUpdateInput,
   type ProjectWorkflowView,
+  type ProjectWorkflowStatusView,
   type IssueTransitionAction,
   type IssueTransitionOption,
   type IssueTransitionsView,
@@ -619,6 +620,9 @@ export class WorkService {
     ) {
       throw new DomainError(409, 'REVIEW_NOTIFICATION_TARGET_INVALID', '验收卡只能发送给审核中工作项的当前验收人。');
     }
+    if (action === 'pass_handoff' && (requestedIds.length !== 1 || issue.handlerId !== requestedIds[0])) {
+      throw new DomainError(409, 'HANDOFF_NOTIFICATION_TARGET_INVALID', '移交卡只能发送给工作项的当前处理人。');
+    }
     const byId = new Map(candidates.map(candidate => [candidate.id, candidate]));
     return requestedIds.map(id => byId.get(id)!);
   }
@@ -688,10 +692,13 @@ export class WorkService {
     await this.requireProject(authority, issue.projectId, input.eventKey.startsWith('manual:'), tx);
     if (target.targetType === 'person' && target.targetPersonId && target.bindingId === null) {
       await this.authorizeNotificationRecipients(authority, source, [target.targetPersonId], input.action, tx);
+      const pass = input.action === 'pass_handoff' ? await this.nextHandoffStatus(tx, issue) : null;
       return {
         objectPath: `/tasks/${issue.id}`,
-        assignment: input.action === 'respond_assignment' || input.action === 'accept_review' ? { objectId: issue.id, version: issue.rowVersion } : null,
+        assignment: input.action === 'respond_assignment' || input.action === 'accept_review' || input.action === 'pass_handoff'
+          ? { objectId: issue.id, version: issue.rowVersion } : null,
         groupReceiveId: null,
+        pass: pass ? { statusName: pass.name } : null,
       };
     }
     if (
@@ -2376,7 +2383,7 @@ export class WorkService {
    * closing conclusion, which only managers change. `undo` is for the command bus taking back the actor's own move.
    */
   async moveIssueStatus(
-    actor: Actor, issueId: string, input: MoveIssueStatusInput, run?: { id: string; token: string }, options: { undo?: boolean } = {},
+    actor: Actor, issueId: string, input: MoveIssueStatusInput, run?: { id: string; token: string }, options: { undo?: boolean; via?: StatusChangeVia } = {},
   ): Promise<IssueView> {
     const parsed = moveIssueStatusInputSchema.parse(input);
     return tenantTransaction(this.runtime, actor, 'work', 'work.move_issue_status', async tx => {
@@ -2393,16 +2400,57 @@ export class WorkService {
         throw new DomainError(403, 'STATUS_MOVE_DENIED', closed ? '仅项目负责人可以修改已结束工作项的结论' : '仅当前处理人或项目负责人可以移动状态');
       }
       // Undoing puts work back where it was; that status's entry requirements were met when it first got there.
-      const plan = await this.planHandoff(tx, actor, issue, target, parsed.handoff, parsed.note ?? null, options.undo ? 'system' : run ? 'agent' : 'ui');
+      const via: StatusChangeVia = options.undo ? 'system' : options.via ?? (run ? 'agent' : 'ui');
+      const plan = await this.planHandoff(tx, actor, issue, target, parsed.handoff, parsed.note ?? null, via);
       const [updated] = await tx.update(issues).set({
         statusId: target.id, ...plan.roles, rowVersion: sql`${issues.rowVersion} + 1`, updatedAt: new Date().toISOString(),
       }).where(and(eq(issues.tenantId, actor.tenantId), eq(issues.id, issue.id), eq(issues.rowVersion, parsed.version))).returning();
       if (!updated) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
-      await this.recordStatusChange(tx, actor, issue, updated, { runId: run?.id ?? null }, plan.note, plan.fields);
+      await this.recordStatusChange(tx, actor, issue, updated, { via: via === 'system' ? undefined : via, runId: run?.id ?? null }, plan.note, plan.fields);
       await this.audit(tx, actor, 'issue.status_moved', issue.id, { from: issue.statusId, to: target.id, note: plan.note });
       await this.notifyHandoff(tx, actor, issue, updated, target, plan.note, []);
       return (await this.toIssueViews(actor, [updated], await this.authorizedProjectIds(actor), tx))[0]!;
     });
+  }
+
+  /**
+   * Where "通过" on a handoff card takes the issue: the next active status in workflow order, leaving out cancellation,
+   * when moving there asks for nothing more (note, entry fields or a handler to name). Gates are judged on the click.
+   */
+  private async nextHandoffStatus(tx: Transaction, issue: IssueRecord): Promise<ProjectWorkflowStatusView | null> {
+    const workflow = await this.workflowView(tx, issue.tenantId, issue.projectId, false);
+    const enabled = new Set(workflow.stages.filter(stage => stage.enabled).map(stage => stage.stage));
+    const ordered = workflow.statuses.filter(status => !status.archived && status.stage !== 'cancelled'
+      && (enabled.has(status.stage) || status.id === issue.statusId));
+    const next = ordered[ordered.findIndex(status => status.id === issue.statusId) + 1];
+    if (!next || ordered.every(status => status.id !== issue.statusId)) return null;
+    if (next.requiresNote || next.entryFields.length > 0 || handoffNeed(issue, next)?.mustChoose) return null;
+    return next;
+  }
+
+  /** The move "通过" on a handoff card makes for the actor, or why it cannot be made from the card. */
+  async handoffPass(actor: Actor, issueId: string, version: number): Promise<IssueTransitionOption> {
+    const transitions = await this.listTransitions(actor, issueId);
+    if (transitions.version !== version) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '工作项已有新的变化，卡片已过期，请打开详情处理');
+    const next = await tenantTransaction(this.runtime, actor, 'work', 'work.handoff_pass', async tx => {
+      const [issue] = await tx.select().from(issues).where(and(eq(issues.tenantId, actor.tenantId), eq(issues.id, issueId)));
+      return issue ? this.nextHandoffStatus(tx, issue) : null;
+    });
+    if (!next) throw new DomainError(409, 'HANDOFF_PASS_UNAVAILABLE', '下一步需要补充信息，请打开详情处理');
+    const option = transitions.options.find(candidate => candidate.statusId === next.id);
+    if (!option?.action || option.needsReason || !['move', 'start', 'submit', 'complete'].includes(option.action)) {
+      throw new DomainError(409, 'HANDOFF_PASS_UNAVAILABLE', option?.reason ?? `不能从卡片推进到「${next.name}」，请打开详情处理`);
+    }
+    if (!option.available) throw new DomainError(409, 'HANDOFF_PASS_UNAVAILABLE', option.reason ?? `暂不能推进到「${next.name}」`);
+    return option;
+  }
+
+  /** Moves handed-off work on to the next status from the Feishu card, through the same commands and gates as the page. */
+  async passHandoff(actor: Actor, issueId: string, version: number): Promise<IssueView> {
+    const option = await this.handoffPass(actor, issueId, version);
+    return option.action === 'move'
+      ? this.moveIssueStatus(actor, issueId, { version, statusId: option.statusId }, undefined, { via: 'webhook' })
+      : this.transitionIssue(actor, issueId, { version, status: option.stage as TransitionInput['status'], statusId: option.statusId }, undefined, 'webhook');
   }
 
   /**
@@ -3414,6 +3462,8 @@ export class WorkService {
       await this.enqueueNotification(tx, {
         actor, source: issueNotificationSource(after.id, after.rowVersion), eventKey: `issue:${after.id}:handoff:${after.rowVersion}`,
         kind: 'issue_handed_off', message: `${after.title} 已移交给你（${target.name}）${suffix}`, personIds: [after.handlerId],
+        // The new handler can move the work on from the Feishu card.
+        actionByPerson: { [after.handlerId]: 'pass_handoff' },
       });
       return;
     }

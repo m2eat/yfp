@@ -545,7 +545,7 @@ function DependencyActions({ item, onSaved }: { item: WorkItem; onSaved: (next: 
   <div className="flex gap-2"><Button htmlType="submit" loading={save.isPending}>保存依赖</Button><Button disabled={save.isPending} onClick={() => { setDraftItem(null); setDirty(false); markClean(); }} theme="outline">取消</Button></div></Form>;
 }
 
-function LifecycleActions({ item, onSaved }: { item: WorkItem; onSaved: (next: WorkItem) => void }) {
+function LifecycleActions({ item, onSaved, sendBackRequested = false }: { item: WorkItem; onSaved: (next: WorkItem) => void; sendBackRequested?: boolean }) {
   const { session } = useWorkspace();
   const [command, setCommand] = useState<{ kind: "return" | "reopen"; version: number } | null>(null);
   const [dirty, setDirty] = useState(false);
@@ -559,6 +559,14 @@ function LifecycleActions({ item, onSaved }: { item: WorkItem; onSaved: (next: W
   const current = transitions.data?.version === item.rowVersion ? transitions.data : null;
   const offered = current?.options ?? [];
   const back = current?.sendBack?.available ? current.sendBack : null;
+  // The Feishu card's "打回" opens the page here; ask for the reason straight away, once.
+  const [askedFromLink, setAskedFromLink] = useState(false);
+  useEffect(() => {
+    if (sendBackRequested && back && !askedFromLink) {
+      setAskedFromLink(true);
+      moves.sendBack(item, back);
+    }
+  }, [sendBackRequested, back, askedFromLink, moves, item]);
   // Sending back from review to where the work came from covers a return.
   const returnable = !(back && back.stage === "active") && offered.some(option => option.action === "return" && option.available);
   const reopenable = offered.some(option => option.action === "reopen" && option.available);
@@ -728,7 +736,7 @@ export function TaskDetailSurface({ taskId, initialIntent, embedded = false }: {
         <h1><IssueKey value={item.key} />{item.title}</h1>
       </div>
     </header>
-    {intent && ["schedule", "report-conflict", "submit-review"].includes(intent) ? <Banner bordered closeIcon={null} description={expectedVersion > 0 && expectedVersion !== item.rowVersion ? "链接中的动作版本已过期。请核对当前事实后重新选择操作；打开链接不会自动执行。" : intent === "report-conflict" ? "请核对当前安排，再填写冲突原因。" : intent === "submit-review" ? "请核对交付内容，再选择提交审核。" : simpleWorkflow ? "此需求固定为简洁协作，不使用容量安排。由项目管理者直接分派，实际负责人确认后开始和完成。" : "请核对需求及容量，再生成安排提案。"} fullMode={false} title={expectedVersion > 0 && expectedVersion !== item.rowVersion ? "动作提示已过期" : "待处理动作"} type={expectedVersion > 0 && expectedVersion !== item.rowVersion ? "warning" : "info"} /> : null}
+    {intent && ["schedule", "report-conflict", "submit-review", "send-back"].includes(intent) ? <Banner bordered closeIcon={null} description={expectedVersion > 0 && expectedVersion !== item.rowVersion ? "链接中的动作版本已过期。请核对当前事实后重新选择操作；打开链接不会自动执行。" : intent === "report-conflict" ? "请核对当前安排，再填写冲突原因。" : intent === "submit-review" ? "请核对交付内容，再选择提交审核。" : intent === "send-back" ? "请填写打回原因；工作项会回到上一位处理人手中。" : simpleWorkflow ? "此需求固定为简洁协作，不使用容量安排。由项目管理者直接分派，实际负责人确认后开始和完成。" : "请核对需求及容量，再生成安排提案。"} fullMode={false} title={expectedVersion > 0 && expectedVersion !== item.rowVersion ? "动作提示已过期" : "待处理动作"} type={expectedVersion > 0 && expectedVersion !== item.rowVersion ? "warning" : "info"} /> : null}
     {outsideCurrentFilter ? <Banner bordered closeIcon={null} description={`该需求位于 ${projectLabel}，仍按实际项目权限显示；关闭后将回到原筛选集合。`} fullMode={false} title={analysisCollection ? "不在当前已加载的分析来源页中" : "当前筛选外的需求"} type="info" /> : null}
     {workReadOnly ? <Banner bordered closeIcon={null} description={workAvailable ? "该项目已归档，需求、历史和讨论仍可查看，但不能继续写入或安排。" : "Work 当前已停用。需求、历史和讨论仍可查看，但不能继续写入或安排；重新启用不会自动提交任何本地输入。"} fullMode={false} title={workAvailable ? "项目已归档" : "Work 当前只读"} type="warning" /> : null}
     {members.isError ? <ErrorPanel error={members.error} onRetry={() => members.refetch()} title="成员资料暂不可用，人员相关操作已暂停" /> : null}
@@ -769,7 +777,7 @@ export function TaskDetailSurface({ taskId, initialIntent, embedded = false }: {
                 {canManage && !simpleWorkflow && membersReady && item.status !== "backlog" && item.status !== "triage" && item.status !== "done" && item.status !== "cancelled" ? <Button icon={<IconCalendarClock />} onClick={() => { setScheduleVisited(true); setScheduleOpen(true); }}>调整安排</Button> : null}
                 <StatusActions item={item} onSaved={saved} />
                 {canBlock ? <BlockActions item={item} onSaved={saved} /> : null}
-                <LifecycleActions item={item} onSaved={saved} />
+                <LifecycleActions item={item} onSaved={saved} sendBackRequested={intent === "send-back" && expectedVersion === item.rowVersion} />
                 {canManage ? <DependencyActions item={item} onSaved={saved} /> : null}
                 {canManage ? <ReminderDialog projectId={item.projectId} source={{ resource: issueResource(item.id), label: item.title }} /> : null}
               </div></details> : null}

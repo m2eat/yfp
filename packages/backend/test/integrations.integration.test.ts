@@ -14,7 +14,9 @@ import {
   feishuCallbackEvents,
   feishuChats,
   issueCommitments,
+  issueStatusChanges,
   issues,
+  projectStatuses,
   memberships,
   notificationDeliveries,
   notificationPreviews,
@@ -71,7 +73,7 @@ type Fixture = {
 };
 
 type CallbackAction = {
-  action: 'accept_assignment' | 'accept_review';
+  action: 'accept_assignment' | 'accept_review' | 'pass_handoff';
   idempotencyKey: string;
   objectId: string;
   version: number;
@@ -252,7 +254,7 @@ async function preparePendingAssignment(f: Fixture): Promise<number> {
 
 async function createDelivery(
   f: Fixture,
-  input: { action?: 'open' | 'respond_assignment' | 'review' | 'accept_review' | null; attemptCount?: number; error?: string | null; objectVersion?: number; status: 'accepted' | 'queued' | 'unknown_external' },
+  input: { action?: 'open' | 'respond_assignment' | 'review' | 'accept_review' | 'pass_handoff' | null; attemptCount?: number; error?: string | null; objectVersion?: number; status: 'accepted' | 'queued' | 'unknown_external' },
 ): Promise<{ id: string; eventKey: string }> {
   const eventKey = `integration:${randomUUID()}`;
   const notificationId = randomUUID();
@@ -531,6 +533,36 @@ describe('受控飞书提醒和卡片回调边界', () => {
     expect(issue).toEqual({ status: 'done', rowVersion: 4 });
     expect(await runtime.db.select({ status: feishuCallbackEvents.status }).from(feishuCallbackEvents)
       .where(and(eq(feishuCallbackEvents.tenantId, f.tenantId), eq(feishuCallbackEvents.eventId, eventId)))).toEqual([{ status: 'accepted' }]);
+  });
+
+  it('lets the handler pass handed-off work to the next status from the card, once, and answers a stale card on the card', async () => {
+    const f = await fixture();
+    const [testing, staging] = await runtime.db.insert(projectStatuses).values([
+      { tenantId: f.tenantId, projectId: f.projectId, name: '测试中', stage: 'active', color: 'teal', position: 1, handlerRole: 'tester' },
+      { tenantId: f.tenantId, projectId: f.projectId, name: '测试服部署', stage: 'active', color: 'blue', position: 2, handlerRole: 'assignee' },
+    ]).returning();
+    await runtime.db.update(issues).set({
+      status: 'active', statusId: testing!.id, assigneeId: f.manager.personId, assignmentStatus: 'accepted', testerId: f.recipient.personId, rowVersion: 3,
+    }).where(and(eq(issues.tenantId, f.tenantId), eq(issues.id, f.issueId)));
+    const delivery = await createDelivery(f, { action: 'pass_handoff', objectVersion: 3, status: 'accepted' });
+
+    const eventId = randomUUID();
+    const request = callbackRequest(eventId, f.recipientOpenId, { action: 'pass_handoff', idempotencyKey: delivery.id, objectId: f.issueId, version: 3 });
+    expect((await integrations.handleFeishuCallback(request.body, request.headers)).toast).toMatchObject({ type: 'success', content: '已收到，正在推进到下一步。' });
+    await runModuleJobForTest(runtime, 'feishu-callback', { eventId }, () => integrations.processFeishuCallback());
+    await runModuleJobForTest(runtime, 'feishu-callback', { eventId }, () => integrations.processFeishuCallback());
+
+    const [issue] = await runtime.db.select({ statusId: issues.statusId, rowVersion: issues.rowVersion, handlerId: issues.handlerId }).from(issues)
+      .where(and(eq(issues.tenantId, f.tenantId), eq(issues.id, f.issueId)));
+    expect(issue).toEqual({ statusId: staging!.id, rowVersion: 4, handlerId: f.manager.personId });
+    expect(await runtime.db.select({ actorId: issueStatusChanges.actorId, via: issueStatusChanges.via }).from(issueStatusChanges)
+      .where(and(eq(issueStatusChanges.tenantId, f.tenantId), eq(issueStatusChanges.issueId, f.issueId)))).toEqual([{ actorId: f.recipient.personId, via: 'webhook' }]);
+    expect(await runtime.db.select({ status: feishuCallbackEvents.status }).from(feishuCallbackEvents)
+      .where(and(eq(feishuCallbackEvents.tenantId, f.tenantId), eq(feishuCallbackEvents.eventId, eventId)))).toEqual([{ status: 'accepted' }]);
+
+    const again = callbackRequest(randomUUID(), f.recipientOpenId, { action: 'pass_handoff', idempotencyKey: delivery.id, objectId: f.issueId, version: 3 });
+    expect((await integrations.handleFeishuCallback(again.body, again.headers)).toast)
+      .toEqual({ type: 'warning', content: '工作项已有新的变化，卡片已过期，请打开详情处理' });
   });
 
   it('records signed encrypted read evidence without Work, binds only the frozen recipient, and preserves app inbox state', async () => {

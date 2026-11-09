@@ -1,0 +1,1 @@
+ALTER TABLE "agent_messages" ADD COLUMN "documents" jsonb DEFAULT '[]'::jsonb NOT NULL;

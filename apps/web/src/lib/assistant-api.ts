@@ -1,4 +1,5 @@
 import type {
+  AgentFileView,
   AssistantCapabilitiesView,
   AssistantCommandView,
   AssistantMentionView,
@@ -34,6 +35,8 @@ import type {
 import { endpoint, request } from '@/lib/api';
 
 export const assistantApi = {
+  runFiles: (runId: string) => request<AgentFileView[]>(`/assistant/runs/${encodeURIComponent(runId)}/files`),
+  fileUrl: (file: AgentFileView) => endpoint(file.downloadPath),
   capabilities: () => request<AssistantCapabilitiesView>('/assistant/capabilities'),
   models: () => request<AssistantModelView[]>('/assistant/models'),
   providers: () => request<AssistantProviderView[]>('/admin/assistant-providers'),

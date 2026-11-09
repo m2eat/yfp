@@ -79,6 +79,12 @@ export function LatestAgentAction({ csrfToken }: { csrfToken: string }) {
   </div>;
 }
 
+/** A document the Agent archived to Feishu links out to it once its link is known. */
+function externalHref(activity: CommandActivityView): string | null {
+  const { owner, type, id } = activity.subject;
+  return owner === "feishu" && type === "document" && activity.status === "executed" && id.startsWith("https://") ? id : null;
+}
+
 function subjectHref(activity: CommandActivityView): string | null {
   if (activity.subject.owner === "work" && activity.subject.type === "issue") return `/tasks/${encodeURIComponent(activity.subject.id)}`;
   if (activity.subject.owner === "reports" && activity.subject.type === "team") return "/reports";
@@ -101,6 +107,7 @@ export function RunResults({ csrfToken, runId }: { csrfToken: string; runId: str
         </div>
         <div className="agent-run-results__actions">
           {href && activity.status !== "rejected" ? <Link to={href}>查看</Link> : null}
+          {externalHref(activity) ? <a href={externalHref(activity)!} rel="noreferrer noopener" target="_blank">在飞书中打开</a> : null}
           <DecisionButtons activity={activity} decision={decision} />
         </div>
       </li>;

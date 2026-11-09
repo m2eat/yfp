@@ -157,7 +157,7 @@ export class AuthService {
     authorize.searchParams.set('response_type', 'code');
     authorize.searchParams.set('state', state);
     if (documentsRequested) {
-      authorize.searchParams.set('scope', 'offline_access docx:document:readonly wiki:node:read sheets:spreadsheet:readonly base:app:read');
+      authorize.searchParams.set('scope', 'offline_access docx:document:readonly docx:document drive:drive.metadata:readonly wiki:node:read sheets:spreadsheet:readonly base:app:read');
     }
 
     return {

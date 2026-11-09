@@ -11,12 +11,13 @@
 .markdown-view :where(p, li, blockquote, td, th, a) { overflow-wrap: anywhere; white-space: normal; }
 .work-detail-stack .markdown-view :where(p, li, blockquote, td, th, a) { white-space: normal; }
 .markdown-view :where(h1, h2, h3, h4, h5, h6) { color: var(--semi-color-text-0); overflow-wrap: anywhere; }
-.markdown-view h1 { font-size: 1.5em; }
-.markdown-view h2 { font-size: 1.3em; }
-.markdown-view h3 { font-size: 1.14em; }
-.work-detail-stack .markdown-view h1 { font-size: 1.5em; }
-.work-detail-stack .markdown-view h2 { font-size: 1.3em; }
-.work-detail-stack .markdown-view h3 { font-size: 1.14em; }
+/* Semi renders headings as Typography titles (32px for h1); keep them close to body size. */
+.markdown-view :is(h1, h2, h3, h4, h5, h6).semi-typography { margin: 18px 0 8px; font-weight: 600; line-height: 1.5; }
+.markdown-view > :is(h1, h2, h3, h4, h5, h6).semi-typography:first-child { margin-top: 0; }
+.markdown-view h1.semi-typography { font-size: 1.25em; }
+.markdown-view h2.semi-typography { font-size: 1.14em; }
+.markdown-view h3.semi-typography { font-size: 1.07em; }
+.markdown-view :is(h4, h5, h6).semi-typography { font-size: 1em; }
 .markdown-view ul, .markdown-view ol { padding-left: 1.5em; }
 .markdown-view blockquote { padding-left: 12px; border-left: 3px solid var(--semi-color-border); color: var(--semi-color-text-2); }
 

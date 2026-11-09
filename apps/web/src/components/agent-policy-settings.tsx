@@ -25,7 +25,7 @@ const riskHints: Record<AgentRiskLevel, string> = {
   confirm: "还可准备派单、批量修改等需他人确认的操作",
 };
 const channelLabels: Record<AgentChannel, string> = { web: "网页", feishu: "飞书" };
-const domainLabels: Record<AgentToolDomain, string> = { identity: "人员组织", work: "工作项", reports: "报告", management: "项目管理" };
+const domainLabels: Record<AgentToolDomain, string> = { identity: "人员组织", work: "工作项", reports: "报告", management: "项目管理", feishu: "飞书存档", agent: "文件生成" };
 const dialogWidth = "min(640px, calc(100vw - 32px))";
 
 type PolicyValues = {

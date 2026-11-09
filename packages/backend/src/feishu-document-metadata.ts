@@ -48,7 +48,7 @@ type ParsedFeishuDocument = {
   canonicalUrl: string;
   apiOrigin: 'https://open.feishu.cn' | 'https://open.larksuite.com';
 };
-type AccessTokenResult =
+export type AccessTokenResult =
   | { accessToken: string; status: null }
   | { accessToken: null; status: Extract<DocumentReferenceStatus, 'reconnect_required' | 'unavailable'> };
 type RefreshedToken =
@@ -77,7 +77,8 @@ export class FeishuDocumentMetadataResolver implements FeishuDocumentReferenceRe
     });
   }
 
-  private async accessToken(actor: Actor): Promise<AccessTokenResult> {
+  /** The person's user token, refreshed and re-stored when expired; null with a reason when it cannot be used. */
+  async accessToken(actor: Actor): Promise<AccessTokenResult> {
     if (!feishuTokenEncryptionAvailable()) return { accessToken: null, status: 'unavailable' };
     const prepared = await tenantTransaction(
       this.runtime,

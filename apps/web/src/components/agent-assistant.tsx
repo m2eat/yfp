@@ -41,7 +41,10 @@ import {
   IconSend,
   IconSidebar,
   IconHistory,
+  IconClose,
+  IconFile,
   IconImage,
+  IconPaperclip,
   IconInfoCircle,
   IconSearch,
   IconPlus,
@@ -53,6 +56,7 @@ import {
 import type {
   AssistantArtifactView,
   AssistantCompactionView,
+  AssistantDocumentInput,
   AssistantImageInput,
   AssistantModelView,
   AssistantReasoning,
@@ -80,7 +84,9 @@ import { usePanelDraft } from '@/components/workspace-panel';
 import { invalidateWorkData } from '@/components/work-view';
 import { AgentWorkContext } from '@/components/agent-work-context';
 import { AgentManagement } from '@/components/agent-management';
-import { isWriteTool, ToolActivity } from '@/components/agent-chat/tool-activity';
+import { RunFiles } from '@/components/agent-chat/run-files';
+import { StreamingText } from '@/components/agent-chat/streaming-text';
+import { isFileTool, isWriteTool, ToolActivity } from '@/components/agent-chat/tool-activity';
 import { useMentionExtension, useMentionSearch } from '@/components/agent-chat/mentions';
 import {
   isPersonalScope,
@@ -97,6 +103,12 @@ import './agent-assistant.css';
 const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
 const MAX_IMAGE_COUNT = 4;
 const MAX_TOTAL_IMAGE_BYTES = 12 * 1024 * 1024;
+const MAX_DOCUMENT_BYTES = 8 * 1024 * 1024;
+const MAX_DOCUMENT_COUNT = 3;
+/** Images and documents share the message's upload budget. */
+const MAX_TOTAL_ATTACHMENT_BYTES = 12 * 1024 * 1024;
+const DOCUMENT_ACCEPT = '.docx,.xlsx,.pptx,.pdf,.txt,.md,.csv,.tsv,.json,.log';
+const documentNamePattern = /\.(docx|xlsx|pptx|pdf|txt|md|csv|tsv|json|log)$/i;
 const imageMimeTypes: Record<AssistantImageInput['mimeType'], true> = {
   'image/gif': true,
   'image/jpeg': true,
@@ -140,6 +152,8 @@ const markdownRenderProps: ComponentProps<typeof AIChatDialogue>['markdownRender
 const contentRenderers: ComponentProps<typeof AIChatDialogue>['renderDialogueContentItem'] = {
   yfp_tools: (item: { steps: AssistantRunStepView[]; live: boolean }) => <ToolActivity live={item.live} steps={item.steps} />,
   yfp_results: (item: { runId: string; csrfToken: string }) => <RunResults csrfToken={item.csrfToken} runId={item.runId} />,
+  yfp_files: (item: { runId: string }) => <RunFiles runId={item.runId} />,
+  yfp_streaming: (item: { text: string }) => <StreamingText markdownProps={markdownRenderProps} text={item.text} />,
 };
 
 /** What a running run has streamed so far: answer text and tool progress, rebuilt from its events. */
@@ -277,11 +291,17 @@ type DraftImage = AssistantImageInput & {
   id: string;
 };
 
+type DraftDocument = AssistantDocumentInput & {
+  bytes: number;
+  id: string;
+};
+
 type PendingMessage = {
   clientMessageId: string;
   content: string;
   draftRevision: number;
   images: AssistantImageInput[];
+  documents: AssistantDocumentInput[];
   modelId: string;
   reasoning?: AssistantReasoning;
   mode?: string | null;
@@ -308,6 +328,7 @@ export function AgentAssistant({ open, suggestedScope, presentation = 'panel', i
   const [selectedModelId, setSelectedModelId] = useState<string | null>(null);
   const [draft, setDraft] = useState('');
   const [draftImages, setDraftImages] = useState<DraftImage[]>([]);
+  const [draftDocuments, setDraftDocuments] = useState<DraftDocument[]>([]);
   const [draftClientMessageId, setDraftClientMessageId] = useState<string | null>(null);
   const [draftResetKey, setDraftResetKey] = useState(0);
   const [draftWorkAuthorizationEpoch, setDraftWorkAuthorizationEpoch] = useState(workAuthorizationEpoch);
@@ -324,10 +345,11 @@ export function AgentAssistant({ open, suggestedScope, presentation = 'panel', i
   const [modeChoice, setModeChoice] = useState<string | null | undefined>(undefined);
   const draftRef = useRef('');
   const draftImagesRef = useRef<DraftImage[]>([]);
+  const draftDocumentsRef = useRef<DraftDocument[]>([]);
   const draftRevisionRef = useRef(0);
   const selectedSessionIdRef = useRef<string | null>(initialSessionId);
   const workAuthorizationEpochRef = useRef(workAuthorizationEpoch);
-  usePanelDraft(`${presentation}-agent-input`, Boolean(draft.trim()) || draftImages.length > 0, 'agent');
+  usePanelDraft(`${presentation}-agent-input`, Boolean(draft.trim()) || draftImages.length > 0 || draftDocuments.length > 0, 'agent');
   const capabilitiesQuery = useQuery({
     queryKey: ['assistant', 'capabilities'],
     queryFn: assistantApi.capabilities,
@@ -378,7 +400,7 @@ export function AgentAssistant({ open, suggestedScope, presentation = 'panel', i
   const reportsExecutionDisabled = Boolean(reportsTeamScopeData(executionScope)) && !reportsAvailable;
   const executionAvailable = !reportsExecutionDisabled && scopeHasInstalledCapabilities(capabilitiesQuery.data, executionScope);
   workAuthorizationEpochRef.current = workAuthorizationEpoch;
-  const draftHasContent = Boolean(draft.trim()) || draftImages.length > 0;
+  const draftHasContent = Boolean(draft.trim()) || draftImages.length > 0 || draftDocuments.length > 0;
   const draftStale = draftHasContent && draftWorkAuthorizationEpoch !== workAuthorizationEpoch;
 
   useEffect(() => {
@@ -405,15 +427,17 @@ export function AgentAssistant({ open, suggestedScope, presentation = 'panel', i
   function clearSubmittedDraft() {
     draftRef.current = '';
     draftImagesRef.current = [];
+    draftDocumentsRef.current = [];
     setDraft('');
     setDraftImages([]);
+    setDraftDocuments([]);
     setDraftClientMessageId(null);
     setDraftResetKey(value => value + 1);
     setDraftWorkAuthorizationEpoch(workAuthorizationEpochRef.current);
   }
 
   const sendMessage = useMutation({
-    mutationFn: ({ sessionId, scopeVersion, content, clientMessageId, draftRevision, images, modelId, reasoning, mode, workAuthorizationEpoch: _workAuthorizationEpoch }: PendingMessage & {
+    mutationFn: ({ sessionId, scopeVersion, content, clientMessageId, draftRevision, images, documents, modelId, reasoning, mode, workAuthorizationEpoch: _workAuthorizationEpoch }: PendingMessage & {
       originSessionId: string | null;
       scopeVersion: number;
       sessionId: string;
@@ -422,6 +446,7 @@ export function AgentAssistant({ open, suggestedScope, presentation = 'panel', i
       clientMessageId,
       expectedScopeVersion: scopeVersion,
       images,
+      ...(documents.length > 0 ? { documents } : {}),
       modelId,
       ...(reasoning ? { reasoning } : {}),
       ...(mode !== undefined ? { mode } : {}),
@@ -567,12 +592,16 @@ export function AgentAssistant({ open, suggestedScope, presentation = 'panel', i
     for (const projectId of completedWorkTargetIds) invalidateWorkData(queryClient, projectId);
   }, [completedProposalArtifacts, completedReportsArtifacts, completedRunKey, completedWorkTargetKey, open, queryClient]);
 
+  function draftIsEmpty() {
+    return !draftRef.current.trim() && draftImagesRef.current.length === 0 && draftDocumentsRef.current.length === 0;
+  }
+
   function updateDraft(value: string) {
-    const wasEmpty = !draftRef.current.trim() && draftImagesRef.current.length === 0;
+    const wasEmpty = draftIsEmpty();
     if (draftRef.current !== value) markDraftChanged();
     draftRef.current = value;
     setDraft(value);
-    if (wasEmpty && (value.trim() || draftImagesRef.current.length > 0)) {
+    if (wasEmpty && !draftIsEmpty()) {
       setDraftWorkAuthorizationEpoch(workAuthorizationEpochRef.current);
     }
     if (formError) setFormError(null);
@@ -625,7 +654,7 @@ export function AgentAssistant({ open, suggestedScope, presentation = 'panel', i
       }
     }
     if (next.length !== draftImagesRef.current.length) {
-      const wasEmpty = !draftRef.current.trim() && draftImagesRef.current.length === 0;
+      const wasEmpty = draftIsEmpty();
       draftImagesRef.current = next;
       setDraftImages(next);
       if (wasEmpty) {
@@ -635,6 +664,64 @@ export function AgentAssistant({ open, suggestedScope, presentation = 'panel', i
     }
     if (failures.length > 0) setFormError(failures.join(' '));
     else if (formError) setFormError(null);
+  }
+
+  /** Pasted, dropped or picked files: images go to the model as images, documents as extracted text. */
+  function addDraftFiles(files: File[]) {
+    const images = files.filter(file => file.type.startsWith('image/'));
+    const documents = files.filter(file => !file.type.startsWith('image/'));
+    if (images.length > 0) void addDraftImages(images);
+    if (documents.length > 0) void addDraftDocuments(documents);
+  }
+
+  async function addDraftDocuments(files: File[]) {
+    const originatingWorkAuthorizationEpoch = workAuthorizationEpochRef.current;
+    const next = [...draftDocumentsRef.current];
+    let totalBytes = next.reduce((total, document) => total + document.bytes, 0)
+      + draftImagesRef.current.reduce((total, image) => total + image.bytes, 0);
+    const failures: string[] = [];
+    for (const file of files) {
+      if (!documentNamePattern.test(file.name)) {
+        failures.push(`${file.name || '该文件'} 不是支持的格式；可添加 Word、Excel、PowerPoint（.docx/.xlsx/.pptx）、PDF 或文本文件。`);
+        continue;
+      }
+      if (file.size > MAX_DOCUMENT_BYTES) {
+        failures.push(`${file.name} 超过 8 MiB。`);
+        continue;
+      }
+      if (next.length >= MAX_DOCUMENT_COUNT) {
+        failures.push(`每条消息最多添加 ${MAX_DOCUMENT_COUNT} 个文件。`);
+        break;
+      }
+      if (totalBytes + file.size > MAX_TOTAL_ATTACHMENT_BYTES) {
+        failures.push('图片与文件总大小不能超过 12 MiB。');
+        continue;
+      }
+      try {
+        next.push({ data: await fileToBase64(file), bytes: file.size, id: crypto.randomUUID(), name: file.name.trim().slice(0, 255) });
+        totalBytes += file.size;
+      } catch {
+        failures.push(`${file.name} 无法读取。`);
+      }
+    }
+    if (next.length !== draftDocumentsRef.current.length) {
+      const wasEmpty = draftIsEmpty();
+      draftDocumentsRef.current = next;
+      setDraftDocuments(next);
+      if (wasEmpty) setDraftWorkAuthorizationEpoch(originatingWorkAuthorizationEpoch);
+      markDraftChanged();
+    }
+    if (failures.length > 0) setFormError(failures.join(' '));
+    else if (formError) setFormError(null);
+  }
+
+  function removeDraftDocument(documentId: string) {
+    const next = draftDocumentsRef.current.filter(document => document.id !== documentId);
+    if (next.length === draftDocumentsRef.current.length) return;
+    draftDocumentsRef.current = next;
+    setDraftDocuments(next);
+    markDraftChanged();
+    if (formError) setFormError(null);
   }
 
   function removeDraftImage(imageId: string) {
@@ -716,8 +803,8 @@ export function AgentAssistant({ open, suggestedScope, presentation = 'panel', i
     const current = detail;
     const activeRun = current?.runs.filter(isPendingRun).at(-1);
     if (activeRun) {
-      if (draftImagesRef.current.length > 0) {
-        setFormError('Agent 运行中只能补充文字；图片请在本次回答结束后发送。');
+      if (draftImagesRef.current.length > 0 || draftDocumentsRef.current.length > 0) {
+        setFormError('Agent 运行中只能补充文字；图片和文件请在本次回答结束后发送。');
         return;
       }
       if (!content || submitRunInput.isPending) return;
@@ -742,8 +829,8 @@ export function AgentAssistant({ open, suggestedScope, presentation = 'panel', i
       setFormError(`“${selectedModel.name}”不支持图片输入；图片草稿已保留。`);
       return;
     }
-    if (!content && draftImagesRef.current.length === 0) {
-      setFormError('请输入问题或添加图片。');
+    if (!content && draftImagesRef.current.length === 0 && draftDocumentsRef.current.length === 0) {
+      setFormError('请输入问题，或添加图片、文件。');
       return;
     }
     if (content.length > 8_000) {
@@ -763,6 +850,7 @@ export function AgentAssistant({ open, suggestedScope, presentation = 'panel', i
       content,
       draftRevision: draftRevisionRef.current,
       images: draftImagesRef.current.map(({ bytes: _bytes, id: _id, ...image }) => image),
+      documents: draftDocumentsRef.current.map(({ bytes: _bytes, id: _id, ...document }) => document),
       modelId: selectedModelId,
       ...(reasoningChoice ? { reasoning: reasoningChoice } : {}),
       ...(modeChoice !== undefined ? { mode: modeChoice } : {}),
@@ -811,6 +899,7 @@ export function AgentAssistant({ open, suggestedScope, presentation = 'panel', i
     detailLoading={Boolean(selectedSessionId) && selectedSessionQuery.isPending}
     draft={draft}
     draftImages={draftImages}
+    draftDocuments={draftDocuments}
     draftResetKey={draftResetKey}
     draftStale={draftStale}
     reportsAvailable={reportsAvailable}
@@ -826,6 +915,7 @@ export function AgentAssistant({ open, suggestedScope, presentation = 'panel', i
     presentation={presentation}
     workspaceToolbar={workspaceToolbar}
     onAddImages={addDraftImages}
+    onAddFiles={addDraftFiles}
     onCancelRun={cancelRunForScope}
     onCompactSession={() => {
       if (!detail) return;
@@ -844,6 +934,7 @@ export function AgentAssistant({ open, suggestedScope, presentation = 'panel', i
       setFormError(null);
     }}
     onRemoveImage={removeDraftImage}
+    onRemoveDocument={removeDraftDocument}
     onRetryDetail={() => void selectedSessionQuery.refetch()}
     onRetryModels={() => void modelsQuery.refetch()}
     onSelectSession={id => {
@@ -887,6 +978,7 @@ type AssistantPanelProps = {
   detailLoading: boolean;
   draft: string;
   draftImages: DraftImage[];
+  draftDocuments: DraftDocument[];
   draftResetKey: number;
   draftStale: boolean;
   formError: string | null;
@@ -898,6 +990,7 @@ type AssistantPanelProps = {
   presentation: 'panel' | 'workspace';
   workspaceToolbar?: ReactNode;
   onAddImages: (files: File[]) => void;
+  onAddFiles: (files: File[]) => void;
   onCancelRun: (runId: string) => void;
   onCompactSession: () => void;
   onCreate: () => void;
@@ -906,6 +999,7 @@ type AssistantPanelProps = {
   onModelChange: (modelId: string | null) => void;
   onNewSession: () => void;
   onRemoveImage: (imageId: string) => void;
+  onRemoveDocument: (documentId: string) => void;
   onRetryDetail: () => void;
   onRetryModels: () => void;
   onSelectSession: (id: string) => void;
@@ -962,6 +1056,7 @@ function AssistantPanel({
   detailLoading,
   draft,
   draftImages,
+  draftDocuments,
   draftResetKey,
   draftStale,
   formError,
@@ -973,6 +1068,7 @@ function AssistantPanel({
   presentation,
   workspaceToolbar,
   onAddImages,
+  onAddFiles,
   onCancelRun,
   onCompactSession,
   onCreate,
@@ -981,6 +1077,7 @@ function AssistantPanel({
   onModelChange,
   onNewSession,
   onRemoveImage,
+  onRemoveDocument,
   onRetryDetail,
   onRetryModels,
   onSelectSession,
@@ -1027,6 +1124,7 @@ function AssistantPanel({
   }, [open]);
   const inputRef = useRef<AIChatInput>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
+  const documentInputRef = useRef<HTMLInputElement>(null);
   useEffect(() => {
     inputRef.current?.getEditor().setEditable(!draftStale);
   }, [draftStale]);
@@ -1099,7 +1197,7 @@ function AssistantPanel({
       && !detailLoading
       && !detailError
       && !imageModelMismatch
-      && (hasDraft || draftImages.length > 0)
+      && (hasDraft || draftImages.length > 0 || draftDocuments.length > 0)
       && draft.length <= 8_000
       && Boolean(detail || suggestedScope);
 
@@ -1146,7 +1244,7 @@ function AssistantPanel({
     event.preventDefault();
     if (draftStale) return;
     const files = [...event.dataTransfer.files];
-    if (files.length > 0) onAddImages(files);
+    if (files.length > 0) onAddFiles(files);
   }
 
   const notices = <>
@@ -1293,18 +1391,22 @@ function AssistantPanel({
               onChange={value => { if (value === 'steer' || value === 'follow_up') onSteerKindChange(value); }}
             /> : null}
           </div>}
-          renderTopSlot={() => draftImages.length > 0 ? <DraftImages images={draftImages} onRemove={onRemoveImage} /> : null}
+          renderTopSlot={() => draftImages.length > 0 || draftDocuments.length > 0 ? <>
+            {draftImages.length > 0 ? <DraftImages images={draftImages} onRemove={onRemoveImage} /> : null}
+            {draftDocuments.length > 0 ? <DraftDocuments documents={draftDocuments} onRemove={onRemoveDocument} /> : null}
+          </> : null}
           topSlotPosition="top"
           renderActionArea={() => <div className="agent-chat__input-actions">
             <Tooltip content="引用项目、工作项或成员（@）"><Button aria-label="引用" disabled={draftStale} icon={<IconAt />} onClick={() => insertTrigger('@')} size="small" theme="borderless" type="tertiary" /></Tooltip>
             {skills.length > 0 ? <Tooltip content="使用命令（/）"><Button aria-label="命令" disabled={draftStale || running} icon={<IconCommand />} onClick={() => insertTrigger('/')} size="small" theme="borderless" type="tertiary" /></Tooltip> : null}
             <Tooltip content={selectedModel?.supportsImages ? '添加图片，也可粘贴或拖入' : '当前模型不支持图片输入'}><Button aria-label="添加图片" disabled={draftStale || running || !executionAvailable || !selectedModel?.supportsImages || modelsLoading || Boolean(modelsError)} icon={<IconImage />} onClick={() => imageInputRef.current?.click()} size="small" theme="borderless" type="tertiary" /></Tooltip>
+            <Tooltip content="添加 Word、Excel、PowerPoint、PDF 或文本文件，Agent 会读取其中的文字和表格"><Button aria-label="添加文件" disabled={draftStale || running || !executionAvailable} icon={<IconPaperclip />} onClick={() => documentInputRef.current?.click()} size="small" theme="borderless" type="tertiary" /></Tooltip>
             {running && !hasDraft
               ? <Tooltip content="停止"><Button aria-label="停止生成" className="agent-chat__send is-stop" disabled={cancelPending || currentRunStopped} icon={<IconStop />} onClick={() => {
                 const currentRun = activeRuns.at(-1);
                 if (currentRun && !currentRunStopped) onCancelRun(currentRun.id);
               }} theme="solid" type="tertiary" /></Tooltip>
-              : <Button aria-label={running ? '发送补充' : draftImages.length > 0 && !hasDraft ? '发送图片' : '发送消息'} className="agent-chat__send" colorful disabled={!canSend} icon={<IconArrowUp />} loading={sendPending || runInputPending} onClick={onSend} theme="solid" />}
+              : <Button aria-label={running ? '发送补充' : (draftImages.length > 0 || draftDocuments.length > 0) && !hasDraft ? '发送附件' : '发送消息'} className="agent-chat__send" colorful disabled={!canSend} icon={<IconArrowUp />} loading={sendPending || runInputPending} onClick={onSend} theme="solid" />}
           </div>}
           sendHotKey="enter"
           showUploadButton={false}
@@ -1326,6 +1428,10 @@ function AssistantPanel({
         if (!draftStale) onAddImages([...event.target.files ?? []]);
         event.target.value = '';
       }} ref={imageInputRef} type="file" />
+      <input accept={DOCUMENT_ACCEPT} className="agent-assistant-file-input" multiple onChange={event => {
+        if (!draftStale) onAddFiles([...event.target.files ?? []]);
+        event.target.value = '';
+      }} ref={documentInputRef} type="file" />
       {imageModelMismatch ? <p className="agent-assistant-image-warning" role="alert">所选模型不支持图片输入。图片草稿已保留，请更换模型或移除图片。</p> : null}
       <div className="agent-chat__hint">
         <span>AI 建议请核实后使用</span>
@@ -1426,6 +1532,21 @@ function DraftImages({ images, onRemove }: { images: DraftImage[]; onRemove: (im
       </figcaption>
     </figure>)}
   </div>;
+}
+
+function formatBytes(bytes: number): string {
+  return bytes >= 1024 * 1024 ? `${(bytes / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`;
+}
+
+function DraftDocuments({ documents, onRemove }: { documents: DraftDocument[]; onRemove: (documentId: string) => void }) {
+  return <ul className="agent-assistant-draft-documents" aria-label="待发送文件">
+    {documents.map(document => <li key={document.id}>
+      <IconFile />
+      <span className="agent-assistant-draft-documents__name" title={document.name}>{document.name}</span>
+      <small>{formatBytes(document.bytes)}</small>
+      <Button aria-label={`移除 ${document.name}`} icon={<IconClose />} onClick={() => onRemove(document.id)} size="small" theme="borderless" type="tertiary" />
+    </li>)}
+  </ul>;
 }
 
 function sessionGroup(updatedAt: string): string {
@@ -1539,12 +1660,18 @@ type ChatMessage = NonNullable<ComponentProps<typeof AIChatDialogue>['chats']>[n
 
 function userChat(message: AssistantSessionDetailView['messages'][number]): ChatMessage {
   const images = message.images ?? [];
+  const documents = message.documents ?? [];
   return {
-    content: images.length > 0
+    content: images.length > 0 || documents.length > 0
       ? [{
         content: [
           ...(message.content ? [{ text: message.content, type: 'input_text' as const }] : []),
           ...images.map(image => ({ image_url: `data:${image.mimeType};base64,${image.data}`, type: 'input_image' as const })),
+          ...documents.map(document => ({
+            type: 'input_file' as const,
+            filename: document.name,
+            size: `${formatBytes(document.size)}${document.truncated ? ' · 仅读取前部' : ''}`,
+          })),
         ],
         type: 'message' as const,
       }]
@@ -1559,9 +1686,10 @@ function userChat(message: AssistantSessionDetailView['messages'][number]): Chat
 function answerContent(steps: AssistantRunStepView[], live: boolean, text: string, results: { runId: string; csrfToken: string } | null = null) {
   return [
     ...(steps.length > 0 ? [{ type: 'yfp_tools', steps, live }] : []),
-    ...(text ? [{ type: 'message', content: [{ type: 'output_text', text }] }] : []),
+    ...(text ? [live ? { type: 'yfp_streaming', text } : { type: 'message', content: [{ type: 'output_text', text }] }] : []),
     // Result cards once the run settled, only when it used a tool that changes or prepares something.
     ...(results && !live && steps.some(step => isWriteTool(step.toolName) && step.status === 'succeeded') ? [{ type: 'yfp_results', ...results }] : []),
+    ...(results && !live && steps.some(step => isFileTool(step.toolName) && step.status === 'succeeded') ? [{ type: 'yfp_files', runId: results.runId }] : []),
   ];
 }
 

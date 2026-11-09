@@ -71,7 +71,7 @@ export const agentRiskLevelSchema = z.enum(['read', 'direct', 'confirm']);
 export const agentScopeKindSchema = z.enum(['personal', 'project', 'team']);
 export const agentChannelSchema = z.enum(['web', 'feishu']);
 /** Tool areas; a tool's name starts with its area (`work_…`, `reports_…`). */
-export const agentToolDomainSchema = z.enum(['identity', 'work', 'reports', 'management']);
+export const agentToolDomainSchema = z.enum(['identity', 'work', 'reports', 'management', 'feishu', 'agent']);
 export type AgentRiskLevel = z.infer<typeof agentRiskLevelSchema>;
 export type AgentScopeKind = z.infer<typeof agentScopeKindSchema>;
 export type AgentChannel = z.infer<typeof agentChannelSchema>;

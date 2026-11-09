@@ -7,6 +7,10 @@ const id = z.uuid();
 const maxImageBytes = 4 * 1024 * 1024;
 const maxImageTotalBytes = 12 * 1024 * 1024;
 const maxEncodedImageBytes = Math.ceil(maxImageBytes / 3) * 4;
+const maxDocumentBytes = 8 * 1024 * 1024;
+/** Images and documents share one budget so a message stays under the API's JSON body limit. */
+const maxAttachmentTotalBytes = 12 * 1024 * 1024;
+const maxEncodedDocumentBytes = Math.ceil(maxDocumentBytes / 3) * 4;
 
 function decodedBase64ByteLength(value: string): number {
   const padding = value.endsWith('==') ? 2 : value.endsWith('=') ? 1 : 0;
@@ -83,6 +87,15 @@ export const assistantImageInputSchema = z.object({
     '单张图片不能超过 4 MiB',
   ),
 }).strict();
+/** A file the user hands the Agent to read; only its extracted text is kept. */
+export const assistantDocumentInputSchema = z.object({
+  name: z.string().trim().min(1).max(255).regex(/\.(docx|xlsx|pptx|pdf|txt|md|csv|tsv|json|log)$/i, '仅支持 Word、Excel、PowerPoint、PDF 和文本文件'),
+  data: z.string().max(maxEncodedDocumentBytes).refine(isBase64, '文件数据必须为 base64 编码').refine(
+    value => decodedBase64ByteLength(value) <= maxDocumentBytes,
+    '单个文件不能超过 8 MiB',
+  ),
+}).strict();
+export const assistantDocumentKindSchema = z.enum(['docx', 'xlsx', 'pptx', 'pdf', 'text']);
 export const assistantMessageInputSchema = z.object({
   content: z.string().trim().max(8_000),
   modelId: id.optional(),
@@ -90,15 +103,20 @@ export const assistantMessageInputSchema = z.object({
   reasoning: assistantReasoningSchema.optional(),
   mode: z.string().trim().min(1).max(40).nullable().optional(),
   images: z.array(assistantImageInputSchema).max(4).optional(),
+  documents: z.array(assistantDocumentInputSchema).max(3).optional(),
   clientMessageId: id,
   expectedScopeVersion: z.number().int().positive(),
 }).strict().superRefine((input, context) => {
-  if (!input.content && !input.images?.length) {
-    context.addIssue({ code: 'custom', path: ['content'], message: '消息内容或图片至少需要一项' });
+  if (!input.content && !input.images?.length && !input.documents?.length) {
+    context.addIssue({ code: 'custom', path: ['content'], message: '消息内容、图片或文件至少需要一项' });
   }
   const totalImageBytes = (input.images ?? []).reduce((total, image) => total + decodedBase64ByteLength(image.data), 0);
   if (totalImageBytes > maxImageTotalBytes) {
     context.addIssue({ code: 'custom', path: ['images'], message: '图片总大小不能超过 12 MiB' });
+  }
+  const totalDocumentBytes = (input.documents ?? []).reduce((total, document) => total + decodedBase64ByteLength(document.data), 0);
+  if (totalImageBytes + totalDocumentBytes > maxAttachmentTotalBytes) {
+    context.addIssue({ code: 'custom', path: ['documents'], message: '图片与文件总大小不能超过 12 MiB' });
   }
 });
 /** A provider holds the endpoint and credential shared by its models (provider / model). */
@@ -181,6 +199,14 @@ export type AssistantRunInputKind = z.infer<typeof assistantRunInputKindSchema>;
 export type AssistantRunInputStatus = z.infer<typeof assistantRunInputStatusSchema>;
 export type AssistantImageMimeType = z.infer<typeof assistantImageMimeTypeSchema>;
 export type AssistantImageInput = z.infer<typeof assistantImageInputSchema>;
+export type AssistantDocumentInput = z.infer<typeof assistantDocumentInputSchema>;
+export type AssistantDocumentKind = z.infer<typeof assistantDocumentKindSchema>;
+/** What a message shows about a file it carried; the extracted text stays server side. */
+export type AssistantDocumentView = { name: string; kind: AssistantDocumentKind; size: number; characters: number; truncated: boolean };
+/** A file an Agent run generated for its requester. */
+export type AgentFileView = { id: string; runId: string; name: string; mimeType: string; size: number; createdAt: string; downloadPath: string };
+/** A carried file as stored: the view plus the text the model reads. */
+export type AssistantDocumentRecord = AssistantDocumentView & { text: string };
 export type AssistantModelInput = z.input<typeof assistantModelInputSchema>;
 export type AssistantProviderInput = z.input<typeof assistantProviderInputSchema>;
 export type AssistantProviderModelsInput = z.input<typeof assistantProviderModelsInputSchema>;
@@ -311,6 +337,7 @@ export type AssistantMessageView = {
   role: 'user' | 'assistant';
   content: string;
   images: AssistantImageInput[];
+  documents: AssistantDocumentView[];
   modelId: string | null;
   sourceRefs: AssistantSourceRef[];
   createdAt: string;

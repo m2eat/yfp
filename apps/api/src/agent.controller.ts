@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, Patch, Post, Req, Res } from '@nestjs/common';
+import { Body, Controller, Get, Param, Patch, Post, Req, Res, StreamableFile } from '@nestjs/common';
 import {
   assistantScopeInputSchema,
   assistantMessageInputSchema,
@@ -9,6 +9,7 @@ import {
   type RunEventView,
 } from '@yfp/contracts';
 import { AgentService } from '@yfp/backend/agent';
+import { AgentFileService } from '@yfp/backend/agent-files';
 import { AuthService } from '@yfp/backend/auth';
 import { DomainError } from '@yfp/backend/errors';
 import type { Request, Response } from 'express';
@@ -21,7 +22,21 @@ export class AgentController {
   constructor(
     private readonly auth: AuthService,
     private readonly agent: AgentService,
+    private readonly files: AgentFileService,
   ) {}
+
+  @Get('assistant/runs/:id/files')
+  listRunFiles(@Req() request: Request, @Param('id') id: unknown) {
+    return this.files.listForRun(this.auth.requireActor(request), idSchema.parse(id));
+  }
+
+  @Get('assistant/files/:id/download')
+  async downloadFile(@Req() request: Request, @Res({ passthrough: true }) response: Response, @Param('id') id: unknown) {
+    const file = await this.files.download(this.auth.requireActor(request), idSchema.parse(id));
+    response.setHeader('Content-Disposition', attachmentDisposition(file.name));
+    response.setHeader('Content-Security-Policy', "sandbox; default-src 'none'");
+    return new StreamableFile(file.content, { type: file.mimeType });
+  }
   @Get('assistant/capabilities')
   capabilities(@Req() request: Request) {
     return this.agent.capabilities(this.auth.requireActor(request));
@@ -203,4 +218,10 @@ function writeSse(response: Response, name: 'snapshot' | 'event' | 'error', payl
 function isTerminalEvent(events: RunEventView[]): boolean {
   const last = events.at(-1);
   return last?.type === 'completed' || last?.type === 'failed' || last?.type === 'cancelled';
+}
+
+function attachmentDisposition(filename: string): string {
+  const fallback = filename.replace(/[^\x20-\x7e]|[\\"]/g, '_').slice(0, 150);
+  const encoded = encodeURIComponent(filename).replace(/[!'()*]/g, character => `%${character.charCodeAt(0).toString(16).toUpperCase()}`);
+  return `attachment; filename="${fallback}"; filename*=UTF-8''${encoded}`;
 }

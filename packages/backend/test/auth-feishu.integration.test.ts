@@ -109,7 +109,7 @@ describe('Feishu OAuth user credentials', () => {
     const auth = new AuthService(runtime, { fetcher: feishuOAuthFetcher() });
     const start = await auth.start({ documents: true });
     expect(new URL(start.authorizationUrl).searchParams.get('scope'))
-      .toBe('offline_access docx:document:readonly wiki:node:read sheets:spreadsheet:readonly base:app:read');
+      .toBe('offline_access docx:document:readonly docx:document drive:drive.metadata:readonly wiki:node:read sheets:spreadsheet:readonly base:app:read');
     const state = new URL(start.authorizationUrl).searchParams.get('state');
     if (!state) throw new Error('OAuth state missing from authorization URL');
     await auth.callback({ code: 'one-time-authorization-code', state }, { cookie: start.stateCookie });

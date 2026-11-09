@@ -61,6 +61,12 @@ const capabilities: FeishuCapabilityDefinition[] = [
     documentationUrl: 'https://open.feishu.cn/document/server-docs/docs/docx-v1/document/get',
   },
   {
+    id: 'document_archive', title: 'Agent 存档到飞书文档', description: '经用户确认后，在其本人云空间创建 Docx 文档并写入 Agent 整理的内容。',
+    scopeGroups: [['offline_access'], ['docx:document'], ['drive:drive.metadata:readonly', 'drive:drive']], userAuthorization: true,
+    resourceHint: '以当前用户身份创建，文档归用户本人所有；需用户重新连接飞书文档以授予创建权限。不做写入探测，元数据权限仅用于取回文档链接。',
+    documentationUrl: 'https://open.feishu.cn/document/server-docs/docs/docs/docx-v1/document/create',
+  },
+  {
     id: 'directory', title: '授权员工目录', description: '按应用通讯录数据范围发现部门树、部门负责人、员工与直属上级。',
     scopeGroups: [
       ['contact:contact.base:readonly', ...contactAlternatives],

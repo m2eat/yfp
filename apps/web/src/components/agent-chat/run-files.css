@@ -1,0 +1,59 @@
+.agent-run-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.agent-run-files a {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 280px;
+  max-width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--semi-color-border);
+  border-radius: var(--semi-border-radius-medium);
+  background: var(--semi-color-bg-1);
+  color: var(--semi-color-text-0);
+  text-decoration: none;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.agent-run-files a:hover {
+  border-color: var(--semi-color-primary-light-active);
+  background: var(--semi-color-fill-0);
+}
+
+.agent-run-files__icon { flex: none; color: var(--semi-color-text-2); }
+.agent-run-files__icon.is-word { color: rgb(var(--semi-blue-6)); }
+.agent-run-files__icon.is-excel { color: rgb(var(--semi-green-6)); }
+.agent-run-files__icon.is-ppt { color: rgb(var(--semi-orange-6)); }
+
+.agent-run-files__text {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  gap: 2px;
+}
+
+.agent-run-files__name {
+  overflow: hidden;
+  font-size: 13px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-run-files__text small {
+  color: var(--semi-color-text-2);
+  font-size: 12px;
+}
+
+.agent-run-files__download { flex: none; color: var(--semi-color-text-2); }
+
+@media (prefers-reduced-motion: reduce) {
+  .agent-run-files a { transition: none; }
+}

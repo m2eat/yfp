@@ -40,6 +40,12 @@ const toolLabels: Record<string, string> = {
   work_get_code_review: '查看代码评审',
   work_set_dependencies: '准备设置依赖',
   work_message_people: '准备发送消息',
+  feishu_archive_document: '准备存档到飞书',
+  agent_create_word_document: '生成 Word 文件',
+  agent_create_spreadsheet: '生成 Excel 文件',
+  agent_create_presentation: '生成 PPT 文件',
+  work_list_attachments: '查看附件',
+  work_read_attachment: '读取附件',
   work_analyze: '统计工作情况',
   work_list_people: '查询项目成员',
   work_list_personal_work: '查询我的工作',
@@ -49,14 +55,19 @@ const toolLabels: Record<string, string> = {
   work_update_own_issue: '更新我的工作项',
 };
 
-const writeTool = /_(create|update|comment|assign|batch|save|write)_/;
+const writeTool = /_(create|update|comment|assign|batch|save|write|set|message|archive)_/;
 
 export function toolLabel(name: string): string {
   return toolLabels[name] ?? name.replace(/^[a-z]+_/, '').replaceAll('_', ' ');
 }
 
 export function isWriteTool(name: string): boolean {
-  return writeTool.test(`${name}_`);
+  return !isFileTool(name) && writeTool.test(`${name}_`);
+}
+
+/** Tools that hand the person a generated file rather than change business data. */
+export function isFileTool(name: string): boolean {
+  return name.startsWith('agent_create_');
 }
 
 function duration(ms: number | null): string | null {

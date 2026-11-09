@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-export const feishuCapabilityIdSchema = z.enum(['messages', 'chats', 'im_files', 'drive_files', 'documents', 'directory']);
+export const feishuCapabilityIdSchema = z.enum(['messages', 'chats', 'im_files', 'drive_files', 'documents', 'document_archive', 'directory']);
 export const feishuCapabilityCheckInputSchema = z.object({
   documentUrl: z.string().trim().url().max(2000).optional(),
   folderToken: z.string().trim().regex(/^[A-Za-z0-9_-]{6,200}$/).optional(),

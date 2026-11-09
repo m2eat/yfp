@@ -1,5 +1,5 @@
 import {
-  automationRuns, codeObservations, codeReviewDecisions, codeWebhookDeliveries, domainEventCursors, domainEventFailures, domainEvents, outboundWebhookDeliveries, type Runtime,
+  agentFiles, automationRuns, codeObservations, codeReviewDecisions, codeWebhookDeliveries, domainEventCursors, domainEventFailures, domainEvents, outboundWebhookDeliveries, type Runtime,
 } from '@yfp/database';
 import { and, inArray, lt, notExists, sql } from 'drizzle-orm';
 import type { DomainEventDispatcher } from './domain-events.js';
@@ -8,21 +8,21 @@ import type { DomainEventDispatcher } from './domain-events.js';
  * How long operational records are kept, in days. Business data, audit entries and command history are never purged;
  * of code evidence only superseded observations no review decision froze go.
  */
-export const retentionDays = { domainEvents: 30, webhookDeliveries: 30, automationRuns: 90, eventFailures: 90, codeObservations: 30 } as const;
+export const retentionDays = { domainEvents: 30, webhookDeliveries: 30, automationRuns: 90, eventFailures: 90, codeObservations: 30, agentFiles: 30 } as const;
 
 const BATCH = 5000;
 const DAY_MS = 86_400_000;
 
-export type RetentionResult = Record<'domainEvents' | 'outboundDeliveries' | 'codeDeliveries' | 'automationRuns' | 'eventFailures' | 'codeObservations', number>;
+export type RetentionResult = Record<'domainEvents' | 'outboundDeliveries' | 'codeDeliveries' | 'automationRuns' | 'eventFailures' | 'codeObservations' | 'agentFiles', number>;
 
-/** Daily cleanup of the event outbox, webhook delivery logs, automation run logs, given-up event failures and superseded code evidence. */
+/** Daily cleanup of the event outbox, webhook delivery logs, automation run logs, given-up event failures, superseded code evidence and Agent-generated files. */
 export class RetentionService {
   constructor(private readonly runtime: Runtime, private readonly dispatcher: DomainEventDispatcher) {}
 
   async purge(now = new Date()): Promise<RetentionResult> {
     const before = (days: number) => new Date(now.getTime() - days * DAY_MS).toISOString();
     const db = this.runtime.db;
-    const result: RetentionResult = { domainEvents: 0, outboundDeliveries: 0, codeDeliveries: 0, automationRuns: 0, eventFailures: 0, codeObservations: 0 };
+    const result: RetentionResult = { domainEvents: 0, outboundDeliveries: 0, codeDeliveries: 0, automationRuns: 0, eventFailures: 0, codeObservations: 0, agentFiles: 0 };
 
     // Events go only once every registered subscriber has moved past them; a subscriber without a cursor holds everything.
     const names = this.dispatcher.subscriberNames();
@@ -69,6 +69,10 @@ export class RetentionService {
       result.codeObservations += deleted.length;
       if (deleted.length < BATCH) break;
     }
+
+    // Generated files are downloads, not records; the conversation keeps what was asked and answered.
+    result.agentFiles = (await db.delete(agentFiles).where(lt(agentFiles.createdAt, before(retentionDays.agentFiles)))
+      .returning({ id: agentFiles.id })).length;
     return result;
   }
 }

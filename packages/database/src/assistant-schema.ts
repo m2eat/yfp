@@ -1,7 +1,8 @@
 import { sql } from 'drizzle-orm';
-import { check, doublePrecision, foreignKey, index, integer, jsonb, pgTable, primaryKey, text, timestamp, unique, uniqueIndex, uuid, boolean, bigserial } from 'drizzle-orm/pg-core';
+import { check, customType, doublePrecision, foreignKey, index, integer, jsonb, pgTable, primaryKey, text, timestamp, unique, uniqueIndex, uuid, boolean, bigserial } from 'drizzle-orm/pg-core';
 import type {
   AssistantContextStrategy,
+  AssistantDocumentRecord,
   AssistantImageInput,
   AssistantModelApi,
   AssistantModelProvider,
@@ -180,6 +181,7 @@ export const agentMessages = pgTable('agent_messages', {
   role: text().$type<'user' | 'assistant'>().notNull(),
   content: text().notNull(),
   images: jsonb('images').$type<AssistantImageInput[]>().notNull().default(sql`'[]'::jsonb`),
+  documents: jsonb('documents').$type<AssistantDocumentRecord[]>().notNull().default(sql`'[]'::jsonb`),
   modelId: uuid('model_id'),
   sourceRefs: jsonb('source_refs').$type<AssistantSourceRef[]>().notNull(),
   createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' }).notNull().defaultNow(),
@@ -279,4 +281,25 @@ export const agentCustomCommands = pgTable('agent_custom_commands', {
 }, table => [
   unique().on(table.tenantId, table.ownerId, table.label),
   foreignKey({ columns: [table.tenantId, table.ownerId], foreignColumns: [people.tenantId, people.id] }).onDelete('cascade'),
+]);
+
+const bytea = customType<{ data: Buffer; driverData: Buffer }>({ dataType: () => 'bytea' });
+
+/** Files an Agent run produced for its requester (Word, Excel); private to that person and kept for a limited time. */
+export const agentFiles = pgTable('agent_files', {
+  id: uuid().defaultRandom().primaryKey(),
+  tenantId: uuid('tenant_id').notNull(),
+  runId: uuid('run_id').notNull(),
+  ownerId: uuid('owner_id').notNull(),
+  name: text().notNull(),
+  mimeType: text('mime_type').notNull(),
+  byteSize: integer('byte_size').notNull(),
+  content: bytea('content').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' }).notNull().defaultNow(),
+}, table => [
+  unique().on(table.tenantId, table.id),
+  foreignKey({ columns: [table.tenantId, table.runId], foreignColumns: [runs.tenantId, runs.id] }),
+  foreignKey({ columns: [table.tenantId, table.ownerId], foreignColumns: [people.tenantId, people.id] }),
+  index('agent_files_run_idx').on(table.tenantId, table.runId),
+  index('agent_files_created_idx').on(table.createdAt),
 ]);

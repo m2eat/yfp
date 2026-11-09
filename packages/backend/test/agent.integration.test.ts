@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { Readable } from 'node:stream';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { and, eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
@@ -23,6 +25,9 @@ import { builtinModuleCatalog, workScenarioDefaults, type Actor, type ModuleDepl
 import { assistantCommandToken, assistantMentionToken } from '@yfp/contracts';
 import { createBackend, type BackendAssembly } from '../src/modules.js';
 import type { AgentContribution } from '../src/agent-contributions.js';
+import { createWorkAgentContribution } from '../src/agent-work.js';
+import { extractDocumentText } from '../src/office-text.js';
+import { markdownToDocx } from '../src/office-write.js';
 import type { WorkService } from '../src/work.js';
 import { clearTestModuleState } from './module-fixtures.js';
 import { LocalCompletionProvider, exposedToolNames, latestToolResult } from './local-completion-provider.js';
@@ -234,6 +239,7 @@ async function cleanupTenant(tenantId: string): Promise<void> {
     'report_revisions',
     'reports',
     'assistant_settings',
+    'agent_files',
     'runs',
     'agent_sessions',
     'assistant_models',
@@ -283,6 +289,30 @@ describe('Pi-backed persistent agent runtime', () => {
     const payload = JSON.stringify(provider.requests.at(-1));
     expect(payload).toContain('先分析当前项目。');
     expect(payload).toContain('请基于上次结论给出下一步。');
+  });
+
+  it('hands the model the text of attached files while the message keeps only their summary', async () => {
+    const f = await fixture();
+    const agent = createBackend(runtime).get('agent');
+    const session = await agent.createSession(f.manager, { scope: workScope(f.projectId), title: '读取文件' });
+    const submitted = await agent.sendMessage(f.manager, session.id, {
+      content: '',
+      documents: [{ name: '需求.md', data: Buffer.from('# 登录改版\n验收：支持飞书扫码').toString('base64') }],
+      clientMessageId: randomUUID(),
+      expectedScopeVersion: session.scopeVersion,
+    });
+    await runAgentJob(agent, submitted.run.id);
+
+    expect(submitted.message.documents).toEqual([{ name: '需求.md', kind: 'text', size: 42, characters: 16, truncated: false }]);
+    const payload = JSON.stringify(provider.requests.at(-1));
+    expect(payload).toContain('<attached_file name=\\"需求.md\\" kind=\\"text\\">');
+    expect(payload).toContain('验收：支持飞书扫码');
+    await expect(agent.sendMessage(f.manager, session.id, {
+      content: '看看这个',
+      documents: [{ name: '伪装.docx', data: Buffer.from('not a zip').toString('base64') }],
+      clientMessageId: randomUUID(),
+      expectedScopeVersion: session.scopeVersion,
+    })).rejects.toMatchObject({ status: 400, code: 'DOCUMENT_UNREADABLE' });
   });
 
   it('durably consumes queued follow-up input between Pi turns', async () => {
@@ -614,6 +644,149 @@ describe('Pi-backed persistent agent runtime', () => {
 
     await commands.confirm(f.manager, pending!.id);
     expect(await work.getIssue(f.manager, issue.id)).toMatchObject({ assigneeId: f.employee.personId, assignmentStatus: 'pending_ack' });
+  });
+
+  it('prepares a Feishu archive and writes it with the user’s authorization only after confirmation', async () => {
+    const previousAppId = process.env.FEISHU_APP_ID;
+    process.env.FEISHU_APP_ID = 'cli_archive_test';
+    try {
+      const f = await fixture();
+      const archived: Array<{ personId: string; title: string; markdown: string }> = [];
+      const backend = createBackend(runtime, {
+        feishuDocumentArchive: {
+          requireConnected: async () => {},
+          archive: async (actor, input) => {
+            archived.push({ personId: actor.personId, title: input.title, markdown: input.markdown });
+            return { documentId: 'doxcnArchive1', title: input.title, url: 'https://acme.feishu.cn/docx/doxcnArchive1' };
+          },
+        },
+      });
+      const agent = backend.get('agent');
+      const commands = backend.get('commands');
+      provider.queueToolCall('feishu_archive_document', { title: '项目周报', markdown: '# 本周进展\n- 完成登录改版' });
+      provider.queueText('已准备存档，请确认。');
+
+      const session = await agent.createSession(f.manager, { scope: workScope(f.projectId), title: '存档周报' });
+      const submitted = await agent.sendMessage(f.manager, session.id, {
+        content: '把周报存到飞书。', clientMessageId: randomUUID(), expectedScopeVersion: session.scopeVersion,
+      });
+      await runAgentJob(agent, submitted.run.id);
+
+      expect(exposedToolNames(provider.requests[0]!)).toContain('feishu_archive_document');
+      expect(latestToolResult(provider.requests[1]!)).toMatchObject({ status: 'awaiting_confirmation' });
+      expect(archived).toEqual([]);
+      const [pending] = await commands.listActivities(f.manager);
+      expect(pending).toMatchObject({ command: 'feishu.archive_document', status: 'pending', runId: submitted.run.id });
+
+      const { activity } = await commands.confirm(f.manager, pending!.id);
+      expect(archived).toEqual([{ personId: f.manager.personId, title: '项目周报', markdown: '# 本周进展\n- 完成登录改版' }]);
+      expect(activity).toMatchObject({
+        status: 'executed',
+        summary: '已在飞书创建文档「项目周报」',
+        subject: { owner: 'feishu', type: 'document', id: 'https://acme.feishu.cn/docx/doxcnArchive1' },
+      });
+    } finally {
+      if (previousAppId === undefined) delete process.env.FEISHU_APP_ID;
+      else process.env.FEISHU_APP_ID = previousAppId;
+    }
+  });
+
+  it('generates a Word file only its requester can list and download', async () => {
+    const f = await fixture();
+    const backend = createBackend(runtime);
+    const agent = backend.get('agent');
+    const files = backend.get('agentFiles');
+    provider.queueToolCall('agent_create_word_document', { fileName: '项目周报', title: '项目周报', markdown: '# 本周进展\n- 完成登录改版' });
+    provider.queueText('已生成周报文件。');
+
+    const session = await agent.createSession(f.manager, { scope: workScope(f.projectId), title: '生成周报' });
+    const submitted = await agent.sendMessage(f.manager, session.id, {
+      content: '把周报导出成 Word。', clientMessageId: randomUUID(), expectedScopeVersion: session.scopeVersion,
+    });
+    await runAgentJob(agent, submitted.run.id);
+
+    expect(latestToolResult(provider.requests[1]!)).toMatchObject({ name: '项目周报.docx' });
+    const [file] = await files.listForRun(f.manager, submitted.run.id);
+    expect(file).toMatchObject({ name: '项目周报.docx', runId: submitted.run.id, downloadPath: `/assistant/files/${file!.id}/download` });
+    const download = await files.download(f.manager, file!.id);
+    expect((await extractDocumentText(download.name, download.content)).text).toBe('# 本周进展\n- 完成登录改版');
+
+    await expect(files.listForRun(f.employee, submitted.run.id)).resolves.toEqual([]);
+    await expect(files.download(f.employee, file!.id)).rejects.toMatchObject({ status: 404, code: 'AGENT_FILE_NOT_FOUND' });
+  });
+
+  it('generates a PowerPoint deck from an outline', async () => {
+    const f = await fixture();
+    const backend = createBackend(runtime);
+    const agent = backend.get('agent');
+    provider.queueToolCall('agent_create_presentation', {
+      fileName: '周报汇报', title: '项目周报', subtitle: '第 45 周',
+      slides: [{ title: '本周进展', bullets: ['完成登录改版', { text: '回调已上线', level: 1 }], notes: '先讲登录' }],
+    });
+    provider.queueText('已生成汇报 PPT。');
+
+    const session = await agent.createSession(f.manager, { scope: workScope(f.projectId), title: '生成 PPT' });
+    const submitted = await agent.sendMessage(f.manager, session.id, {
+      content: '做一份周报 PPT。', clientMessageId: randomUUID(), expectedScopeVersion: session.scopeVersion,
+    });
+    await runAgentJob(agent, submitted.run.id);
+
+    const [file] = await backend.get('agentFiles').listForRun(f.manager, submitted.run.id);
+    expect(file).toMatchObject({ name: '周报汇报.pptx', mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation' });
+    const download = await backend.get('agentFiles').download(f.manager, file!.id);
+    expect((await extractDocumentText(download.name, download.content)).text).toContain('## 第 2 页\n本周进展');
+  });
+
+  it('reads a PDF sent with a message', async () => {
+    const f = await fixture();
+    const agent = createBackend(runtime).get('agent');
+    const session = await agent.createSession(f.manager, { scope: workScope(f.projectId), title: '读 PDF' });
+    const submitted = await agent.sendMessage(f.manager, session.id, {
+      content: '总结这份需求。',
+      documents: [{ name: '需求.pdf', data: readFileSync(new URL('./fixtures/chinese.pdf', import.meta.url)).toString('base64') }],
+      clientMessageId: randomUUID(),
+      expectedScopeVersion: session.scopeVersion,
+    });
+    await runAgentJob(agent, submitted.run.id);
+
+    expect(submitted.message.documents).toEqual([expect.objectContaining({ name: '需求.pdf', kind: 'pdf', truncated: false })]);
+    expect(JSON.stringify(provider.requests.at(-1))).toContain('验收：支持飞书扫码登录，步骤一完成后进入步骤二。');
+  });
+
+  it('reads a published Word attachment of a scoped issue and refuses attachments of other issues', async () => {
+    const f = await fixture();
+    const attachmentId = randomUUID();
+    const reads: Array<{ resourceId: string; attachmentId?: string }> = [];
+    const backend = createBackend(runtime, {
+      extendAgent: (contributions, get) => contributions.map(contribution => contribution.owner !== 'work' ? contribution
+        : createWorkAgentContribution(runtime, get('work'), get('commands'), {
+          listForwardableAttachments: async (_actor, resource) => {
+            reads.push({ resourceId: resource.id });
+            return [{ id: attachmentId, name: '需求说明.docx', mimeType: null, size: 2048, state: 'ready', failureReason: null, previewable: null, createdAt: new Date().toISOString() }];
+          },
+          attachmentDownload: async (_actor, id) => {
+            reads.push({ resourceId: 'download', attachmentId: id });
+            return { body: Readable.from([markdownToDocx('需求', '## 验收\n支持飞书扫码登录')]), contentType: 'application/octet-stream', contentDisposition: 'attachment', filename: '需求说明.docx' };
+          },
+        })),
+    });
+    const agent = backend.get('agent');
+    const work = backend.get('work');
+    const issue = await work.createIssue(f.manager, f.projectId, { title: '登录改版', scenarioVersion: 1 });
+    provider.queueToolCall('work_read_attachment', { issueId: issue.id, attachmentId });
+    provider.queueToolCall('work_read_attachment', { issueId: issue.id, attachmentId: randomUUID() });
+    provider.queueText('附件要求支持飞书扫码登录。');
+
+    const session = await agent.createSession(f.manager, { scope: workScope(f.projectId), title: '读附件' });
+    const submitted = await agent.sendMessage(f.manager, session.id, {
+      content: '看看需求附件。', clientMessageId: randomUUID(), expectedScopeVersion: session.scopeVersion,
+    });
+    await runAgentJob(agent, submitted.run.id);
+
+    expect(exposedToolNames(provider.requests[0]!)).toEqual(expect.arrayContaining(['work_list_attachments', 'work_read_attachment']));
+    expect(latestToolResult(provider.requests[1]!)).toMatchObject({ name: '需求说明.docx', kind: 'docx', text: '## 验收\n支持飞书扫码登录' });
+    expect(JSON.stringify(provider.requests[2])).toContain('该附件不在此工作项的已发布附件中');
+    expect(reads).toEqual([{ resourceId: issue.id }, { resourceId: 'download', attachmentId }, { resourceId: issue.id }]);
   });
 
   it('does not offer manager-only command tools to a project member', async () => {

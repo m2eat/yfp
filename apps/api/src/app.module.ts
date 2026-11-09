@@ -6,6 +6,7 @@ import { ExternalOperationControlService } from '@yfp/backend/external-operation
 import { AuthorizationService } from '@yfp/backend/authorization';
 import { TenantModuleService } from '@yfp/backend/tenant-modules';
 import { AgentService } from '@yfp/backend/agent';
+import { AgentFileService } from '@yfp/backend/agent-files';
 import { AgentManagementService } from '@yfp/backend/agent-management';
 import { ModelRegistryService } from '@yfp/backend/model-registry';
 import { AdministrationService } from '@yfp/backend/administration';
@@ -101,6 +102,7 @@ const serviceTokens: { [K in BackendServiceKey]: Type<BackendServices[K]> } = {
   commands: CommandBus,
   feishuBot: FeishuBotService,
   dailyDigest: DailyDigestService,
+  agentFiles: AgentFileService,
 };
 
 @Controller()

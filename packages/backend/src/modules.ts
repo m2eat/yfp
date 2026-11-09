@@ -60,6 +60,10 @@ import { WorkResourceOwnerAdapter, createWorkResourceContribution } from './work
 import { createCollaborationResourceContribution } from './collaboration-resources.js';
 import { createWorkNotificationSourceOwner, createCollaborationNotificationSourceOwner } from './notification-source-owners.js';
 import { createReportNotificationSourceOwner } from './report-notifications.js';
+import { AgentFileService, createAgentFileContribution } from './agent-files.js';
+import { createFeishuAgentContribution, createFeishuCommands } from './feishu-agent.js';
+import { FeishuDocumentArchiver, type FeishuDocumentArchive } from './feishu-document-archive.js';
+import { FeishuDocumentMetadataResolver } from './feishu-document-metadata.js';
 
 export type BackendServices = {
   auth: AuthService;
@@ -91,6 +95,7 @@ export type BackendServices = {
   commands: CommandBus;
   feishuBot: FeishuBotService;
   dailyDigest: DailyDigestService;
+  agentFiles: AgentFileService;
 };
 export type BackendServiceKey = keyof BackendServices;
 export type BackendHttpContribution =
@@ -113,6 +118,8 @@ export type BackendAssembly = {
 export type BackendOptions = {
   /** Test seam: adjust the reviewed Agent contributions before the registry is sealed. */
   extendAgent?: (contributions: readonly AgentContribution[], get: BackendServiceResolver) => readonly AgentContribution[];
+  /** Test seam: replace the Feishu document archive that writes with the person's user token. */
+  feishuDocumentArchive?: FeishuDocumentArchive;
 };
 
 const httpContributions = [
@@ -335,6 +342,7 @@ export function createBackend(runtime: Runtime, options: BackendOptions = {}): B
   const dailyDigest = new DailyDigestService(runtime, work, commands, notifications, agentPolicy);
   commands.register(createWorkCommands(runtime, work, collaboration));
   commands.register(createReportCommands(reports, reportNotifications));
+  commands.register(createFeishuCommands(options.feishuDocumentArchive ?? new FeishuDocumentArchiver(new FeishuDocumentMetadataResolver(runtime))));
   const auth = new AuthService(runtime);
   auth.setAccess(access, agentPolicy);
   Object.assign(services, {
@@ -357,6 +365,7 @@ export function createBackend(runtime: Runtime, options: BackendOptions = {}): B
     directory: new DirectoryService(runtime, work),
     integrations,
     reports, reportNotifications, agent, management, commands, feishuBot, dailyDigest,
+    agentFiles: new AgentFileService(runtime),
   } satisfies BackendServices);
 
   externalOperations.setOutcomeProjector('notification_delivery', notifications.settleExternalOperation);
@@ -376,9 +385,11 @@ export function createBackend(runtime: Runtime, options: BackendOptions = {}): B
 
   const agentContributions = [
     createIdentityAgentContribution(runtime, organizationDirectory),
-    createWorkAgentContribution(runtime, work, commands),
+    createWorkAgentContribution(runtime, work, commands, collaboration),
     createReportsAgentContribution(reports, commands),
     createManagementAgentContribution(management),
+    createFeishuAgentContribution(commands),
+    createAgentFileContribution(get('agentFiles')),
   ];
   for (const contribution of options.extendAgent?.(agentContributions, get) ?? agentContributions) agentRegistry.register(contribution);
   agentRegistry.seal();

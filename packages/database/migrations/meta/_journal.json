@@ -470,6 +470,20 @@
       "when": 1794137617363,
       "tag": "0066_m7_5e_code_commit_refs",
       "breakpoints": true
+    },
+    {
+      "idx": 67,
+      "version": "7",
+      "when": 1794150798372,
+      "tag": "0067_m7_7_agent_message_documents",
+      "breakpoints": true
+    },
+    {
+      "idx": 68,
+      "version": "7",
+      "when": 1794152079222,
+      "tag": "0068_m7_8_agent_files",
+      "breakpoints": true
     }
   ]
 }

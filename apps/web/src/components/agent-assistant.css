@@ -298,6 +298,42 @@
   display: none;
 }
 
+.agent-assistant-draft-documents {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0 0 10px;
+  padding: 0;
+  list-style: none;
+}
+
+.agent-assistant-draft-documents li {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 260px;
+  height: 32px;
+  padding: 0 2px 0 8px;
+  border: 1px solid var(--semi-color-border);
+  border-radius: var(--semi-border-radius-small);
+  background: var(--semi-color-fill-0);
+  color: var(--semi-color-text-2);
+  font-size: 12px;
+}
+
+.agent-assistant-draft-documents__name {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--semi-color-text-0);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-assistant-draft-documents small {
+  flex: none;
+  font-size: 11px;
+}
+
 @container (max-width: 380px) {
   .agent-assistant-suggestion.semi-button { padding: 10px; }
   .agent-assistant-suggestion .semi-button-content { gap: 8px; }
@@ -1033,6 +1069,37 @@
   background: var(--semi-color-fill-0);
 }
 
+.agent-chat__dialogue .semi-markdownRender .semi-markdownRender-component-header.semi-typography {
+  margin: 20px 0 8px;
+  color: var(--semi-color-text-0);
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.agent-chat__dialogue .semi-markdownRender > .semi-markdownRender-component-header.semi-typography:first-child { margin-top: 0; }
+.agent-chat__dialogue .semi-markdownRender-component-header.semi-typography-h1 { font-size: 18px; }
+.agent-chat__dialogue .semi-markdownRender-component-header.semi-typography-h2 { font-size: 16px; }
+.agent-chat__dialogue .semi-markdownRender-component-header.semi-typography-h3 { font-size: 15px; }
+.agent-chat__dialogue .semi-markdownRender-component-header:is(.semi-typography-h4, .semi-typography-h5, .semi-typography-h6) { font-size: 14px; }
+
+/* Streaming answer: text is revealed gradually and a caret blinks where it ends. */
+.agent-chat__streaming .semi-markdownRender > :is(p, .semi-markdownRender-component-p, .semi-markdownRender-component-header):last-child::after,
+.agent-chat__streaming .semi-markdownRender > :is(ul, ol):last-child > li:last-child::after {
+  content: '';
+  display: inline-block;
+  width: 2px;
+  height: 1.1em;
+  margin-left: 2px;
+  vertical-align: -0.2em;
+  border-radius: 1px;
+  background: var(--semi-color-ai-purple, var(--semi-color-primary));
+  animation: agent-chat-caret 1s steps(1) infinite;
+}
+
+@keyframes agent-chat-caret {
+  50% { opacity: 0; }
+}
+
 .agent-chat__avatar.semi-avatar {
   background: rgba(var(--semi-violet-5), 0.12);
   color: rgb(var(--semi-violet-6));
@@ -1316,6 +1383,7 @@
 
 @media (prefers-reduced-motion: reduce) {
   .agent-chat__live span { animation: none; }
+  .agent-chat__streaming .semi-markdownRender *::after { animation: none; }
   .agent-chat__input { transition: none; }
 }
 

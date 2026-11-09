@@ -192,6 +192,11 @@ export const projectStatuses = pgTable('project_statuses', {
   position: integer().notNull(), description: text().notNull().default(''), archived: boolean().notNull().default(false),
   /** Who handles work in this status; work entering it takes this role, so later changes here do not reach it. */
   handlerRole: text('handler_role').$type<IssueRole>(),
+  /** With nobody in the handler role, work may enter and wait for a member with the duty to claim it. */
+  claimable: boolean().notNull().default(false),
+  /** What a person moving work here must give: a note, and a text value for each named field. */
+  requiresNote: boolean('requires_note').notNull().default(false),
+  entryFields: text('entry_fields').array().notNull().default(sql`'{}'::text[]`),
   rowVersion: integer('row_version').notNull().default(1),
   createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' }).notNull().defaultNow(),
 }, (t): PgTableExtraConfigValue[] => [unique().on(t.tenantId, t.id), unique('project_statuses_stage_unique').on(t.tenantId, t.projectId, t.id, t.stage),
@@ -203,6 +208,7 @@ export const projectStatuses = pgTable('project_statuses', {
   check('project_status_name', sql`char_length(${t.name}) between 1 and 30 and ${t.name} = btrim(${t.name})`),
   check('project_status_description', sql`char_length(${t.description}) <= 200`),
   check('project_status_handler_role', sql`${t.handlerRole} is null or ${t.handlerRole} in ('creator','assignee','reviewer','tester','acceptor','releaser')`),
+  check('project_status_entry_fields', sql`cardinality(${t.entryFields}) <= 5`),
 ]);
 /** A project's changes to a stage's name or use; a stage without a row keeps its default name and is enabled. */
 export const projectStageSettings = pgTable('project_stage_settings', {
@@ -312,6 +318,8 @@ export const issueStatusChanges = pgTable('issue_status_changes', {
   fromStage: text('from_stage').$type<IssueStatus>(), toStage: text('to_stage').$type<IssueStatus>().notNull(),
   actorId: uuid('actor_id').notNull(), via: text().$type<DomainEventVia>().notNull(), runId: uuid('run_id'), note: text(),
   fromHandlerId: uuid('from_handler_id'), toHandlerId: uuid('to_handler_id'),
+  /** Values given for the entry fields of the status entered, as named then. */
+  fields: jsonb().$type<Array<{ label: string; value: string }>>(),
   createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' }).notNull().defaultNow(),
 }, t => [
   foreignKey({ columns: [t.tenantId, t.fromHandlerId], foreignColumns: [people.tenantId, people.id] }),

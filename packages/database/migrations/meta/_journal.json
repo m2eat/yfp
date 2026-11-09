@@ -533,6 +533,13 @@
       "when": 1794229033364,
       "tag": "0075_m9_2_issue_handlers",
       "breakpoints": true
+    },
+    {
+      "idx": 76,
+      "version": "7",
+      "when": 1794229571569,
+      "tag": "0076_m9_3_handoff_requirements",
+      "breakpoints": true
     }
   ]
 }

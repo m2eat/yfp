@@ -32,7 +32,6 @@ import {
   type IssueCreateInput,
   type IssueResponseInput,
   type IssueUpdateInput,
-  type IssueTransitionInput,
   type ProjectMemberDuty,
   type WorkItem,
   type WorkKind,
@@ -41,6 +40,7 @@ import {
   workApi,
 } from "@/lib/work-api";
 import "./tasks-page.css";
+import { useBoardMoves } from "@/components/board-moves";
 import { priorityChoices, roleName, useProjectWorkflow } from "@/lib/work-workflow";
 import { endpoint } from "@/lib/api";
 import { IssueImportDialog } from "@/components/issue-import-dialog";
@@ -454,24 +454,17 @@ function useIssueTransitions(item: WorkItem) {
 
 function StatusActions({ item, onSaved, primary = false }: { item: WorkItem; onSaved: (next: WorkItem) => void; primary?: boolean }) {
   const { session } = useWorkspace();
-  const [error, setError] = useState<string | null>(null);
   const simple = item.workflow.preset === "simple";
   const transitions = useIssueTransitions(item);
-  const run = useMutation({
-    mutationFn: (option: IssueTransitionOption) => option.action === "move"
-      ? workApi.moveIssueStatus(item.id, { version: item.rowVersion, statusId: option.statusId }, session.csrfToken)
-      : workApi.transitionIssue(item.id, { version: item.rowVersion, status: option.stage as IssueTransitionInput["status"], statusId: option.statusId }, session.csrfToken),
-  });
+  // The same moves as the board: a handoff asks for its handler, note and fields first, and failures show as a toast.
+  const moves = useBoardMoves(onSaved);
   const options = (transitions.data?.version === item.rowVersion ? transitions.data.options : []).filter(option => option.action !== "return" && option.action !== "reopen" && option.action !== null);
   const forward = options.filter(option => option.action === "start" || option.action === "submit" || option.action === "complete");
   const main = forward.find(option => option.available && option.isDefault) ?? forward.find(option => option.available);
-  const go = (option: IssueTransitionOption) => {
-    setError(null);
-    run.mutate(option, { onSuccess: onSaved, onError: reason => setError(issueError(reason, "无法变更状态；请核对最新需求事实。")) });
-  };
-  const failure = error ? <Banner bordered description={error} fullMode={false} title="操作失败" type="danger" /> : null;
+  const go = (option: IssueTransitionOption) => moves.perform(item, option);
+  const failure = moves.reasonDialog;
   if (primary) {
-    if (main) return <div className="flex flex-col gap-2"><Button loading={run.isPending} onClick={() => go(main)}>{optionLabel(main, simple)}</Button>{failure}</div>;
+    if (main) return <div className="flex flex-col gap-2"><Button loading={moves.saving} onClick={() => go(main)}>{optionLabel(main, simple)}</Button>{failure}</div>;
     // An acceptor or manager waiting on the code gate sees why acceptance is not open yet.
     const gated = !simple && item.status === "review" && (item.acceptorId === session.person.id || options.some(option => option.action === "cancel" && option.available))
       ? forward.find(option => option.action === "complete" && option.isDefault && option.reason) : undefined;
@@ -480,7 +473,7 @@ function StatusActions({ item, onSaved, primary = false }: { item: WorkItem; onS
   }
   const rest = options.filter(option => option.available && option !== main);
   if (!rest.length) return failure;
-  return <div className="flex flex-col gap-2"><Dropdown clickToHide position="bottomLeft" trigger="click" render={<Dropdown.Menu>{rest.map(option => <Dropdown.Item key={option.statusId} onClick={() => go(option)}>{optionLabel(option, simple)}</Dropdown.Item>)}</Dropdown.Menu>}><Button disabled={run.isPending} icon={<IconChevronDown />} theme="outline">变更状态</Button></Dropdown>{failure}</div>;
+  return <div className="flex flex-col gap-2"><Dropdown clickToHide position="bottomLeft" trigger="click" render={<Dropdown.Menu>{rest.map(option => <Dropdown.Item key={option.statusId} onClick={() => go(option)}>{optionLabel(option, simple)}</Dropdown.Item>)}</Dropdown.Menu>}><Button disabled={moves.saving} icon={<IconChevronDown />} theme="outline">变更状态</Button></Dropdown>{failure}</div>;
 }
 
 function BlockActions({ item, onSaved }: { item: WorkItem; onSaved: (next: WorkItem) => void }) {

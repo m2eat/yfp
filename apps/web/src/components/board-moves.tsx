@@ -1,11 +1,13 @@
 import { useState } from "react";
 import { Button, Dropdown, Form, Modal, Spin, Toast } from "@douyinfe/semi-ui";
 import { IconMore } from "@douyinfe/semi-icons";
-import type { IssueTransitionOption, IssueTransitionsView } from "@yfp/contracts";
+import { useQuery } from "@tanstack/react-query";
+import type { HandoffInput, IssueTransitionOption, IssueTransitionsView } from "@yfp/contracts";
 
 import { useWorkspace } from "@/components/workspace";
 import { workApi, type IssueTransitionInput, type WorkItem } from "@/lib/work-api";
 import { modalBodyStyle } from "@/lib/form";
+import { roleName, useProjectWorkflow } from "@/lib/work-workflow";
 
 const actionVerbs: Record<NonNullable<IssueTransitionOption["action"]>, string> = {
   start: "开始执行", submit: "提交审核", complete: "完成", cancel: "取消为", return: "退回到", reopen: "重新打开到", move: "移到",
@@ -15,31 +17,78 @@ function errorText(error: unknown, fallback: string): string {
   return error instanceof Error ? error.message : fallback;
 }
 
+type MoveExtra = { reason?: string; handoff?: HandoffInput };
+type HandoffValues = { reason?: string; handlerId?: string; note?: string } & Record<`field:${string}`, string | undefined>;
+
+/** A move asks first when it needs a reason, a handler nobody holds yet, a note or entry fields. */
+function needsForm(option: IssueTransitionOption): boolean {
+  return option.needsReason || Boolean(option.handoff?.mustChoose) || option.requiresNote || option.entryFields.length > 0;
+}
+
+/** What a move into a status must carry, asked for in one small form; cancelling leaves the card where it was. */
+function HandoffDialog({ item, option, saving, onSubmit, onCancel }: {
+  item: WorkItem; option: IssueTransitionOption; saving: boolean; onSubmit: (extra: MoveExtra) => void; onCancel: () => void;
+}) {
+  const workflow = useProjectWorkflow(item.projectId);
+  const role = option.handoff?.role;
+  const members = useQuery({ queryKey: ["project-members", item.projectId], queryFn: () => workApi.projectMembers(item.projectId), enabled: Boolean(role) });
+  const candidates = (members.data ?? []).filter(member => member.active && member.acceptingWork && role && member.duties.includes(role));
+  const roleLabel = role ? roleName(workflow.data, role) : "";
+  // The reason of a return or reopen is its note.
+  const asksNote = !option.needsReason && (option.requiresNote || Boolean(option.handoff));
+  return <Modal bodyStyle={modalBodyStyle} centered closable={!saving} footer={null} maskClosable={!saving} onCancel={onCancel}
+    title={`${actionVerbs[option.action!]}「${option.statusName}」`} visible width="min(480px, calc(100vw - 32px))">
+    <Form<HandoffValues> initValues={{ handlerId: option.handoff?.personId ?? undefined }} onSubmit={values => {
+      const reason = String(values.reason ?? "").trim();
+      if (option.needsReason && !reason) return;
+      const note = String(values.note ?? "").trim();
+      const fields = Object.fromEntries(option.entryFields.map(label => [label, String(values[`field:${label}`] ?? "").trim()]));
+      const handlerId = values.handlerId && values.handlerId !== option.handoff?.personId ? values.handlerId : undefined;
+      const handoff: HandoffInput = { ...handlerId ? { handlerId } : {}, ...note ? { note } : {}, ...option.entryFields.length ? { fields } : {} };
+      onSubmit({ ...reason ? { reason } : {}, ...Object.keys(handoff).length ? { handoff } : {} });
+    }}>
+      {option.needsReason ? <Form.TextArea field="reason" label="原因" maxLength={2000} rows={3} rules={[{ required: true, message: "请填写原因。" }]} /> : null}
+      {role ? <Form.Select extraText={option.handoff?.claimable && !option.handoff.personId ? `不指定时进入待认领，由有${roleLabel}职责的成员认领。` : `只能选择有${roleLabel}职责的成员。`}
+        field="handlerId" filter label={roleLabel} loading={members.isPending} optionList={candidates.map(member => ({ value: member.id, label: member.name }))}
+        placeholder={`选择${roleLabel}`} rules={option.handoff?.mustChoose ? [{ required: true, message: `请指定${roleLabel}。` }] : []} style={{ width: "100%" }} /> : null}
+      {asksNote ? <Form.TextArea field="note" label="附言" maxLength={2000} rows={2} placeholder="交接时需要知道的事"
+        rules={option.requiresNote ? [{ required: true, message: "请填写附言。" }] : []} /> : null}
+      {option.entryFields.map(label => <Form.Input field={`field:${label}`} key={label} label={label} maxLength={500} rules={[{ required: true, message: `请填写${label}。` }]} />)}
+      <div className="flex justify-end gap-2">
+        <Button disabled={saving} onClick={onCancel} theme="borderless">取消</Button>
+        <Button htmlType="submit" loading={saving} theme="solid">确认</Button>
+      </div>
+    </Form>
+  </Modal>;
+}
+
 /**
  * Moves board cards with the same commands as the detail page: the server's options say which statuses accept the card,
- * return and reopen ask for a reason first, and a move within a stage can be undone right after.
+ * moves that need a reason or a handoff ask first, and a move within a stage can be undone right after.
  */
 export function useBoardMoves(onMoved: (item: WorkItem) => void) {
   const { session } = useWorkspace();
   const [asking, setAsking] = useState<{ item: WorkItem; option: IssueTransitionOption } | null>(null);
   const [saving, setSaving] = useState(false);
 
-  const send = (item: WorkItem, option: IssueTransitionOption, reason?: string): Promise<WorkItem> => {
+  const send = (item: WorkItem, option: IssueTransitionOption, extra: MoveExtra): Promise<WorkItem> => {
     const version = item.rowVersion;
+    const handoff = extra.handoff;
     switch (option.action) {
-      case "move": return workApi.moveIssueStatus(item.id, { version, statusId: option.statusId }, session.csrfToken);
-      case "return": return workApi.returnIssue(item.id, { version, reason: reason!, statusId: option.statusId }, session.csrfToken);
-      case "reopen": return workApi.reopenIssue(item.id, { version, reason: reason!, statusId: option.statusId }, session.csrfToken);
-      default: return workApi.transitionIssue(item.id, { version, status: option.stage as IssueTransitionInput["status"], statusId: option.statusId }, session.csrfToken);
+      case "move": return workApi.moveIssueStatus(item.id, { version, statusId: option.statusId, ...handoff ? { handoff } : {} }, session.csrfToken);
+      case "return": return workApi.returnIssue(item.id, { version, reason: extra.reason!, statusId: option.statusId, ...handoff ? { handoff: { handlerId: handoff.handlerId, fields: handoff.fields } } : {} }, session.csrfToken);
+      case "reopen": return workApi.reopenIssue(item.id, { version, reason: extra.reason!, statusId: option.statusId }, session.csrfToken);
+      default: return workApi.transitionIssue(item.id, { version, status: option.stage as IssueTransitionInput["status"], statusId: option.statusId, ...handoff ? { handoff } : {} }, session.csrfToken);
     }
   };
 
-  const run = async (item: WorkItem, option: IssueTransitionOption, reason?: string) => {
+  const run = async (item: WorkItem, option: IssueTransitionOption, extra: MoveExtra = {}) => {
     setSaving(true);
     try {
-      const moved = await send(item, option, reason);
+      const moved = await send(item, option, extra);
       onMoved(moved);
-      const undo = option.action === "move" ? async () => {
+      // After a handoff the work is someone else's to move, so only a move that kept the handler can be taken back.
+      const undo = option.action === "move" && moved.handlerId === item.handlerId ? async () => {
         try {
           onMoved(await workApi.moveIssueStatus(moved.id, { version: moved.rowVersion, statusId: item.statusId }, session.csrfToken));
         } catch (error) {
@@ -64,25 +113,13 @@ export function useBoardMoves(onMoved: (item: WorkItem) => void) {
       Toast.warning(option.reason ?? "不能移到这个状态");
       return;
     }
-    if (option.needsReason) setAsking({ item, option });
+    if (needsForm(option)) setAsking({ item, option });
     else void run(item, option);
   };
 
-  const reasonDialog = asking ? <Modal bodyStyle={modalBodyStyle} centered closable={!saving} footer={null} maskClosable={!saving}
-    onCancel={() => { if (!saving) setAsking(null); }} title={`${actionVerbs[asking.option.action!]}「${asking.option.statusName}」`} visible width="min(480px, calc(100vw - 32px))">
-    <Form<{ reason?: string }> onSubmit={values => {
-      const reason = String(values.reason ?? "").trim();
-      if (!reason) return;
-      const { item, option } = asking;
-      void run(item, option, reason).then(() => setAsking(null));
-    }}>
-      <Form.TextArea field="reason" label="原因" maxLength={2000} rows={3} rules={[{ required: true, message: "请填写原因。" }]} />
-      <div className="flex justify-end gap-2">
-        <Button disabled={saving} onClick={() => setAsking(null)} theme="borderless">取消</Button>
-        <Button htmlType="submit" loading={saving} theme="solid">确认</Button>
-      </div>
-    </Form>
-  </Modal> : null;
+  const reasonDialog = asking ? <HandoffDialog item={asking.item} onCancel={() => { if (!saving) setAsking(null); }}
+    onSubmit={extra => { const { item, option } = asking; void run(item, option, extra).then(() => setAsking(null)); }}
+    option={asking.option} saving={saving} /> : null;
 
   return { perform, reasonDialog, saving };
 }

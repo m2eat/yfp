@@ -137,7 +137,7 @@ export function createWorkCommands(runtime: Runtime, work: WorkService, collabor
       const { issueId, rowVersion, previousStatusId } = z.object({
         issueId: id, rowVersion: z.number().int().positive(), previousStatusId: id,
       }).parse(data);
-      await work.moveIssueStatus(actor, issueId, { version: rowVersion, statusId: previousStatusId }).catch(staleUndo);
+      await work.moveIssueStatus(actor, issueId, { version: rowVersion, statusId: previousStatusId }, undefined, { undo: true }).catch(staleUndo);
     },
   };
 

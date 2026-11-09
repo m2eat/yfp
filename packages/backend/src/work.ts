@@ -139,12 +139,15 @@ import {
   type ProjectStatusUpdateInput,
   type ProjectWorkflowView,
   type IssueTransitionAction,
+  type IssueTransitionOption,
   type IssueTransitionsView,
   type IssueStatusChangeView,
   type MoveIssueStatusInput,
   type ProjectStatusView,
   type StatusChangeVia,
   defaultHandlerRoles,
+  handoffInputSchema,
+  type HandoffInput,
   issueRoleLabels,
   issueRoleSchema,
   issueRoles,
@@ -399,6 +402,21 @@ export async function withProjectLeadNames<T extends ProjectProfileView>(db: Exe
 /** Who moves work along on the assignee's behalf: its handler, or the assignee while nobody handles it. */
 function drivesIssue(issue: Pick<IssueRecord, 'handlerId' | 'assigneeId'>, personId: string): boolean {
   return issue.handlerId ? issue.handlerId === personId : issue.assigneeId === personId;
+}
+
+type HandoffPlan = { roles: Partial<Record<`${AppointedIssueRole}Id`, string>>; note: string | null; fields: Array<{ label: string; value: string }> | null };
+
+/** Roles a handoff can name a person for; the assignee comes from assignment and the creator from creation. */
+function appointedRole(role: IssueRole | null): AppointedIssueRole | null {
+  return role && (appointedIssueRoles as readonly IssueRole[]).includes(role) ? role as AppointedIssueRole : null;
+}
+
+/** Whom a move into `status` can name to handle it, and whether it must, as a transition option shows it. */
+function handoffNeed(issue: IssueRecord, status: Pick<ProjectStatusView, 'handlerRole' | 'claimable'>): IssueTransitionOption['handoff'] {
+  const role = appointedRole(status.handlerRole);
+  if (!role) return null;
+  const personId = issue[`${role}Id`];
+  return { role, personId, mustChoose: personId === null && !status.claimable, claimable: status.claimable };
 }
 
 /** Finished work has nobody to hand it to. */
@@ -1752,8 +1770,7 @@ export class WorkService {
       if (run) await this.assertWritableRun(tx, actor, issue.projectId, run);
       const authorization = await this.requireWritableProject(actor, issue.projectId, false, tx);
       if (issue.rowVersion !== parsed.version) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
-      const target = parsed.statusId ? await this.requireActiveStatus(tx, actor.tenantId, issue.projectId, parsed.statusId) : null;
-      if (target && target.stage !== parsed.status) throw new DomainError(409, 'STATUS_STAGE_MISMATCH', '所选状态不属于目标阶段');
+      const target = await this.targetStatus(tx, actor.tenantId, issue.projectId, parsed.status, parsed.statusId);
       const now = new Date().toISOString();
       if (issue.workflow.preset === 'simple' && parsed.status === 'review') {
         throw new DomainError(409, 'WORKFLOW_REVIEW_NOT_SUPPORTED', '简洁协作由当前负责人直接完成，不进入审核流程');
@@ -1801,16 +1818,16 @@ export class WorkService {
           inArray(issueCommitments.state, ['pending_ack', 'committed', 'conflicted']),
         ));
       }
+      const plan = await this.planHandoff(tx, actor, issue, target, parsed.handoff, null, via);
       const [updated] = await tx.update(issues).set({
-        status: parsed.status,
-        ...(target ? { statusId: target.id } : {}),
+        status: parsed.status, statusId: target.id, ...plan.roles,
         actualStartedAt: parsed.status === 'active' ? (issue.actualStartedAt ?? now) : issue.actualStartedAt,
         actualCompletedAt: parsed.status === 'done' ? now : issue.actualCompletedAt,
         rowVersion: sql`${issues.rowVersion} + 1`,
         updatedAt: now,
       }).where(and(eq(issues.tenantId, actor.tenantId), eq(issues.id, issue.id), eq(issues.rowVersion, parsed.version))).returning();
       if (!updated) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
-      await this.recordStatusChange(tx, actor, issue, updated, { via, runId: run?.id ?? null });
+      await this.recordStatusChange(tx, actor, issue, updated, { via, runId: run?.id ?? null }, plan.note, plan.fields);
       await this.audit(tx, actor, 'issue.transitioned', issue.id, { from: issue.status, to: parsed.status, version: parsed.version });
       if (parsed.status === 'review') {
         await this.enqueueNotification(tx, {
@@ -1824,6 +1841,7 @@ export class WorkService {
           ...(updated.acceptorId && updated.workflow.preset === 'strict' ? { actionByPerson: { [updated.acceptorId]: 'accept_review' } } : {}),
         });
       }
+      await this.notifyHandoff(tx, actor, issue, updated, target, plan.note, parsed.status === 'review' ? [updated.reviewerId, updated.acceptorId] : []);
       return (await this.toIssueViews(actor, [updated], await this.authorizedProjectIds(actor), tx))[0]!;
     });
     const transitioned = parsed.status === 'done'
@@ -1877,13 +1895,16 @@ export class WorkService {
       if (authorization.membership.role !== 'manager' && issue.reviewerId !== actor.personId && issue.acceptorId !== actor.personId) {
         throw new DomainError(403, 'REVIEWER_REQUIRED', '仅指定审核/验收人或项目负责人可以退回任务');
       }
-      const target = parsed.statusId ? await this.requireActiveStatus(tx, actor.tenantId, issue.projectId, parsed.statusId) : null;
-      if (target && target.stage !== 'active') throw new DomainError(409, 'STATUS_STAGE_MISMATCH', '退回只能进入进行中阶段的状态');
+      if (parsed.statusId && (await this.requireActiveStatus(tx, actor.tenantId, issue.projectId, parsed.statusId)).stage !== 'active') {
+        throw new DomainError(409, 'STATUS_STAGE_MISMATCH', '退回只能进入进行中阶段的状态');
+      }
+      const target = await this.targetStatus(tx, actor.tenantId, issue.projectId, 'active', parsed.statusId);
+      const plan = await this.planHandoff(tx, actor, issue, target, parsed.handoff, parsed.reason, 'ui');
       const [updated] = await tx.update(issues).set({
-        status: 'active', ...(target ? { statusId: target.id } : {}), responseNote: parsed.reason, rowVersion: sql`${issues.rowVersion} + 1`, updatedAt: new Date().toISOString(),
+        status: 'active', statusId: target.id, ...plan.roles, responseNote: parsed.reason, rowVersion: sql`${issues.rowVersion} + 1`, updatedAt: new Date().toISOString(),
       }).where(and(eq(issues.tenantId, actor.tenantId), eq(issues.id, issue.id), eq(issues.rowVersion, parsed.version))).returning();
       if (!updated) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
-      await this.recordStatusChange(tx, actor, issue, updated, {}, parsed.reason);
+      await this.recordStatusChange(tx, actor, issue, updated, {}, parsed.reason, plan.fields);
       await this.audit(tx, actor, 'issue.returned', issue.id, { reason: parsed.reason });
       if (updated.assigneeId) {
         await this.enqueueNotification(tx, {
@@ -1895,6 +1916,7 @@ export class WorkService {
           personIds: [updated.assigneeId],
         });
       }
+      await this.notifyHandoff(tx, actor, issue, updated, target, parsed.reason, [updated.assigneeId]);
       return (await this.toIssueViews(actor, [updated], await this.authorizedProjectIds(actor), tx))[0]!;
     });
     await this.requestManagementScan(actor, returned.projectId, `issue:${returned.id}:returned:${returned.rowVersion}`);
@@ -1999,6 +2021,7 @@ export class WorkService {
             isDefault: firstOfStage.get(status.stage) === status.id, action,
             available: action !== null && reason === null && denied === null, reason: denied ?? reason,
             needsReason: action === 'return' || action === 'reopen',
+            handoff: handoffNeed(issue, status), requiresNote: status.requiresNote, entryFields: status.entryFields,
           };
         }),
       };
@@ -2099,6 +2122,7 @@ export class WorkService {
     return rows.sort((left, right) => stageOrder.indexOf(left.stage) - stageOrder.indexOf(right.stage)).map(row => ({
       id: row.id, projectId: row.projectId, name: row.name, stage: row.stage, color: row.color, position: row.position,
       description: row.description, archived: row.archived, rowVersion: row.rowVersion, handlerRole: row.handlerRole,
+      claimable: row.claimable, requiresNote: row.requiresNote, entryFields: row.entryFields,
     }));
   }
 
@@ -2185,6 +2209,7 @@ export class WorkService {
       assertHandlerRoleFits(parsed.stage, handlerRole);
       const [row] = await tx.insert(projectStatuses).values({
         tenantId: actor.tenantId, projectId, name: parsed.name, stage: parsed.stage, color: parsed.color, description: parsed.description, handlerRole,
+        claimable: parsed.claimable ?? parsed.stage === 'review', requiresNote: parsed.requiresNote, entryFields: parsed.entryFields,
         position: counts?.lastPosition === null || counts?.lastPosition === undefined ? 0 : Number(counts.lastPosition) + 1,
       }).returning();
       await this.audit(tx, actor, 'workflow.status_created', row!.id, { projectId, name: row!.name, stage: row!.stage });
@@ -2293,15 +2318,18 @@ export class WorkService {
     return rows.map(row => ({
       id: row.id, issueId: row.issueId, fromStatusId: row.fromStatusId, toStatusId: row.toStatusId, fromStage: row.fromStage,
       toStage: row.toStage, actorId: row.actorId, via: row.via, runId: row.runId, note: row.note, createdAt: row.createdAt,
-      fromHandlerId: row.fromHandlerId, toHandlerId: row.toHandlerId,
+      fromHandlerId: row.fromHandlerId, toHandlerId: row.toHandlerId, fields: row.fields,
     }));
   }
 
   /**
-   * Moves an issue to another status of its current stage; moving between stages is a transition. The assignee or a
-   * project manager may move open work; for finished work the status is its closing conclusion, which only managers change.
+   * Moves an issue to another status of its current stage; moving between stages is a transition. The current handler
+   * (the assignee while nobody handles it) or a project manager may move open work; for finished work the status is its
+   * closing conclusion, which only managers change. `undo` is for the command bus taking back the actor's own move.
    */
-  async moveIssueStatus(actor: Actor, issueId: string, input: MoveIssueStatusInput, run?: { id: string; token: string }): Promise<IssueView> {
+  async moveIssueStatus(
+    actor: Actor, issueId: string, input: MoveIssueStatusInput, run?: { id: string; token: string }, options: { undo?: boolean } = {},
+  ): Promise<IssueView> {
     const parsed = moveIssueStatusInputSchema.parse(input);
     return tenantTransaction(this.runtime, actor, 'work', 'work.move_issue_status', async tx => {
       const issue = await this.lockIssue(tx, actor.tenantId, issueId);
@@ -2312,15 +2340,19 @@ export class WorkService {
       if (target.stage !== issue.status) throw new DomainError(409, 'STATUS_STAGE_MISMATCH', '只能移到同一阶段的其他状态，跨阶段请使用流转');
       if (target.id === issue.statusId) throw new DomainError(409, 'STATUS_UNCHANGED', '工作项已处于该状态');
       const closed = issue.status === 'done' || issue.status === 'cancelled';
-      if (authorization.membership.role !== 'manager' && (closed || !drivesIssue(issue, actor.personId))) {
+      // Undoing takes back the actor's own move, which may have handed the work to someone else.
+      if (authorization.membership.role !== 'manager' && (closed || !(options.undo || drivesIssue(issue, actor.personId)))) {
         throw new DomainError(403, 'STATUS_MOVE_DENIED', closed ? '仅项目负责人可以修改已结束工作项的结论' : '仅当前处理人或项目负责人可以移动状态');
       }
+      // Undoing puts work back where it was; that status's entry requirements were met when it first got there.
+      const plan = await this.planHandoff(tx, actor, issue, target, parsed.handoff, parsed.note ?? null, options.undo ? 'system' : run ? 'agent' : 'ui');
       const [updated] = await tx.update(issues).set({
-        statusId: target.id, rowVersion: sql`${issues.rowVersion} + 1`, updatedAt: new Date().toISOString(),
+        statusId: target.id, ...plan.roles, rowVersion: sql`${issues.rowVersion} + 1`, updatedAt: new Date().toISOString(),
       }).where(and(eq(issues.tenantId, actor.tenantId), eq(issues.id, issue.id), eq(issues.rowVersion, parsed.version))).returning();
       if (!updated) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
-      await this.recordStatusChange(tx, actor, issue, updated, { runId: run?.id ?? null }, parsed.note ?? null);
-      await this.audit(tx, actor, 'issue.status_moved', issue.id, { from: issue.statusId, to: target.id, note: parsed.note ?? null });
+      await this.recordStatusChange(tx, actor, issue, updated, { runId: run?.id ?? null }, plan.note, plan.fields);
+      await this.audit(tx, actor, 'issue.status_moved', issue.id, { from: issue.statusId, to: target.id, note: plan.note });
+      await this.notifyHandoff(tx, actor, issue, updated, target, plan.note, []);
       return (await this.toIssueViews(actor, [updated], await this.authorizedProjectIds(actor), tx))[0]!;
     });
   }
@@ -2896,7 +2928,7 @@ export class WorkService {
       return {
         statusName: status.name, statusColor: status.color,
         handlerRole: issue.handlerRole, handlerId: issue.handlerId, handler: handler ? toPersonView(handler) : null,
-        awaitingClaim: issue.handlerId === null && (appointedIssueRoles as readonly (IssueRole | null)[]).includes(issue.handlerRole),
+        awaitingClaim: issue.handlerId === null && appointedRole(issue.handlerRole) !== null,
         priorityLabel: priority?.label ?? issuePriorityLabels[issue.priority], priorityColor: priority?.color ?? defaultPriorityColors[issue.priority],
         number: issue.number, key: issue.key, moduleId: issue.moduleId, milestoneId: issue.milestoneId, labels: issue.labels,
         id: issue.id, projectId: issue.projectId, teamId: issue.teamId, title: issue.title, body: issue.body, acceptance: issue.acceptance,
@@ -3037,14 +3069,14 @@ export class WorkService {
   /** Records a status change of `after`, or its first status when `before` is null; a save that kept the status records nothing. */
   private async recordStatusChange(
     tx: Transaction, actor: Actor, before: Pick<IssueRecord, 'statusId' | 'status' | 'handlerId'> | null, after: IssueRecord,
-    origin: { via?: StatusChangeVia; runId?: string | null } = {}, note: string | null = null,
+    origin: { via?: StatusChangeVia; runId?: string | null } = {}, note: string | null = null, fields: HandoffPlan['fields'] = null,
   ): Promise<void> {
     if (before && before.statusId === after.statusId) return;
     const runId = origin.runId ?? null;
     await tx.insert(issueStatusChanges).values({
       tenantId: after.tenantId, issueId: after.id, fromStatusId: before?.statusId ?? null, toStatusId: after.statusId,
       fromStage: before?.status ?? null, toStage: after.status, actorId: actor.personId,
-      via: origin.via ?? (runId ? 'agent' : 'ui'), runId, note, fromHandlerId: before?.handlerId ?? null, toHandlerId: after.handlerId,
+      via: origin.via ?? (runId ? 'agent' : 'ui'), runId, note, fields, fromHandlerId: before?.handlerId ?? null, toHandlerId: after.handlerId,
     });
   }
 
@@ -3062,7 +3094,8 @@ export class WorkService {
     const stageOrder = issueStatusSchema.options;
     const statuses = [...statusRows].sort((left, right) => stageOrder.indexOf(left.stage) - stageOrder.indexOf(right.stage)).map(row => ({
       id: row.id, projectId: row.projectId, name: row.name, stage: row.stage, color: row.color, position: row.position,
-      description: row.description, archived: row.archived, rowVersion: row.rowVersion, handlerRole: row.handlerRole, issueCount: countByStatus.get(row.id) ?? 0,
+      description: row.description, archived: row.archived, rowVersion: row.rowVersion, handlerRole: row.handlerRole,
+      claimable: row.claimable, requiresNote: row.requiresNote, entryFields: row.entryFields, issueCount: countByStatus.get(row.id) ?? 0,
     }));
     return {
       projectId, canEdit,
@@ -3156,6 +3189,89 @@ export class WorkService {
     if (!status) throw new DomainError(404, 'STATUS_NOT_FOUND', '状态不存在或不属于该项目');
     if (status.archived) throw new DomainError(409, 'STATUS_ARCHIVED', `状态「${status.name}」已停用`);
     return status;
+  }
+
+  /** The status a stage change lands on: the named one, or the stage's first active status. */
+  private async targetStatus(tx: Transaction, tenantId: string, projectId: string, stage: IssueStatus, statusId: string | undefined): Promise<ProjectStatusRecord> {
+    if (statusId) {
+      const status = await this.requireActiveStatus(tx, tenantId, projectId, statusId);
+      if (status.stage !== stage) throw new DomainError(409, 'STATUS_STAGE_MISMATCH', '所选状态不属于目标阶段');
+      return status;
+    }
+    const [status] = await tx.select().from(projectStatuses).where(and(
+      eq(projectStatuses.tenantId, tenantId), eq(projectStatuses.projectId, projectId), eq(projectStatuses.stage, stage), eq(projectStatuses.archived, false),
+    )).orderBy(asc(projectStatuses.position), asc(projectStatuses.createdAt), asc(projectStatuses.id)).limit(1);
+    if (!status) throw new DomainError(409, 'STATUS_NOT_FOUND', '目标阶段没有启用的状态');
+    return status;
+  }
+
+  private async roleLabel(tx: Transaction, tenantId: string, projectId: string, role: IssueRole): Promise<string> {
+    const [setting] = await tx.select({ label: projectRoleSettings.label }).from(projectRoleSettings).where(and(
+      eq(projectRoleSettings.tenantId, tenantId), eq(projectRoleSettings.projectId, projectId), eq(projectRoleSettings.role, role),
+    ));
+    return setting?.label ?? issueRoleLabels[role];
+  }
+
+  /**
+   * Checks what a move into `target` hands over and returns the role to fill, the note and the entry fields for the
+   * status history. Moves made by the code platform or a Feishu card, and undoing a move, carry nothing and skip the requirements.
+   */
+  private async planHandoff(
+    tx: Transaction, actor: Actor, issue: IssueRecord, target: ProjectStatusRecord, handoff: HandoffInput | undefined, note: string | null,
+    via: StatusChangeVia,
+  ): Promise<HandoffPlan> {
+    const parsed = handoffInputSchema.parse(handoff ?? {});
+    const role = appointedRole(target.handlerRole);
+    if (parsed.handlerId) {
+      if (!role) throw new DomainError(409, 'HANDOFF_HANDLER_FIXED', `「${target.name}」的处理人由流程决定，不能在移交时指定`);
+      await this.eligibleMember(tx, actor.tenantId, issue.projectId, parsed.handlerId, role);
+    }
+    const roles = role && parsed.handlerId ? { [`${role}Id`]: parsed.handlerId } : {};
+    const effectiveNote = parsed.note ?? note;
+    if (via === 'webhook' || via === 'system') return { roles, note: effectiveNote, fields: null };
+    if (target.requiresNote && !effectiveNote) throw new DomainError(409, 'HANDOFF_NOTE_REQUIRED', `进入「${target.name}」需要填写附言`);
+    const given = parsed.fields ?? {};
+    const unknown = Object.keys(given).find(label => !target.entryFields.includes(label));
+    if (unknown) throw new DomainError(400, 'HANDOFF_FIELD_UNKNOWN', `「${target.name}」没有名为「${unknown}」的必填信息`);
+    const missing = target.entryFields.filter(label => !given[label]);
+    if (missing.length > 0) throw new DomainError(409, 'HANDOFF_FIELDS_REQUIRED', `进入「${target.name}」需要填写：${missing.join('、')}`);
+    if (role && !parsed.handlerId && !issue[`${role}Id`] && !target.claimable) {
+      throw new DomainError(409, 'HANDLER_REQUIRED', `进入「${target.name}」需要指定${await this.roleLabel(tx, actor.tenantId, issue.projectId, role)}`);
+    }
+    return { roles, note: effectiveNote, fields: target.entryFields.length > 0 ? target.entryFields.map(label => ({ label, value: given[label]! })) : null };
+  }
+
+  /**
+   * Tells the new handler the work is theirs, or, when it waits for a claim, the members holding the role's duty. People
+   * already told about this move by another notice (`told`) and the actor are left out.
+   */
+  private async notifyHandoff(
+    tx: Transaction, actor: Actor, before: IssueRecord, after: IssueRecord, target: ProjectStatusRecord, note: string | null, told: Array<string | null>,
+  ): Promise<void> {
+    const skip = new Set([actor.personId, ...told.filter((id): id is string => id !== null)]);
+    const suffix = note ? `。附言：${note}` : '';
+    if (after.handlerId && after.handlerId !== before.handlerId) {
+      if (skip.has(after.handlerId)) return;
+      await this.enqueueNotification(tx, {
+        actor, source: issueNotificationSource(after.id, after.rowVersion), eventKey: `issue:${after.id}:handoff:${after.rowVersion}`,
+        kind: 'issue_handed_off', message: `${after.title} 已移交给你（${target.name}）${suffix}`, personIds: [after.handlerId],
+      });
+      return;
+    }
+    const role = appointedRole(after.handlerRole);
+    if (!role || after.handlerId || after.statusId === before.statusId) return;
+    const members = await tx.select({ personId: memberships.personId }).from(memberships)
+      .innerJoin(people, and(eq(people.tenantId, memberships.tenantId), eq(people.id, memberships.personId)))
+      .where(and(
+        eq(memberships.tenantId, actor.tenantId), eq(memberships.projectId, after.projectId), eq(memberships.acceptingWork, true),
+        eq(people.active, true), sql`${role} = any(${memberships.duties})`,
+      ));
+    const personIds = members.map(member => member.personId).filter(personId => !skip.has(personId));
+    if (personIds.length === 0) return;
+    await this.enqueueNotification(tx, {
+      actor, source: issueNotificationSource(after.id, after.rowVersion), eventKey: `issue:${after.id}:claimable:${after.rowVersion}`,
+      kind: 'issue_claimable', message: `${after.title} 进入「${target.name}」，等待${await this.roleLabel(tx, actor.tenantId, after.projectId, role)}认领${suffix}`, personIds,
+    });
   }
 
   private async enqueueNotification(tx: Transaction, input: NotificationEventInput): Promise<void> {

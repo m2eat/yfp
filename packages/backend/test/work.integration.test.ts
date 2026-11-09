@@ -31,7 +31,7 @@ import {
   workIntakes,
   type Runtime,
 } from '@yfp/database';
-import type { Actor, Duty, ProposalView } from '@yfp/contracts';
+import type { Actor, Duty, HandoffInput, ProposalView } from '@yfp/contracts';
 import { workScenarioDefaults } from '@yfp/contracts';
 import { failModuleJob, requireModuleJob } from '../src/module-jobs.js';
 import { createBackend } from '../src/modules.js';
@@ -885,7 +885,7 @@ describe('项目状态与状态历史', () => {
     });
     await expect(work.createStatus(f.manager, f.projectId, { name: '已上线', stage: 'done', color: 'green', handlerRole: 'releaser' }))
       .rejects.toMatchObject({ code: 'HANDLER_ROLE_CLOSED_STAGE' });
-    const testing = (await work.createStatus(f.manager, f.projectId, { name: '测试中', stage: 'active', color: 'teal', handlerRole: 'tester' }))
+    const testing = (await work.createStatus(f.manager, f.projectId, { name: '测试中', stage: 'active', color: 'teal', handlerRole: 'tester', claimable: true }))
       .statuses.find(status => status.name === '测试中')!;
     const developing = statuses.find(status => status.stage === 'active')!;
     const issue = await started(f, '移交测试');
@@ -919,6 +919,56 @@ describe('项目状态与状态历史', () => {
     expect((await work.listTransitions(tester, moved.id)).options.find(option => option.stage === 'done')).toMatchObject({ action: 'complete', available: true });
     const done = await work.transitionIssue(tester, moved.id, { version: moved.rowVersion, status: 'done' });
     expect(done).toMatchObject({ status: 'done', handlerRole: null, handlerId: null, awaitingClaim: false });
+  });
+
+  const notices = async (f: Fixture, kind: string) => (await runtime.db.select({ personId: notifications.personId, message: notifications.message })
+    .from(notifications).where(and(eq(notifications.tenantId, f.tenantId), eq(notifications.kind, kind))));
+
+  it('移交检查附言、必填信息与处理人，记入状态历史并通知新处理人', async () => {
+    const f = await fixture(false);
+    const tester = await addMember(f, '测试工程师', ['tester']);
+    const testing = (await work.createStatus(f.manager, f.projectId, {
+      name: '测试中', stage: 'active', color: 'teal', handlerRole: 'tester', requiresNote: true, entryFields: ['测试说明'],
+    })).statuses.find(status => status.name === '测试中')!;
+    expect(testing).toMatchObject({ claimable: false, requiresNote: true, entryFields: ['测试说明'] });
+    const issue = await started(f, '移交测试');
+    expect((await work.listTransitions(f.employee, issue.id)).options.find(option => option.statusId === testing.id)).toMatchObject({
+      action: 'move', available: true, handoff: { role: 'tester', personId: null, mustChoose: true, claimable: false }, requiresNote: true, entryFields: ['测试说明'],
+    });
+    const move = (handoff: HandoffInput) => work.moveIssueStatus(f.employee, issue.id, { version: issue.rowVersion, statusId: testing.id, handoff });
+    await expect(move({})).rejects.toMatchObject({ code: 'HANDOFF_NOTE_REQUIRED', message: '进入「测试中」需要填写附言' });
+    await expect(move({ note: '已自测' })).rejects.toMatchObject({ code: 'HANDOFF_FIELDS_REQUIRED', message: '进入「测试中」需要填写：测试说明' });
+    await expect(move({ note: '已自测', fields: { 测试说明: '登录与支付', 版本: '1.2' } })).rejects.toMatchObject({ code: 'HANDOFF_FIELD_UNKNOWN' });
+    await expect(move({ note: '已自测', fields: { 测试说明: '登录与支付' } })).rejects.toMatchObject({ code: 'HANDLER_REQUIRED', message: '进入「测试中」需要指定测试人' });
+    await expect(move({ note: '已自测', fields: { 测试说明: '登录与支付' }, handlerId: f.employee.personId })).rejects.toMatchObject({ code: 'ASSIGNEE_NOT_ELIGIBLE' });
+    const moved = await move({ note: '已自测', fields: { 测试说明: '登录与支付' }, handlerId: tester.personId });
+    expect(moved).toMatchObject({ testerId: tester.personId, handlerId: tester.personId, rowVersion: issue.rowVersion + 1 });
+    expect((await work.listStatusChanges(f.manager, issue.id)).at(-1)).toMatchObject({
+      toStatusId: testing.id, toHandlerId: tester.personId, note: '已自测', fields: [{ label: '测试说明', value: '登录与支付' }],
+    });
+    expect(await notices(f, 'issue_handed_off')).toEqual([{ personId: tester.personId, message: '移交测试 已移交给你（测试中）。附言：已自测' }]);
+    const developing = (await work.listStatuses(f.manager, f.projectId)).find(status => status.name === '进行中')!;
+    await expect(work.moveIssueStatus(tester, moved.id, { version: moved.rowVersion, statusId: developing.id, handoff: { handlerId: tester.personId } }))
+      .rejects.toMatchObject({ code: 'HANDOFF_HANDLER_FIXED' });
+    const back = await work.moveIssueStatus(tester, moved.id, { version: moved.rowVersion, statusId: developing.id });
+    expect(await notices(f, 'issue_handed_off')).toHaveLength(2);
+    // Undo puts the work back without asking for the note and fields again.
+    expect(await work.moveIssueStatus(tester, back.id, { version: back.rowVersion, statusId: testing.id }, undefined, { undo: true })).toMatchObject({ statusId: testing.id });
+  });
+
+  it('允许待认领的状态可以不指定处理人，进入后通知有对应职责的成员', async () => {
+    const f = await fixture(false);
+    const tester = await addMember(f, '测试工程师', ['tester']);
+    await addMember(f, '前端工程师', ['executor']);
+    const queue = (await work.createStatus(f.manager, f.projectId, { name: '待测试', stage: 'active', color: 'teal', handlerRole: 'tester', claimable: true }))
+      .statuses.find(status => status.name === '待测试')!;
+    const issue = await started(f, '等待认领');
+    expect((await work.listTransitions(f.employee, issue.id)).options.find(option => option.statusId === queue.id)!.handoff)
+      .toEqual({ role: 'tester', personId: null, mustChoose: false, claimable: true });
+    const moved = await work.moveIssueStatus(f.employee, issue.id, { version: issue.rowVersion, statusId: queue.id });
+    expect(moved).toMatchObject({ handlerRole: 'tester', handlerId: null, awaitingClaim: true });
+    expect(await notices(f, 'issue_claimable')).toEqual([{ personId: tester.personId, message: '等待认领 进入「待测试」，等待测试人认领' }]);
+    expect(await notices(f, 'issue_handed_off')).toEqual([]);
   });
 
   it('每个项目有七个默认状态，工作项创建时落在所属阶段的第一个状态并记入历史', async () => {

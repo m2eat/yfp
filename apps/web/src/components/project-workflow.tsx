@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { IconArrowDown, IconArrowUp, IconEditStroked, IconPlus } from "@douyinfe/semi-icons";
 import { Banner, Button, Form, Modal, Select, Switch, Tag, Toast } from "@douyinfe/semi-ui";
 import {
+  appointedIssueRoles,
   defaultHandlerRoles,
   issueRoles,
   projectStatusColors,
@@ -45,7 +46,10 @@ function useWorkflowChange<I>(projectId: string, change: (input: I, csrfToken: s
   });
 }
 
-type StatusValues = { name?: string; color?: ProjectStatusColor; description?: string; handlerRole?: IssueRole | "" };
+type StatusValues = {
+  name?: string; color?: ProjectStatusColor; description?: string; handlerRole?: IssueRole | ""; claimable?: boolean; requiresNote?: boolean; entryFields?: string[];
+};
+const appointedRoles: readonly IssueRole[] = appointedIssueRoles;
 const closedStages: IssueStatus[] = ["done", "cancelled"];
 
 function roleLabel(roles: ProjectRoleView[], role: IssueRole): string {
@@ -59,7 +63,8 @@ function StatusDialog({ projectId, stage, status, roles, onClose }: {
   const save = useWorkflowChange<StatusValues>(projectId, (values, csrf) => {
     const input = {
       name: String(values.name ?? "").trim(), color: values.color ?? "grey", description: String(values.description ?? "").trim(),
-      ...closed ? {} : { handlerRole: values.handlerRole || null },
+      ...closed ? {} : { handlerRole: values.handlerRole || null, claimable: Boolean(values.claimable) },
+      requiresNote: Boolean(values.requiresNote), entryFields: (values.entryFields ?? []).map(label => label.trim()).filter(Boolean),
     };
     return status
       ? workApi.updateStatus(projectId, status.id, { version: status.rowVersion, ...input }, csrf)
@@ -69,13 +74,17 @@ function StatusDialog({ projectId, stage, status, roles, onClose }: {
     title={status ? `编辑状态 ${status.name}` : `在「${stage.label}」中添加状态`} visible width={dialogWidth}>
     <div className="project-dialog">
       <p className="project-dialog__intro">状态是阶段内的细分位置，例如进行中阶段下的“开发中”“测试中”。所属阶段决定流转规则和统计口径，创建后不能更改。</p>
-      <Form<StatusValues> autoScrollToError className="project-dialog__form" initValues={{ name: status?.name ?? "", color: status?.color ?? "blue", description: status?.description ?? "", handlerRole: (status ? status.handlerRole : defaultHandlerRoles[stage.stage]) ?? "" }}
+      <Form<StatusValues> autoScrollToError className="project-dialog__form" initValues={{ name: status?.name ?? "", color: status?.color ?? "blue", description: status?.description ?? "", handlerRole: (status ? status.handlerRole : defaultHandlerRoles[stage.stage]) ?? "",
+          claimable: status ? status.claimable : stage.stage === "review", requiresNote: status?.requiresNote ?? false, entryFields: status?.entryFields ?? [] }}
         onSubmit={values => save.mutate(values, { onSuccess: onClose })} onSubmitFail={focusFirstInvalidField}>
         <Form.Input field="name" label="名称" maxLength={30} placeholder="如：测试中、测试服部署" rules={[{ required: true, message: "请输入状态名称。" }]} />
         <Form.Select field="color" label="颜色" optionList={colorOptions} style={{ width: "100%" }} />
         <Form.TextArea field="description" label="说明" maxLength={200} rows={2} placeholder="什么样的工作处于这个状态" />
         {closed ? null : <Form.Select extraText="工作进入这个状态时，由该角色的人处理；修改只影响以后进入的工作。" field="handlerRole" label="处理角色" style={{ width: "100%" }}
           optionList={[{ value: "", label: "无（没有特定处理人）" }, ...issueRoles.map(role => ({ value: role, label: roleLabel(roles, role) }))]} />}
+        {closed ? null : <Form.Checkbox field="claimable" noLabel>允许待认领：处理角色还没有人时，工作可以先进入，由有对应职责的成员认领；否则移交时必须指定</Form.Checkbox>}
+        <Form.Checkbox field="requiresNote" noLabel>移入时必须填写附言</Form.Checkbox>
+        <Form.TagInput addOnBlur extraText="移入时必须逐项填写，例如“测试说明”“部署版本”；最多 5 项，回车添加。" field="entryFields" label="必填信息" maxLength={30} max={5} separator={["，", ","]} />
         {save.isError ? <Banner bordered description={errorMessage(save.error, "保存失败")} fullMode={false} title="无法保存状态" type="danger" /> : null}
         <div className="project-dialog__actions">
           <Button disabled={save.isPending} onClick={onClose} theme="borderless">取消</Button>
@@ -211,7 +220,10 @@ function StageBlock({ projectId, stage, statuses, roles, canEdit, onDialog }: {
       {active.map((status, index) => <li key={status.id}>
         <Tag color={status.color} size="small" type="light">{status.name}</Tag>
         {index === 0 && active.length > 1 ? <span className="text-xs text-muted-foreground">默认</span> : null}
-        {status.handlerRole ? <span className="text-xs text-muted-foreground">处理：{roleLabel(roles, status.handlerRole)}</span> : null}
+        {status.handlerRole ? <span className="text-xs text-muted-foreground">处理：{roleLabel(roles, status.handlerRole)}{status.claimable && appointedRoles.includes(status.handlerRole) ? "（可认领）" : ""}</span> : null}
+        {status.requiresNote || status.entryFields.length > 0 ? <span className="text-xs text-muted-foreground">
+          移入需填：{[...status.requiresNote ? ["附言"] : [], ...status.entryFields].join("、")}
+        </span> : null}
         <span className="project-workflow__description">{status.description}</span>
         <span className="text-xs text-muted-foreground">{status.issueCount} 项</span>
         {canEdit ? <span className="project-workflow__status-actions">

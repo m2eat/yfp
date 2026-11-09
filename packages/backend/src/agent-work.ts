@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import {
   dutySchema,
+  handoffInputSchema,
   idSchema,
   issuePrioritySchema,
   personalAssistantScopeDataSchema,
@@ -59,17 +60,22 @@ const projectCandidateToolInputSchema = z.object({
   weekStart: z.iso.date().optional(),
   issueId: idSchema.optional().describe('为该工作项排序候选人：模块负责人、技能与熟练度、岗位、容量、职级与当前负载'),
 }).strict();
+const agentHandoffSchema = handoffInputSchema.describe(
+  '移交信息：目标状态的处理人（work_get_transitions 中 handoff.mustChoose 为 true 时必填，须有对应职责，可用 work_list_project_candidates 按 duty 推荐）、附言、各项必填信息（按名称填写）',
+);
 const ownIssueUpdateInputSchema = z.object({
   issueId: idSchema,
   version: z.number().int().positive(),
   status: z.enum(['active', 'review', 'done']).describe('目标阶段'),
   statusId: idSchema.optional().describe('目标阶段中的具体状态（来自 work_get_workflow）；不填则进入该阶段排第一的状态'),
+  handoff: agentHandoffSchema.optional(),
 }).strict();
 const moveIssueStatusToolInputSchema = z.object({
   issueId: idSchema,
   version: z.number().int().positive().describe('最近读取到的工作项 version'),
   statusId: idSchema.describe('同一阶段中的另一个启用状态（来自 work_get_workflow）'),
   note: z.string().trim().min(1).max(2_000).optional().describe('记入状态历史的说明，如“已提测”'),
+  handoff: agentHandoffSchema.optional(),
 }).strict();
 const agentIssueFieldsSchema = z.object({
   title: z.string().trim().min(1).max(200),
@@ -583,7 +589,9 @@ export function createWorkAgentContribution(runtime: Runtime, work: WorkService,
           }
           await context.bindTarget(workResourceRef('project', data.projectId));
           const { result: updated, activity } = await runAgentCommand<IssueView>(commands, context, 'work.transition_issue', {
-            issueId: parsed.issueId, transition: { version: parsed.version, status: parsed.status, ...(parsed.statusId ? { statusId: parsed.statusId } : {}) },
+            issueId: parsed.issueId, transition: {
+              version: parsed.version, status: parsed.status, ...(parsed.statusId ? { statusId: parsed.statusId } : {}), ...(parsed.handoff ? { handoff: parsed.handoff } : {}),
+            },
           });
           await recordIssueResults(context, work, [updated], {});
           return { ...updated, activity };
@@ -637,7 +645,9 @@ export function createWorkAgentContribution(runtime: Runtime, work: WorkService,
           await requireScopedIssue(work, context, data.projectId, parsed.issueId);
           await context.bindTarget(workResourceRef('project', data.projectId));
           const { result: issue, activity } = await runAgentCommand<IssueView>(commands, context, 'work.move_issue_status', {
-            issueId: parsed.issueId, move: { version: parsed.version, statusId: parsed.statusId, ...(parsed.note ? { note: parsed.note } : {}) },
+            issueId: parsed.issueId, move: {
+              version: parsed.version, statusId: parsed.statusId, ...(parsed.note ? { note: parsed.note } : {}), ...(parsed.handoff ? { handoff: parsed.handoff } : {}),
+            },
           });
           await recordIssueResults(context, work, [issue], {});
           return { ...issue, activity };

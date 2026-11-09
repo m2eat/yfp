@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import type { IssueStatus } from './index.js';
 import type { IssuePriority } from './priorities.js';
-import { issueRoleSchema, type IssueRole, type ProjectRoleView } from './issue-roles.js';
+import { issueRoleSchema, type AppointedIssueRole, type IssueRole, type ProjectRoleView } from './issue-roles.js';
 
 /** Tag colors a project status may use. */
 export const projectStatusColors = ['grey', 'blue', 'cyan', 'green', 'orange', 'red', 'purple', 'violet', 'indigo', 'teal', 'amber', 'pink'] as const;
@@ -13,19 +13,36 @@ export type ProjectStatusView = {
   description: string; archived: boolean; rowVersion: number;
   /** The role that handles work in this status; null means nobody in particular. */
   handlerRole: IssueRole | null;
+  /** Work may enter with nobody in the handler role and wait for a member with the role's duty to claim it. */
+  claimable: boolean;
+  /** Moving work here needs a note, and a value for each entry field. */
+  requiresNote: boolean; entryFields: string[];
 };
+
+/**
+ * What a move into a status hands over: the person for the status's handler role (written to that role on the issue),
+ * a note, and the entry fields by name.
+ */
+export const handoffInputSchema = z.object({
+  handlerId: z.uuid().optional(),
+  note: z.string().trim().min(1).max(2_000).optional(),
+  fields: z.record(z.string().trim().min(1).max(30), z.string().trim().max(500)).optional(),
+}).strict();
+export type HandoffInput = z.input<typeof handoffInputSchema>;
 
 /** Moves an issue to another status of its current stage. */
 export const moveIssueStatusInputSchema = z.object({
   version: z.number().int().positive(), statusId: z.uuid(), note: z.string().trim().min(1).max(2_000).optional(),
+  handoff: handoffInputSchema.optional(),
 }).strict();
+
 export type MoveIssueStatusInput = z.input<typeof moveIssueStatusInputSchema>;
 
 export type StatusChangeVia = 'ui' | 'agent' | 'automation' | 'webhook' | 'system';
 export type IssueStatusChangeView = {
   id: string; issueId: string; fromStatusId: string | null; toStatusId: string; fromStage: IssueStatus | null; toStage: IssueStatus;
   actorId: string; via: StatusChangeVia; runId: string | null; note: string | null; createdAt: string;
-  fromHandlerId: string | null; toHandlerId: string | null;
+  fromHandlerId: string | null; toHandlerId: string | null; fields: Array<{ label: string; value: string }> | null;
 };
 
 /** Default names of the fixed stages. */
@@ -58,6 +75,8 @@ const label = (max: number) => z.string().trim().max(max).nullable().transform(v
 const statusName = z.string().trim().min(1).max(30);
 const statusDescription = z.string().trim().max(200);
 const colorSchema = z.enum(projectStatusColors);
+const entryFieldsSchema = z.array(z.string().trim().min(1).max(30)).max(5)
+  .refine(labels => new Set(labels).size === labels.length, '必填信息的名称不能重复');
 
 /** An empty or null label restores the default name. */
 export const projectStageUpdateInputSchema = z.object({ label: label(20), enabled: z.boolean() }).strict();
@@ -71,11 +90,15 @@ export const projectStatusCreateInputSchema = z.object({
   color: colorSchema, description: statusDescription.default(''),
   /** Defaults to the stage's usual handler (`defaultHandlerRoles`). */
   handlerRole: issueRoleSchema.nullable().optional(),
+  /** Defaults to true for the review stage. */
+  claimable: z.boolean().optional(),
+  requiresNote: z.boolean().default(false), entryFields: entryFieldsSchema.default([]),
 }).strict();
 export type ProjectStatusCreateInput = z.input<typeof projectStatusCreateInputSchema>;
 export const projectStatusUpdateInputSchema = z.object({
   version: z.number().int().positive(), name: statusName.optional(), color: colorSchema.optional(), description: statusDescription.optional(),
-  handlerRole: issueRoleSchema.nullable().optional(),
+  handlerRole: issueRoleSchema.nullable().optional(), claimable: z.boolean().optional(), requiresNote: z.boolean().optional(),
+  entryFields: entryFieldsSchema.optional(),
 }).strict().refine(input => Object.keys(input).length > 1, '请至少修改一项');
 export type ProjectStatusUpdateInput = z.input<typeof projectStatusUpdateInputSchema>;
 /** The new order of all active statuses of one stage; the first becomes the stage's default. */
@@ -106,6 +129,12 @@ export type IssueTransitionOption = {
   reason: string | null;
   /** `return` and `reopen` ask for a reason. */
   needsReason: boolean;
+  /**
+   * The status's handler role when a person can be named for it (reviewer, tester, acceptor, releaser), with who holds it
+   * now; `mustChoose` when nobody does and the status does not let work wait for a claim.
+   */
+  handoff: { role: AppointedIssueRole; personId: string | null; mustChoose: boolean; claimable: boolean } | null;
+  requiresNote: boolean; entryFields: string[];
 };
 /** Every other active status of the project, as the current user could or could not move the issue there. */
 export type IssueTransitionsView = { issueId: string; version: number; options: IssueTransitionOption[] };

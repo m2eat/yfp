@@ -4,7 +4,7 @@ import type { ResourceRef } from './resources.js';
 import type { TenantModuleAvailabilityView } from './tenant-modules.js';
 import type { IssueWorkflow, WorkScenario } from './work-scenarios.js';
 import { issuePrioritySchema, type IssuePriority } from './priorities.js';
-import type { ProjectStatusColor } from './project-statuses.js';
+import { handoffInputSchema, type ProjectStatusColor } from './project-statuses.js';
 import { dutySchema, type Duty, type IssueRole } from './issue-roles.js';
 export const idSchema = z.uuid();
 export const dateSchema = z.iso.date();
@@ -110,10 +110,15 @@ export const transitionInputSchema = z.object({
   version: z.number().int().positive(), status: z.enum(['active', 'review', 'done', 'cancelled']),
   /** A status of the target stage; without one the issue lands on the stage's first status. */
   statusId: idSchema.optional(),
+  handoff: handoffInputSchema.optional(),
 }).strict();
 export const blockInputSchema = z.object({ version: z.number().int().positive(), reason: text(2000).nullable() }).strict();
 /** Returns reviewed work to the active stage, to `statusId` when given. */
-export const returnInputSchema = z.object({ version: z.number().int().positive(), reason: text(2000).min(1), statusId: idSchema.optional() }).strict();
+export const returnInputSchema = z.object({
+  version: z.number().int().positive(), reason: text(2000).min(1), statusId: idSchema.optional(),
+  /** The reason is the note; only the handler and entry fields are taken from here. */
+  handoff: handoffInputSchema.omit({ note: true }).optional(),
+}).strict();
 /** Reopens finished work into the backlog stage, to `statusId` when given. */
 export const reopenInputSchema = z.object({ version: z.number().int().positive(), reason: text(2000).min(1), statusId: idSchema.optional() }).strict();
 export const dependencySetInputSchema = z.object({
@@ -264,6 +269,8 @@ export const notificationKindLabels = {
   automation_notice: '自动化提醒',
   issue_message: '同事就工作项发来的消息',
   issue_urgent: '工作项被标为紧急',
+  issue_handed_off: '移交给我的工作项',
+  issue_claimable: '等待我所在职责认领的工作项',
 } as const;
 const hhmm = z.string().regex(/^([01][0-9]|2[0-3]):[0-5][0-9]$/, '时间格式为 HH:MM');
 export const notificationPreferencesInputSchema = z.object({

@@ -58,3 +58,13 @@ export function useBoardPreferences(projectId: string | null | undefined) {
     staleTime: 60_000,
   });
 }
+
+/** A project's label library; shares its cache with the labels tab and the issue form. */
+export function useLabelLibrary(projectId: string | null | undefined) {
+  return useQuery({
+    queryKey: ["labelLibrary", projectId],
+    queryFn: () => workApi.labelLibrary(projectId!),
+    enabled: Boolean(projectId),
+    staleTime: 60_000,
+  });
+}

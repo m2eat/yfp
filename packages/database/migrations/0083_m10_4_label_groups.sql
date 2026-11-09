@@ -1,0 +1,2 @@
+ALTER TABLE "project_labels" ADD COLUMN "group_name" text;--> statement-breakpoint
+ALTER TABLE "project_labels" ADD CONSTRAINT "project_label_group" CHECK ("project_labels"."group_name" is null or (char_length("project_labels"."group_name") between 1 and 20 and "project_labels"."group_name" = btrim("project_labels"."group_name")));

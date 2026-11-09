@@ -99,6 +99,8 @@ const ISSUE_QUERY_KEYS: Record<string, true> = {
   overdue: true,
   kind: true,
   severity: true,
+  labelGroup: true,
+  label: true,
   priority: true,
   search: true,
   schedule: true,
@@ -119,6 +121,8 @@ const WORK_SUMMARY_QUERY_KEYS: Record<string, true> = {
   overdue: true,
   kind: true,
   severity: true,
+  labelGroup: true,
+  label: true,
   priority: true,
   search: true,
 };
@@ -158,6 +162,8 @@ function baseIssueQueryInput(query: Record<string, unknown>) {
     overdue: query.overdue === undefined ? undefined : query.overdue === 'true',
     kind: query.kind,
     severity: query.severity,
+    labelGroup: query.labelGroup,
+    label: query.label,
     priority: query.priority,
     search: query.search,
   };

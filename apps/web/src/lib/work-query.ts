@@ -25,6 +25,8 @@ export type WorkUrlState = {
   priority: WorkPriority | null;
   kind: WorkKind | null;
   severity: IssueSeverity | null;
+  label: string | null;
+  labelGroup: string | null;
   search: string;
   sort: WorkSort;
   view: WorkViewKind;
@@ -74,6 +76,8 @@ export function defaultWorkUrlState(mode: WorkScopeMode, now = new Date(), defau
     priority: null,
     kind: null,
     severity: null,
+    label: null,
+    labelGroup: null,
     search: "",
     sort: "created",
     view: defaultView,
@@ -145,6 +149,8 @@ export function parseWorkUrlState(params: URLSearchParams, options: {
   const rawSeverity = params.get("severity");
   const severity = rawSeverity && Object.hasOwn(severityLookup, rawSeverity) ? rawSeverity as IssueSeverity : null;
   if (rawSeverity !== null && !severity) normalized = true;
+  const label = params.get("label")?.trim().slice(0, 30) || null;
+  const labelGroup = params.get("labelGroup")?.trim().slice(0, 20) || null;
   const rawAssignment = params.get("assignment");
   const assignmentStatus = rawAssignment && Object.hasOwn(assignmentLookup, rawAssignment)
     ? rawAssignment as WorkUrlState["assignmentStatus"]
@@ -196,6 +202,8 @@ export function parseWorkUrlState(params: URLSearchParams, options: {
       priority,
       kind,
       severity,
+      label,
+      labelGroup,
       search,
       sort,
       view,
@@ -215,7 +223,7 @@ function statusParameter(statuses: WorkStatus[]): string {
 
 export function serializeWorkUrlState(current: URLSearchParams, state: WorkUrlState): URLSearchParams {
   const next = new URLSearchParams(current);
-  for (const key of ["mode", "descendants", "view", "status", "assignee", "assignment", "overdue", "priority", "kind", "severity", "q", "sort", "page", "from", "to", "scale"]) next.delete(key);
+  for (const key of ["mode", "descendants", "view", "status", "assignee", "assignment", "overdue", "priority", "kind", "severity", "label", "labelGroup", "q", "sort", "page", "from", "to", "scale"]) next.delete(key);
   next.set("mode", state.mode);
   next.set("view", state.view);
   next.set("status", statusParameter(state.statuses));
@@ -226,6 +234,8 @@ export function serializeWorkUrlState(current: URLSearchParams, state: WorkUrlSt
   if (state.priority) next.set("priority", state.priority);
   if (state.kind) next.set("kind", state.kind);
   if (state.severity) next.set("severity", state.severity);
+  if (state.label) next.set("label", state.label);
+  if (state.labelGroup) next.set("labelGroup", state.labelGroup);
   if (state.search) next.set("q", state.search);
   if (state.sort === "manual") next.set("sort", "manual");
   if (state.page > 1) next.set("page", String(state.page));

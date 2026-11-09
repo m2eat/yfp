@@ -356,7 +356,7 @@ const toIntakeView = (intake: typeof workIntakes.$inferSelect): IntakeView => ({
 
 type IssueScopeInput = Pick<IssueQuery,
   'mode' | 'includeDescendants' | 'status' | 'assigneeId' | 'assignmentStatus' | 'overdue' | 'kind' | 'priority' | 'search' | 'label'
-> & Partial<Pick<IssueQuery, 'schedule' | 'windowStart' | 'windowEnd' | 'statusId' | 'handlerId' | 'severity'>>;
+> & Partial<Pick<IssueQuery, 'schedule' | 'windowStart' | 'windowEnd' | 'statusId' | 'handlerId' | 'severity' | 'labelGroup'>>;
 
 type PersonalWorkScopeInput = Pick<PersonalWorkSummaryQuery, 'projectId' | 'relation' | 'focus' | 'search'> & {
   status?: PersonalWorkQuery['status'];
@@ -1421,6 +1421,11 @@ export class WorkService {
       input.severity ? eq(issues.severity, input.severity) : undefined,
       input.priority ? eq(issues.priority, input.priority) : undefined,
       input.label ? sql`${input.label} = any(${issues.labels})` : undefined,
+      input.labelGroup ? sql`exists (
+        select 1 from ${projectLabels} where ${projectLabels.tenantId} = ${issues.tenantId} and ${projectLabels.projectId} = ${issues.projectId}
+          and ${projectLabels.groupName} = ${input.labelGroup} and not ${projectLabels.archived}
+          and lower(${projectLabels.name}) in (select lower(label) from unnest(${issues.labels}) as label)
+      )` : undefined,
       input.search ? this.issueSearch(input.search) : undefined,
       schedulePredicate,
     );
@@ -1618,12 +1623,12 @@ export class WorkService {
   }
 
   /** Active labels of the project's library, most used first, for choosing and filtering. */
-  async listLabels(actor: Actor, projectId: string): Promise<Array<{ label: string; count: number; color: ProjectStatusColor; description: string }>> {
+  async listLabels(actor: Actor, projectId: string): Promise<Array<{ label: string; count: number; color: ProjectStatusColor; description: string; group: string | null }>> {
     await this.requireProject(actor, projectId);
     const library = await this.labelLibraryView(moduleReadDatabase(this.runtime), actor.tenantId, projectId, false);
     return library.labels.filter(label => !label.archived)
       .sort((left, right) => right.issueCount - left.issueCount || left.name.localeCompare(right.name))
-      .map(label => ({ label: label.name, count: label.issueCount, color: label.color, description: label.description }));
+      .map(label => ({ label: label.name, count: label.issueCount, color: label.color, description: label.description, group: label.group }));
   }
 
   async getLabelLibrary(actor: Actor, projectId: string): Promise<ProjectLabelLibraryView> {
@@ -1637,7 +1642,8 @@ export class WorkService {
     return tenantTransaction(this.runtime, actor, 'work', 'work.create_label', async tx => {
       await this.requireWritableProject(actor, projectId, true, tx);
       await this.assertLabelNameFree(tx, actor.tenantId, projectId, parsed.name, null);
-      const [row] = await tx.insert(projectLabels).values({ tenantId: actor.tenantId, projectId, ...parsed }).returning();
+      const { group, ...fields } = parsed;
+      const [row] = await tx.insert(projectLabels).values({ tenantId: actor.tenantId, projectId, ...fields, groupName: group }).returning();
       await this.audit(tx, actor, 'label.created', row!.id, { projectId, name: row!.name });
       return this.labelLibraryView(tx, actor.tenantId, projectId, true);
     });
@@ -1651,11 +1657,12 @@ export class WorkService {
       const label = await this.lockLabel(tx, actor.tenantId, projectId, labelId, version);
       const renamed = changes.name !== undefined && changes.name !== label.name;
       if (renamed && !label.archived) await this.assertLabelNameFree(tx, actor.tenantId, projectId, changes.name!, label.id);
-      await tx.update(projectLabels).set({ ...changes, rowVersion: sql`${projectLabels.rowVersion} + 1` })
+      const { group, ...fields } = changes;
+      await tx.update(projectLabels).set({ ...fields, ...(group !== undefined ? { groupName: group } : {}), rowVersion: sql`${projectLabels.rowVersion} + 1` })
         .where(and(eq(projectLabels.tenantId, actor.tenantId), eq(projectLabels.id, label.id)));
       const rewritten = renamed ? await this.rewriteLabel(tx, actor.tenantId, projectId, label.name, changes.name!) : 0;
       await this.audit(tx, actor, 'label.updated', label.id, {
-        projectId, before: { name: label.name, color: label.color, description: label.description }, after: changes, rewrittenIssues: rewritten,
+        projectId, before: { name: label.name, color: label.color, description: label.description, group: label.groupName }, after: changes, rewrittenIssues: rewritten,
       });
       return this.labelLibraryView(tx, actor.tenantId, projectId, true);
     });
@@ -3586,7 +3593,7 @@ export class WorkService {
       projectId, canEdit, freeLabels: project?.freeLabels ?? true,
       labels: rows.map(row => ({
         id: row.id, projectId: row.projectId, name: row.name, color: row.color, description: row.description, archived: row.archived,
-        rowVersion: row.rowVersion, issueCount: countByName.get(row.name.toLowerCase()) ?? 0,
+        rowVersion: row.rowVersion, group: row.groupName, issueCount: countByName.get(row.name.toLowerCase()) ?? 0,
       })),
     };
   }
@@ -3616,7 +3623,19 @@ export class WorkService {
         resolved.push(label);
       }
     }
-    return [...new Set(resolved)];
+    const labels = [...new Set(resolved)];
+    // A group allows one label per work item; what an item already carried is left alone until it gains a label there.
+    const groups = new Map<string, string[]>();
+    for (const label of labels) {
+      const group = rows.find(row => !row.archived && row.name === label)?.groupName;
+      if (group) groups.set(group, [...groups.get(group) ?? [], label]);
+    }
+    for (const [group, members] of groups) {
+      if (members.length > 1 && members.some(label => !had.has(label.toLowerCase()))) {
+        throw new DomainError(409, 'LABEL_GROUP_CONFLICT', `标签组「${group}」中只能选一个标签：${members.join('、')}`);
+      }
+    }
+    return labels;
   }
 
   /**

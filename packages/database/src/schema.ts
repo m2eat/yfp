@@ -226,6 +226,8 @@ export const projectStageSettings = pgTable('project_stage_settings', {
 export const projectLabels = pgTable('project_labels', {
   id: uuid().defaultRandom().primaryKey(), tenantId: uuid('tenant_id').notNull(), projectId: uuid('project_id').notNull(),
   name: text().notNull(), color: text().$type<ProjectStatusColor>().notNull().default('grey'), description: text().notNull().default(''),
+  /** Labels sharing a group exclude each other: a work item carries at most one of them. */
+  groupName: text('group_name'),
   archived: boolean().notNull().default(false), rowVersion: integer('row_version').notNull().default(1),
   createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' }).notNull().defaultNow(),
 }, (t): PgTableExtraConfigValue[] => [unique().on(t.tenantId, t.id),
@@ -234,6 +236,7 @@ export const projectLabels = pgTable('project_labels', {
   check('project_label_name', sql`char_length(${t.name}) between 1 and 30 and ${t.name} = btrim(${t.name})`),
   check('project_label_color', sql`${t.color} in ('grey','blue','cyan','green','orange','red','purple','violet','indigo','teal','amber','pink')`),
   check('project_label_description', sql`char_length(${t.description}) <= 200`),
+  check('project_label_group', sql`${t.groupName} is null or (char_length(${t.groupName}) between 1 and 20 and ${t.groupName} = btrim(${t.groupName}))`),
 ]);
 /** A project's changes to how a work item type is shown and whether it can be chosen; the types are fixed. */
 export const projectKindSettings = pgTable('project_kind_settings', {

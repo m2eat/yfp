@@ -15,7 +15,7 @@ const colorNames: Record<ProjectStatusColor, string> = {
 };
 const colorOptions = projectStatusColors.map(color => ({ value: color, label: <Tag color={color} size="small" type="light">{colorNames[color]}</Tag> }));
 
-type LabelValues = { name?: string; color?: ProjectStatusColor; description?: string };
+type LabelValues = { name?: string; color?: ProjectStatusColor; description?: string; group?: string };
 type Dialog = { kind: "edit"; label?: ProjectLabelView } | { kind: "merge"; label: ProjectLabelView };
 
 function errorMessage(error: unknown, fallback: string): string {
@@ -36,20 +36,24 @@ function useLibraryChange<I>(projectId: string, change: (input: I, csrfToken: st
   });
 }
 
-function LabelDialog({ projectId, label, onClose }: { projectId: string; label?: ProjectLabelView; onClose: () => void }) {
+function LabelDialog({ projectId, label, groups, onClose }: { projectId: string; label?: ProjectLabelView; groups: string[]; onClose: () => void }) {
   const save = useLibraryChange<LabelValues>(projectId, (values, csrf) => {
-    const input = { name: String(values.name ?? "").trim(), color: values.color ?? "grey", description: String(values.description ?? "").trim() };
+    const input = {
+      name: String(values.name ?? "").trim(), color: values.color ?? "grey", description: String(values.description ?? "").trim(),
+      group: String(values.group ?? "").trim() || null,
+    };
     return label ? workApi.updateLabel(projectId, label.id, { version: label.rowVersion, ...input }, csrf) : workApi.createLabel(projectId, input, csrf);
   }, label ? "已更新标签" : "已添加标签");
   return <Modal bodyStyle={modalBodyStyle} centered closable={!save.isPending} footer={null} maskClosable={!save.isPending} onCancel={() => { if (!save.isPending) onClose(); }}
     title={label ? `编辑标签 ${label.name}` : "添加标签"} visible width={dialogWidth}>
     <div className="project-dialog">
       {label && label.issueCount > 0 ? <p className="project-dialog__intro">改名会同时修改带这个标签的 {label.issueCount} 项工作。</p> : null}
-      <Form<LabelValues> autoScrollToError className="project-dialog__form" initValues={{ name: label?.name ?? "", color: label?.color ?? "grey", description: label?.description ?? "" }}
+      <Form<LabelValues> autoScrollToError className="project-dialog__form" initValues={{ name: label?.name ?? "", color: label?.color ?? "grey", description: label?.description ?? "", group: label?.group ?? "" }}
         onSubmit={values => save.mutate(values, { onSuccess: onClose })} onSubmitFail={focusFirstInvalidField}>
         <Form.Input field="name" label="名称" maxLength={30} rules={[{ required: true, message: "请输入标签名称。" }]} />
         <Form.Select field="color" label="颜色" optionList={colorOptions} style={{ width: "100%" }} />
         <Form.TextArea field="description" label="说明" maxLength={200} rows={2} placeholder="什么样的工作用这个标签" />
+        <Form.AutoComplete data={groups} extraText="同一组的标签互斥，一项工作在每组最多带一个，如“端：iOS / Android / Web”。留空表示不分组。" field="group" label="标签组" placeholder="不分组" rules={[{ max: 20, message: "标签组名称最多 20 字。" }]} style={{ width: "100%" }} />
         {save.isError ? <Banner bordered description={errorMessage(save.error, "保存失败")} fullMode={false} title="无法保存标签" type="danger" /> : null}
         <div className="project-dialog__actions">
           <Button disabled={save.isPending} onClick={onClose} theme="borderless">取消</Button>
@@ -84,7 +88,10 @@ export function ProjectLabelsPanel({ project }: { project: ProjectRecordView }) 
   if (library.isPending) return <LoadingPanel rows={4} />;
   if (library.isError) return <ErrorPanel error={library.error} onRetry={() => library.refetch()} title="无法加载标签库" />;
   const view = library.data;
-  const active = view.labels.filter(label => !label.archived);
+  // Grouped labels first, by group, so a group's members sit together.
+  const active = view.labels.filter(label => !label.archived)
+    .sort((left, right) => (left.group ?? "\uffff").localeCompare(right.group ?? "\uffff") || left.name.localeCompare(right.name));
+  const groups = [...new Set(active.map(label => label.group).filter((group): group is string => group !== null))];
   const archived = view.labels.filter(label => label.archived);
   const close = () => setDialog(null);
   const failure = settings.error ?? archive.error;
@@ -92,7 +99,7 @@ export function ProjectLabelsPanel({ project }: { project: ProjectRecordView }) 
     <div className="project-manage-section__header">
       <div className="project-manage-section__copy">
         <h2 id="project-labels-heading">标签库</h2>
-        <p>工作项上的标签取自这里。改名与合并会同时修改所有带这个标签的工作项；停用后不能再选，已有的工作项保留。</p>
+        <p>工作项上的标签取自这里。改名与合并会同时修改所有带这个标签的工作项；停用后不能再选，已有的工作项保留。同一标签组的标签互斥。</p>
       </div>
       {view.canEdit ? <Button icon={<IconPlus />} onClick={() => setDialog({ kind: "edit" })} theme="solid">添加标签</Button> : null}
     </div>
@@ -104,6 +111,7 @@ export function ProjectLabelsPanel({ project }: { project: ProjectRecordView }) 
     {active.length === 0 ? <p className="text-sm text-muted-foreground">还没有标签。</p> : <ol className="project-workflow__statuses">
       {active.map(label => <li key={label.id}>
         <Tag color={label.color} size="small" type="light">{label.name}</Tag>
+        {label.group ? <span className="text-xs text-muted-foreground">组：{label.group}</span> : null}
         <span className="project-workflow__description">{label.description}</span>
         <span className="text-xs text-muted-foreground">{label.issueCount} 项</span>
         {view.canEdit ? <span className="project-workflow__status-actions">
@@ -121,7 +129,7 @@ export function ProjectLabelsPanel({ project }: { project: ProjectRecordView }) 
       </span>)}
     </div> : null}
     {failure ? <Banner bordered description={errorMessage(failure, "操作失败")} fullMode={false} type="danger" /> : null}
-    {dialog?.kind === "edit" ? <LabelDialog label={dialog.label} onClose={close} projectId={project.id} /> : null}
+    {dialog?.kind === "edit" ? <LabelDialog groups={groups} label={dialog.label} onClose={close} projectId={project.id} /> : null}
     {dialog?.kind === "merge" ? <MergeDialog label={dialog.label} onClose={close} projectId={project.id} targets={active.filter(label => label.id !== dialog.label.id)} /> : null}
   </section>;
 }

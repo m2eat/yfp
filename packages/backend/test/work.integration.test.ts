@@ -1288,6 +1288,28 @@ describe('标签库', () => {
   });
 });
 
+describe('标签组', () => {
+  it('同组标签互斥，只在新加入组内标签时检查；可按标签组筛选', async () => {
+    const f = await fixture(false);
+    await work.createLabel(f.manager, f.projectId, { name: 'iOS', color: 'blue', group: '端' });
+    const android = (await work.createLabel(f.manager, f.projectId, { name: 'Android', color: 'green', group: ' 端 ' })).labels.find(label => label.name === 'Android')!;
+    expect(android.group).toBe('端');
+    await expect(work.createIssue(f.manager, f.projectId, { ...issueInput, labels: ['iOS', 'Android'] }))
+      .rejects.toMatchObject({ code: 'LABEL_GROUP_CONFLICT', message: '标签组「端」中只能选一个标签：iOS、Android' });
+    const ios = await work.createIssue(f.manager, f.projectId, { ...issueInput, labels: ['iOS', '支付'] });
+    await work.createIssue(f.manager, f.projectId, { ...issueInput, title: '不分端', labels: ['支付'] });
+    expect((await work.queryIssues(f.manager, f.projectId, { labelGroup: '端' })).items.map(item => item.id)).toEqual([ios.id]);
+    // Grouping labels an item already carries together does not block later edits that add nothing to the group.
+    const web = await work.createIssue(f.manager, f.projectId, { ...issueInput, title: '两端', labels: ['Web', 'H5'] });
+    const library = await work.getLabelLibrary(f.manager, f.projectId);
+    for (const name of ['Web', 'H5']) {
+      const label = library.labels.find(entry => entry.name === name)!;
+      await work.updateLabel(f.manager, f.projectId, label.id, { version: label.rowVersion, group: '端' });
+    }
+    expect((await work.updateIssue(f.manager, web.id, { version: web.rowVersion, labels: ['Web', 'H5', '支付'] })).labels).toEqual(['Web', 'H5', '支付']);
+  });
+});
+
 describe('角色人员', () => {
   it('测试人与发布人只能指定有对应职责的项目成员', async () => {
     const f = await fixture(false);

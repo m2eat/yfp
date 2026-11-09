@@ -108,6 +108,8 @@ export type WorkQuery = {
   priority: WorkPriority | null;
   kind: WorkKind | null;
   severity?: IssueSeverity | null;
+  label?: string | null;
+  labelGroup?: string | null;
   search: string;
   schedule: WorkSchedule;
   sort?: "created" | "manual";
@@ -139,6 +141,8 @@ function appendBaseQuery(params: URLSearchParams, query: WorkSummaryQuery) {
   if (query.priority) params.set("priority", query.priority);
   if (query.kind) params.set("kind", query.kind);
   if (query.severity) params.set("severity", query.severity);
+  if (query.label) params.set("label", query.label);
+  if (query.labelGroup) params.set("labelGroup", query.labelGroup);
   if (query.search.trim()) params.set("search", query.search.trim());
 }
 

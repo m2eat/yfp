@@ -62,6 +62,8 @@ const issueBaseQuerySchema = z.object({
   assignmentStatus: z.enum(['pending_ack', 'accepted', 'conflict']).optional(), overdue: z.boolean().optional(),
   kind: issueKindSchema.optional(), severity: issueSeveritySchema.optional(), priority: issuePrioritySchema.optional(), search: text(200).optional(),
   label: text(30).min(1).optional(),
+  /** Work carrying any label of this label group. */
+  labelGroup: text(20).min(1).optional(),
 }).strict();
 export const issueQuerySchema = issueBaseQuerySchema.extend({
   schedule: z.enum(['all', 'scheduled', 'unscheduled']).default('all'),

@@ -7,7 +7,7 @@ import type { ColumnProps } from "@douyinfe/semi-ui/lib/es/table/interface";
 import { issueKindLabels, issueKinds, issueSeverities, type IssueSeverity, issuePriorities, issuePriorityLabels, issueStageLabels, type CardField, type IssueTransitionsView, type ProjectStatusColor, type ProjectWorkflowStatusView, type ProjectWorkflowView, type WorkScenarioField, type WorkSummaryView } from "@yfp/contracts";
 import { MoveMenu, useBoardMoves } from "@/components/board-moves";
 import { BoardSettingsDialog } from "@/components/board-settings";
-import { kindName, priorityName, severityName, stageName, useBoardPreferences, useProjectWorkflow } from "@/lib/work-workflow";
+import { kindName, priorityName, severityName, useLabelLibrary, stageName, useBoardPreferences, useProjectWorkflow } from "@/lib/work-workflow";
 import { IconCalendarClock, IconChevronLeft, IconChevronRight, IconRefresh } from "@douyinfe/semi-icons";
 
 import { GanttView } from "@/components/gantt-view";
@@ -53,7 +53,7 @@ export const workPriorityMeta: Record<WorkPriority, { label: string; color: "red
 export const workKindMeta: Record<WorkKind, string> = issueKindLabels;
 
 
-type WorkFilters = Pick<WorkUrlState, "mode" | "includeDescendants" | "statuses" | "assigneeId" | "assignmentStatus" | "overdue" | "priority" | "kind" | "severity" | "search" | "sort">;
+type WorkFilters = Pick<WorkUrlState, "mode" | "includeDescendants" | "statuses" | "assigneeId" | "assignmentStatus" | "overdue" | "priority" | "kind" | "severity" | "label" | "labelGroup" | "search" | "sort">;
 type ScheduleDates = { start: string; end: string };
 
 function apiError(error: unknown, fallback: string): string {
@@ -78,6 +78,8 @@ function effectiveQuery(projectId: string, filters: WorkFilters, extra: Pick<Wor
     priority: filters.priority,
     kind: filters.kind,
     severity: filters.severity,
+    label: filters.label,
+    labelGroup: filters.labelGroup,
     search: filters.search,
     sort: filters.sort,
     ...extra,
@@ -141,6 +143,9 @@ function FilterControls({ value, canUseManager, canIncludeDescendants, people, w
   onChange: (next: WorkFilters) => void;
 }) {
   const [searchDraft, setSearchDraft] = useState(value.search);
+  const library = useLabelLibrary(workflow?.projectId);
+  const labelChoices = (library.data?.labels ?? []).filter(label => !label.archived);
+  const labelGroups = [...new Set(labelChoices.map(label => label.group).filter((group): group is string => group !== null))];
   useEffect(() => setSearchDraft(value.search), [value.search]);
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -154,6 +159,8 @@ function FilterControls({ value, canUseManager, canIncludeDescendants, people, w
     value.priority ? { key: "priority", label: `优先级：${priorityName(workflow, value.priority)}`, clear: () => onChange({ ...value, priority: null }) } : null,
     value.kind ? { key: "kind", label: `类型：${kindName(workflow, value.kind)}`, clear: () => onChange({ ...value, kind: null }) } : null,
     value.severity ? { key: "severity", label: `严重程度：${severityName(workflow, value.severity)}`, clear: () => onChange({ ...value, severity: null }) } : null,
+    value.label ? { key: "label", label: `标签：${value.label}`, clear: () => onChange({ ...value, label: null }) } : null,
+    value.labelGroup ? { key: "labelGroup", label: `标签组：${value.labelGroup}`, clear: () => onChange({ ...value, labelGroup: null }) } : null,
     value.assignmentStatus ? { key: "assignment", label: value.assignmentStatus === "pending_ack" ? "待确认安排" : value.assignmentStatus === "conflict" ? "安排冲突" : "已确认安排", clear: () => onChange({ ...value, assignmentStatus: null }) } : null,
     value.overdue ? { key: "overdue", label: "承诺逾期", clear: () => onChange({ ...value, overdue: false }) } : null,
     value.includeDescendants ? { key: "descendants", label: "含获授权子项目", clear: () => onChange({ ...value, includeDescendants: false }) } : null,
@@ -171,6 +178,8 @@ function FilterControls({ value, canUseManager, canIncludeDescendants, people, w
       <Dropdown position="bottomRight" trigger="click" render={<Dropdown.Menu>
         <div className="work-filters__more">
           <Select aria-label="类型筛选" onChange={next => onChange({ ...value, kind: next ? next as WorkKind : null })} optionList={[{ value: "", label: "全部类型" }, ...issueKinds.map(kind => ({ value: kind, label: kindName(workflow, kind) }))]} value={value.kind ?? ""} />
+          {labelChoices.length > 0 ? <Select aria-label="标签筛选" filter onChange={next => onChange({ ...value, label: next ? String(next) : null })} optionList={[{ value: "", label: "全部标签" }, ...labelChoices.map(label => ({ value: label.name, label: label.group ? `${label.group} · ${label.name}` : label.name }))]} value={value.label ?? ""} /> : null}
+          {labelGroups.length > 0 ? <Select aria-label="标签组筛选" onChange={next => onChange({ ...value, labelGroup: next ? String(next) : null })} optionList={[{ value: "", label: "全部标签组" }, ...labelGroups.map(group => ({ value: group, label: group }))]} value={value.labelGroup ?? ""} /> : null}
           <Select aria-label="严重程度筛选" onChange={next => onChange({ ...value, severity: next ? next as IssueSeverity : null })} optionList={[{ value: "", label: "全部严重程度" }, ...issueSeverities.map(level => ({ value: level, label: severityName(workflow, level) }))]} value={value.severity ?? ""} />
           <Select aria-label="优先级筛选" onChange={next => onChange({ ...value, priority: next ? next as WorkPriority : null })} optionList={[{ value: "", label: "全部优先级" }, ...issuePriorities.map(level => ({ value: level, label: priorityName(workflow, level) }))]} value={value.priority ?? ""} />
           <Select aria-label="安排反馈筛选" onChange={next => onChange({ ...value, assignmentStatus: next ? next as WorkFilters["assignmentStatus"] : null })} optionList={[{ value: "", label: "全部安排" }, { value: "pending_ack", label: "待确认安排" }, { value: "accepted", label: "已确认安排" }, { value: "conflict", label: "安排冲突" }]} value={value.assignmentStatus ?? ""} />
@@ -183,7 +192,7 @@ function FilterControls({ value, canUseManager, canIncludeDescendants, people, w
         {value.mode === "personal" ? <Button aria-pressed={value.assignmentStatus === "pending_ack"} className="work-filter-quick" data-active={value.assignmentStatus === "pending_ack" || undefined} onClick={() => onChange({ ...value, assignmentStatus: "pending_ack" })} size="small" theme="borderless">待我确认</Button> : null}
         {canUseManager ? <Button aria-pressed={value.statuses.length === 1 && value.statuses[0] === "review"} className="work-filter-quick" data-active={value.statuses.length === 1 && value.statuses[0] === "review" || undefined} onClick={() => onChange({ ...value, statuses: ["review"] })} size="small" theme="borderless">待审核</Button> : null}
         <Button aria-pressed={value.overdue} className="work-filter-quick" data-active={value.overdue || undefined} onClick={() => onChange({ ...value, overdue: true })} size="small" theme="borderless">承诺逾期</Button>
-        {(value.statuses.length > 0 || value.assigneeId || value.assignmentStatus || value.overdue || value.priority || value.kind || value.severity || value.search) ? <Button className="work-filter-clear" onClick={() => onChange({ ...value, assigneeId: null, assignmentStatus: null, overdue: false, priority: null, kind: null, severity: null, search: "", statuses: [] })} size="small" theme="borderless">清除筛选</Button> : null}
+        {(value.statuses.length > 0 || value.assigneeId || value.assignmentStatus || value.overdue || value.priority || value.kind || value.severity || value.label || value.labelGroup || value.search) ? <Button className="work-filter-clear" onClick={() => onChange({ ...value, assigneeId: null, assignmentStatus: null, overdue: false, priority: null, kind: null, severity: null, label: null, labelGroup: null, search: "", statuses: [] })} size="small" theme="borderless">清除筛选</Button> : null}
       </div>
     </div>
     {selectedFilters.length ? <div className="work-filters__tags" aria-label="已选筛选条件">{selectedFilters.map(filter => <Tag closable key={filter.key} onClose={filter.clear}>{filter.label}</Tag>)}</div> : null}
@@ -210,7 +219,7 @@ function WorkTable({ items, includeDescendants, canSchedule, visibleFields, onOp
       dataIndex: "title",
       title: "标题",
       width: 280,
-      render: (_value: unknown, item: WorkItem) => <Button className="work-title-button" onClick={() => onOpenDetail(item.id)} type="tertiary" theme="borderless"><span className="work-title-button__text"><IssueKey value={item.key} />{item.title}</span>{item.labels.length ? <span className="work-title-button__labels">{item.labels.map(label => <Tag className="work-label" color="grey" key={label} size="small" type="ghost">{label}</Tag>)}</span> : null}</Button>,
+      render: (_value: unknown, item: WorkItem) => <Button className="work-title-button" onClick={() => onOpenDetail(item.id)} type="tertiary" theme="borderless"><span className="work-title-button__text"><IssueKey value={item.key} />{item.title}</span>{item.labels.length ? <span className="work-title-button__labels"><LabelTags labels={item.labels} projectId={item.projectId} /></span> : null}</Button>,
     },
     { dataIndex: "kind", title: "类型", width: 100, render: (_kind: WorkKind, item: WorkItem) => <Tag color={item.kindColor} size="small" type="light">{item.kindLabel}</Tag> },
     { dataIndex: "status", title: "状态", width: 110, render: (_value: unknown, item: WorkItem) => <ItemStatusTag item={item} /> },
@@ -235,6 +244,17 @@ function emptyColumn(): BoardColumnState {
 const cardDateFormatter = new Intl.DateTimeFormat("zh-CN", { month: "numeric", day: "numeric" });
 
 /** Card fields chosen for a board, with the names of the project's modules and milestones. */
+/** A work item's labels in the colors of its project's library, with each label's description on hover. */
+function LabelTags({ projectId, labels }: { projectId: string; labels: string[] }) {
+  const library = useLabelLibrary(projectId);
+  const byName = new Map((library.data?.labels ?? []).map(label => [label.name.toLowerCase(), label]));
+  return <>{labels.map(name => {
+    const label = byName.get(name.toLowerCase());
+    const hint = [label?.group, label?.description].filter(Boolean).join(" · ");
+    return <Tag className="work-label" color={label?.color ?? "grey"} key={name} size="small" type="ghost"><span title={hint || undefined}>{name}</span></Tag>;
+  })}</>;
+}
+
 export type CardDisplay = { fields: CardField[]; moduleNames: Map<string, string>; milestoneNames: Map<string, string> };
 
 export function WorkCard({ item, canSchedule = false, onOpenDetail, onSchedule, context, action, display }: {
@@ -266,7 +286,7 @@ export function WorkCard({ item, canSchedule = false, onOpenDetail, onSchedule, 
       {showPriority ? <ItemPriorityTag item={item} suffix="优先级" /> : null}
       {moduleName ? <Tag color="grey" size="small" type="ghost">{moduleName}</Tag> : null}
       {milestoneName ? <Tag color="grey" size="small" type="ghost">◆ {milestoneName}</Tag> : null}
-      {shows("labels") ? item.labels.map(label => <Tag className="work-label" color="grey" key={label} size="small" type="ghost">{label}</Tag>) : null}
+      {shows("labels") ? <LabelTags labels={item.labels} projectId={item.projectId} /> : null}
       {shows("estimate") && item.estimateHours !== null ? <Tag color="grey" size="small" type="ghost">{item.estimateHours} 小时</Tag> : null}
       {item.blockedReason ? <Tag color="red" size="small">已阻塞</Tag> : null}
       {item.assignmentStatus === "pending_ack" ? <Tag color="orange" size="small">待确认</Tag> : null}

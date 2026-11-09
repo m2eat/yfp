@@ -85,6 +85,8 @@ export type WorkQuery = {
   mode: WorkScopeMode;
   includeDescendants: boolean;
   status: WorkStatus[];
+  /** Project statuses, for board columns. */
+  statusId?: string[];
   assigneeId: string | null;
   assignmentStatus: WorkItem["assignmentStatus"] | null;
   overdue: boolean;
@@ -113,6 +115,7 @@ function appendBaseQuery(params: URLSearchParams, query: WorkSummaryQuery) {
   params.set("mode", query.mode);
   params.set("includeDescendants", String(query.includeDescendants));
   if (query.status.length) params.set("status", query.status.join(","));
+  if (query.statusId?.length) params.set("statusId", query.statusId.join(","));
   if (query.assigneeId) params.set("assigneeId", query.assigneeId);
   if (query.assignmentStatus) params.set("assignmentStatus", query.assignmentStatus);
   if (query.overdue) params.set("overdue", "true");

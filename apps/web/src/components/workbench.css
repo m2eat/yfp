@@ -39,6 +39,14 @@
 .workbench-column { display: grid; align-content: start; min-height: 210px; overflow: hidden; border-radius: 10px; background: var(--semi-color-fill-0); }
 .workbench-column__header { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 12px 12px 6px; color: var(--semi-color-text-2); font-size: 12px; }
 .workbench-column__cards { display: grid; gap: 8px; padding: 6px 12px 12px; }
+.workbench-column__title { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+.workbench-column__stage { color: var(--semi-color-text-1); font-weight: 600; }
+.workbench-column[data-drop="allowed"] { outline: 2px dashed var(--semi-color-primary-light-active); outline-offset: -2px; }
+.workbench-column[data-drop="allowed"][data-drop-over] { background: var(--semi-color-primary-light-default); }
+.workbench-column[data-drop="blocked"] { opacity: 0.45; }
+.workbench-column[data-drop="pending"] { opacity: 0.8; }
+.workbench-card { cursor: grab; }
+.workbench-card[data-dragging] { opacity: 0.5; }
 .work-item-card { display: grid; gap: 8px; border: 1px solid var(--semi-color-border); border-radius: 8px; padding: 12px; background: var(--semi-color-bg-1); }
 .work-item-card:hover, .work-item-card:focus-within { border-color: var(--semi-color-primary-light-active); }
 .work-item-card__title.semi-button { height: auto; min-height: 22px; line-height: 22px; font-size: 14px; font-weight: 500; }

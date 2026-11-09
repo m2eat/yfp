@@ -2,9 +2,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { QueryClient } from "@tanstack/react-query";
-import { Avatar, Banner, Button, Checkbox, Dropdown, Form, Input, Pagination, Select, Table, Tag } from "@douyinfe/semi-ui";
+import { Avatar, Banner, Button, Checkbox, Dropdown, Form, Input, Pagination, Select, Table, Tag, Toast } from "@douyinfe/semi-ui";
 import type { ColumnProps } from "@douyinfe/semi-ui/lib/es/table/interface";
-import { issuePriorities, issuePriorityLabels, issueStageLabels, type ProjectStatusColor, type ProjectWorkflowView, type WorkScenarioField } from "@yfp/contracts";
+import { issuePriorities, issuePriorityLabels, issueStageLabels, type IssueTransitionsView, type ProjectStatusColor, type ProjectWorkflowStatusView, type ProjectWorkflowView, type WorkScenarioField, type WorkSummaryView } from "@yfp/contracts";
+import { MoveMenu, useBoardMoves } from "@/components/board-moves";
 import { priorityName, stageName, useProjectWorkflow } from "@/lib/work-workflow";
 import { IconCalendarClock, IconRefresh } from "@douyinfe/semi-icons";
 
@@ -221,7 +222,7 @@ function WorkTable({ items, includeDescendants, canSchedule, visibleFields, onOp
 }
 
 type BoardColumnState = { items: WorkItem[]; total: number | null; nextPage: number; loading: boolean; error: unknown | null };
-type BoardColumns = Partial<Record<WorkStatus, BoardColumnState>>;
+type BoardColumns = Partial<Record<string, BoardColumnState>>;
 
 function emptyColumn(): BoardColumnState {
   return { items: [], total: null, nextPage: 1, loading: false, error: null };
@@ -261,10 +262,11 @@ export function WorkCard({ item, canSchedule = false, onOpenDetail, onSchedule, 
   </article>;
 }
 
+/** One column per project status, grouped by stage; cards move by dragging or through their "移动到…" menu. */
 function WorkBoard({ projectId, filters, summary, canSchedule, onOpenDetail, onSchedule, onLoadedItems, refreshNonce }: {
   projectId: string;
   filters: WorkFilters;
-  summary: Record<WorkStatus, number> | undefined;
+  summary: WorkSummaryView | undefined;
   canSchedule: boolean;
   onOpenDetail: (id: string, intent?: { kind: "schedule"; dates?: ScheduleDates }) => void;
   onSchedule: (item: WorkItem) => void;
@@ -273,36 +275,49 @@ function WorkBoard({ projectId, filters, summary, canSchedule, onOpenDetail, onS
 }) {
   const queryClient = useQueryClient();
   const workflow = useProjectWorkflow(projectId);
-  const statuses = useMemo<WorkStatus[]>(() => filters.statuses.length ? filters.statuses : [...workStatuses], [filters.statuses]);
-  const signature = `${projectId}:${workFiltersKey(filters)}:${statuses.join(",")}:${refreshNonce}`;
+  const statuses = useMemo<ProjectWorkflowStatusView[]>(() => {
+    if (!workflow.data) return [];
+    const enabled = new Set(workflow.data.stages.filter(stage => stage.enabled).map(stage => stage.stage));
+    // A switched-off stage still shows while work sits in it, e.g. a reopened strict item back in review.
+    return workflow.data.statuses.filter(status => !status.archived
+      && (enabled.has(status.stage) || status.issueCount > 0)
+      && (filters.statuses.length === 0 || filters.statuses.includes(status.stage)));
+  }, [filters.statuses, workflow.data]);
+  const statusIds = statuses.map(status => status.id).join(",");
+  const signature = `${projectId}:${workFiltersKey(filters)}:${statusIds}:${refreshNonce}`;
   const generationRef = useRef(0);
   const activeRef = useRef(0);
-  const queuedRef = useRef<Array<{ status: WorkStatus; page: number; generation: number; projectId: string; filters: WorkFilters }>>([]);
+  const queuedRef = useRef<Array<{ status: ProjectWorkflowStatusView; page: number; generation: number; projectId: string; filters: WorkFilters }>>([]);
   const [columns, setColumns] = useState<BoardColumns>({});
-  const [mobileStatus, setMobileStatus] = useState<WorkStatus>(statuses[0] ?? "triage");
+  const [mobileStatus, setMobileStatus] = useState<string | null>(null);
   const pumpRef = useRef<() => void>(() => undefined);
+  const [dragging, setDragging] = useState<{ item: WorkItem; options: IssueTransitionsView | null } | null>(null);
+  const draggingOptions = useRef<Promise<IssueTransitionsView> | null>(null);
+  const [dropTarget, setDropTarget] = useState<string | null>(null);
+  const moves = useBoardMoves(item => invalidateWorkData(queryClient, projectId, item.id));
 
   const pump = useCallback(() => {
     while (activeRef.current < 3 && queuedRef.current.length) {
       const request = queuedRef.current.shift();
       if (!request) return;
       activeRef.current += 1;
-      const requestQuery = effectiveQuery(request.projectId, { ...request.filters, statuses: [request.status] }, { schedule: "all", page: request.page, pageSize: 20 });
+      const columnFilters = { ...request.filters, statuses: [request.status.stage] };
+      const requestQuery = { ...effectiveQuery(request.projectId, columnFilters, { schedule: "all", page: request.page, pageSize: 20 }), statusId: [request.status.id] };
       void queryClient.fetchQuery({
-        queryKey: queryKey(request.projectId, { ...request.filters, statuses: [request.status] }, { schedule: "all", page: request.page, pageSize: 20, board: true }),
+        queryKey: queryKey(request.projectId, columnFilters, { schedule: "all", page: request.page, pageSize: 20, board: true, statusId: request.status.id }),
         queryFn: () => workApi.workItems(requestQuery),
         staleTime: 0,
       }).then((result: WorkQueryResult) => {
         if (generationRef.current !== request.generation) return;
         setColumns(current => {
-          const column = current[request.status] ?? emptyColumn();
+          const column = current[request.status.id] ?? emptyColumn();
           const ids = new Set(column.items.map(item => item.id));
           const items = [...column.items, ...result.items.filter(item => !ids.has(item.id))];
-          return { ...current, [request.status]: { items, total: result.total, nextPage: request.page + 1, loading: false, error: null } };
+          return { ...current, [request.status.id]: { items, total: result.total, nextPage: request.page + 1, loading: false, error: null } };
         });
       }).catch(error => {
         if (generationRef.current !== request.generation) return;
-        setColumns(current => ({ ...current, [request.status]: { ...(current[request.status] ?? emptyColumn()), loading: false, error } }));
+        setColumns(current => ({ ...current, [request.status.id]: { ...(current[request.status.id] ?? emptyColumn()), loading: false, error } }));
       }).finally(() => {
         activeRef.current -= 1;
         pumpRef.current();
@@ -311,9 +326,9 @@ function WorkBoard({ projectId, filters, summary, canSchedule, onOpenDetail, onS
   }, [queryClient]);
   pumpRef.current = pump;
 
-  const requestPage = useCallback((status: WorkStatus, page: number) => {
+  const requestPage = useCallback((status: ProjectWorkflowStatusView, page: number) => {
     const generation = generationRef.current;
-    setColumns(current => ({ ...current, [status]: { ...(current[status] ?? emptyColumn()), loading: true, error: null } }));
+    setColumns(current => ({ ...current, [status.id]: { ...(current[status.id] ?? emptyColumn()), loading: true, error: null } }));
     queuedRef.current.push({ status, page, generation, projectId, filters });
     pump();
   }, [filters, projectId, pump]);
@@ -322,24 +337,75 @@ function WorkBoard({ projectId, filters, summary, canSchedule, onOpenDetail, onS
     generationRef.current += 1;
     queuedRef.current = [];
     const next: BoardColumns = {};
-    for (const status of statuses) next[status] = { ...emptyColumn(), loading: true };
+    for (const status of statuses) next[status.id] = { ...emptyColumn(), loading: true };
     setColumns(next);
-    setMobileStatus(statuses[0] ?? "triage");
+    setMobileStatus(current => current && statuses.some(status => status.id === current) ? current : statuses[0]?.id ?? null);
     for (const status of statuses) queuedRef.current.push({ status, page: 1, generation: generationRef.current, projectId, filters });
     pump();
-  }, [pump, signature, statuses]);
+    // `signature` covers the columns, filters and refreshes; refetch only when one of them changes.
+  }, [pump, signature]);
 
-  useEffect(() => onLoadedItems(statuses.flatMap(status => columns[status]?.items ?? [])), [columns, onLoadedItems, statuses]);
+  useEffect(() => onLoadedItems(statuses.flatMap(status => columns[status.id]?.items ?? [])), [columns, onLoadedItems, statuses]);
 
+  const startDrag = (item: WorkItem) => {
+    const request = workApi.issueTransitions(item.id);
+    draggingOptions.current = request;
+    setDragging({ item, options: null });
+    request.then(options => setDragging(current => current?.item.id === item.id ? { item, options } : current), () => undefined);
+  };
+  const endDrag = () => { setDragging(null); setDropTarget(null); draggingOptions.current = null; };
+  const optionFor = (statusId: string) => dragging?.options?.version === dragging?.item.rowVersion
+    ? dragging?.options?.options.find(option => option.statusId === statusId) : undefined;
+  const drop = async (status: ProjectWorkflowStatusView) => {
+    const current = dragging;
+    const pending = draggingOptions.current;
+    endDrag();
+    if (!current || !pending || status.id === current.item.statusId) return;
+    let options: IssueTransitionsView;
+    try {
+      options = await pending;
+    } catch (error) {
+      Toast.error(apiError(error, "无法读取可移动的状态"));
+      return;
+    }
+    const option = options.options.find(entry => entry.statusId === status.id);
+    if (!option) Toast.warning(`不能移到「${status.name}」`);
+    else moves.perform(current.item, option);
+  };
+
+  if (workflow.isPending) return <p className="p-3 text-sm text-muted-foreground">正在加载看板…</p>;
+  if (workflow.isError) return <Banner bordered description={apiError(workflow.error, "无法加载项目流程")} fullMode={false} title="看板加载失败" type="danger" />;
+  const stageOf = (status: ProjectWorkflowStatusView) => stageName(workflow.data, status.stage) ?? workStatusMeta[status.stage].label;
+  const countOf = (status: ProjectWorkflowStatusView) => summary?.byStatusId[status.id] ?? columns[status.id]?.total ?? null;
   return <div className="flex flex-col gap-3">
-    <Select className="workbench-mobile-group" aria-label="看板状态分组" onChange={value => setMobileStatus(value as WorkStatus)} optionList={statuses.map(status => ({ value: status, label: `${stageName(workflow.data, status) ?? workStatusMeta[status].label} · ${summary?.[status] ?? "—"}` }))} value={mobileStatus} />
+    <Select className="workbench-mobile-group" aria-label="看板状态分组" onChange={value => setMobileStatus(String(value))}
+      optionList={statuses.map(status => ({ value: status.id, label: `${stageOf(status)} · ${status.name} · ${countOf(status) ?? "—"}` }))} value={mobileStatus ?? undefined} />
     <div className="workbench-board" role="region" aria-label="需求看板">
-      {statuses.map(status => {
-        const column = columns[status] ?? emptyColumn();
-        const total = summary?.[status] ?? column.total;
-        return <section className="workbench-column" data-mobile-active={mobileStatus === status} key={status}>
-          <header className="workbench-column__header"><WorkStatusTag label={stageName(workflow.data, status)} status={status} /><span>{total === undefined || total === null ? "统计加载中" : `${total} 项`}</span></header>
-          <div className="workbench-column__cards">{column.items.map(item => <WorkCard canSchedule={canSchedule} item={item} key={item.id} onOpenDetail={onOpenDetail} onSchedule={onSchedule} />)}</div>
+      {statuses.map((status, index) => {
+        const column = columns[status.id] ?? emptyColumn();
+        const total = countOf(status);
+        const option = dragging && status.id !== dragging.item.statusId ? optionFor(status.id) : undefined;
+        const dropState = !dragging || status.id === dragging.item.statusId ? undefined : !dragging.options ? "pending" : option?.available ? "allowed" : "blocked";
+        const firstOfStage = index === 0 || statuses[index - 1]!.stage !== status.stage;
+        return <section aria-label={`${stageOf(status)} · ${status.name}`} className="workbench-column" data-drop={dropState} data-drop-over={dropTarget === status.id || undefined}
+          data-mobile-active={mobileStatus === status.id} key={status.id} title={dropState === "blocked" ? option?.reason ?? `不能移到「${status.name}」` : undefined}
+          onDragLeave={() => setDropTarget(current => current === status.id ? null : current)}
+          onDragOver={event => { if (!dragging) return; event.preventDefault(); setDropTarget(status.id); }}
+          onDrop={event => { event.preventDefault(); void drop(status); }}>
+          <header className="workbench-column__header">
+            <span className="workbench-column__title">
+              {firstOfStage ? <span className="workbench-column__stage">{stageOf(status)}</span> : null}
+              <Tag color={status.color} size="small" type="light">{status.name}</Tag>
+            </span>
+            <span>{total === null ? "统计加载中" : `${total} 项`}</span>
+          </header>
+          <div className="workbench-column__cards">{column.items.map(item => <div className="workbench-card" data-dragging={dragging?.item.id === item.id || undefined} draggable={!moves.saving}
+            key={item.id} onDragEnd={endDrag} onDragStart={event => { event.dataTransfer.effectAllowed = "move"; event.dataTransfer.setData("text/plain", item.id); startDrag(item); }}>
+            <WorkCard action={<span className="inline-flex items-center gap-1">
+              {canSchedule && item.workflow.preset === "strict" ? <Button icon={<IconCalendarClock />} onClick={() => onSchedule(item)} size="small" theme="borderless">安排</Button> : null}
+              <MoveMenu item={item} onPick={option => moves.perform(item, option)} />
+            </span>} canSchedule={canSchedule} item={item} onOpenDetail={onOpenDetail} onSchedule={onSchedule} />
+          </div>)}</div>
           {column.error ? <Banner bordered description={<div className="flex flex-wrap items-center gap-2"><span>{apiError(column.error, "无法加载该状态的需求")}</span><Button onClick={() => requestPage(status, column.nextPage)} size="small" theme="outline">重试</Button></div>} fullMode={false} title="此列加载失败" type="danger" /> : null}
           {column.loading ? <p className="p-3 text-xs text-muted-foreground">正在加载…</p> : null}
           {!column.loading && column.total !== null && column.items.length < column.total ? <Button onClick={() => requestPage(status, column.nextPage)} theme="borderless">加载更多（已加载 {column.items.length} / {column.total}）</Button> : null}
@@ -347,6 +413,7 @@ function WorkBoard({ projectId, filters, summary, canSchedule, onOpenDetail, onS
         </section>;
       })}
     </div>
+    {moves.reasonDialog}
   </div>;
 }
 
@@ -537,7 +604,7 @@ export function WorkSurface({ projectId, value, onChange, canUseManager, canIncl
     <FilterControls canIncludeDescendants={canIncludeDescendants} canUseManager={canUseManager} onChange={updateFilters} people={people} value={filters} workflow={workflow.data} />
     <div className="work-view-content">
       {value.view === "table" ? table.isPending ? <LoadingPanel rows={5} /> : table.isError ? <ErrorPanel error={table.error} onRetry={() => table.refetch()} title="无法加载需求列表" /> : <>{table.data.items.length === 0 ? <div className="work-empty">没有符合当前筛选条件的需求。可清除筛选或改变范围。</div> : <WorkTable key={`${projectId}:${workFiltersKey(filters)}:${value.page}`} canSchedule={canSchedule} includeDescendants={value.includeDescendants} items={table.data.items} onOpenDetail={onOpenDetail} onSchedule={schedule} visibleFields={visibleFields} />}{table.data.total > 0 ? <div className="work-pagination"><Pagination currentPage={value.page} onPageChange={page => onChange({ ...value, page })} pageSize={50} showQuickJumper showTotal total={table.data.total} /></div> : null}{table.data.items.length === 0 && table.data.total > 0 ? <Banner bordered description="当前页已超出可用范围；请返回最后一个有效页。" fullMode={false} title="当前页无结果" type="warning" /> : null}</> : null}
-      {value.view === "board" ? <WorkBoard canSchedule={canSchedule} filters={filters} onLoadedItems={onLoadedItems} onOpenDetail={onOpenDetail} onSchedule={schedule} projectId={projectId} refreshNonce={refreshNonce + (boardRefresh.data ?? 0)} summary={summary.data?.byStatus} /> : null}
+      {value.view === "board" ? <WorkBoard canSchedule={canSchedule} filters={filters} onLoadedItems={onLoadedItems} onOpenDetail={onOpenDetail} onSchedule={schedule} projectId={projectId} refreshNonce={refreshNonce + (boardRefresh.data ?? 0)} summary={summary.data} /> : null}
       {value.view === "gantt" ? (
         scheduled.isPending || unscheduled.isPending ? <LoadingPanel rows={5} /> : scheduled.isError || unscheduled.isError ? <ErrorPanel error={scheduled.error ?? unscheduled.error} onRetry={() => { void scheduled.refetch(); void unscheduled.refetch(); }} title="无法加载排期" /> : <GanttView
           canSchedule={canSchedule}

@@ -1,0 +1,252 @@
+import { useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { IconArrowDown, IconArrowUp, IconEditStroked, IconPlus } from "@douyinfe/semi-icons";
+import { Banner, Button, Form, Modal, Select, Switch, Tag, Toast } from "@douyinfe/semi-ui";
+import {
+  projectStatusColors,
+  type IssueStatus,
+  type ProjectPriorityView,
+  type ProjectRecordView,
+  type ProjectStageView,
+  type ProjectStatusColor,
+  type ProjectWorkflowStatusView,
+  type ProjectWorkflowView,
+} from "@yfp/contracts";
+
+import { useWorkspace } from "@/components/workspace";
+import { ErrorPanel, LoadingPanel } from "@/components/states";
+import { workApi } from "@/lib/work-api";
+import { focusFirstInvalidField, modalBodyStyle } from "@/lib/form";
+
+const dialogWidth = "min(520px, calc(100vw - 32px))";
+const colorNames: Record<ProjectStatusColor, string> = {
+  grey: "灰", blue: "蓝", cyan: "青", green: "绿", orange: "橙", red: "红", purple: "紫", violet: "紫罗兰", indigo: "靛蓝", teal: "蓝绿", amber: "琥珀", pink: "粉",
+};
+const colorOptions = projectStatusColors.map(color => ({ value: color, label: <Tag color={color} size="small" type="light">{colorNames[color]}</Tag> }));
+
+function errorMessage(error: unknown, fallback: string): string {
+  return error instanceof Error ? error.message : fallback;
+}
+
+/** Saves a workflow change; every change returns the whole workflow, which replaces the cached one. */
+function useWorkflowChange<I>(projectId: string, change: (input: I, csrfToken: string) => Promise<ProjectWorkflowView>, success: string) {
+  const { session } = useWorkspace();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (input: I) => change(input, session.csrfToken),
+    onSuccess: (view) => {
+      queryClient.setQueryData(["projectWorkflow", projectId], view);
+      Toast.success(success);
+    },
+  });
+}
+
+type StatusValues = { name?: string; color?: ProjectStatusColor; description?: string };
+
+function StatusDialog({ projectId, stage, status, onClose }: { projectId: string; stage: ProjectStageView; status?: ProjectWorkflowStatusView; onClose: () => void }) {
+  const save = useWorkflowChange<StatusValues>(projectId, (values, csrf) => {
+    const input = { name: String(values.name ?? "").trim(), color: values.color ?? "grey", description: String(values.description ?? "").trim() };
+    return status
+      ? workApi.updateStatus(projectId, status.id, { version: status.rowVersion, ...input }, csrf)
+      : workApi.createStatus(projectId, { stage: stage.stage, ...input }, csrf);
+  }, status ? "已更新状态" : "已添加状态");
+  return <Modal bodyStyle={modalBodyStyle} centered closable={!save.isPending} footer={null} maskClosable={!save.isPending} onCancel={() => { if (!save.isPending) onClose(); }}
+    title={status ? `编辑状态 ${status.name}` : `在「${stage.label}」中添加状态`} visible width={dialogWidth}>
+    <div className="project-dialog">
+      <p className="project-dialog__intro">状态是阶段内的细分位置，例如进行中阶段下的“开发中”“测试中”。所属阶段决定流转规则和统计口径，创建后不能更改。</p>
+      <Form<StatusValues> autoScrollToError className="project-dialog__form" initValues={{ name: status?.name ?? "", color: status?.color ?? "blue", description: status?.description ?? "" }}
+        onSubmit={values => save.mutate(values, { onSuccess: onClose })} onSubmitFail={focusFirstInvalidField}>
+        <Form.Input field="name" label="名称" maxLength={30} placeholder="如：测试中、测试服部署" rules={[{ required: true, message: "请输入状态名称。" }]} />
+        <Form.Select field="color" label="颜色" optionList={colorOptions} style={{ width: "100%" }} />
+        <Form.TextArea field="description" label="说明" maxLength={200} rows={2} placeholder="什么样的工作处于这个状态" />
+        {save.isError ? <Banner bordered description={errorMessage(save.error, "保存失败")} fullMode={false} title="无法保存状态" type="danger" /> : null}
+        <div className="project-dialog__actions">
+          <Button disabled={save.isPending} onClick={onClose} theme="borderless">取消</Button>
+          <Button htmlType="submit" loading={save.isPending} theme="solid">保存</Button>
+        </div>
+      </Form>
+    </div>
+  </Modal>;
+}
+
+function ArchiveDialog({ projectId, status, siblings, onClose }: { projectId: string; status: ProjectWorkflowStatusView; siblings: ProjectWorkflowStatusView[]; onClose: () => void }) {
+  const [target, setTarget] = useState<string | undefined>(siblings[0]?.id);
+  const archive = useWorkflowChange<void>(projectId, (_input, csrf) => workApi.archiveStatus(projectId, status.id, {
+    version: status.rowVersion, ...(status.issueCount > 0 && target ? { moveToStatusId: target } : {}),
+  }, csrf), `已停用状态“${status.name}”`);
+  return <Modal centered closable={!archive.isPending} maskClosable={!archive.isPending} okButtonProps={{ disabled: status.issueCount > 0 && !target, loading: archive.isPending }}
+    okText="停用" onCancel={() => { if (!archive.isPending) onClose(); }} onOk={() => archive.mutate(undefined, { onSuccess: onClose })} title={`停用状态 ${status.name}`} visible width={dialogWidth}>
+    <div className="flex flex-col gap-3">
+      {status.issueCount > 0
+        ? <>
+          <p>还有 {status.issueCount} 项工作处于这个状态，停用前会迁往同阶段的其他状态，每一项都会记入状态历史。</p>
+          <Select aria-label="迁往的状态" onChange={value => setTarget(value as string)} optionList={siblings.map(sibling => ({ value: sibling.id, label: sibling.name }))} value={target} />
+        </>
+        : <p>停用后不能再选择这个状态，可以随时恢复。</p>}
+      {archive.isError ? <Banner bordered description={errorMessage(archive.error, "停用失败")} fullMode={false} type="danger" /> : null}
+    </div>
+  </Modal>;
+}
+
+function StageLabelDialog({ projectId, stage, onClose }: { projectId: string; stage: ProjectStageView; onClose: () => void }) {
+  const save = useWorkflowChange<{ label?: string }>(projectId, (values, csrf) =>
+    workApi.updateStage(projectId, stage.stage, { label: String(values.label ?? "").trim() || null, enabled: stage.enabled }, csrf), "已更新阶段名称");
+  return <Modal bodyStyle={modalBodyStyle} centered closable={!save.isPending} footer={null} maskClosable={!save.isPending} onCancel={() => { if (!save.isPending) onClose(); }}
+    title={`重命名阶段 ${stage.label}`} visible width={dialogWidth}>
+    <div className="project-dialog">
+      <p className="project-dialog__intro">阶段的含义固定（默认名“{stage.defaultLabel}”），这里只改变显示名称。留空恢复默认名。</p>
+      <Form<{ label?: string }> className="project-dialog__form" initValues={{ label: stage.label === stage.defaultLabel ? "" : stage.label }}
+        onSubmit={values => save.mutate(values, { onSuccess: onClose })}>
+        <Form.Input field="label" label="显示名称" maxLength={20} placeholder={stage.defaultLabel} />
+        {save.isError ? <Banner bordered description={errorMessage(save.error, "保存失败")} fullMode={false} type="danger" /> : null}
+        <div className="project-dialog__actions">
+          <Button disabled={save.isPending} onClick={onClose} theme="borderless">取消</Button>
+          <Button htmlType="submit" loading={save.isPending} theme="solid">保存</Button>
+        </div>
+      </Form>
+    </div>
+  </Modal>;
+}
+
+type PriorityValues = { label?: string; color?: ProjectStatusColor; description?: string };
+
+function PriorityDialog({ projectId, level, onClose }: { projectId: string; level: ProjectPriorityView; onClose: () => void }) {
+  const save = useWorkflowChange<PriorityValues>(projectId, (values, csrf) => workApi.updatePriorityLevel(projectId, level.level, {
+    label: String(values.label ?? "").trim() || null, color: values.color ?? level.color, description: String(values.description ?? "").trim(), enabled: level.enabled,
+  }, csrf), "已更新优先级");
+  return <Modal bodyStyle={modalBodyStyle} centered closable={!save.isPending} footer={null} maskClosable={!save.isPending} onCancel={() => { if (!save.isPending) onClose(); }}
+    title={`编辑优先级 ${level.label}`} visible width={dialogWidth}>
+    <div className="project-dialog">
+      <p className="project-dialog__intro">五个档位的轻重顺序固定（这一档默认叫“{level.defaultLabel}”），可以改成团队习惯的叫法，如 P0–P3。留空恢复默认名。</p>
+      <Form<PriorityValues> className="project-dialog__form" initValues={{ label: level.label === level.defaultLabel ? "" : level.label, color: level.color, description: level.description }}
+        onSubmit={values => save.mutate(values, { onSuccess: onClose })}>
+        <Form.Input field="label" label="显示名称" maxLength={10} placeholder={level.defaultLabel} />
+        <Form.Select field="color" label="颜色" optionList={colorOptions} style={{ width: "100%" }} />
+        <Form.TextArea field="description" label="说明" maxLength={200} rows={2} placeholder="如：影响线上，当天处理" />
+        {save.isError ? <Banner bordered description={errorMessage(save.error, "保存失败")} fullMode={false} type="danger" /> : null}
+        <div className="project-dialog__actions">
+          <Button disabled={save.isPending} onClick={onClose} theme="borderless">取消</Button>
+          <Button htmlType="submit" loading={save.isPending} theme="solid">保存</Button>
+        </div>
+      </Form>
+    </div>
+  </Modal>;
+}
+
+type Dialog =
+  | { kind: "status"; stage: ProjectStageView; status?: ProjectWorkflowStatusView }
+  | { kind: "archive"; status: ProjectWorkflowStatusView }
+  | { kind: "stage"; stage: ProjectStageView }
+  | { kind: "priority"; level: ProjectPriorityView };
+
+function StageBlock({ projectId, stage, statuses, canEdit, onDialog }: {
+  projectId: string; stage: ProjectStageView; statuses: ProjectWorkflowStatusView[]; canEdit: boolean; onDialog: (dialog: Dialog) => void;
+}) {
+  const active = statuses.filter(status => !status.archived);
+  const archived = statuses.filter(status => status.archived);
+  const toggle = useWorkflowChange<boolean>(projectId, (enabled, csrf) => workApi.updateStage(projectId, stage.stage, {
+    label: stage.label === stage.defaultLabel ? null : stage.label, enabled,
+  }, csrf), "已更新阶段");
+  const reorder = useWorkflowChange<string[]>(projectId, (statusIds, csrf) => workApi.reorderStatuses(projectId, { stage: stage.stage, statusIds }, csrf), "已调整顺序");
+  const restore = useWorkflowChange<ProjectWorkflowStatusView>(projectId, (status, csrf) => workApi.restoreStatus(projectId, status.id, { version: status.rowVersion }, csrf), "已恢复状态");
+  const move = (index: number, offset: number) => {
+    const ids = active.map(status => status.id);
+    [ids[index], ids[index + offset]] = [ids[index + offset]!, ids[index]!];
+    reorder.mutate(ids);
+  };
+  const failure = toggle.error ?? reorder.error ?? restore.error;
+  return <section className="project-workflow__stage" data-disabled={!stage.enabled || undefined}>
+    <header className="project-workflow__stage-header">
+      <div className="project-workflow__stage-title">
+        <strong>{stage.label}</strong>
+        {stage.label !== stage.defaultLabel ? <span className="text-xs text-muted-foreground">默认名：{stage.defaultLabel}</span> : null}
+        <span className="text-xs text-muted-foreground">{stage.issueCount} 项</span>
+        {!stage.enabled ? <Tag color="grey" size="small" type="ghost">已停用</Tag> : null}
+      </div>
+      {canEdit ? <div className="project-workflow__stage-actions">
+        {stage.optional ? <Switch aria-label={`启用阶段 ${stage.label}`} checked={stage.enabled} loading={toggle.isPending} onChange={checked => toggle.mutate(checked)} size="small" /> : null}
+        <Button aria-label={`重命名阶段 ${stage.label}`} icon={<IconEditStroked />} onClick={() => onDialog({ kind: "stage", stage })} size="small" theme="borderless" type="tertiary" />
+        <Button icon={<IconPlus />} onClick={() => onDialog({ kind: "status", stage })} size="small" theme="borderless">添加状态</Button>
+      </div> : null}
+    </header>
+    <ol className="project-workflow__statuses">
+      {active.map((status, index) => <li key={status.id}>
+        <Tag color={status.color} size="small" type="light">{status.name}</Tag>
+        {index === 0 && active.length > 1 ? <span className="text-xs text-muted-foreground">默认</span> : null}
+        <span className="project-workflow__description">{status.description}</span>
+        <span className="text-xs text-muted-foreground">{status.issueCount} 项</span>
+        {canEdit ? <span className="project-workflow__status-actions">
+          <Button aria-label={`上移 ${status.name}`} disabled={index === 0 || reorder.isPending} icon={<IconArrowUp />} onClick={() => move(index, -1)} size="small" theme="borderless" type="tertiary" />
+          <Button aria-label={`下移 ${status.name}`} disabled={index === active.length - 1 || reorder.isPending} icon={<IconArrowDown />} onClick={() => move(index, 1)} size="small" theme="borderless" type="tertiary" />
+          <Button aria-label={`编辑 ${status.name}`} icon={<IconEditStroked />} onClick={() => onDialog({ kind: "status", stage, status })} size="small" theme="borderless" type="tertiary" />
+          <Button disabled={active.length <= 1} onClick={() => onDialog({ kind: "archive", status })} size="small" theme="borderless" type="danger">停用</Button>
+        </span> : null}
+      </li>)}
+    </ol>
+    {archived.length > 0 ? <div className="project-workflow__archived">
+      <span className="text-xs text-muted-foreground">已停用：</span>
+      {archived.map(status => <span className="project-workflow__archived-item" key={status.id}>
+        <Tag color="grey" size="small" type="ghost">{status.name}</Tag>
+        {canEdit ? <Button loading={restore.isPending && restore.variables?.id === status.id} onClick={() => restore.mutate(status)} size="small" theme="borderless">恢复</Button> : null}
+      </span>)}
+    </div> : null}
+    {failure ? <Banner bordered description={errorMessage(failure, "操作失败")} fullMode={false} type="danger" /> : null}
+  </section>;
+}
+
+function PriorityRow({ projectId, level, canEdit, onDialog }: { projectId: string; level: ProjectPriorityView; canEdit: boolean; onDialog: (dialog: Dialog) => void }) {
+  const toggle = useWorkflowChange<boolean>(projectId, (enabled, csrf) => workApi.updatePriorityLevel(projectId, level.level, {
+    label: level.label === level.defaultLabel ? null : level.label, color: level.color, description: level.description, enabled,
+  }, csrf), "已更新优先级");
+  return <li>
+    <Tag color={level.color} size="small" type="light">{level.label}</Tag>
+    {level.label !== level.defaultLabel ? <span className="text-xs text-muted-foreground">默认名：{level.defaultLabel}</span> : null}
+    <span className="project-workflow__description">{level.description}</span>
+    {!level.enabled ? <Tag color="grey" size="small" type="ghost">已停用</Tag> : null}
+    {canEdit ? <span className="project-workflow__status-actions">
+      {level.required ? <span className="text-xs text-muted-foreground">默认档位</span>
+        : <Switch aria-label={`启用优先级 ${level.label}`} checked={level.enabled} loading={toggle.isPending} onChange={checked => toggle.mutate(checked)} size="small" />}
+      <Button aria-label={`编辑优先级 ${level.label}`} icon={<IconEditStroked />} onClick={() => onDialog({ kind: "priority", level })} size="small" theme="borderless" type="tertiary" />
+    </span> : null}
+    {toggle.isError ? <Banner bordered description={errorMessage(toggle.error, "操作失败")} fullMode={false} type="danger" /> : null}
+  </li>;
+}
+
+/** Stages, statuses and priority levels of a project; managers of an active project change them. */
+export function ProjectWorkflowPanel({ project }: { project: ProjectRecordView }) {
+  const workflow = useQuery({ queryKey: ["projectWorkflow", project.id], queryFn: () => workApi.workflow(project.id) });
+  const [dialog, setDialog] = useState<Dialog | null>(null);
+  if (workflow.isPending) return <LoadingPanel rows={4} />;
+  if (workflow.isError) return <ErrorPanel error={workflow.error} onRetry={() => workflow.refetch()} title="无法加载流程配置" />;
+  const view = workflow.data;
+  const statusesOf = (stage: IssueStatus) => view.statuses.filter(status => status.stage === stage);
+  const close = () => setDialog(null);
+  return <div className="flex flex-col gap-4">
+    <section aria-labelledby="project-workflow-heading" className="project-manage-section">
+      <div className="project-manage-section__header">
+        <div className="project-manage-section__copy">
+          <h2 id="project-workflow-heading">阶段与状态</h2>
+          <p>七个阶段的含义与流转规则固定，可以改显示名称；每个阶段下可以细分多个状态，例如进行中阶段下的“开发中”“测试中”“测试服部署”。工作进入阶段而未指定状态时，落在排第一的状态。</p>
+        </div>
+      </div>
+      <div className="project-workflow__stages">
+        {view.stages.map(stage => <StageBlock canEdit={view.canEdit} key={stage.stage} onDialog={setDialog} projectId={project.id} stage={stage} statuses={statusesOf(stage.stage)} />)}
+      </div>
+    </section>
+    <section aria-labelledby="project-priority-heading" className="project-manage-section">
+      <div className="project-manage-section__header">
+        <div className="project-manage-section__copy">
+          <h2 id="project-priority-heading">优先级</h2>
+          <p>五个档位从紧急到无依次降低，顺序固定。可以改名称、颜色和说明，也可以停用不用的档位：停用后不能再选，已经选了的工作项保留原值。</p>
+        </div>
+      </div>
+      <ol className="project-workflow__statuses">
+        {view.priorities.map(level => <PriorityRow canEdit={view.canEdit} key={level.level} level={level} onDialog={setDialog} projectId={project.id} />)}
+      </ol>
+    </section>
+    {dialog?.kind === "status" ? <StatusDialog onClose={close} projectId={project.id} stage={dialog.stage} status={dialog.status} /> : null}
+    {dialog?.kind === "archive" ? <ArchiveDialog onClose={close} projectId={project.id} siblings={statusesOf(dialog.status.stage).filter(status => !status.archived && status.id !== dialog.status.id)} status={dialog.status} /> : null}
+    {dialog?.kind === "stage" ? <StageLabelDialog onClose={close} projectId={project.id} stage={dialog.stage} /> : null}
+    {dialog?.kind === "priority" ? <PriorityDialog level={dialog.level} onClose={close} projectId={project.id} /> : null}
+  </div>;
+}

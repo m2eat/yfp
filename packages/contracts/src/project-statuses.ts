@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { IssueStatus } from './index.js';
+import type { IssuePriority } from './priorities.js';
 
 /** Tag colors a project status may use. */
 export const projectStatusColors = ['grey', 'blue', 'cyan', 'green', 'orange', 'red', 'purple', 'violet', 'indigo', 'teal', 'amber', 'pink'] as const;
@@ -22,3 +23,58 @@ export type IssueStatusChangeView = {
   id: string; issueId: string; fromStatusId: string | null; toStatusId: string; fromStage: IssueStatus | null; toStage: IssueStatus;
   actorId: string; via: StatusChangeVia; runId: string | null; note: string | null; createdAt: string;
 };
+
+/** Default names of the fixed stages. */
+export const issueStageLabels: Record<IssueStatus, string> = {
+  triage: '待分诊', backlog: '待规划', planned: '已计划', active: '进行中', review: '待验收', done: '已完成', cancelled: '已取消',
+};
+/** Stages a project may switch off; review only while no work follows the strict workflow. */
+export const optionalStages = ['triage', 'review'] as const satisfies readonly IssueStatus[];
+export type OptionalStage = typeof optionalStages[number];
+export const defaultPriorityColors: Record<IssuePriority, ProjectStatusColor> = { urgent: 'red', high: 'orange', medium: 'blue', low: 'grey', none: 'grey' };
+
+export type ProjectStageView = { stage: IssueStatus; label: string; defaultLabel: string; enabled: boolean; optional: boolean; issueCount: number };
+export type ProjectWorkflowStatusView = ProjectStatusView & { issueCount: number };
+export type ProjectPriorityView = {
+  level: IssuePriority; label: string; defaultLabel: string; color: ProjectStatusColor; description: string; enabled: boolean;
+  /** `medium` is the default level and stays enabled. */
+  required: boolean;
+};
+/** How a project names and shows its stages, statuses and priority levels. */
+export type ProjectWorkflowView = {
+  projectId: string; canEdit: boolean;
+  stages: ProjectStageView[]; statuses: ProjectWorkflowStatusView[]; priorities: ProjectPriorityView[];
+};
+
+const label = (max: number) => z.string().trim().max(max).nullable().transform(value => value ? value : null);
+const statusName = z.string().trim().min(1).max(30);
+const statusDescription = z.string().trim().max(200);
+const colorSchema = z.enum(projectStatusColors);
+
+/** An empty or null label restores the default name. */
+export const projectStageUpdateInputSchema = z.object({ label: label(20), enabled: z.boolean() }).strict();
+export type ProjectStageUpdateInput = z.input<typeof projectStageUpdateInputSchema>;
+export const projectPriorityUpdateInputSchema = z.object({
+  label: label(10), color: colorSchema, description: statusDescription, enabled: z.boolean(),
+}).strict();
+export type ProjectPriorityUpdateInput = z.input<typeof projectPriorityUpdateInputSchema>;
+export const projectStatusCreateInputSchema = z.object({
+  name: statusName, stage: z.enum(['triage', 'backlog', 'planned', 'active', 'review', 'done', 'cancelled']),
+  color: colorSchema, description: statusDescription.default(''),
+}).strict();
+export type ProjectStatusCreateInput = z.input<typeof projectStatusCreateInputSchema>;
+export const projectStatusUpdateInputSchema = z.object({
+  version: z.number().int().positive(), name: statusName.optional(), color: colorSchema.optional(), description: statusDescription.optional(),
+}).strict().refine(input => Object.keys(input).length > 1, '请至少修改一项');
+export type ProjectStatusUpdateInput = z.input<typeof projectStatusUpdateInputSchema>;
+/** The new order of all active statuses of one stage; the first becomes the stage's default. */
+export const projectStatusReorderInputSchema = z.object({
+  stage: z.enum(['triage', 'backlog', 'planned', 'active', 'review', 'done', 'cancelled']),
+  statusIds: z.array(z.uuid()).min(1).max(50).refine(ids => new Set(ids).size === ids.length, '状态不能重复'),
+}).strict();
+export type ProjectStatusReorderInput = z.input<typeof projectStatusReorderInputSchema>;
+/** Work still in the status moves to `moveToStatusId`, another active status of the same stage. */
+export const projectStatusArchiveInputSchema = z.object({ version: z.number().int().positive(), moveToStatusId: z.uuid().optional() }).strict();
+export type ProjectStatusArchiveInput = z.input<typeof projectStatusArchiveInputSchema>;
+export const projectStatusRestoreInputSchema = z.object({ version: z.number().int().positive() }).strict();
+export type ProjectStatusRestoreInput = z.input<typeof projectStatusRestoreInputSchema>;

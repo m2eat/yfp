@@ -52,7 +52,9 @@ import type {
   WorkScenarioUpdateInput,
   WorkScenarioView,
   WorkSummaryView,
-  WorkItemVersionView, MilestoneInput, MilestoneUpdateInput, MilestoneView, ProjectCandidateView, ProjectModuleInput, ProjectModuleUpdateInput, ProjectModuleView } from "@yfp/contracts";
+  WorkItemVersionView, MilestoneInput, MilestoneUpdateInput, MilestoneView, ProjectCandidateView, ProjectModuleInput, ProjectModuleUpdateInput, ProjectModuleView,
+  IssuePriority, ProjectPriorityUpdateInput, ProjectStageUpdateInput, ProjectStatusArchiveInput, ProjectStatusCreateInput,
+  ProjectStatusReorderInput, ProjectStatusRestoreInput, ProjectStatusUpdateInput, ProjectWorkflowView } from "@yfp/contracts";
 
 import { request } from "@/lib/api";
 
@@ -248,6 +250,21 @@ export const workApi = {
   updateMilestone: (projectId: string, milestoneId: string, input: MilestoneUpdateInput, csrfToken: string) =>
     request<MilestoneView>(`/projects/${projectId}/milestones/${milestoneId}`, { method: "PUT", csrfToken, body: input }),
   modules: (projectId: string) => request<ProjectModuleView[]>(`/projects/${projectId}/modules`),
+  workflow: (projectId: string) => request<ProjectWorkflowView>(`/projects/${projectId}/workflow`),
+  updateStage: (projectId: string, stage: IssueStatus, input: ProjectStageUpdateInput, csrfToken: string) =>
+    request<ProjectWorkflowView>(`/projects/${projectId}/workflow/stages/${stage}`, { method: "PUT", csrfToken, body: input }),
+  updatePriorityLevel: (projectId: string, level: IssuePriority, input: ProjectPriorityUpdateInput, csrfToken: string) =>
+    request<ProjectWorkflowView>(`/projects/${projectId}/workflow/priorities/${level}`, { method: "PUT", csrfToken, body: input }),
+  createStatus: (projectId: string, input: ProjectStatusCreateInput, csrfToken: string) =>
+    request<ProjectWorkflowView>(`/projects/${projectId}/workflow/statuses`, { method: "POST", csrfToken, body: input }),
+  updateStatus: (projectId: string, statusId: string, input: ProjectStatusUpdateInput, csrfToken: string) =>
+    request<ProjectWorkflowView>(`/projects/${projectId}/workflow/statuses/${statusId}`, { method: "PUT", csrfToken, body: input }),
+  reorderStatuses: (projectId: string, input: ProjectStatusReorderInput, csrfToken: string) =>
+    request<ProjectWorkflowView>(`/projects/${projectId}/workflow/statuses/reorder`, { method: "POST", csrfToken, body: input }),
+  archiveStatus: (projectId: string, statusId: string, input: ProjectStatusArchiveInput, csrfToken: string) =>
+    request<ProjectWorkflowView>(`/projects/${projectId}/workflow/statuses/${statusId}/archive`, { method: "POST", csrfToken, body: input }),
+  restoreStatus: (projectId: string, statusId: string, input: ProjectStatusRestoreInput, csrfToken: string) =>
+    request<ProjectWorkflowView>(`/projects/${projectId}/workflow/statuses/${statusId}/restore`, { method: "POST", csrfToken, body: input }),
   createModule: (projectId: string, input: ProjectModuleInput, csrfToken: string) =>
     request<ProjectModuleView>(`/projects/${projectId}/modules`, { method: "POST", csrfToken, body: input }),
   updateModule: (projectId: string, moduleId: string, input: ProjectModuleUpdateInput, csrfToken: string) =>

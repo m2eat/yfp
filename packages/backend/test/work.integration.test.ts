@@ -934,3 +934,93 @@ describe('项目状态与状态历史', () => {
     expect(await runtime.db.select().from(issueStatusChanges).where(eq(issueStatusChanges.issueId, raw!.id))).toEqual([]);
   });
 });
+
+describe('项目流程配置', () => {
+  it('成员可读流程配置，只有项目负责人可以改；阶段可改名，可选阶段在无工作时可停用', async () => {
+    const f = await fixture(false);
+    const initial = await work.getWorkflow(f.employee, f.projectId);
+    expect(initial.canEdit).toBe(false);
+    expect(initial.stages.map(stage => [stage.stage, stage.label, stage.enabled, stage.optional])).toEqual([
+      ['triage', '待分诊', true, true], ['backlog', '待规划', true, false], ['planned', '已计划', true, false], ['active', '进行中', true, false],
+      ['review', '待验收', true, true], ['done', '已完成', true, false], ['cancelled', '已取消', true, false],
+    ]);
+    expect(initial.priorities.map(level => [level.level, level.label, level.enabled])).toEqual([
+      ['urgent', '紧急', true], ['high', '高', true], ['medium', '中', true], ['low', '低', true], ['none', '无', true],
+    ]);
+    await expect(work.updateStage(f.employee, f.projectId, 'backlog', { label: '需求池', enabled: true })).rejects.toMatchObject({ status: 403 });
+    expect((await work.updateStage(f.manager, f.projectId, 'backlog', { label: '需求池', enabled: true })).stages[1]).toMatchObject({ label: '需求池', defaultLabel: '待规划' });
+    expect((await work.updateStage(f.manager, f.projectId, 'backlog', { label: '', enabled: true })).stages[1]).toMatchObject({ label: '待规划' });
+    await expect(work.updateStage(f.manager, f.projectId, 'active', { label: null, enabled: false })).rejects.toMatchObject({ code: 'STAGE_REQUIRED' });
+    await expect(work.updateStage(f.manager, f.projectId, 'review', { label: null, enabled: false })).rejects.toMatchObject({ code: 'STAGE_REQUIRED_BY_WORKFLOW' });
+    const teamId = (await runtime.db.select().from(projects).where(eq(projects.id, f.projectId)))[0]!.teamId;
+    const [triaged] = await runtime.db.insert(issues).values({ tenantId: f.tenantId, projectId: f.projectId, teamId, title: '待分诊', status: 'triage' }).returning();
+    await expect(work.updateStage(f.manager, f.projectId, 'triage', { label: null, enabled: false })).rejects.toMatchObject({ code: 'STAGE_IN_USE' });
+    await runtime.db.delete(issues).where(eq(issues.id, triaged!.id));
+    expect((await work.updateStage(f.manager, f.projectId, 'triage', { label: null, enabled: false })).stages[0]!.enabled).toBe(false);
+  });
+
+  it('切换到简洁协作时停用空的分诊与验收阶段，切回严格安排时恢复验收阶段', async () => {
+    const f = await fixture(false);
+    const simple = await work.updateScenario(f.manager, f.projectId, { expectedVersion: 1, settings: workScenarioDefaults('simple'), reason: '简化' });
+    expect((await work.getWorkflow(f.manager, f.projectId)).stages.filter(stage => !stage.enabled).map(stage => stage.stage)).toEqual(['triage', 'review']);
+    await work.updateScenario(f.manager, f.projectId, { expectedVersion: simple.version, settings: workScenarioDefaults('strict'), reason: '恢复严格' });
+    expect((await work.getWorkflow(f.manager, f.projectId)).stages.filter(stage => !stage.enabled).map(stage => stage.stage)).toEqual(['triage']);
+  });
+
+  it('状态可新建、改名、排序，排第一的状态是进入阶段时的默认状态', async () => {
+    const f = await fixture(false);
+    const created = await work.createStatus(f.manager, f.projectId, { name: '测试中', stage: 'active', color: 'teal' });
+    const testing = created.statuses.find(status => status.name === '测试中')!;
+    const developing = created.statuses.find(status => status.stage === 'active' && status.name === '进行中')!;
+    expect(testing).toMatchObject({ stage: 'active', position: 1, issueCount: 0 });
+    await expect(work.createStatus(f.manager, f.projectId, { name: '测试中', stage: 'review', color: 'blue' })).rejects.toMatchObject({ code: 'STATUS_NAME_TAKEN' });
+    await expect(work.updateStatus(f.manager, f.projectId, developing.id, { version: developing.rowVersion, name: '测试中' })).rejects.toMatchObject({ code: 'STATUS_NAME_TAKEN' });
+    const renamed = await work.updateStatus(f.manager, f.projectId, developing.id, { version: developing.rowVersion, name: '开发中' });
+    await expect(work.updateStatus(f.manager, f.projectId, developing.id, { version: developing.rowVersion, color: 'red' })).rejects.toMatchObject({ code: 'STATUS_VERSION_CONFLICT' });
+    expect(renamed.statuses.find(status => status.id === developing.id)!.name).toBe('开发中');
+    await expect(work.reorderStatuses(f.manager, f.projectId, { stage: 'active', statusIds: [testing.id] })).rejects.toMatchObject({ code: 'STATUS_ORDER_STALE' });
+    const reordered = await work.reorderStatuses(f.manager, f.projectId, { stage: 'active', statusIds: [testing.id, developing.id] });
+    expect(reordered.statuses.filter(status => status.stage === 'active').map(status => status.name)).toEqual(['测试中', '开发中']);
+    const scenario = await work.updateScenario(f.manager, f.projectId, { expectedVersion: 1, settings: workScenarioDefaults('simple'), reason: '直接分派' });
+    const issue = await work.createIssue(f.manager, f.projectId, { title: '默认落点', scenarioVersion: scenario.version });
+    const assigned = await work.assignSimpleIssue(f.manager, issue.id, { version: issue.rowVersion, personId: f.employee.personId, reason: '负责' });
+    const accepted = await work.respondToIssue(f.employee, assigned.id, { version: assigned.rowVersion, response: 'accept', note: '' });
+    expect((await work.transitionIssue(f.employee, accepted.id, { version: accepted.rowVersion, status: 'active' })).statusId).toBe(testing.id);
+  });
+
+  it('停用仍在使用的状态须迁往同阶段的其他状态并记入历史，阶段至少保留一个状态', async () => {
+    const f = await fixture(false);
+    const issue = await work.createIssue(f.manager, f.projectId, { title: '待迁移' });
+    let workflow = await work.createStatus(f.manager, f.projectId, { name: '需求池', stage: 'backlog', color: 'grey' });
+    const pool = workflow.statuses.find(status => status.name === '需求池')!;
+    const backlog = workflow.statuses.find(status => status.id === issue.statusId)!;
+    expect(backlog.issueCount).toBe(1);
+    const active = workflow.statuses.find(status => status.stage === 'active')!;
+    await expect(work.archiveStatus(f.manager, f.projectId, backlog.id, { version: backlog.rowVersion })).rejects.toMatchObject({ code: 'STATUS_IN_USE' });
+    await expect(work.archiveStatus(f.manager, f.projectId, backlog.id, { version: backlog.rowVersion, moveToStatusId: active.id })).rejects.toMatchObject({ code: 'STATUS_STAGE_MISMATCH' });
+    workflow = await work.archiveStatus(f.manager, f.projectId, backlog.id, { version: backlog.rowVersion, moveToStatusId: pool.id });
+    expect(workflow.statuses.find(status => status.id === backlog.id)).toMatchObject({ archived: true, issueCount: 0 });
+    const moved = await work.getIssue(f.manager, issue.id);
+    expect(moved).toMatchObject({ statusId: pool.id, rowVersion: issue.rowVersion + 1 });
+    expect((await work.listStatusChanges(f.manager, issue.id)).at(-1)).toMatchObject({ fromStatusId: backlog.id, toStatusId: pool.id, note: '状态「待规划」停用，迁至「需求池」' });
+    const poolNow = workflow.statuses.find(status => status.id === pool.id)!;
+    await expect(work.archiveStatus(f.manager, f.projectId, pool.id, { version: poolNow.rowVersion, moveToStatusId: pool.id })).rejects.toMatchObject({ code: 'STATUS_LAST_IN_STAGE' });
+    expect((await work.createIssue(f.manager, f.projectId, { title: '新落点' })).statusId).toBe(pool.id);
+    const archived = workflow.statuses.find(status => status.id === backlog.id)!;
+    workflow = await work.restoreStatus(f.manager, f.projectId, backlog.id, { version: archived.rowVersion });
+    expect(workflow.statuses.filter(status => status.stage === 'backlog').map(status => [status.name, status.archived])).toEqual([['需求池', false], ['待规划', false]]);
+  });
+
+  it('优先级可改名、配色并停用；停用的档位不能再选，已有的保留，默认档位不能停用', async () => {
+    const f = await fixture(false);
+    const kept = await work.createIssue(f.manager, f.projectId, { title: '原本为低', priority: 'low' });
+    await expect(work.updatePriorityLevel(f.manager, f.projectId, 'medium', { label: null, color: 'blue', description: '', enabled: false })).rejects.toMatchObject({ code: 'PRIORITY_REQUIRED' });
+    await work.updatePriorityLevel(f.manager, f.projectId, 'high', { label: 'P1', color: 'amber', description: '本周内处理', enabled: true });
+    const workflow = await work.updatePriorityLevel(f.manager, f.projectId, 'low', { label: null, color: 'grey', description: '', enabled: false });
+    expect(workflow.priorities.find(level => level.level === 'high')).toMatchObject({ label: 'P1', defaultLabel: '高', color: 'amber', description: '本周内处理' });
+    await expect(work.createIssue(f.manager, f.projectId, { title: '不能选低', priority: 'low' })).rejects.toMatchObject({ code: 'PRIORITY_DISABLED' });
+    expect(await work.updateIssue(f.manager, kept.id, { version: kept.rowVersion, title: '仍为低', priority: 'low' })).toMatchObject({ priority: 'low' });
+    const preview = await createBackend(runtime).get('issueImport').importIssues(f.manager, f.projectId, { csv: '标题,优先级\n甲,P1\n乙,低\n' });
+    expect(preview.rows.map(row => [row.priority, row.errors])).toEqual([['high', []], ['low', ['优先级“低”在该项目中已停用']]]);
+  });
+});

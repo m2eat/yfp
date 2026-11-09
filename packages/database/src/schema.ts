@@ -198,6 +198,29 @@ export const projectStatuses = pgTable('project_statuses', {
   check('project_status_name', sql`char_length(${t.name}) between 1 and 30 and ${t.name} = btrim(${t.name})`),
   check('project_status_description', sql`char_length(${t.description}) <= 200`),
 ]);
+/** A project's changes to a stage's name or use; a stage without a row keeps its default name and is enabled. */
+export const projectStageSettings = pgTable('project_stage_settings', {
+  tenantId: uuid('tenant_id').notNull(), projectId: uuid('project_id').notNull(), stage: text().$type<IssueStatus>().notNull(),
+  label: text(), enabled: boolean().notNull().default(true),
+}, t => [primaryKey({ columns: [t.tenantId, t.projectId, t.stage] }),
+  foreignKey({ columns: [t.tenantId, t.projectId], foreignColumns: [projects.tenantId, projects.id] }).onDelete('cascade'),
+  check('project_stage_setting_stage', sql`${t.stage} in ('triage','backlog','planned','active','review','done','cancelled')`),
+  check('project_stage_setting_optional', sql`${t.enabled} or ${t.stage} in ('triage','review')`),
+  check('project_stage_setting_label', sql`${t.label} is null or char_length(${t.label}) between 1 and 20`),
+]);
+/** A project's changes to how a priority level is shown and whether it can be chosen; the levels and their order are fixed. */
+export const projectPrioritySettings = pgTable('project_priority_settings', {
+  tenantId: uuid('tenant_id').notNull(), projectId: uuid('project_id').notNull(), level: text().$type<IssuePriority>().notNull(),
+  label: text(), color: text().$type<ProjectStatusColor>().notNull(), description: text().notNull().default(''),
+  enabled: boolean().notNull().default(true),
+}, t => [primaryKey({ columns: [t.tenantId, t.projectId, t.level] }),
+  foreignKey({ columns: [t.tenantId, t.projectId], foreignColumns: [projects.tenantId, projects.id] }).onDelete('cascade'),
+  check('project_priority_setting_level', sql`${t.level} in ('urgent','high','medium','low','none')`),
+  check('project_priority_setting_default', sql`${t.enabled} or ${t.level} <> 'medium'`),
+  check('project_priority_setting_label', sql`${t.label} is null or char_length(${t.label}) between 1 and 10`),
+  check('project_priority_setting_color', sql`${t.color} in ('grey','blue','cyan','green','orange','red','purple','violet','indigo','teal','amber','pink')`),
+  check('project_priority_setting_description', sql`char_length(${t.description}) <= 200`),
+]);
 export const issues = pgTable('issues', {
   id: uuid().defaultRandom().primaryKey(), tenantId: uuid('tenant_id').notNull(), projectId: uuid('project_id').notNull(), teamId: uuid('team_id').notNull(),
   title: text().notNull(), body: text().notNull().default(''), acceptance: text().notNull().default(''), ownerId: uuid('owner_id'),

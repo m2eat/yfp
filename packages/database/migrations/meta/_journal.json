@@ -498,6 +498,13 @@
       "when": 1794210906706,
       "tag": "0070_m8_2_project_statuses",
       "breakpoints": true
+    },
+    {
+      "idx": 71,
+      "version": "7",
+      "when": 1794212583505,
+      "tag": "0071_m8_3_workflow_settings",
+      "breakpoints": true
     }
   ]
 }

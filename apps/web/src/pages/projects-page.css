@@ -163,3 +163,16 @@
   color: var(--semi-color-text-2);
   font-size: 12px;
 }
+
+.project-workflow__stages { display: grid; gap: 12px; }
+.project-workflow__stage { display: grid; gap: 8px; padding: 12px 14px; border: 1px solid var(--semi-color-border); border-radius: 8px; }
+.project-workflow__stage[data-disabled] { background: var(--semi-color-fill-0); }
+.project-workflow__stage-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.project-workflow__stage-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; min-width: 0; }
+.project-workflow__stage-actions,
+.project-workflow__status-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-left: auto; }
+.project-workflow__statuses { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.project-workflow__statuses > li { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; min-height: 32px; }
+.project-workflow__description { flex: 1 1 160px; min-width: 0; overflow: hidden; color: var(--semi-color-text-2); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.project-workflow__archived { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.project-workflow__archived-item { display: inline-flex; align-items: center; gap: 2px; }

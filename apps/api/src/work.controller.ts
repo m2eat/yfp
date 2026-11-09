@@ -18,6 +18,15 @@ import {
   milestoneUpdateInputSchema,
   projectModuleInputSchema,
   projectModuleUpdateInputSchema,
+  issuePrioritySchema,
+  issueStatusSchema,
+  projectPriorityUpdateInputSchema,
+  projectStageUpdateInputSchema,
+  projectStatusArchiveInputSchema,
+  projectStatusCreateInputSchema,
+  projectStatusReorderInputSchema,
+  projectStatusRestoreInputSchema,
+  projectStatusUpdateInputSchema,
   blockInputSchema,
   capacityInputSchema,
   dependencySetInputSchema,
@@ -356,6 +365,51 @@ export class WorkController {
   updateModule(@Req() request: Request, @Param('projectId') projectId: unknown, @Param('moduleId') moduleId: unknown, @Body() body: unknown) {
     return this.command(request, 'work.updateModule', actor =>
       this.work.updateModule(actor, idSchema.parse(projectId), idSchema.parse(moduleId), projectModuleUpdateInputSchema.parse(body)));
+  }
+
+  @Get('projects/:projectId/workflow')
+  getWorkflow(@Req() request: Request, @Param('projectId') projectId: unknown) {
+    return this.work.getWorkflow(this.auth.requireActor(request), idSchema.parse(projectId));
+  }
+
+  @Put('projects/:projectId/workflow/stages/:stage')
+  updateStage(@Req() request: Request, @Param('projectId') projectId: unknown, @Param('stage') stage: unknown, @Body() body: unknown) {
+    return this.command(request, 'work.updateStage', actor =>
+      this.work.updateStage(actor, idSchema.parse(projectId), issueStatusSchema.parse(stage), projectStageUpdateInputSchema.parse(body)));
+  }
+
+  @Put('projects/:projectId/workflow/priorities/:level')
+  updatePriorityLevel(@Req() request: Request, @Param('projectId') projectId: unknown, @Param('level') level: unknown, @Body() body: unknown) {
+    return this.command(request, 'work.updatePriorityLevel', actor =>
+      this.work.updatePriorityLevel(actor, idSchema.parse(projectId), issuePrioritySchema.parse(level), projectPriorityUpdateInputSchema.parse(body)));
+  }
+
+  @Post('projects/:projectId/workflow/statuses')
+  createStatus(@Req() request: Request, @Param('projectId') projectId: unknown, @Body() body: unknown) {
+    return this.command(request, 'work.createStatus', actor => this.work.createStatus(actor, idSchema.parse(projectId), projectStatusCreateInputSchema.parse(body)));
+  }
+
+  @Post('projects/:projectId/workflow/statuses/reorder')
+  reorderStatuses(@Req() request: Request, @Param('projectId') projectId: unknown, @Body() body: unknown) {
+    return this.command(request, 'work.reorderStatuses', actor => this.work.reorderStatuses(actor, idSchema.parse(projectId), projectStatusReorderInputSchema.parse(body)));
+  }
+
+  @Put('projects/:projectId/workflow/statuses/:statusId')
+  updateStatus(@Req() request: Request, @Param('projectId') projectId: unknown, @Param('statusId') statusId: unknown, @Body() body: unknown) {
+    return this.command(request, 'work.updateStatus', actor =>
+      this.work.updateStatus(actor, idSchema.parse(projectId), idSchema.parse(statusId), projectStatusUpdateInputSchema.parse(body)));
+  }
+
+  @Post('projects/:projectId/workflow/statuses/:statusId/archive')
+  archiveStatus(@Req() request: Request, @Param('projectId') projectId: unknown, @Param('statusId') statusId: unknown, @Body() body: unknown) {
+    return this.command(request, 'work.archiveStatus', actor =>
+      this.work.archiveStatus(actor, idSchema.parse(projectId), idSchema.parse(statusId), projectStatusArchiveInputSchema.parse(body)));
+  }
+
+  @Post('projects/:projectId/workflow/statuses/:statusId/restore')
+  restoreStatus(@Req() request: Request, @Param('projectId') projectId: unknown, @Param('statusId') statusId: unknown, @Body() body: unknown) {
+    return this.command(request, 'work.restoreStatus', actor =>
+      this.work.restoreStatus(actor, idSchema.parse(projectId), idSchema.parse(statusId), projectStatusRestoreInputSchema.parse(body)));
   }
 
   @Get('projects/:projectId/people')

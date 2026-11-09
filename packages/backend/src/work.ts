@@ -105,8 +105,30 @@ import {
   type UnlinkCodePullInput,
   type UpdateCodeConnectionInput,
   issuePriorityLabels,
+  defaultPriorityColors,
+  issuePriorities,
+  issuePrioritySchema,
+  issueStageLabels,
   issueStatusSchema,
   moveIssueStatusInputSchema,
+  optionalStages,
+  projectPriorityUpdateInputSchema,
+  projectStageUpdateInputSchema,
+  projectStatusArchiveInputSchema,
+  projectStatusCreateInputSchema,
+  projectStatusReorderInputSchema,
+  projectStatusRestoreInputSchema,
+  projectStatusUpdateInputSchema,
+  type IssuePriority,
+  type IssueStatus,
+  type ProjectPriorityUpdateInput,
+  type ProjectStageUpdateInput,
+  type ProjectStatusArchiveInput,
+  type ProjectStatusCreateInput,
+  type ProjectStatusReorderInput,
+  type ProjectStatusRestoreInput,
+  type ProjectStatusUpdateInput,
+  type ProjectWorkflowView,
   type IssueStatusChangeView,
   type MoveIssueStatusInput,
   type ProjectStatusView,
@@ -124,6 +146,8 @@ import {
   issueFeatureHistories,
   issueFeatureHistoryLinks,
   issues,
+  projectPrioritySettings,
+  projectStageSettings,
   projectStatuses,
   memberships,
   people,
@@ -1333,6 +1357,7 @@ export class WorkService {
       await this.audit(tx, actor, 'project.scenario_changed', projectId, {
         before: project.scenario, after: scenario, reason: parsed.reason, existingItems: 'retain_pinned_workflow',
       });
+      if (project.scenario.preset !== scenario.preset) await this.alignStagesWithPreset(tx, actor.tenantId, projectId, scenario.preset);
       return { ...scenario, projectId, canEdit: true };
     });
     await this.requestManagementScan(actor, projectId, `scenario:${result.version}`);
@@ -1612,6 +1637,7 @@ export class WorkService {
     const created = await tenantTransaction(this.runtime, actor, 'work', 'work.create_issue', async tx => {
       const authorization = await this.requireWritableProject(actor, projectId, true, tx);
       const workflow = this.captureIssueWorkflow(authorization.project, parsed.scenarioVersion);
+      await this.assertPriorityEnabled(tx, actor.tenantId, projectId, parsed.priority);
       const module = parsed.moduleId ? await this.requireActiveModule(tx, actor.tenantId, projectId, parsed.moduleId) : null;
       const reviewerId = parsed.reviewerId ?? module?.reviewerId ?? null;
       await this.assertIssueRoleEligibility(tx, actor.tenantId, projectId, reviewerId, 'reviewer');
@@ -1646,6 +1672,7 @@ export class WorkService {
       if (issue.rowVersion !== parsed.version) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
       await this.assertIssueRoleEligibility(tx, actor.tenantId, issue.projectId, parsed.reviewerId, 'reviewer');
       await this.assertIssueRoleEligibility(tx, actor.tenantId, issue.projectId, parsed.acceptorId, 'acceptor');
+      if (parsed.priority && parsed.priority !== issue.priority) await this.assertPriorityEnabled(tx, actor.tenantId, issue.projectId, parsed.priority);
       if (parsed.moduleId && parsed.moduleId !== issue.moduleId) await this.requireActiveModule(tx, actor.tenantId, issue.projectId, parsed.moduleId);
       if (parsed.milestoneId && parsed.milestoneId !== issue.milestoneId) await this.requireOpenMilestone(tx, actor.tenantId, issue.projectId, parsed.milestoneId);
       const [updated] = await tx.update(issues).set({
@@ -1865,6 +1892,164 @@ export class WorkService {
       id: row.id, projectId: row.projectId, name: row.name, stage: row.stage, color: row.color, position: row.position,
       description: row.description, archived: row.archived, rowVersion: row.rowVersion,
     }));
+  }
+
+  /** How the project names and shows its stages, statuses and priority levels. */
+  async getWorkflow(actor: Actor, projectId: string): Promise<ProjectWorkflowView> {
+    const { project, membership } = await this.requireProject(actor, projectId);
+    return this.workflowView(moduleReadDatabase(this.runtime), actor.tenantId, projectId, membership.role === 'manager' && !project.archived);
+  }
+
+  /**
+   * Renames a stage or switches an optional one off; a stage still holding work, or review while strict work is open,
+   * stays on. Switching off only hides the stage where work is shown and chosen: a reopened strict item may still need review.
+   */
+  async updateStage(actor: Actor, projectId: string, stage: IssueStatus, input: ProjectStageUpdateInput): Promise<ProjectWorkflowView> {
+    const parsed = projectStageUpdateInputSchema.parse(input);
+    const target = issueStatusSchema.parse(stage);
+    return tenantTransaction(this.runtime, actor, 'work', 'work.update_stage', async tx => {
+      await this.requireWritableProject(actor, projectId, true, tx);
+      if (!parsed.enabled) {
+        if (!(optionalStages as readonly IssueStatus[]).includes(target)) throw new DomainError(409, 'STAGE_REQUIRED', `阶段「${issueStageLabels[target]}」不能停用`);
+        const [used] = await tx.select({ id: issues.id }).from(issues)
+          .where(and(eq(issues.tenantId, actor.tenantId), eq(issues.projectId, projectId), eq(issues.status, target))).limit(1);
+        if (used) throw new DomainError(409, 'STAGE_IN_USE', '该阶段中还有工作项，不能停用');
+        if (target === 'review') {
+          const [strict] = await tx.select({ id: issues.id }).from(issues).where(and(
+            eq(issues.tenantId, actor.tenantId), eq(issues.projectId, projectId), sql`${issues.workflow}->>'preset' = 'strict'`,
+            sql`${issues.status} not in ('done', 'cancelled')`,
+          )).limit(1);
+          const [project] = await tx.select({ scenario: projects.scenario }).from(projects).where(and(eq(projects.tenantId, actor.tenantId), eq(projects.id, projectId)));
+          if (strict || project?.scenario.preset === 'strict') throw new DomainError(409, 'STAGE_REQUIRED_BY_WORKFLOW', '严格安排需要验收阶段，不能停用');
+        }
+      }
+      await tx.insert(projectStageSettings).values({ tenantId: actor.tenantId, projectId, stage: target, label: parsed.label, enabled: parsed.enabled })
+        .onConflictDoUpdate({ target: [projectStageSettings.tenantId, projectStageSettings.projectId, projectStageSettings.stage], set: { label: parsed.label, enabled: parsed.enabled } });
+      await this.audit(tx, actor, 'workflow.stage_updated', projectId, { stage: target, label: parsed.label, enabled: parsed.enabled });
+      return this.workflowView(tx, actor.tenantId, projectId, true);
+    });
+  }
+
+  /** Changes how a priority level is shown and whether it can be chosen; `medium`, the default, stays enabled. */
+  async updatePriorityLevel(actor: Actor, projectId: string, level: IssuePriority, input: ProjectPriorityUpdateInput): Promise<ProjectWorkflowView> {
+    const parsed = projectPriorityUpdateInputSchema.parse(input);
+    const target = issuePrioritySchema.parse(level);
+    if (target === 'medium' && !parsed.enabled) throw new DomainError(409, 'PRIORITY_REQUIRED', '“中”是默认优先级，不能停用');
+    return tenantTransaction(this.runtime, actor, 'work', 'work.update_priority_level', async tx => {
+      await this.requireWritableProject(actor, projectId, true, tx);
+      const values = { label: parsed.label, color: parsed.color, description: parsed.description, enabled: parsed.enabled };
+      await tx.insert(projectPrioritySettings).values({ tenantId: actor.tenantId, projectId, level: target, ...values })
+        .onConflictDoUpdate({ target: [projectPrioritySettings.tenantId, projectPrioritySettings.projectId, projectPrioritySettings.level], set: values });
+      await this.audit(tx, actor, 'workflow.priority_updated', projectId, { level: target, ...values });
+      return this.workflowView(tx, actor.tenantId, projectId, true);
+    });
+  }
+
+  async createStatus(actor: Actor, projectId: string, input: ProjectStatusCreateInput): Promise<ProjectWorkflowView> {
+    const parsed = projectStatusCreateInputSchema.parse(input);
+    return tenantTransaction(this.runtime, actor, 'work', 'work.create_status', async tx => {
+      await this.requireWritableProject(actor, projectId, true, tx);
+      const [counts] = await tx.select({
+        active: sql<number>`count(*) filter (where not ${projectStatuses.archived})`,
+        lastPosition: sql<number | null>`max(${projectStatuses.position}) filter (where ${projectStatuses.stage} = ${parsed.stage})`,
+      }).from(projectStatuses).where(and(eq(projectStatuses.tenantId, actor.tenantId), eq(projectStatuses.projectId, projectId)));
+      if (Number(counts?.active ?? 0) >= 50) throw new DomainError(409, 'STATUS_LIMIT', '每个项目最多 50 个启用的状态');
+      await this.assertStatusNameFree(tx, actor.tenantId, projectId, parsed.name, null);
+      const [row] = await tx.insert(projectStatuses).values({
+        tenantId: actor.tenantId, projectId, name: parsed.name, stage: parsed.stage, color: parsed.color, description: parsed.description,
+        position: counts?.lastPosition === null || counts?.lastPosition === undefined ? 0 : Number(counts.lastPosition) + 1,
+      }).returning();
+      await this.audit(tx, actor, 'workflow.status_created', row!.id, { projectId, name: row!.name, stage: row!.stage });
+      return this.workflowView(tx, actor.tenantId, projectId, true);
+    });
+  }
+
+  async updateStatus(actor: Actor, projectId: string, statusId: string, input: ProjectStatusUpdateInput): Promise<ProjectWorkflowView> {
+    const { version, ...changes } = projectStatusUpdateInputSchema.parse(input);
+    return tenantTransaction(this.runtime, actor, 'work', 'work.update_status', async tx => {
+      await this.requireWritableProject(actor, projectId, true, tx);
+      const status = await this.lockStatus(tx, actor.tenantId, projectId, statusId, version);
+      if (changes.name !== undefined && !status.archived) await this.assertStatusNameFree(tx, actor.tenantId, projectId, changes.name, status.id);
+      await tx.update(projectStatuses).set({ ...changes, rowVersion: sql`${projectStatuses.rowVersion} + 1` })
+        .where(and(eq(projectStatuses.tenantId, actor.tenantId), eq(projectStatuses.id, status.id)));
+      await this.audit(tx, actor, 'workflow.status_updated', status.id, { projectId, before: { name: status.name, color: status.color, description: status.description }, after: changes });
+      return this.workflowView(tx, actor.tenantId, projectId, true);
+    });
+  }
+
+  /** Orders the active statuses of a stage; the first one is where work lands when it enters the stage without a named status. */
+  async reorderStatuses(actor: Actor, projectId: string, input: ProjectStatusReorderInput): Promise<ProjectWorkflowView> {
+    const parsed = projectStatusReorderInputSchema.parse(input);
+    return tenantTransaction(this.runtime, actor, 'work', 'work.reorder_statuses', async tx => {
+      await this.requireWritableProject(actor, projectId, true, tx);
+      const rows = await tx.select().from(projectStatuses).where(and(
+        eq(projectStatuses.tenantId, actor.tenantId), eq(projectStatuses.projectId, projectId), eq(projectStatuses.stage, parsed.stage),
+      )).orderBy(asc(projectStatuses.position), asc(projectStatuses.createdAt), asc(projectStatuses.id)).for('update');
+      const active = rows.filter(row => !row.archived);
+      if (active.length !== parsed.statusIds.length || active.some(row => !parsed.statusIds.includes(row.id))) {
+        throw new DomainError(409, 'STATUS_ORDER_STALE', '该阶段的状态已变化，请刷新后重新排序');
+      }
+      const order = [...parsed.statusIds, ...rows.filter(row => row.archived).map(row => row.id)];
+      for (const [position, id] of order.entries()) {
+        await tx.update(projectStatuses).set({ position, rowVersion: sql`${projectStatuses.rowVersion} + 1` })
+          .where(and(eq(projectStatuses.tenantId, actor.tenantId), eq(projectStatuses.id, id)));
+      }
+      await this.audit(tx, actor, 'workflow.statuses_reordered', projectId, { stage: parsed.stage, statusIds: parsed.statusIds });
+      return this.workflowView(tx, actor.tenantId, projectId, true);
+    });
+  }
+
+  /**
+   * Archives a status. Work still in it first moves to another active status of the same stage, each move recorded in
+   * the issue's history; a stage keeps at least one active status.
+   */
+  async archiveStatus(actor: Actor, projectId: string, statusId: string, input: ProjectStatusArchiveInput): Promise<ProjectWorkflowView> {
+    const parsed = projectStatusArchiveInputSchema.parse(input);
+    return tenantTransaction(this.runtime, actor, 'work', 'work.archive_status', async tx => {
+      await this.requireWritableProject(actor, projectId, true, tx);
+      const status = await this.lockStatus(tx, actor.tenantId, projectId, statusId, parsed.version);
+      if (status.archived) throw new DomainError(409, 'STATUS_ARCHIVED', `状态「${status.name}」已停用`);
+      const siblings = await tx.select({ id: projectStatuses.id }).from(projectStatuses).where(and(
+        eq(projectStatuses.tenantId, actor.tenantId), eq(projectStatuses.projectId, projectId), eq(projectStatuses.stage, status.stage),
+        eq(projectStatuses.archived, false),
+      ));
+      if (siblings.length <= 1) throw new DomainError(409, 'STATUS_LAST_IN_STAGE', `阶段「${issueStageLabels[status.stage]}」至少保留一个启用的状态`);
+      const held = await tx.select().from(issues).where(and(eq(issues.tenantId, actor.tenantId), eq(issues.statusId, status.id))).for('update');
+      let target: ProjectStatusRecord | null = null;
+      if (held.length > 0) {
+        if (!parsed.moveToStatusId) throw new DomainError(409, 'STATUS_IN_USE', `还有 ${held.length} 项工作处于「${status.name}」，请选择迁往的状态`);
+        target = await this.requireActiveStatus(tx, actor.tenantId, projectId, parsed.moveToStatusId);
+        if (target.id === status.id || target.stage !== status.stage) throw new DomainError(409, 'STATUS_STAGE_MISMATCH', '只能迁往同一阶段的其他启用状态');
+        const note = `状态「${status.name}」停用，迁至「${target.name}」`;
+        for (const issue of held) {
+          const [moved] = await tx.update(issues).set({ statusId: target.id, rowVersion: sql`${issues.rowVersion} + 1`, updatedAt: new Date().toISOString() })
+            .where(and(eq(issues.tenantId, actor.tenantId), eq(issues.id, issue.id))).returning();
+          await this.recordStatusChange(tx, actor, issue, moved!, {}, note);
+        }
+      }
+      await tx.update(projectStatuses).set({ archived: true, rowVersion: sql`${projectStatuses.rowVersion} + 1` })
+        .where(and(eq(projectStatuses.tenantId, actor.tenantId), eq(projectStatuses.id, status.id)));
+      await this.audit(tx, actor, 'workflow.status_archived', status.id, { projectId, name: status.name, movedTo: target?.id ?? null, movedIssueIds: held.map(issue => issue.id) });
+      return this.workflowView(tx, actor.tenantId, projectId, true);
+    });
+  }
+
+  /** Puts an archived status back at the end of its stage. */
+  async restoreStatus(actor: Actor, projectId: string, statusId: string, input: ProjectStatusRestoreInput): Promise<ProjectWorkflowView> {
+    const parsed = projectStatusRestoreInputSchema.parse(input);
+    return tenantTransaction(this.runtime, actor, 'work', 'work.restore_status', async tx => {
+      await this.requireWritableProject(actor, projectId, true, tx);
+      const status = await this.lockStatus(tx, actor.tenantId, projectId, statusId, parsed.version);
+      if (!status.archived) throw new DomainError(409, 'STATUS_NOT_ARCHIVED', `状态「${status.name}」未停用`);
+      await this.assertStatusNameFree(tx, actor.tenantId, projectId, status.name, status.id);
+      const [last] = await tx.select({ position: sql<number | null>`max(${projectStatuses.position})` }).from(projectStatuses).where(and(
+        eq(projectStatuses.tenantId, actor.tenantId), eq(projectStatuses.projectId, projectId), eq(projectStatuses.stage, status.stage),
+      ));
+      await tx.update(projectStatuses).set({ archived: false, position: Number(last?.position ?? 0) + 1, rowVersion: sql`${projectStatuses.rowVersion} + 1` })
+        .where(and(eq(projectStatuses.tenantId, actor.tenantId), eq(projectStatuses.id, status.id)));
+      await this.audit(tx, actor, 'workflow.status_restored', status.id, { projectId, name: status.name });
+      return this.workflowView(tx, actor.tenantId, projectId, true);
+    });
   }
 
   /** The issue's status history, oldest first. */
@@ -2343,6 +2528,7 @@ export class WorkService {
       if (intake.status !== 'open' || intake.rowVersion !== parsed.version) throw new DomainError(409, 'INTAKE_CHANGED', '分诊输入已被处理，请刷新后重试');
       await this.assertIssueRoleEligibility(tx, actor.tenantId, intake.projectId, parsed.issue.reviewerId, 'reviewer');
       await this.assertIssueRoleEligibility(tx, actor.tenantId, intake.projectId, parsed.issue.acceptorId, 'acceptor');
+      await this.assertPriorityEnabled(tx, actor.tenantId, intake.projectId, parsed.issue.priority);
       const [issue] = await tx.insert(issues).values({
         id: randomUUID(), tenantId: actor.tenantId, projectId: project.id, teamId: project.teamId,
         title: parsed.issue.title, body: parsed.issue.body, acceptance: parsed.issue.acceptance, ownerId: actor.personId, priority: parsed.issue.priority,
@@ -2612,6 +2798,91 @@ export class WorkService {
       fromStage: before?.status ?? null, toStage: after.status, actorId: actor.personId,
       via: origin.via ?? (runId ? 'agent' : 'ui'), runId, note,
     });
+  }
+
+  private async workflowView(db: Executor, tenantId: string, projectId: string, canEdit: boolean): Promise<ProjectWorkflowView> {
+    const [statusRows, stageRows, priorityRows, counts] = await Promise.all([
+      db.select().from(projectStatuses).where(and(eq(projectStatuses.tenantId, tenantId), eq(projectStatuses.projectId, projectId)))
+        .orderBy(asc(projectStatuses.position), asc(projectStatuses.createdAt), asc(projectStatuses.id)),
+      db.select().from(projectStageSettings).where(and(eq(projectStageSettings.tenantId, tenantId), eq(projectStageSettings.projectId, projectId))),
+      db.select().from(projectPrioritySettings).where(and(eq(projectPrioritySettings.tenantId, tenantId), eq(projectPrioritySettings.projectId, projectId))),
+      db.select({ statusId: issues.statusId, count: sql<number>`count(*)::int` }).from(issues)
+        .where(and(eq(issues.tenantId, tenantId), eq(issues.projectId, projectId))).groupBy(issues.statusId),
+    ]);
+    const countByStatus = new Map(counts.map(row => [row.statusId, Number(row.count)]));
+    const stageOrder = issueStatusSchema.options;
+    const statuses = [...statusRows].sort((left, right) => stageOrder.indexOf(left.stage) - stageOrder.indexOf(right.stage)).map(row => ({
+      id: row.id, projectId: row.projectId, name: row.name, stage: row.stage, color: row.color, position: row.position,
+      description: row.description, archived: row.archived, rowVersion: row.rowVersion, issueCount: countByStatus.get(row.id) ?? 0,
+    }));
+    return {
+      projectId, canEdit,
+      stages: stageOrder.map(stage => {
+        const setting = stageRows.find(row => row.stage === stage);
+        return {
+          stage, label: setting?.label ?? issueStageLabels[stage], defaultLabel: issueStageLabels[stage], enabled: setting?.enabled ?? true,
+          optional: (optionalStages as readonly IssueStatus[]).includes(stage),
+          issueCount: statuses.filter(status => status.stage === stage).reduce((sum, status) => sum + status.issueCount, 0),
+        };
+      }),
+      statuses,
+      priorities: issuePriorities.map(level => {
+        const setting = priorityRows.find(row => row.level === level);
+        return {
+          level, label: setting?.label ?? issuePriorityLabels[level], defaultLabel: issuePriorityLabels[level],
+          color: setting?.color ?? defaultPriorityColors[level], description: setting?.description ?? '', enabled: setting?.enabled ?? true,
+          required: level === 'medium',
+        };
+      }),
+    };
+  }
+
+  /**
+   * Strict work needs the review stage, so switching to strict turns it back on. Switching to simple turns off triage and
+   * review where they hold no work and the project never chose for them.
+   */
+  private async alignStagesWithPreset(tx: Transaction, tenantId: string, projectId: string, preset: 'strict' | 'simple'): Promise<void> {
+    if (preset === 'strict') {
+      const review = and(eq(projectStageSettings.tenantId, tenantId), eq(projectStageSettings.projectId, projectId), eq(projectStageSettings.stage, 'review'));
+      // A renamed stage keeps its name; otherwise the row only switched it off and goes away.
+      await tx.delete(projectStageSettings).where(and(review, sql`${projectStageSettings.label} is null`));
+      await tx.update(projectStageSettings).set({ enabled: true }).where(review);
+      return;
+    }
+    for (const stage of optionalStages) {
+      const [used] = await tx.select({ id: issues.id }).from(issues).where(and(
+        eq(issues.tenantId, tenantId), eq(issues.projectId, projectId),
+        stage === 'review'
+          ? sql`(${issues.status} = 'review' or (${issues.workflow}->>'preset' = 'strict' and ${issues.status} not in ('done', 'cancelled')))`
+          : eq(issues.status, stage),
+      )).limit(1);
+      if (used) continue;
+      await tx.insert(projectStageSettings).values({ tenantId, projectId, stage, enabled: false }).onConflictDoNothing();
+    }
+  }
+
+  private async lockStatus(tx: Transaction, tenantId: string, projectId: string, statusId: string, version: number): Promise<ProjectStatusRecord> {
+    const [status] = await tx.select().from(projectStatuses).where(and(
+      eq(projectStatuses.tenantId, tenantId), eq(projectStatuses.projectId, projectId), eq(projectStatuses.id, statusId),
+    )).for('update');
+    if (!status) throw new DomainError(404, 'STATUS_NOT_FOUND', '状态不存在或不属于该项目');
+    if (status.rowVersion !== version) throw new DomainError(409, 'STATUS_VERSION_CONFLICT', '状态已被其他操作修改，请刷新后重试');
+    return status;
+  }
+
+  private async assertStatusNameFree(tx: Transaction, tenantId: string, projectId: string, name: string, exceptId: string | null): Promise<void> {
+    const [taken] = await tx.select({ id: projectStatuses.id }).from(projectStatuses).where(and(
+      eq(projectStatuses.tenantId, tenantId), eq(projectStatuses.projectId, projectId), eq(projectStatuses.archived, false),
+      sql`lower(${projectStatuses.name}) = lower(${name})`,
+    ));
+    if (taken && taken.id !== exceptId) throw new DomainError(409, 'STATUS_NAME_TAKEN', `项目中已有名为「${name}」的状态`);
+  }
+
+  /** Disabled levels cannot be chosen; a level the item already has stays until it is changed. */
+  private async assertPriorityEnabled(tx: Executor, tenantId: string, projectId: string, level: IssuePriority): Promise<void> {
+    const [setting] = await tx.select({ enabled: projectPrioritySettings.enabled, label: projectPrioritySettings.label }).from(projectPrioritySettings)
+      .where(and(eq(projectPrioritySettings.tenantId, tenantId), eq(projectPrioritySettings.projectId, projectId), eq(projectPrioritySettings.level, level)));
+    if (setting && !setting.enabled) throw new DomainError(409, 'PRIORITY_DISABLED', `优先级「${setting.label ?? issuePriorityLabels[level]}」在该项目中已停用`);
   }
 
   private async requireActiveStatus(tx: Transaction, tenantId: string, projectId: string, statusId: string): Promise<ProjectStatusRecord> {

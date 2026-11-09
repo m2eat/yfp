@@ -14,6 +14,7 @@ import { type MembershipDutyInput, type ProjectMemberDuty, type ProjectTreeNode,
 import { api } from "@/lib/api";
 import { focusFirstInvalidField, modalBodyStyle } from "@/lib/form";
 import { ProjectModulesPanel } from "@/components/project-modules";
+import { ProjectWorkflowPanel } from "@/components/project-workflow";
 import { ProjectMilestonesPanel } from "@/components/project-milestones";
 import "@/pages/projects-page.css";
 
@@ -1167,6 +1168,7 @@ const projectManageTabs = {
   duties: true,
   modules: true,
   milestones: true,
+  workflow: true,
   integrations: true,
 } as const satisfies Record<string, true>;
 
@@ -1427,6 +1429,9 @@ export function ProjectManagePage() {
         </Tabs.TabPane>
         {canUseBusiness ? <Tabs.TabPane itemKey="milestones" tab="里程碑">
           {activeTab === "milestones" ? <ProjectMilestonesPanel canManage={canManageBusiness} project={project} /> : null}
+        </Tabs.TabPane> : null}
+        {canUseBusiness ? <Tabs.TabPane itemKey="workflow" tab="流程">
+          {activeTab === "workflow" ? <ProjectWorkflowPanel project={project} /> : null}
         </Tabs.TabPane> : null}
         {canUseBusiness ? <Tabs.TabPane itemKey="modules" tab="模块">
           {activeTab === "modules" ? <ProjectModulesPanel canManage={canManageBusiness} project={project} /> : null}

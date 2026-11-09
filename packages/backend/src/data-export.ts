@@ -117,9 +117,15 @@ export class IssueImportService {
       const index = names.indexOf(name);
       return index < 0 ? '' : unguard((row[index] ?? '').trim());
     };
-    const [modules, milestones, scenario] = await Promise.all([
+    const [modules, milestones, scenario, workflow] = await Promise.all([
       this.work.listModules(actor, projectId), this.work.listMilestones(actor, projectId), this.work.getScenario(actor, projectId),
+      this.work.getWorkflow(actor, projectId),
     ]);
+    // The project's own names for the levels are accepted too.
+    const projectPriorityValues: Record<string, IssuePriority> = {
+      ...priorityValues, ...Object.fromEntries(workflow.priorities.map(level => [level.label.toLowerCase(), level.level])),
+    };
+    const disabledPriorities = new Set(workflow.priorities.filter(level => !level.enabled).map(level => level.level));
     const moduleIds = new Map(modules.filter(module => !module.archived).map(module => [module.name, module.id]));
     const milestoneIds = new Map(milestones.map(milestone => [milestone.name, milestone.id]));
     const rows: Array<IssueImportRow & { body: string; acceptance: string }> = body.map((row, index) => {
@@ -131,8 +137,9 @@ export class IssueImportService {
       const kind = kindText ? kindValues[kindText.toLowerCase()] : 'feature';
       if (!kind) errors.push(`类型“${kindText}”应为需求或缺陷`);
       const priorityText = column(row, '优先级');
-      const priority = priorityText ? priorityValues[priorityText.toLowerCase()] : 'medium';
+      const priority = priorityText ? projectPriorityValues[priorityText.toLowerCase()] : 'medium';
       if (!priority) errors.push(`优先级“${priorityText}”应为紧急、高、中、低或无`);
+      else if (disabledPriorities.has(priority)) errors.push(`优先级“${priorityText}”在该项目中已停用`);
       const hoursText = column(row, '估算工时');
       const estimateHours = hoursText ? Number(hoursText) : null;
       if (estimateHours !== null && !(Number.isFinite(estimateHours) && estimateHours > 0 && estimateHours <= 10_000)) errors.push(`估算工时“${hoursText}”不是正数`);

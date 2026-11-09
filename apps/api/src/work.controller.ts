@@ -46,6 +46,11 @@ import {
   sendBackIssueInputSchema,
   projectRoleUpdateInputSchema,
   projectKindUpdateInputSchema,
+  projectLabelCreateInputSchema,
+  projectLabelMergeInputSchema,
+  projectLabelSettingsInputSchema,
+  projectLabelUpdateInputSchema,
+  projectLabelVersionInputSchema,
   projectSeverityUpdateInputSchema,
   issueQuerySchema,
   issueUpdateInputSchema,
@@ -356,6 +361,45 @@ export class WorkController {
   @Get('projects/:projectId/labels')
   listLabels(@Req() request: Request, @Param('projectId') projectId: unknown) {
     return this.work.listLabels(this.auth.requireActor(request), idSchema.parse(projectId));
+  }
+
+  @Get('projects/:projectId/label-library')
+  getLabelLibrary(@Req() request: Request, @Param('projectId') projectId: unknown) {
+    return this.work.getLabelLibrary(this.auth.requireActor(request), idSchema.parse(projectId));
+  }
+
+  @Post('projects/:projectId/label-library')
+  createLabel(@Req() request: Request, @Param('projectId') projectId: unknown, @Body() body: unknown) {
+    return this.command(request, 'work.createLabel', actor => this.work.createLabel(actor, idSchema.parse(projectId), projectLabelCreateInputSchema.parse(body)));
+  }
+
+  @Put('projects/:projectId/label-library/settings')
+  updateLabelSettings(@Req() request: Request, @Param('projectId') projectId: unknown, @Body() body: unknown) {
+    return this.command(request, 'work.updateLabelSettings', actor => this.work.updateLabelSettings(actor, idSchema.parse(projectId), projectLabelSettingsInputSchema.parse(body)));
+  }
+
+  @Put('projects/:projectId/label-library/:labelId')
+  updateLabel(@Req() request: Request, @Param('projectId') projectId: unknown, @Param('labelId') labelId: unknown, @Body() body: unknown) {
+    return this.command(request, 'work.updateLabel', actor =>
+      this.work.updateLabel(actor, idSchema.parse(projectId), idSchema.parse(labelId), projectLabelUpdateInputSchema.parse(body)));
+  }
+
+  @Post('projects/:projectId/label-library/:labelId/archive')
+  archiveLabel(@Req() request: Request, @Param('projectId') projectId: unknown, @Param('labelId') labelId: unknown, @Body() body: unknown) {
+    return this.command(request, 'work.archiveLabel', actor =>
+      this.work.archiveLabel(actor, idSchema.parse(projectId), idSchema.parse(labelId), projectLabelVersionInputSchema.parse(body)));
+  }
+
+  @Post('projects/:projectId/label-library/:labelId/restore')
+  restoreLabel(@Req() request: Request, @Param('projectId') projectId: unknown, @Param('labelId') labelId: unknown, @Body() body: unknown) {
+    return this.command(request, 'work.restoreLabel', actor =>
+      this.work.restoreLabel(actor, idSchema.parse(projectId), idSchema.parse(labelId), projectLabelVersionInputSchema.parse(body)));
+  }
+
+  @Post('projects/:projectId/label-library/:labelId/merge')
+  mergeLabel(@Req() request: Request, @Param('projectId') projectId: unknown, @Param('labelId') labelId: unknown, @Body() body: unknown) {
+    return this.command(request, 'work.mergeLabel', actor =>
+      this.work.mergeLabel(actor, idSchema.parse(projectId), idSchema.parse(labelId), projectLabelMergeInputSchema.parse(body)));
   }
 
   @Get('projects/:projectId/milestones')

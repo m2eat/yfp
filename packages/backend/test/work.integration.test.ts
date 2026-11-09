@@ -1248,6 +1248,46 @@ describe('严重程度', () => {
   });
 });
 
+describe('标签库', () => {
+  it('新标签自动进入标签库；不允许随手新增时只能用库中启用的标签，按库里的写法保存', async () => {
+    const f = await fixture(false);
+    const issue = await work.createIssue(f.manager, f.projectId, { ...issueInput, labels: ['Frontend', '支付'] });
+    let library = await work.getLabelLibrary(f.employee, f.projectId);
+    expect(library).toMatchObject({ canEdit: false, freeLabels: true });
+    expect(library.labels.map(label => [label.name, label.issueCount])).toEqual([['Frontend', 1], ['支付', 1]]);
+    await expect(work.updateLabelSettings(f.employee, f.projectId, { freeLabels: false })).rejects.toMatchObject({ status: 403 });
+    await work.updateLabelSettings(f.manager, f.projectId, { freeLabels: false });
+    await expect(work.createIssue(f.manager, f.projectId, { ...issueInput, labels: ['后端'] }))
+      .rejects.toMatchObject({ code: 'LABEL_NOT_IN_LIBRARY', message: '项目只允许使用标签库中的标签，「后端」不在标签库中' });
+    expect((await work.createIssue(f.manager, f.projectId, { ...issueInput, labels: ['frontend'] })).labels).toEqual(['Frontend']);
+    library = await work.getLabelLibrary(f.manager, f.projectId);
+    const pay = library.labels.find(label => label.name === '支付')!;
+    await work.archiveLabel(f.manager, f.projectId, pay.id, { version: pay.rowVersion });
+    await expect(work.createIssue(f.manager, f.projectId, { ...issueInput, labels: ['支付'] })).rejects.toMatchObject({ code: 'LABEL_ARCHIVED' });
+    // An item keeps an archived label it already has.
+    expect((await work.updateIssue(f.manager, issue.id, { version: issue.rowVersion, labels: ['Frontend', '支付'] })).labels).toEqual(['Frontend', '支付']);
+  });
+
+  it('改名与合并改写所有带该标签的工作项并更新版本，合并后来源标签移除', async () => {
+    const f = await fixture(false);
+    const both = await work.createIssue(f.manager, f.projectId, { ...issueInput, labels: ['FE', '前端'] });
+    const short = await work.createIssue(f.manager, f.projectId, { ...issueInput, title: '只有 FE', labels: ['FE', '支付'] });
+    let library = await work.getLabelLibrary(f.manager, f.projectId);
+    const fe = library.labels.find(label => label.name === 'FE')!;
+    const front = library.labels.find(label => label.name === '前端')!;
+    await expect(work.updateLabel(f.manager, f.projectId, fe.id, { version: fe.rowVersion, name: '前端' })).rejects.toMatchObject({ code: 'LABEL_NAME_TAKEN' });
+    library = await work.updateLabel(f.manager, f.projectId, front.id, { version: front.rowVersion, name: '前端页面', color: 'blue' });
+    expect(await work.getIssue(f.manager, both.id)).toMatchObject({ labels: ['FE', '前端页面'], rowVersion: both.rowVersion + 1 });
+    const renamed = library.labels.find(label => label.name === '前端页面')!;
+    library = await work.mergeLabel(f.manager, f.projectId, fe.id, { version: fe.rowVersion, intoLabelId: renamed.id });
+    expect(library.labels.map(label => [label.name, label.issueCount])).toEqual([['前端页面', 2], ['支付', 1]]);
+    expect((await work.getIssue(f.manager, both.id)).labels).toEqual(['前端页面']);
+    expect((await work.getIssue(f.manager, short.id)).labels).toEqual(['前端页面', '支付']);
+    expect((await runtime.db.select().from(auditEvents).where(and(eq(auditEvents.tenantId, f.tenantId), eq(auditEvents.action, 'label.merged'))))[0]!.details)
+      .toMatchObject({ from: 'FE', into: '前端页面', rewrittenIssues: 2 });
+  });
+});
+
 describe('角色人员', () => {
   it('测试人与发布人只能指定有对应职责的项目成员', async () => {
     const f = await fixture(false);

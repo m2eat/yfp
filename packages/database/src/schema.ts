@@ -139,6 +139,8 @@ export const projects = pgTable('projects', {
   key: text().notNull().default(''),
   /** Next work-item number, advanced by the issue insert trigger. */
   nextIssueNumber: integer('next_issue_number').notNull().default(1),
+  /** Whether a new label name typed on a work item joins the label library; otherwise only library labels can be chosen. */
+  freeLabels: boolean('free_labels').notNull().default(true),
   /** Fields the project's work cards show; null derives them from the scenario. */
   cardFields: text('card_fields').array().$type<CardField[]>(),
   scenario: jsonb().$type<WorkScenario>().notNull().default(sql`'{"version":1,"preset":"strict","defaultView":"table","visibleFields":["priority","targetDate","acceptance"],"enabledChecks":["overdue","blocked","unassigned","intake","review","capacity","dependency","report","handoff"]}'::jsonb`),
@@ -219,6 +221,19 @@ export const projectStageSettings = pgTable('project_stage_settings', {
   check('project_stage_setting_stage', sql`${t.stage} in ('triage','backlog','planned','active','review','done','cancelled')`),
   check('project_stage_setting_optional', sql`${t.enabled} or ${t.stage} in ('triage','review')`),
   check('project_stage_setting_label', sql`${t.label} is null or char_length(${t.label}) between 1 and 20`),
+]);
+/** A project's label library; work items record labels by name, so renaming a label rewrites the items carrying it. */
+export const projectLabels = pgTable('project_labels', {
+  id: uuid().defaultRandom().primaryKey(), tenantId: uuid('tenant_id').notNull(), projectId: uuid('project_id').notNull(),
+  name: text().notNull(), color: text().$type<ProjectStatusColor>().notNull().default('grey'), description: text().notNull().default(''),
+  archived: boolean().notNull().default(false), rowVersion: integer('row_version').notNull().default(1),
+  createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' }).notNull().defaultNow(),
+}, (t): PgTableExtraConfigValue[] => [unique().on(t.tenantId, t.id),
+  foreignKey({ columns: [t.tenantId, t.projectId], foreignColumns: [projects.tenantId, projects.id] }).onDelete('cascade'),
+  uniqueIndex('project_labels_name_unique').on(t.tenantId, t.projectId, sql`lower(${t.name})`).where(sql`not ${t.archived}`),
+  check('project_label_name', sql`char_length(${t.name}) between 1 and 30 and ${t.name} = btrim(${t.name})`),
+  check('project_label_color', sql`${t.color} in ('grey','blue','cyan','green','orange','red','purple','violet','indigo','teal','amber','pink')`),
+  check('project_label_description', sql`char_length(${t.description}) <= 200`),
 ]);
 /** A project's changes to how a work item type is shown and whether it can be chosen; the types are fixed. */
 export const projectKindSettings = pgTable('project_kind_settings', {

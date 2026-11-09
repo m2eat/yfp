@@ -483,7 +483,7 @@ describe('真实隔离数据库中的管理闭环', () => {
     await work.createIssue(f.manager, f.projectId, { ...issueInput, title: '前端页面', labels: ['前端', '支付'] });
     const backend = await work.queryIssues(f.manager, f.projectId, { label: '后端' });
     expect(backend.items.map(issue => issue.id)).toEqual([first.id]);
-    expect(await work.listLabels(f.member, f.projectId)).toEqual([
+    expect((await work.listLabels(f.member, f.projectId)).map(({ label, count }) => ({ label, count }))).toEqual([
       { label: '支付', count: 2 }, { label: '前端', count: 1 }, { label: '后端', count: 1 },
     ]);
     const relabeled = await work.updateIssue(f.manager, first.id, { version: first.rowVersion, labels: [] });

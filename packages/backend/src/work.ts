@@ -162,6 +162,18 @@ import {
   projectKindUpdateInputSchema,
   type IssueKind,
   type ProjectKindUpdateInput,
+  type ProjectStatusColor,
+  projectLabelCreateInputSchema,
+  projectLabelMergeInputSchema,
+  projectLabelSettingsInputSchema,
+  projectLabelUpdateInputSchema,
+  projectLabelVersionInputSchema,
+  type ProjectLabelCreateInput,
+  type ProjectLabelLibraryView,
+  type ProjectLabelMergeInput,
+  type ProjectLabelSettingsInput,
+  type ProjectLabelUpdateInput,
+  type ProjectLabelVersionInput,
   handoffInputSchema,
   sendBackIssueInputSchema,
   type ClaimIssueInput,
@@ -190,6 +202,7 @@ import {
   issues,
   personBoardPreferences,
   projectKindSettings,
+  projectLabels,
   projectPrioritySettings,
   projectSeveritySettings,
   projectRoleSettings,
@@ -1604,15 +1617,86 @@ export class WorkService {
     return { issue, recipientNames: recipients.map(personId => members.get(personId)!) };
   }
 
-  /** Labels used in a project, most used first, for suggestions and filters. */
-  async listLabels(actor: Actor, projectId: string): Promise<Array<{ label: string; count: number }>> {
+  /** Active labels of the project's library, most used first, for choosing and filtering. */
+  async listLabels(actor: Actor, projectId: string): Promise<Array<{ label: string; count: number; color: ProjectStatusColor; description: string }>> {
     await this.requireProject(actor, projectId);
-    const rows = await moduleReadDatabase(this.runtime).execute<{ label: string; count: string }>(sql`
-      select label, count(*)::text as count from issues, unnest(issues.labels) as label
-      where issues.tenant_id = ${actor.tenantId} and issues.project_id = ${projectId}
-      group by label order by count(*) desc, label limit 100
-    `);
-    return rows.rows.map(row => ({ label: row.label, count: Number(row.count) }));
+    const library = await this.labelLibraryView(moduleReadDatabase(this.runtime), actor.tenantId, projectId, false);
+    return library.labels.filter(label => !label.archived)
+      .sort((left, right) => right.issueCount - left.issueCount || left.name.localeCompare(right.name))
+      .map(label => ({ label: label.name, count: label.issueCount, color: label.color, description: label.description }));
+  }
+
+  async getLabelLibrary(actor: Actor, projectId: string): Promise<ProjectLabelLibraryView> {
+    const authorization = await this.requireProject(actor, projectId);
+    const canEdit = authorization.membership.role === 'manager' && !authorization.project.archived;
+    return this.labelLibraryView(moduleReadDatabase(this.runtime), actor.tenantId, projectId, canEdit);
+  }
+
+  async createLabel(actor: Actor, projectId: string, input: ProjectLabelCreateInput): Promise<ProjectLabelLibraryView> {
+    const parsed = projectLabelCreateInputSchema.parse(input);
+    return tenantTransaction(this.runtime, actor, 'work', 'work.create_label', async tx => {
+      await this.requireWritableProject(actor, projectId, true, tx);
+      await this.assertLabelNameFree(tx, actor.tenantId, projectId, parsed.name, null);
+      const [row] = await tx.insert(projectLabels).values({ tenantId: actor.tenantId, projectId, ...parsed }).returning();
+      await this.audit(tx, actor, 'label.created', row!.id, { projectId, name: row!.name });
+      return this.labelLibraryView(tx, actor.tenantId, projectId, true);
+    });
+  }
+
+  /** Changes a label; a new name is written onto every work item carrying the label, which updates their versions. */
+  async updateLabel(actor: Actor, projectId: string, labelId: string, input: ProjectLabelUpdateInput): Promise<ProjectLabelLibraryView> {
+    const { version, ...changes } = projectLabelUpdateInputSchema.parse(input);
+    return tenantTransaction(this.runtime, actor, 'work', 'work.update_label', async tx => {
+      await this.requireWritableProject(actor, projectId, true, tx);
+      const label = await this.lockLabel(tx, actor.tenantId, projectId, labelId, version);
+      const renamed = changes.name !== undefined && changes.name !== label.name;
+      if (renamed && !label.archived) await this.assertLabelNameFree(tx, actor.tenantId, projectId, changes.name!, label.id);
+      await tx.update(projectLabels).set({ ...changes, rowVersion: sql`${projectLabels.rowVersion} + 1` })
+        .where(and(eq(projectLabels.tenantId, actor.tenantId), eq(projectLabels.id, label.id)));
+      const rewritten = renamed ? await this.rewriteLabel(tx, actor.tenantId, projectId, label.name, changes.name!) : 0;
+      await this.audit(tx, actor, 'label.updated', label.id, {
+        projectId, before: { name: label.name, color: label.color, description: label.description }, after: changes, rewrittenIssues: rewritten,
+      });
+      return this.labelLibraryView(tx, actor.tenantId, projectId, true);
+    });
+  }
+
+  /** Stops a label from being chosen; work items keep it under the same name. */
+  async archiveLabel(actor: Actor, projectId: string, labelId: string, input: ProjectLabelVersionInput): Promise<ProjectLabelLibraryView> {
+    return this.setLabelArchived(actor, projectId, labelId, input, true);
+  }
+
+  async restoreLabel(actor: Actor, projectId: string, labelId: string, input: ProjectLabelVersionInput): Promise<ProjectLabelLibraryView> {
+    return this.setLabelArchived(actor, projectId, labelId, input, false);
+  }
+
+  /** Writes the target's name over the label on every work item, then removes the label from the library. */
+  async mergeLabel(actor: Actor, projectId: string, labelId: string, input: ProjectLabelMergeInput): Promise<ProjectLabelLibraryView> {
+    const parsed = projectLabelMergeInputSchema.parse(input);
+    return tenantTransaction(this.runtime, actor, 'work', 'work.merge_label', async tx => {
+      await this.requireWritableProject(actor, projectId, true, tx);
+      if (parsed.intoLabelId === labelId) throw new DomainError(409, 'LABEL_MERGE_SELF', '不能把标签合并到它自己');
+      const source = await this.lockLabel(tx, actor.tenantId, projectId, labelId, parsed.version);
+      const [target] = await tx.select().from(projectLabels).where(and(
+        eq(projectLabels.tenantId, actor.tenantId), eq(projectLabels.projectId, projectId), eq(projectLabels.id, parsed.intoLabelId),
+      )).for('update');
+      if (!target) throw new DomainError(404, 'LABEL_NOT_FOUND', '要合并到的标签不存在或不属于该项目');
+      if (target.archived) throw new DomainError(409, 'LABEL_ARCHIVED', `标签「${target.name}」已停用，不能合并到它`);
+      const rewritten = await this.rewriteLabel(tx, actor.tenantId, projectId, source.name, target.name);
+      await tx.delete(projectLabels).where(and(eq(projectLabels.tenantId, actor.tenantId), eq(projectLabels.id, source.id)));
+      await this.audit(tx, actor, 'label.merged', source.id, { projectId, from: source.name, into: target.name, intoLabelId: target.id, rewrittenIssues: rewritten });
+      return this.labelLibraryView(tx, actor.tenantId, projectId, true);
+    });
+  }
+
+  async updateLabelSettings(actor: Actor, projectId: string, input: ProjectLabelSettingsInput): Promise<ProjectLabelLibraryView> {
+    const parsed = projectLabelSettingsInputSchema.parse(input);
+    return tenantTransaction(this.runtime, actor, 'work', 'work.update_label_settings', async tx => {
+      await this.requireWritableProject(actor, projectId, true, tx);
+      await tx.update(projects).set({ freeLabels: parsed.freeLabels }).where(and(eq(projects.tenantId, actor.tenantId), eq(projects.id, projectId)));
+      await this.audit(tx, actor, 'label.settings_updated', projectId, parsed);
+      return this.labelLibraryView(tx, actor.tenantId, projectId, true);
+    });
   }
 
   /** Milestones of a project by due date, with progress and risk; any project member may read them. */
@@ -1773,7 +1857,7 @@ export class WorkService {
       const [issue] = await tx.insert(issues).values({
         moduleId: module?.id ?? null,
         milestoneId: parsed.milestoneId,
-        labels: parsed.labels,
+        labels: await this.resolveLabels(tx, actor.tenantId, projectId, parsed.labels, []),
         id: randomUUID(), tenantId: actor.tenantId, projectId: authorization.project.id, teamId: authorization.project.teamId,
         title: parsed.title, body: parsed.body, acceptance: parsed.acceptance, ownerId: actor.personId, priority: parsed.priority, kind: parsed.kind,
         severity: severityFor(parsed.kind, parsed.severity, null),
@@ -1806,7 +1890,7 @@ export class WorkService {
       const [updated] = await tx.update(issues).set({
         moduleId: parsed.moduleId === undefined ? issue.moduleId : parsed.moduleId,
         milestoneId: parsed.milestoneId === undefined ? issue.milestoneId : parsed.milestoneId,
-        labels: parsed.labels ?? issue.labels,
+        labels: parsed.labels ? await this.resolveLabels(tx, actor.tenantId, issue.projectId, parsed.labels, issue.labels) : issue.labels,
         title: parsed.title ?? issue.title, body: parsed.body ?? issue.body, acceptance: parsed.acceptance ?? issue.acceptance,
         priority: parsed.priority ?? issue.priority, kind: parsed.kind ?? issue.kind,
         severity: severityFor(parsed.kind ?? issue.kind, parsed.severity, issue.severity),
@@ -3485,6 +3569,112 @@ export class WorkService {
     const [setting] = await tx.select({ enabled: projectPrioritySettings.enabled, label: projectPrioritySettings.label }).from(projectPrioritySettings)
       .where(and(eq(projectPrioritySettings.tenantId, tenantId), eq(projectPrioritySettings.projectId, projectId), eq(projectPrioritySettings.level, level)));
     if (setting && !setting.enabled) throw new DomainError(409, 'PRIORITY_DISABLED', `优先级「${setting.label ?? issuePriorityLabels[level]}」在该项目中已停用`);
+  }
+
+  private async labelLibraryView(db: Executor, tenantId: string, projectId: string, canEdit: boolean): Promise<ProjectLabelLibraryView> {
+    const [[project], rows, counts] = await Promise.all([
+      db.select({ freeLabels: projects.freeLabels }).from(projects).where(and(eq(projects.tenantId, tenantId), eq(projects.id, projectId))),
+      db.select().from(projectLabels).where(and(eq(projectLabels.tenantId, tenantId), eq(projectLabels.projectId, projectId)))
+        .orderBy(asc(projectLabels.archived), asc(projectLabels.name)),
+      db.execute<{ name: string; count: string }>(sql`
+        select lower(label) as name, count(distinct issues.id)::text as count from issues, unnest(issues.labels) as label
+        where issues.tenant_id = ${tenantId} and issues.project_id = ${projectId} group by lower(label)
+      `),
+    ]);
+    const countByName = new Map(counts.rows.map(row => [row.name, Number(row.count)]));
+    return {
+      projectId, canEdit, freeLabels: project?.freeLabels ?? true,
+      labels: rows.map(row => ({
+        id: row.id, projectId: row.projectId, name: row.name, color: row.color, description: row.description, archived: row.archived,
+        rowVersion: row.rowVersion, issueCount: countByName.get(row.name.toLowerCase()) ?? 0,
+      })),
+    };
+  }
+
+  /**
+   * The labels to store for a work item, spelled as the library spells them. A label the item already had stays even if
+   * the library no longer offers it; a new name joins the library when the project allows free labels and is refused
+   * otherwise, as is a newly added archived label.
+   */
+  private async resolveLabels(tx: Transaction, tenantId: string, projectId: string, requested: string[], previous: string[]): Promise<string[]> {
+    if (requested.length === 0) return [];
+    const [[project], rows] = await Promise.all([
+      tx.select({ freeLabels: projects.freeLabels }).from(projects).where(and(eq(projects.tenantId, tenantId), eq(projects.id, projectId))),
+      tx.select().from(projectLabels).where(and(eq(projectLabels.tenantId, tenantId), eq(projectLabels.projectId, projectId))),
+    ]);
+    const had = new Set(previous.map(label => label.toLowerCase()));
+    const resolved: string[] = [];
+    for (const label of requested) {
+      const key = label.toLowerCase();
+      const active = rows.find(row => !row.archived && row.name.toLowerCase() === key);
+      if (active) resolved.push(active.name);
+      else if (had.has(key)) resolved.push(previous.find(entry => entry.toLowerCase() === key)!);
+      else if (rows.some(row => row.archived && row.name.toLowerCase() === key)) throw new DomainError(409, 'LABEL_ARCHIVED', `标签「${label}」已停用，不能再添加`);
+      else if (!project?.freeLabels) throw new DomainError(409, 'LABEL_NOT_IN_LIBRARY', `项目只允许使用标签库中的标签，「${label}」不在标签库中`);
+      else {
+        await tx.insert(projectLabels).values({ tenantId, projectId, name: label }).onConflictDoNothing();
+        resolved.push(label);
+      }
+    }
+    return [...new Set(resolved)];
+  }
+
+  /**
+   * Writes `to` over every spelling of `from` on the project's work items (and in its automations' label filters),
+   * keeping the order and dropping duplicates; returns how many work items changed.
+   */
+  private async rewriteLabel(tx: Transaction, tenantId: string, projectId: string, from: string, to: string): Promise<number> {
+    const changed = await tx.execute(sql`
+      update issues set labels = (
+        select coalesce(array_agg(name order by position), '{}'::text[]) from (
+          select case when lower(label) = lower(${from}) then ${to} else label end as name, min(position) as position
+          from unnest(issues.labels) with ordinality as entry(label, position) group by 1
+        ) as renamed
+      ), row_version = row_version + 1, updated_at = now()
+      where tenant_id = ${tenantId} and project_id = ${projectId}
+        and exists (select 1 from unnest(issues.labels) as label where lower(label) = lower(${from}))
+    `);
+    await tx.execute(sql`
+      update automations set conditions = jsonb_set(conditions, '{labels}', (
+        select coalesce(jsonb_agg(distinct case when lower(value) = lower(${from}) then ${to} else value end), '[]'::jsonb)
+        from jsonb_array_elements_text(conditions->'labels') as value
+      ))
+      where tenant_id = ${tenantId} and project_id = ${projectId}
+        and exists (select 1 from jsonb_array_elements_text(conditions->'labels') as value where lower(value) = lower(${from}))
+    `);
+    return changed.rowCount ?? 0;
+  }
+
+  private async setLabelArchived(
+    actor: Actor, projectId: string, labelId: string, input: ProjectLabelVersionInput, archived: boolean,
+  ): Promise<ProjectLabelLibraryView> {
+    const parsed = projectLabelVersionInputSchema.parse(input);
+    return tenantTransaction(this.runtime, actor, 'work', archived ? 'work.archive_label' : 'work.restore_label', async tx => {
+      await this.requireWritableProject(actor, projectId, true, tx);
+      const label = await this.lockLabel(tx, actor.tenantId, projectId, labelId, parsed.version);
+      if (!archived) await this.assertLabelNameFree(tx, actor.tenantId, projectId, label.name, label.id);
+      await tx.update(projectLabels).set({ archived, rowVersion: sql`${projectLabels.rowVersion} + 1` })
+        .where(and(eq(projectLabels.tenantId, actor.tenantId), eq(projectLabels.id, label.id)));
+      await this.audit(tx, actor, archived ? 'label.archived' : 'label.restored', label.id, { projectId, name: label.name });
+      return this.labelLibraryView(tx, actor.tenantId, projectId, true);
+    });
+  }
+
+  private async lockLabel(tx: Transaction, tenantId: string, projectId: string, labelId: string, version: number) {
+    const [label] = await tx.select().from(projectLabels).where(and(
+      eq(projectLabels.tenantId, tenantId), eq(projectLabels.projectId, projectId), eq(projectLabels.id, labelId),
+    )).for('update');
+    if (!label) throw new DomainError(404, 'LABEL_NOT_FOUND', '标签不存在或不属于该项目');
+    if (label.rowVersion !== version) throw new DomainError(409, 'LABEL_VERSION_CONFLICT', '标签已被其他操作更新，请刷新后重试');
+    return label;
+  }
+
+  private async assertLabelNameFree(tx: Transaction, tenantId: string, projectId: string, name: string, exceptId: string | null): Promise<void> {
+    const [taken] = await tx.select({ id: projectLabels.id }).from(projectLabels).where(and(
+      eq(projectLabels.tenantId, tenantId), eq(projectLabels.projectId, projectId), eq(projectLabels.archived, false),
+      sql`lower(${projectLabels.name}) = lower(${name})`, exceptId ? sql`${projectLabels.id} <> ${exceptId}` : undefined,
+    ));
+    if (taken) throw new DomainError(409, 'LABEL_NAME_TAKEN', `标签库中已有「${name}」，可以改用合并`);
   }
 
   private async assertKindEnabled(tx: Executor, tenantId: string, projectId: string, kind: IssueKind): Promise<void> {

@@ -118,10 +118,12 @@ export class IssueImportService {
       const index = names.indexOf(name);
       return index < 0 ? '' : unguard((row[index] ?? '').trim());
     };
-    const [modules, milestones, scenario, workflow] = await Promise.all([
+    const [modules, milestones, scenario, workflow, library] = await Promise.all([
       this.work.listModules(actor, projectId), this.work.listMilestones(actor, projectId), this.work.getScenario(actor, projectId),
-      this.work.getWorkflow(actor, projectId),
+      this.work.getWorkflow(actor, projectId), this.work.getLabelLibrary(actor, projectId),
     ]);
+    const activeLabels = new Set(library.labels.filter(label => !label.archived).map(label => label.name.toLowerCase()));
+    const archivedLabels = new Set(library.labels.filter(label => label.archived).map(label => label.name.toLowerCase()));
     // The project's own names for the levels are accepted too.
     const projectPriorityValues: Record<string, IssuePriority> = {
       ...priorityValues, ...Object.fromEntries(workflow.priorities.map(level => [level.label.toLowerCase(), level.level])),
@@ -164,6 +166,12 @@ export class IssueImportService {
       if (milestoneName && !milestoneIds.has(milestoneName)) errors.push(`里程碑“${milestoneName}”不存在`);
       const labels = [...new Set(column(row, '标签').split(/[、，,;；]/).map(label => label.trim()).filter(Boolean))];
       if (labels.length > 20 || labels.some(label => label.length > 30)) errors.push('标签最多 20 个，每个不超过 30 字');
+      for (const label of labels) {
+        const key = label.toLowerCase();
+        if (activeLabels.has(key)) continue;
+        if (archivedLabels.has(key)) errors.push(`标签“${label}”已停用`);
+        else if (!library.freeLabels) errors.push(`标签“${label}”不在标签库中`);
+      }
       return {
         line: index + 2, title, kind: kind ?? 'feature', severity: kind === 'bug' ? severity ?? 'major' : null, priority: priority ?? 'medium', labels, estimateHours: errors.length ? null : estimateHours,
         targetDate, moduleName, milestoneName, errors, body: column(row, '描述'), acceptance: column(row, '验收标准'),

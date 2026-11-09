@@ -145,6 +145,8 @@ function IssueFields({ projectId, currentPriority, currentKind, people, scenario
   const strict = scenario.preset === "strict";
   const workflow = useProjectWorkflow(projectId);
   const formKind = useFormState().values?.kind as WorkKind | undefined;
+  const library = useQuery({ queryKey: ["labelLibrary", projectId], queryFn: () => workApi.labelLibrary(projectId), staleTime: 30_000 });
+  const freeLabels = library.data?.freeLabels ?? true;
   const peopleOptions = [{ value: "", label: "未指定" }, ...people.filter(person => person.active).map(person => ({ value: person.id, label: person.name }))];
   const moduleOptions = [{ value: "", label: "不指定" }, ...modules
     .filter(module => !module.archived || module.id === currentModuleId)
@@ -161,7 +163,9 @@ function IssueFields({ projectId, currentPriority, currentKind, people, scenario
       {moduleOptions.length > 1 ? <Form.Select disabled={disabled} extraText={includePeople ? "未指定评审人时使用模块的默认评审人。" : undefined} field="moduleId" label="模块" optionList={moduleOptions} /> : null}
       {milestoneOptions.length > 1 ? <Form.Select disabled={disabled} field="milestoneId" label="里程碑" optionList={milestoneOptions} /> : null}
     </div>
-    <Form.Select allowCreate disabled={disabled} extraText="可选择项目已有标签或输入新标签，最多 10 个。" field="labels" filter label="标签" max={10} multiple optionList={labels.map(label => ({ label, value: label }))} placeholder="添加标签" style={{ width: "100%" }} />
+    <Form.Select allowCreate={freeLabels} disabled={disabled} extraText={freeLabels ? "可选择标签库中的标签或输入新标签（会加入标签库），最多 10 个。" : "只能选择项目标签库中的标签，最多 10 个。"} field="labels" filter={(input: string, option: { value?: unknown }) => String(option.value ?? "").toLowerCase().includes(input.toLowerCase())} label="标签" max={10} multiple
+      optionList={library.data ? library.data.labels.filter(label => !label.archived).map(label => ({ value: label.name, label: <Tag color={label.color} size="small" type="light">{label.name}</Tag> })) : labels.map(label => ({ label, value: label }))}
+      placeholder="添加标签" style={{ width: "100%" }} />
     <MarkdownSourceField disabled={disabled} field="body" label="需求说明" markdown={markdown?.body} maxLength={12000} placeholder="补充背景、目标或需要解决的问题" rows={4} source={source} />
     {visible.has("acceptance") ? <MarkdownSourceField disabled={disabled} field="acceptance" label="验收标准" markdown={markdown?.acceptance} maxLength={6000} placeholder="列出可验证的交付结果" rows={3} source={source} /> : null}
     {strict ? <div className="grid gap-4 sm:grid-cols-2">

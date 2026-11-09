@@ -1,5 +1,12 @@
 import type {
   ClaimIssueInput,
+  ProjectStatusColor,
+  ProjectLabelCreateInput,
+  ProjectLabelLibraryView,
+  ProjectLabelMergeInput,
+  ProjectLabelSettingsInput,
+  ProjectLabelUpdateInput,
+  ProjectLabelVersionInput,
   IssueSeverity,
   ProjectSeverityUpdateInput,
   ProjectKindUpdateInput,
@@ -263,7 +270,20 @@ export const workApi = {
     request<CodeWebhookView>(`/code-connections/${connectionId}/webhook`, { method: "PUT", csrfToken, body: { autoAdvance } }),
   candidates: (projectId: string, issueId: string, duty: Duty = "executor") =>
     request<ProjectCandidateView[]>(`/projects/${projectId}/candidates?issueId=${encodeURIComponent(issueId)}&duty=${duty}`),
-  labels: (projectId: string) => request<Array<{ label: string; count: number }>>(`/projects/${projectId}/labels`),
+  labels: (projectId: string) => request<Array<{ label: string; count: number; color: ProjectStatusColor; description: string }>>(`/projects/${projectId}/labels`),
+  labelLibrary: (projectId: string) => request<ProjectLabelLibraryView>(`/projects/${projectId}/label-library`),
+  createLabel: (projectId: string, input: ProjectLabelCreateInput, csrfToken: string) =>
+    request<ProjectLabelLibraryView>(`/projects/${projectId}/label-library`, { method: "POST", csrfToken, body: input }),
+  updateLabel: (projectId: string, labelId: string, input: ProjectLabelUpdateInput, csrfToken: string) =>
+    request<ProjectLabelLibraryView>(`/projects/${projectId}/label-library/${labelId}`, { method: "PUT", csrfToken, body: input }),
+  archiveLabel: (projectId: string, labelId: string, input: ProjectLabelVersionInput, csrfToken: string) =>
+    request<ProjectLabelLibraryView>(`/projects/${projectId}/label-library/${labelId}/archive`, { method: "POST", csrfToken, body: input }),
+  restoreLabel: (projectId: string, labelId: string, input: ProjectLabelVersionInput, csrfToken: string) =>
+    request<ProjectLabelLibraryView>(`/projects/${projectId}/label-library/${labelId}/restore`, { method: "POST", csrfToken, body: input }),
+  mergeLabel: (projectId: string, labelId: string, input: ProjectLabelMergeInput, csrfToken: string) =>
+    request<ProjectLabelLibraryView>(`/projects/${projectId}/label-library/${labelId}/merge`, { method: "POST", csrfToken, body: input }),
+  updateLabelSettings: (projectId: string, input: ProjectLabelSettingsInput, csrfToken: string) =>
+    request<ProjectLabelLibraryView>(`/projects/${projectId}/label-library/settings`, { method: "PUT", csrfToken, body: input }),
   milestones: (projectId: string) => request<MilestoneView[]>(`/projects/${projectId}/milestones`),
   createMilestone: (projectId: string, input: MilestoneInput, csrfToken: string) =>
     request<MilestoneView>(`/projects/${projectId}/milestones`, { method: "POST", csrfToken, body: input }),

@@ -16,6 +16,7 @@ import { api } from "@/lib/api";
 import { focusFirstInvalidField, modalBodyStyle } from "@/lib/form";
 import { ProjectModulesPanel } from "@/components/project-modules";
 import { ProjectWorkflowPanel } from "@/components/project-workflow";
+import { ProjectLabelsPanel } from "@/components/project-labels";
 import { ProjectMilestonesPanel } from "@/components/project-milestones";
 import "@/pages/projects-page.css";
 
@@ -1165,6 +1166,7 @@ const projectManageTabs = {
   modules: true,
   milestones: true,
   workflow: true,
+  labels: true,
   integrations: true,
 } as const satisfies Record<string, true>;
 
@@ -1428,6 +1430,9 @@ export function ProjectManagePage() {
         </Tabs.TabPane> : null}
         {canUseBusiness ? <Tabs.TabPane itemKey="workflow" tab="流程">
           {activeTab === "workflow" ? <ProjectWorkflowPanel project={project} /> : null}
+        </Tabs.TabPane> : null}
+        {canUseBusiness ? <Tabs.TabPane itemKey="labels" tab="标签">
+          {activeTab === "labels" ? <ProjectLabelsPanel project={project} /> : null}
         </Tabs.TabPane> : null}
         {canUseBusiness ? <Tabs.TabPane itemKey="modules" tab="模块">
           {activeTab === "modules" ? <ProjectModulesPanel canManage={canManageBusiness} project={project} /> : null}

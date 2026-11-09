@@ -99,7 +99,7 @@ const agentIssueFieldsSchema = z.object({
   targetDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
   moduleId: idSchema.nullable().optional().describe('所属模块（来自 work_list_modules）；创建时未指定评审人则使用模块默认评审人'),
   milestoneId: idSchema.nullable().optional().describe('所属里程碑（来自 work_list_milestones，须未关闭）'),
-  labels: z.array(z.string().trim().min(1).max(30)).max(10).optional().describe('标签，最多 10 个；修改时整体替换'),
+  labels: z.array(z.string().trim().min(1).max(30)).max(10).optional().describe('标签，最多 10 个，修改时整体替换；请优先使用 work_list_labels 中的标签，项目不允许随手新增时只能用库中启用的标签'),
   reviewerId: idSchema.nullable().optional().describe('评审人，须是有评审职责的项目成员（可用 work_list_project_candidates 按 duty 查找）'),
   testerId: idSchema.nullable().optional().describe('测试人，须有测试职责'),
   acceptorId: idSchema.nullable().optional().describe('验收人，须有验收职责'),
@@ -995,6 +995,22 @@ export function createWorkAgentContribution(runtime: Runtime, work: WorkService,
           await context.recordSources([projectSource(authorization.project, { manager: false })]);
           await context.checkpoint();
           return milestones;
+        },
+      },
+      {
+        name: 'work_list_labels',
+        contractVersion: CONTRACT_VERSION,
+        action: 'list_project_labels',
+        scopes: [PROJECT_SCOPE],
+        description: '读取当前固定项目的标签库：每个标签的名称、颜色、说明、是否停用与使用数量，以及项目是否允许随手新增标签（freeLabels）。不允许时，给工作项加标签只能用库中启用的标签。',
+        inputSchema: emptyInputSchema,
+        available: (actor, scope) => projectAvailable(work, actor, scope, false),
+        execute: async context => {
+          const { data, authorization } = await requireToolProject(work, context, false);
+          const library = await work.getLabelLibrary(context.actor, data.projectId);
+          await context.recordSources([projectSource(authorization.project, { manager: false })]);
+          await context.checkpoint();
+          return library;
         },
       },
       {

@@ -22,6 +22,8 @@ export function AgentHomePage() {
   const pendingConfirmations = activities.data?.filter(activity => activity.status === "pending").length ?? 0;
   const counts = summary.data?.counts;
   const attention: Attention[] = counts ? ([
+    { label: "待你处理", value: counts.handling, focus: "handling" },
+    { label: "等待你认领", value: counts.claimable, focus: "claimable" },
     { label: "待你确认的安排", value: counts.pendingConfirmation, focus: "pending" },
     { label: "待你审核", value: counts.review, focus: "review" },
     { label: "安排有冲突", value: counts.conflicts, focus: "conflict" },

@@ -771,7 +771,7 @@ export function TaskDetailSurface({ taskId, initialIntent, embedded = false }: {
               {canManage && simpleWorkflow && membersReady && (item.status === "backlog" || item.status === "planned") && item.assignmentStatus !== "accepted" ? <SimpleAssignmentActions item={item} onSaved={saved} people={members.data} /> : null}
               {canManage && !simpleWorkflow && membersReady && (item.status === "backlog" || item.assignmentStatus === "conflict") ? <Button icon={<IconCalendarClock />} onClick={() => { setScheduleVisited(true); setScheduleOpen(true); }} theme="solid">安排执行</Button> : null}
               <Button theme="borderless" onClick={panel.openAgent}>让助手帮忙</Button>
-              {!isArchivedDetail && (canManage || canBlock || canReturn) ? <details className="work-detail-more-actions"><summary>更多操作</summary><div className="work-detail-actions work-detail-actions--more">
+              {!isArchivedDetail && (canManage || canBlock || canReturn || item.handlerId === session.person.id) ? <details className="work-detail-more-actions"><summary>更多操作</summary><div className="work-detail-actions work-detail-actions--more">
                 {canManage && membersReady ? <DetailEditor item={item} onSaved={saved} people={people} scenario={itemScenario} /> : null}
                 {canManage && detailProject ? <WorkflowMigrationActions item={item} onSaved={saved} scenario={detailProject.scenario} /> : null}
                 {canManage && !simpleWorkflow && membersReady && item.status !== "backlog" && item.status !== "triage" && item.status !== "done" && item.status !== "cancelled" ? <Button icon={<IconCalendarClock />} onClick={() => { setScheduleVisited(true); setScheduleOpen(true); }}>调整安排</Button> : null}

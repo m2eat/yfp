@@ -155,6 +155,10 @@ import {
   projectStatusRuleUpdateInputSchema,
   statusRuleTriggerLabels,
   type ProjectStatusRuleDeleteInput,
+  projectHandlerRuleInputSchema,
+  projectHandlerRuleUpdateInputSchema,
+  type ProjectHandlerRuleInput,
+  type ProjectHandlerRuleUpdateInput,
   type ProjectStatusRuleInput,
   type ProjectStatusRuleReorderInput,
   type ProjectStatusRuleUpdateInput,
@@ -216,6 +220,7 @@ import {
   projectPrioritySettings,
   projectSeveritySettings,
   projectStatusRules,
+  projectHandlerRules,
   projectRoleSettings,
   projectStageSettings,
   projectStatuses,
@@ -457,10 +462,10 @@ function appointedRole(role: IssueRole | null): AppointedIssueRole | null {
 }
 
 /** Whom a move into `status` can name to handle it, and whether it must, as a transition option shows it. */
-function handoffNeed(issue: IssueRecord, status: Pick<ProjectStatusView, 'handlerRole' | 'claimable'>): IssueTransitionOption['handoff'] {
+function handoffNeed(issue: IssueRecord, status: Pick<ProjectStatusView, 'handlerRole' | 'claimable'>, defaultPerson: string | null): IssueTransitionOption['handoff'] {
   const role = appointedRole(status.handlerRole);
   if (!role) return null;
-  const personId = issue[`${role}Id`];
+  const personId = issue[`${role}Id`] ?? defaultPerson;
   return { role, personId, mustChoose: personId === null && !status.claimable, claimable: status.claimable };
 }
 
@@ -2201,6 +2206,12 @@ export class WorkService {
       const active = workflow.statuses.filter(status => !status.archived);
       const firstOfStage = new Map<IssueStatus, string>();
       for (const status of active) if (!firstOfStage.has(status.stage)) firstOfStage.set(status.stage, status.id);
+      // Who the default handler rules would name for each status whose role nobody holds yet.
+      const defaults = new Map<string, string | null>();
+      for (const status of workflow.statuses) {
+        const role = appointedRole(status.handlerRole);
+        if (role && !issue[`${role}Id`] && !status.archived) defaults.set(status.id, await this.defaultHandler(tx, issue, status.id, role));
+      }
       const claimRole = appointedRole(issue.handlerRole);
       let claim: IssueTransitionsView['claim'] = null;
       if (claimRole && !issue.handlerId) {
@@ -2229,7 +2240,7 @@ export class WorkService {
             isDefault: firstOfStage.get(status.stage) === status.id, action,
             available: action !== null && reason === null && denied === null, reason: denied ?? reason,
             needsReason: action === 'return' || action === 'reopen',
-            handoff: handoffNeed(issue, status), requiresNote: status.requiresNote, entryFields: status.entryFields,
+            handoff: handoffNeed(issue, status, defaults.get(status.id) ?? null), requiresNote: status.requiresNote, entryFields: status.entryFields,
           };
         }),
       };
@@ -2442,6 +2453,69 @@ export class WorkService {
       await this.audit(tx, actor, 'workflow.status_rules_reordered', projectId, { ruleIds: parsed.ruleIds });
       return this.workflowView(tx, actor.tenantId, projectId, true);
     });
+  }
+
+  /** Adds a default handler rule after the status's other rules; the person must hold the status's role duty. */
+  async createHandlerRule(actor: Actor, projectId: string, input: ProjectHandlerRuleInput): Promise<ProjectWorkflowView> {
+    const parsed = projectHandlerRuleInputSchema.parse(input);
+    return tenantTransaction(this.runtime, actor, 'work', 'work.create_handler_rule', async tx => {
+      await this.requireWritableProject(actor, projectId, true, tx);
+      await this.assertHandlerRule(tx, actor.tenantId, projectId, parsed.statusId, parsed);
+      const [last] = await tx.select({ position: sql<number | null>`max(${projectHandlerRules.position})` }).from(projectHandlerRules)
+        .where(and(eq(projectHandlerRules.tenantId, actor.tenantId), eq(projectHandlerRules.statusId, parsed.statusId)));
+      const [row] = await tx.insert(projectHandlerRules).values({
+        tenantId: actor.tenantId, projectId, ...parsed, position: last?.position === null || last?.position === undefined ? 0 : Number(last.position) + 1,
+      }).returning();
+      await this.audit(tx, actor, 'workflow.handler_rule_created', row!.id, { projectId, ...parsed });
+      return this.workflowView(tx, actor.tenantId, projectId, true);
+    });
+  }
+
+  async updateHandlerRule(actor: Actor, projectId: string, ruleId: string, input: ProjectHandlerRuleUpdateInput): Promise<ProjectWorkflowView> {
+    const { version, ...fields } = projectHandlerRuleUpdateInputSchema.parse(input);
+    return tenantTransaction(this.runtime, actor, 'work', 'work.update_handler_rule', async tx => {
+      await this.requireWritableProject(actor, projectId, true, tx);
+      const rule = await this.lockHandlerRule(tx, actor.tenantId, projectId, ruleId, version);
+      await this.assertHandlerRule(tx, actor.tenantId, projectId, rule.statusId, fields);
+      await tx.update(projectHandlerRules).set({ ...fields, rowVersion: sql`${projectHandlerRules.rowVersion} + 1` })
+        .where(and(eq(projectHandlerRules.tenantId, actor.tenantId), eq(projectHandlerRules.id, ruleId)));
+      await this.audit(tx, actor, 'workflow.handler_rule_updated', ruleId, { projectId, ...fields });
+      return this.workflowView(tx, actor.tenantId, projectId, true);
+    });
+  }
+
+  async deleteHandlerRule(actor: Actor, projectId: string, ruleId: string, input: ProjectStatusRuleDeleteInput): Promise<ProjectWorkflowView> {
+    const parsed = projectStatusRuleDeleteInputSchema.parse(input);
+    return tenantTransaction(this.runtime, actor, 'work', 'work.delete_handler_rule', async tx => {
+      await this.requireWritableProject(actor, projectId, true, tx);
+      await this.lockHandlerRule(tx, actor.tenantId, projectId, ruleId, parsed.version);
+      await tx.delete(projectHandlerRules).where(and(eq(projectHandlerRules.tenantId, actor.tenantId), eq(projectHandlerRules.id, ruleId)));
+      await this.audit(tx, actor, 'workflow.handler_rule_deleted', ruleId, { projectId });
+      return this.workflowView(tx, actor.tenantId, projectId, true);
+    });
+  }
+
+  private async assertHandlerRule(
+    tx: Transaction, tenantId: string, projectId: string, statusId: string, rule: { moduleId: string | null; personId: string },
+  ): Promise<void> {
+    const [status] = await tx.select().from(projectStatuses)
+      .where(and(eq(projectStatuses.tenantId, tenantId), eq(projectStatuses.projectId, projectId), eq(projectStatuses.id, statusId)));
+    if (!status) throw new DomainError(404, 'STATUS_NOT_FOUND', '状态不存在或不属于该项目');
+    const role = appointedRole(status.handlerRole);
+    if (!role) throw new DomainError(409, 'HANDLER_RULE_ROLE', `「${status.name}」的处理人不是评审、测试、验收或发布角色，不需要默认处理人`);
+    if (rule.moduleId) await this.requireActiveModule(tx, tenantId, projectId, rule.moduleId);
+    if (!await this.holdsDuty(tx, tenantId, projectId, rule.personId, role)) {
+      throw new DomainError(409, 'ASSIGNEE_NOT_ELIGIBLE', `该人员没有${await this.roleLabel(tx, tenantId, projectId, role)}职责，或已不在项目中接单`);
+    }
+  }
+
+  private async lockHandlerRule(tx: Transaction, tenantId: string, projectId: string, ruleId: string, version: number) {
+    const [rule] = await tx.select().from(projectHandlerRules).where(and(
+      eq(projectHandlerRules.tenantId, tenantId), eq(projectHandlerRules.projectId, projectId), eq(projectHandlerRules.id, ruleId),
+    )).for('update');
+    if (!rule) throw new DomainError(404, 'HANDLER_RULE_NOT_FOUND', '默认处理人规则不存在或不属于该项目');
+    if (rule.rowVersion !== version) throw new DomainError(409, 'HANDLER_RULE_VERSION_CONFLICT', '规则已被其他操作更新，请刷新后重试');
+    return rule;
   }
 
   /**
@@ -2751,7 +2825,9 @@ export class WorkService {
       && (enabled.has(status.stage) || status.id === issue.statusId));
     const next = ordered[ordered.findIndex(status => status.id === issue.statusId) + 1];
     if (!next || ordered.every(status => status.id !== issue.statusId)) return null;
-    if (next.requiresNote || next.entryFields.length > 0 || handoffNeed(issue, next)?.mustChoose) return null;
+    const role = appointedRole(next.handlerRole);
+    const defaultPerson = role && !issue[`${role}Id`] ? await this.defaultHandler(tx, issue, next.id, role) : null;
+    if (next.requiresNote || next.entryFields.length > 0 || handoffNeed(issue, next, defaultPerson)?.mustChoose) return null;
     return next;
   }
 
@@ -3629,7 +3705,7 @@ export class WorkService {
   }
 
   private async workflowView(db: Executor, tenantId: string, projectId: string, canEdit: boolean): Promise<ProjectWorkflowView> {
-    const [statusRows, stageRows, priorityRows, roleRows, kindRows, severityRows, ruleRows, counts] = await Promise.all([
+    const [statusRows, stageRows, priorityRows, roleRows, kindRows, severityRows, ruleRows, handlerRuleRows, counts] = await Promise.all([
       db.select().from(projectStatuses).where(and(eq(projectStatuses.tenantId, tenantId), eq(projectStatuses.projectId, projectId)))
         .orderBy(asc(projectStatuses.position), asc(projectStatuses.createdAt), asc(projectStatuses.id)),
       db.select().from(projectStageSettings).where(and(eq(projectStageSettings.tenantId, tenantId), eq(projectStageSettings.projectId, projectId))),
@@ -3641,6 +3717,10 @@ export class WorkService {
         .innerJoin(people, and(eq(people.tenantId, projectStatusRules.tenantId), eq(people.id, projectStatusRules.savedBy)))
         .where(and(eq(projectStatusRules.tenantId, tenantId), eq(projectStatusRules.projectId, projectId)))
         .orderBy(asc(projectStatusRules.position), asc(projectStatusRules.createdAt)),
+      db.select({ rule: projectHandlerRules, personName: people.name }).from(projectHandlerRules)
+        .innerJoin(people, and(eq(people.tenantId, projectHandlerRules.tenantId), eq(people.id, projectHandlerRules.personId)))
+        .where(and(eq(projectHandlerRules.tenantId, tenantId), eq(projectHandlerRules.projectId, projectId)))
+        .orderBy(asc(projectHandlerRules.position), asc(projectHandlerRules.createdAt)),
       db.select({ statusId: issues.statusId, count: sql<number>`count(*)::int` }).from(issues)
         .where(and(eq(issues.tenantId, tenantId), eq(issues.projectId, projectId))).groupBy(issues.statusId),
     ]);
@@ -3688,6 +3768,10 @@ export class WorkService {
         id: rule.id, projectId: rule.projectId, trigger: rule.trigger, environment: rule.environment, fromStatusIds: rule.fromStatusIds,
         toStatusId: rule.toStatusId, requireAuthorAssignee: rule.requireAuthorAssignee, position: rule.position, savedById: rule.savedBy,
         savedByName, rowVersion: rule.rowVersion,
+      })),
+      handlerRules: handlerRuleRows.map(({ rule, personName }) => ({
+        id: rule.id, statusId: rule.statusId, moduleId: rule.moduleId, kind: rule.kind, label: rule.label, personId: rule.personId, personName,
+        position: rule.position, rowVersion: rule.rowVersion,
       })),
       roles: issueRoles.map(role => ({
         role, label: roleRows.find(row => row.role === role)?.label ?? issueRoleLabels[role], defaultLabel: issueRoleLabels[role],
@@ -3923,7 +4007,9 @@ export class WorkService {
       if (!role) throw new DomainError(409, 'HANDOFF_HANDLER_FIXED', `「${target.name}」的处理人由流程决定，不能在移交时指定`);
       await this.eligibleMember(tx, actor.tenantId, issue.projectId, parsed.handlerId, role);
     }
-    const roles = role && parsed.handlerId ? { [`${role}Id`]: parsed.handlerId } : {};
+    // Nobody named and nobody in the role: the status's default handler rules may name someone (not when undoing).
+    const chosen = parsed.handlerId ?? (role && !issue[`${role}Id`] && via !== 'system' ? await this.defaultHandler(tx, issue, target.id, role) : null);
+    const roles = role && chosen ? { [`${role}Id`]: chosen } : {};
     const effectiveNote = parsed.note ?? note;
     if (via === 'webhook' || via === 'system') return { roles, note: effectiveNote, fields: null };
     if (target.requiresNote && !effectiveNote) throw new DomainError(409, 'HANDOFF_NOTE_REQUIRED', `进入「${target.name}」需要填写附言`);
@@ -3932,10 +4018,39 @@ export class WorkService {
     if (unknown) throw new DomainError(400, 'HANDOFF_FIELD_UNKNOWN', `「${target.name}」没有名为「${unknown}」的必填信息`);
     const missing = target.entryFields.filter(label => !given[label]);
     if (missing.length > 0) throw new DomainError(409, 'HANDOFF_FIELDS_REQUIRED', `进入「${target.name}」需要填写：${missing.join('、')}`);
-    if (role && !parsed.handlerId && !issue[`${role}Id`] && !target.claimable) {
+    if (role && !chosen && !issue[`${role}Id`] && !target.claimable) {
       throw new DomainError(409, 'HANDLER_REQUIRED', `进入「${target.name}」需要指定${await this.roleLabel(tx, actor.tenantId, issue.projectId, role)}`);
     }
     return { roles, note: effectiveNote, fields: target.entryFields.length > 0 ? target.entryFields.map(label => ({ label, value: given[label]! })) : null };
+  }
+
+  /**
+   * The first default handler rule of the status whose module, type and label conditions all match the issue and whose
+   * person still holds the role's duty in the project; null when none does.
+   */
+  private async defaultHandler(tx: Executor, issue: IssueRecord, statusId: string, role: AppointedIssueRole): Promise<string | null> {
+    const rules = await tx.select().from(projectHandlerRules)
+      .where(and(eq(projectHandlerRules.tenantId, issue.tenantId), eq(projectHandlerRules.statusId, statusId)))
+      .orderBy(asc(projectHandlerRules.position), asc(projectHandlerRules.createdAt));
+    const labels = issue.labels.map(label => label.toLowerCase());
+    for (const rule of rules) {
+      if ((rule.moduleId && rule.moduleId !== issue.moduleId) || (rule.kind && rule.kind !== issue.kind)
+        || (rule.label && !labels.includes(rule.label.toLowerCase()))) continue;
+      if (await this.holdsDuty(tx, issue.tenantId, issue.projectId, rule.personId, role)) return rule.personId;
+    }
+    return null;
+  }
+
+  /** Whether the person is an active, writable member of the project accepting work with the duty; read-only, unlike `eligibleMember`. */
+  private async holdsDuty(db: Executor, tenantId: string, projectId: string, personId: string, duty: Exclude<Duty, 'backup'>): Promise<boolean> {
+    const [row] = await db.select({ id: people.id }).from(people)
+      .innerJoin(memberships, and(eq(memberships.tenantId, people.tenantId), eq(memberships.personId, people.id)))
+      .innerJoin(roleGrants, workProjectGrantPredicate(tenantId, memberships.projectId, memberships.personId, true))
+      .where(and(
+        eq(people.tenantId, tenantId), eq(people.id, personId), eq(people.active, true), eq(memberships.projectId, projectId),
+        eq(memberships.acceptingWork, true), sql`${duty} = any(${memberships.duties})`,
+      )).limit(1);
+    return Boolean(row);
   }
 
   /**

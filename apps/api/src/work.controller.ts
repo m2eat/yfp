@@ -47,6 +47,8 @@ import {
   projectRoleUpdateInputSchema,
   projectKindUpdateInputSchema,
   projectStatusRuleDeleteInputSchema,
+  projectHandlerRuleInputSchema,
+  projectHandlerRuleUpdateInputSchema,
   projectStatusRuleInputSchema,
   projectStatusRuleReorderInputSchema,
   projectStatusRuleUpdateInputSchema,
@@ -464,6 +466,23 @@ export class WorkController {
   @Get('projects/:projectId/workflow')
   getWorkflow(@Req() request: Request, @Param('projectId') projectId: unknown) {
     return this.work.getWorkflow(this.auth.requireActor(request), idSchema.parse(projectId));
+  }
+
+  @Post('projects/:projectId/workflow/handler-rules')
+  createHandlerRule(@Req() request: Request, @Param('projectId') projectId: unknown, @Body() body: unknown) {
+    return this.command(request, 'work.createHandlerRule', actor => this.work.createHandlerRule(actor, idSchema.parse(projectId), projectHandlerRuleInputSchema.parse(body)));
+  }
+
+  @Put('projects/:projectId/workflow/handler-rules/:ruleId')
+  updateHandlerRule(@Req() request: Request, @Param('projectId') projectId: unknown, @Param('ruleId') ruleId: unknown, @Body() body: unknown) {
+    return this.command(request, 'work.updateHandlerRule', actor =>
+      this.work.updateHandlerRule(actor, idSchema.parse(projectId), idSchema.parse(ruleId), projectHandlerRuleUpdateInputSchema.parse(body)));
+  }
+
+  @Post('projects/:projectId/workflow/handler-rules/:ruleId/delete')
+  deleteHandlerRule(@Req() request: Request, @Param('projectId') projectId: unknown, @Param('ruleId') ruleId: unknown, @Body() body: unknown) {
+    return this.command(request, 'work.deleteHandlerRule', actor =>
+      this.work.deleteHandlerRule(actor, idSchema.parse(projectId), idSchema.parse(ruleId), projectStatusRuleDeleteInputSchema.parse(body)));
   }
 
   @Post('projects/:projectId/workflow/status-rules')

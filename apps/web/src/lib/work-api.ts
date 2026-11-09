@@ -1,5 +1,7 @@
 import type {
   ClaimIssueInput,
+  ProjectHandlerRuleInput,
+  ProjectHandlerRuleUpdateInput,
   ProjectStatusRuleDeleteInput,
   ProjectStatusRuleInput,
   ProjectStatusRuleReorderInput,
@@ -306,6 +308,12 @@ export const workApi = {
     request<BoardPreferencesView>(`/projects/${projectId}/board-preferences/me`, { method: "PUT", csrfToken, body: input }),
   updateStage: (projectId: string, stage: IssueStatus, input: ProjectStageUpdateInput, csrfToken: string) =>
     request<ProjectWorkflowView>(`/projects/${projectId}/workflow/stages/${stage}`, { method: "PUT", csrfToken, body: input }),
+  createHandlerRule: (projectId: string, input: ProjectHandlerRuleInput, csrfToken: string) =>
+    request<ProjectWorkflowView>(`/projects/${projectId}/workflow/handler-rules`, { method: "POST", csrfToken, body: input }),
+  updateHandlerRule: (projectId: string, ruleId: string, input: ProjectHandlerRuleUpdateInput, csrfToken: string) =>
+    request<ProjectWorkflowView>(`/projects/${projectId}/workflow/handler-rules/${ruleId}`, { method: "PUT", csrfToken, body: input }),
+  deleteHandlerRule: (projectId: string, ruleId: string, input: ProjectStatusRuleDeleteInput, csrfToken: string) =>
+    request<ProjectWorkflowView>(`/projects/${projectId}/workflow/handler-rules/${ruleId}/delete`, { method: "POST", csrfToken, body: input }),
   createStatusRule: (projectId: string, input: ProjectStatusRuleInput, csrfToken: string) =>
     request<ProjectWorkflowView>(`/projects/${projectId}/workflow/status-rules`, { method: "POST", csrfToken, body: input }),
   updateStatusRule: (projectId: string, ruleId: string, input: ProjectStatusRuleUpdateInput, csrfToken: string) =>

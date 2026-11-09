@@ -20,6 +20,8 @@ import {
   notifications,
   people,
   roleGrants,
+  projectHandlerRules,
+  projectModules,
   projects,
   projectStatuses,
   proposals,
@@ -129,6 +131,9 @@ async function cleanupTenant(tenantId: string): Promise<void> {
     await tx.delete(externalIdentities).where(eq(externalIdentities.tenantId, tenantId));
     await tx.delete(roleGrants).where(eq(roleGrants.tenantId, tenantId));
     await tx.delete(memberships).where(eq(memberships.tenantId, tenantId));
+    // Default handler rules go with their project or module; modules have to go before their project.
+    await tx.delete(projectHandlerRules).where(eq(projectHandlerRules.tenantId, tenantId));
+    await tx.delete(projectModules).where(eq(projectModules.tenantId, tenantId));
     await tx.delete(projects).where(eq(projects.tenantId, tenantId));
     await tx.delete(people).where(eq(people.tenantId, tenantId));
     await tx.delete(teams).where(eq(teams.tenantId, tenantId));
@@ -1063,6 +1068,33 @@ describe('项目状态与状态历史', () => {
     const second = workflow.statusRules[1]!;
     await work.deleteStatusRule(f.manager, f.projectId, second.id, { version: second.rowVersion });
     expect((await work.getWorkflow(f.manager, f.projectId)).statusRules.map(rule => rule.toStatusId)).toEqual([testing.id]);
+  });
+
+  it('默认处理人规则在角色没有人、移交也没指定时按模块等条件带出处理人', async () => {
+    const f = await fixture(false);
+    const payTester = await addMember(f, '支付测试', ['tester']);
+    const anyTester = await addMember(f, '通用测试', ['tester']);
+    const pay = await work.createModule(f.manager, f.projectId, { name: '支付' });
+    const statuses = await work.listStatuses(f.manager, f.projectId);
+    const testing = (await work.createStatus(f.manager, f.projectId, { name: '测试中', stage: 'active', color: 'teal', handlerRole: 'tester' }))
+      .statuses.find(status => status.name === '测试中')!;
+    await expect(work.createHandlerRule(f.manager, f.projectId, { statusId: statuses.find(status => status.stage === 'active')!.id, personId: payTester.personId }))
+      .rejects.toMatchObject({ code: 'HANDLER_RULE_ROLE' });
+    await expect(work.createHandlerRule(f.manager, f.projectId, { statusId: testing.id, personId: f.employee.personId })).rejects.toMatchObject({ code: 'ASSIGNEE_NOT_ELIGIBLE' });
+    await work.createHandlerRule(f.manager, f.projectId, { statusId: testing.id, moduleId: pay.id, personId: payTester.personId });
+    const workflow = await work.createHandlerRule(f.manager, f.projectId, { statusId: testing.id, personId: anyTester.personId });
+    expect(workflow.handlerRules.map(rule => [rule.personName, rule.moduleId])).toEqual([['支付测试', pay.id], ['通用测试', null]]);
+    const started_ = await started(f, '支付回调');
+    const payIssue = await work.updateIssue(f.manager, started_.id, { version: started_.rowVersion, moduleId: pay.id });
+    expect((await work.listTransitions(f.employee, payIssue.id)).options.find(option => option.statusId === testing.id)!.handoff)
+      .toEqual({ role: 'tester', personId: payTester.personId, mustChoose: false, claimable: false });
+    expect(await work.moveIssueStatus(f.employee, payIssue.id, { version: payIssue.rowVersion, statusId: testing.id }))
+      .toMatchObject({ testerId: payTester.personId, handlerId: payTester.personId });
+    const other = await started(f, '其他工作');
+    expect((await work.moveIssueStatus(f.employee, other.id, { version: other.rowVersion, statusId: testing.id })).testerId).toBe(anyTester.personId);
+    const named = await started(f, '指定测试');
+    expect((await work.moveIssueStatus(f.employee, named.id, { version: named.rowVersion, statusId: testing.id, handoff: { handlerId: payTester.personId } })).testerId)
+      .toBe(payTester.personId);
   });
 
   it('每个项目有七个默认状态，工作项创建时落在所属阶段的第一个状态并记入历史', async () => {

@@ -4,6 +4,11 @@ import { IconArrowDown, IconArrowUp, IconEditStroked, IconPlus } from "@douyinfe
 import { Banner, Button, Form, Modal, Select, Switch, Tag, Toast } from "@douyinfe/semi-ui";
 import {
   appointedIssueRoles,
+  issueKindLabels,
+  issueKinds,
+  type Duty,
+  type IssueKind,
+  type ProjectHandlerRuleView,
   statusRuleTriggerLabels,
   statusRuleTriggers,
   type ProjectStatusRuleView,
@@ -318,7 +323,67 @@ function StatusRulesSection({ view, projectId, onDialog }: { view: ProjectWorkfl
   </section>;
 }
 
+type HandlerRuleValues = { moduleId?: string; kind?: IssueKind | ""; label?: string; personId?: string };
+
+/** The default handler rules of one status, shown under it: conditions → person, tried in order. */
+function HandlerRules({ projectId, status, rules, canEdit, onDialog }: {
+  projectId: string; status: ProjectWorkflowStatusView; rules: ProjectHandlerRuleView[]; canEdit: boolean; onDialog: (dialog: Dialog) => void;
+}) {
+  const modules = useQuery({ queryKey: ["projectModules", projectId], queryFn: () => workApi.modules(projectId), staleTime: 30_000, enabled: rules.length > 0 });
+  const remove = useWorkflowChange<ProjectHandlerRuleView>(projectId, (rule, csrf) => workApi.deleteHandlerRule(projectId, rule.id, { version: rule.rowVersion }, csrf), "已删除默认处理人规则");
+  const condition = (rule: ProjectHandlerRuleView) => [
+    rule.moduleId ? `模块 ${modules.data?.find(module => module.id === rule.moduleId)?.name ?? "…"}` : null,
+    rule.kind ? issueKindLabels[rule.kind] : null, rule.label ? `标签 ${rule.label}` : null,
+  ].filter(Boolean).join(" · ") || "其余工作";
+  return <div className="project-workflow__handler-rules">
+    <span className="text-xs text-muted-foreground">默认处理人：</span>
+    {rules.length === 0 ? <span className="text-xs text-muted-foreground">未设置，移入时须指定{status.claimable ? "或进入待认领" : ""}。</span> : rules.map(rule => <span className="inline-flex items-center gap-1 text-xs" key={rule.id}>
+      {condition(rule)} → {rule.personName}
+      {canEdit ? <>
+        <Button aria-label="编辑默认处理人规则" icon={<IconEditStroked />} onClick={() => onDialog({ kind: "handler", status, rule })} size="small" theme="borderless" type="tertiary" />
+        <Button loading={remove.isPending && remove.variables?.id === rule.id} onClick={() => remove.mutate(rule)} size="small" theme="borderless" type="danger">删除</Button>
+      </> : null}
+    </span>)}
+    {canEdit ? <Button icon={<IconPlus />} onClick={() => onDialog({ kind: "handler", status })} size="small" theme="borderless">添加</Button> : null}
+    {remove.isError ? <Banner bordered description={errorMessage(remove.error, "删除失败")} fullMode={false} type="danger" /> : null}
+  </div>;
+}
+
+function HandlerRuleDialog({ projectId, status, rule, roles, onClose }: {
+  projectId: string; status: ProjectWorkflowStatusView; rule?: ProjectHandlerRuleView; roles: ProjectRoleView[]; onClose: () => void;
+}) {
+  const role = status.handlerRole as IssueRole;
+  const modules = useQuery({ queryKey: ["projectModules", projectId], queryFn: () => workApi.modules(projectId), staleTime: 30_000 });
+  const members = useQuery({ queryKey: ["project-members", projectId], queryFn: () => workApi.projectMembers(projectId) });
+  const labels = useQuery({ queryKey: ["labelLibrary", projectId], queryFn: () => workApi.labelLibrary(projectId), staleTime: 30_000 });
+  const save = useWorkflowChange<HandlerRuleValues>(projectId, (values, csrf) => {
+    const input = { moduleId: values.moduleId || null, kind: values.kind || null, label: values.label || null, personId: values.personId ?? "" };
+    return rule ? workApi.updateHandlerRule(projectId, rule.id, { version: rule.rowVersion, ...input }, csrf) : workApi.createHandlerRule(projectId, { statusId: status.id, ...input }, csrf);
+  }, rule ? "已更新默认处理人规则" : "已添加默认处理人规则");
+  const candidates = (members.data ?? []).filter(member => member.active && member.acceptingWork && member.duties.includes(role as Duty));
+  return <Modal bodyStyle={modalBodyStyle} centered closable={!save.isPending} footer={null} maskClosable={!save.isPending} onCancel={() => { if (!save.isPending) onClose(); }}
+    title={`「${status.name}」的默认${roleLabel(roles, role)}`} visible width={dialogWidth}>
+    <div className="project-dialog">
+      <p className="project-dialog__intro">工作移入「{status.name}」而{roleLabel(roles, role)}还没有人、移交时也没指定时，按条件带出这里的人；条件都留空表示其余工作。按添加顺序取第一条符合的规则。</p>
+      <Form<HandlerRuleValues> autoScrollToError className="project-dialog__form" onSubmit={values => save.mutate(values, { onSuccess: onClose })} onSubmitFail={focusFirstInvalidField}
+        initValues={{ moduleId: rule?.moduleId ?? "", kind: rule?.kind ?? "", label: rule?.label ?? "", personId: rule?.personId }}>
+        <Form.Select field="moduleId" label="模块" optionList={[{ value: "", label: "不限" }, ...(modules.data ?? []).filter(module => !module.archived).map(module => ({ value: module.id, label: module.name }))]} style={{ width: "100%" }} />
+        <Form.Select field="kind" label="类型" optionList={[{ value: "", label: "不限" }, ...issueKinds.map(kind => ({ value: kind, label: issueKindLabels[kind] }))]} style={{ width: "100%" }} />
+        <Form.Select field="label" label="标签" optionList={[{ value: "", label: "不限" }, ...(labels.data?.labels ?? []).filter(label => !label.archived).map(label => ({ value: label.name, label: label.name }))]} style={{ width: "100%" }} />
+        <Form.Select extraText={`只能选择有${roleLabel(roles, role)}职责、可接单的成员。`} field="personId" filter label={roleLabel(roles, role)} loading={members.isPending}
+          optionList={candidates.map(member => ({ value: member.id, label: member.name }))} rules={[{ required: true, message: "请选择人员。" }]} style={{ width: "100%" }} />
+        {save.isError ? <Banner bordered description={errorMessage(save.error, "保存失败")} fullMode={false} title="无法保存规则" type="danger" /> : null}
+        <div className="project-dialog__actions">
+          <Button disabled={save.isPending} onClick={onClose} theme="borderless">取消</Button>
+          <Button htmlType="submit" loading={save.isPending} theme="solid">保存</Button>
+        </div>
+      </Form>
+    </div>
+  </Modal>;
+}
+
 type Dialog =
+  | { kind: "handler"; status: ProjectWorkflowStatusView; rule?: ProjectHandlerRuleView }
   | { kind: "rule"; rule?: ProjectStatusRuleView }
   | { kind: "severity"; level: ProjectSeverityView }
   | { kind: "type"; type: ProjectKindView }
@@ -328,8 +393,9 @@ type Dialog =
   | { kind: "priority"; level: ProjectPriorityView }
   | { kind: "role"; role: ProjectRoleView };
 
-function StageBlock({ projectId, stage, statuses, roles, canEdit, onDialog }: {
-  projectId: string; stage: ProjectStageView; statuses: ProjectWorkflowStatusView[]; roles: ProjectRoleView[]; canEdit: boolean; onDialog: (dialog: Dialog) => void;
+function StageBlock({ projectId, stage, statuses, roles, handlerRules, canEdit, onDialog }: {
+  projectId: string; stage: ProjectStageView; statuses: ProjectWorkflowStatusView[]; roles: ProjectRoleView[]; handlerRules: ProjectHandlerRuleView[];
+  canEdit: boolean; onDialog: (dialog: Dialog) => void;
 }) {
   const active = statuses.filter(status => !status.archived);
   const archived = statuses.filter(status => status.archived);
@@ -374,6 +440,8 @@ function StageBlock({ projectId, stage, statuses, roles, canEdit, onDialog }: {
           <Button aria-label={`编辑 ${status.name}`} icon={<IconEditStroked />} onClick={() => onDialog({ kind: "status", stage, status })} size="small" theme="borderless" type="tertiary" />
           <Button disabled={active.length <= 1} onClick={() => onDialog({ kind: "archive", status })} size="small" theme="borderless" type="danger">停用</Button>
         </span> : null}
+        {status.handlerRole && appointedRoles.includes(status.handlerRole)
+          ? <HandlerRules canEdit={canEdit} onDialog={onDialog} projectId={projectId} rules={handlerRules.filter(rule => rule.statusId === status.id)} status={status} /> : null}
       </li>)}
     </ol>
     {archived.length > 0 ? <div className="project-workflow__archived">
@@ -423,7 +491,7 @@ export function ProjectWorkflowPanel({ project }: { project: ProjectRecordView }
         </div>
       </div>
       <div className="project-workflow__stages">
-        {view.stages.map(stage => <StageBlock canEdit={view.canEdit} key={stage.stage} onDialog={setDialog} projectId={project.id} roles={view.roles} stage={stage} statuses={statusesOf(stage.stage)} />)}
+        {view.stages.map(stage => <StageBlock canEdit={view.canEdit} handlerRules={view.handlerRules} key={stage.stage} onDialog={setDialog} projectId={project.id} roles={view.roles} stage={stage} statuses={statusesOf(stage.stage)} />)}
       </div>
     </section>
     <StatusRulesSection onDialog={setDialog} projectId={project.id} view={view} />
@@ -484,6 +552,7 @@ export function ProjectWorkflowPanel({ project }: { project: ProjectRecordView }
         </li>)}
       </ol>
     </section>
+    {dialog?.kind === "handler" ? <HandlerRuleDialog onClose={close} projectId={project.id} roles={view.roles} rule={dialog.rule} status={dialog.status} /> : null}
     {dialog?.kind === "rule" ? <RuleDialog onClose={close} projectId={project.id} rule={dialog.rule} statuses={view.statuses} /> : null}
     {dialog?.kind === "severity" ? <SeverityDialog level={dialog.level} onClose={close} projectId={project.id} /> : null}
     {dialog?.kind === "type" ? <KindDialog onClose={close} projectId={project.id} type={dialog.type} /> : null}

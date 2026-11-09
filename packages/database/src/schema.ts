@@ -238,6 +238,21 @@ export const projectStatusRules = pgTable('project_status_rules', {
   check('project_status_rule_environment', sql`${t.environment} is null or (${t.trigger} = 'deployment_succeeded' and char_length(${t.environment}) between 1 and 100)`),
   index('project_status_rules_project_idx').on(t.tenantId, t.projectId, t.position),
 ]);
+/** Default handlers for a status by module, type and label; see `ProjectHandlerRuleView`. */
+export const projectHandlerRules = pgTable('project_handler_rules', {
+  id: uuid().defaultRandom().primaryKey(), tenantId: uuid('tenant_id').notNull(), projectId: uuid('project_id').notNull(),
+  statusId: uuid('status_id').notNull(), moduleId: uuid('module_id'), kind: text().$type<IssueKind>(), label: text(),
+  personId: uuid('person_id').notNull(), position: integer().notNull(), rowVersion: integer('row_version').notNull().default(1),
+  createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' }).notNull().defaultNow(),
+}, (t): PgTableExtraConfigValue[] => [unique().on(t.tenantId, t.id),
+  foreignKey({ columns: [t.tenantId, t.projectId], foreignColumns: [projects.tenantId, projects.id] }).onDelete('cascade'),
+  foreignKey({ columns: [t.tenantId, t.statusId], foreignColumns: [projectStatuses.tenantId, projectStatuses.id] }).onDelete('cascade'),
+  foreignKey({ columns: [t.tenantId, t.moduleId], foreignColumns: [projectModules.tenantId, projectModules.id] }).onDelete('cascade'),
+  foreignKey({ columns: [t.tenantId, t.personId], foreignColumns: [people.tenantId, people.id] }),
+  check('project_handler_rule_kind', sql`${t.kind} is null or ${t.kind} in ('feature','task','bug')`),
+  check('project_handler_rule_label', sql`${t.label} is null or char_length(${t.label}) between 1 and 30`),
+  index('project_handler_rules_status_idx').on(t.tenantId, t.statusId, t.position),
+]);
 /** A project's label library; work items record labels by name, so renaming a label rewrites the items carrying it. */
 export const projectLabels = pgTable('project_labels', {
   id: uuid().defaultRandom().primaryKey(), tenantId: uuid('tenant_id').notNull(), projectId: uuid('project_id').notNull(),

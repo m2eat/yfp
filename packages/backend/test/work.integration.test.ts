@@ -1515,6 +1515,19 @@ describe('手动排序', () => {
   });
 });
 
+describe('泳道', () => {
+  it('泳道是个人偏好，修改其他列偏好时保留，可以清除', async () => {
+    const f = await fixture(false);
+    expect((await work.getBoardPreferences(f.employee, f.projectId)).swimlane).toBeNull();
+    const set = await work.updatePersonalBoardPreferences(f.employee, f.projectId, { fields: null, hiddenStatusIds: [], collapsedStatusIds: [], swimlane: 'priority' });
+    expect(set.swimlane).toBe('priority');
+    expect((await work.getBoardPreferences(f.manager, f.projectId)).swimlane).toBeNull();
+    const kept = await work.updatePersonalBoardPreferences(f.employee, f.projectId, { fields: ['kind'], hiddenStatusIds: [], collapsedStatusIds: [] });
+    expect(kept).toMatchObject({ swimlane: 'priority', personalFields: ['kind'] });
+    expect((await work.updatePersonalBoardPreferences(f.employee, f.projectId, { fields: ['kind'], hiddenStatusIds: [], collapsedStatusIds: [], swimlane: null })).swimlane).toBeNull();
+  });
+});
+
 describe('卡片配置与列偏好', () => {
   it('项目默认取自场景，负责人可改；个人覆盖只影响自己，可恢复跟随项目；列偏好只接受本项目的状态', async () => {
     const f = await fixture(false);

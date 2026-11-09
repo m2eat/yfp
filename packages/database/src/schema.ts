@@ -2,7 +2,7 @@ import { sql } from 'drizzle-orm';
 import { pgTable, uuid, text, boolean, integer, doublePrecision, timestamp, date, jsonb, bigserial, primaryKey, unique, uniqueIndex, foreignKey, check, index } from 'drizzle-orm/pg-core';
 import type { PgTableExtraConfigValue } from 'drizzle-orm/pg-core';
 import type { DomainEventVia } from './event-schema.js';
-import type { ProposalContent, IssueStatus, AssignmentStatus, RunStatus, IssueKind, IssuePriority, ProjectStatusColor, CardField, Duty, IssueRole, IssueSeverity, StatusRuleTrigger, AssistantScope, ResourceRef, AssistantCapabilitySnapshot, AssistantTaskInput, NotificationSource, WorkScenario, IssueWorkflow } from '@yfp/contracts';
+import type { ProposalContent, IssueStatus, AssignmentStatus, RunStatus, IssueKind, IssuePriority, ProjectStatusColor, CardField, Duty, IssueRole, IssueSeverity, StatusRuleTrigger, Swimlane, AssistantScope, ResourceRef, AssistantCapabilitySnapshot, AssistantTaskInput, NotificationSource, WorkScenario, IssueWorkflow } from '@yfp/contracts';
 
 export const tenants = pgTable('tenants', {
   id: uuid().defaultRandom().primaryKey(), name: text().notNull(),
@@ -319,8 +319,10 @@ export const personBoardPreferences = pgTable('person_board_preferences', {
   cardFields: text('card_fields').array().$type<CardField[]>(),
   hiddenStatusIds: uuid('hidden_status_ids').array().notNull().default(sql`'{}'::uuid[]`),
   collapsedStatusIds: uuid('collapsed_status_ids').array().notNull().default(sql`'{}'::uuid[]`),
+  swimlane: text().$type<Swimlane>(),
   updatedAt: timestamp('updated_at', { withTimezone: true, mode: 'string' }).notNull().defaultNow(),
 }, t => [primaryKey({ columns: [t.tenantId, t.personId, t.projectId] }),
+  check('person_board_swimlane', sql`${t.swimlane} is null or ${t.swimlane} in ('handler','assignee','priority','kind','module','milestone')`),
   foreignKey({ columns: [t.tenantId, t.projectId], foreignColumns: [projects.tenantId, projects.id] }).onDelete('cascade'),
   foreignKey({ columns: [t.tenantId, t.personId], foreignColumns: [people.tenantId, people.id] }).onDelete('cascade'),
   check('person_board_card_fields', sql`${t.cardFields} is null or ${t.cardFields} <@ array['kind','severity','priority','labels','assignee','handler','due','module','milestone','estimate']::text[]`),

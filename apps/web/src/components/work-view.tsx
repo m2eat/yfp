@@ -1,10 +1,10 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { QueryClient } from "@tanstack/react-query";
 import { Avatar, Banner, Button, Checkbox, Dropdown, Form, Input, Pagination, Select, Table, Tag, Toast } from "@douyinfe/semi-ui";
 import type { ColumnProps } from "@douyinfe/semi-ui/lib/es/table/interface";
-import { issueKindLabels, issueKinds, issueSeverities, type IssueSeverity, issuePriorities, issuePriorityLabels, issueStageLabels, type CardField, type IssueTransitionsView, type ProjectStatusColor, type ProjectWorkflowStatusView, type ProjectWorkflowView, type WorkScenarioField, type WorkSummaryView } from "@yfp/contracts";
+import { editableSwimlanes, swimlanes, type IssueUpdateInput, issueKindLabels, issueKinds, issueSeverities, swimlaneLabels, type IssueSeverity, type Swimlane, issuePriorities, issuePriorityLabels, issueStageLabels, type CardField, type IssueTransitionsView, type ProjectStatusColor, type ProjectWorkflowStatusView, type ProjectWorkflowView, type WorkScenarioField, type WorkSummaryView } from "@yfp/contracts";
 import { MoveMenu, useBoardMoves } from "@/components/board-moves";
 import { BoardSettingsDialog } from "@/components/board-settings";
 import { kindName, priorityName, severityName, useLabelLibrary, stageName, useBoardPreferences, useProjectWorkflow } from "@/lib/work-workflow";
@@ -323,8 +323,9 @@ function WorkBoard({ projectId, filters, summary, canSchedule, onOpenDetail, onS
   const workflow = useProjectWorkflow(projectId);
   const preferences = useBoardPreferences(projectId);
   const fields = preferences.data?.fields;
-  const modules = useQuery({ queryKey: ["projectModules", projectId], queryFn: () => workApi.modules(projectId), enabled: Boolean(fields?.includes("module")), staleTime: 30_000 });
-  const milestones = useQuery({ queryKey: ["projectMilestones", projectId], queryFn: () => workApi.milestones(projectId), enabled: Boolean(fields?.includes("milestone")), staleTime: 30_000 });
+  const swimlane = preferences.data?.swimlane ?? null;
+  const modules = useQuery({ queryKey: ["projectModules", projectId], queryFn: () => workApi.modules(projectId), enabled: Boolean(fields?.includes("module")) || swimlane === "module", staleTime: 30_000 });
+  const milestones = useQuery({ queryKey: ["projectMilestones", projectId], queryFn: () => workApi.milestones(projectId), enabled: Boolean(fields?.includes("milestone")) || swimlane === "milestone", staleTime: 30_000 });
   const display = useMemo<CardDisplay | undefined>(() => fields ? {
     fields,
     moduleNames: new Map((modules.data ?? []).map(module => [module.id, module.name])),
@@ -466,6 +467,55 @@ function WorkBoard({ projectId, filters, summary, canSchedule, onOpenDetail, onS
     else moves.perform(current.item, option);
   };
 
+  const laneOf = (item: WorkItem): Lane => laneFor(swimlane!, item, display?.moduleNames ?? new Map((modules.data ?? []).map(module => [module.id, module.name])),
+    new Map((milestones.data ?? []).map(milestone => [milestone.id, milestone.name])));
+  /** Into another lane of the same column: the lane's field changes, and can be changed back from the notice. */
+  const changeLane = async (item: WorkItem, lane: Lane) => {
+    if (!swimlane || !(editableSwimlanes as readonly Swimlane[]).includes(swimlane)) {
+      Toast.warning(swimlane === "assignee" ? "负责人只能通过分派改变，不能拖动" : "当前处理人随工作项的角色人员改变，不能拖动");
+      return;
+    }
+    const field = laneField[swimlane as typeof editableSwimlanes[number]];
+    const previous = laneOf(item).value;
+    try {
+      const updated = await workApi.updateIssue(item.id, { version: item.rowVersion, [field]: lane.value } as IssueUpdateInput, session.csrfToken);
+      invalidateWorkData(queryClient, projectId, item.id);
+      Toast.success({ duration: 8, content: <span className="inline-flex items-center gap-2">「{item.title}」已改为{lane.label}<Button onClick={() => {
+        workApi.updateIssue(item.id, { version: updated.rowVersion, [field]: previous } as IssueUpdateInput, session.csrfToken)
+          .then(() => invalidateWorkData(queryClient, projectId, item.id), error => Toast.error(apiError(error, "撤销失败，工作项可能已被修改")));
+      }} size="small" theme="borderless">撤销</Button></span> });
+    } catch (error) {
+      Toast.error(apiError(error, "无法修改，请刷新后重试"));
+    }
+  };
+  const dropInLane = (status: ProjectWorkflowStatusView, lane: Lane) => {
+    const current = dragging;
+    if (!current) return;
+    if (status.id !== current.item.statusId) { void drop(status); return; }
+    endDrag();
+    if (laneOf(current.item).key !== lane.key) void changeLane(current.item, lane);
+  };
+  const renderCard = (item: WorkItem, status: ProjectWorkflowStatusView) => <div className="workbench-card" data-dragging={dragging?.item.id === item.id || undefined} draggable={!moves.saving}
+    data-insert={cardTarget?.itemId === item.id ? cardTarget.after ? "after" : "before" : undefined}
+    key={item.id} onDragEnd={endDrag} onDragStart={event => { event.dataTransfer.effectAllowed = "move"; event.dataTransfer.setData("text/plain", item.id); startDrag(item); }}
+    onDragOver={event => {
+      if (!manual || !dragging || dragging.item.statusId !== status.id || dragging.item.id === item.id) return;
+      const box = event.currentTarget.getBoundingClientRect();
+      setCardTarget({ itemId: item.id, after: event.clientY > box.top + box.height / 2 });
+    }}
+    onDrop={event => {
+      if (!manual || !dragging || dragging.item.statusId !== status.id) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const box = event.currentTarget.getBoundingClientRect();
+      void reorder(status, item.id, event.clientY > box.top + box.height / 2);
+    }}>
+    <WorkCard display={display} action={<span className="inline-flex items-center gap-1">
+      {canSchedule && item.workflow.preset === "strict" ? <Button icon={<IconCalendarClock />} onClick={() => onSchedule(item)} size="small" theme="borderless">安排</Button> : null}
+      <MoveMenu item={item} onClaim={() => void moves.claim(item)} onPick={option => moves.perform(item, option)} onSendBack={target => moves.sendBack(item, target)} />
+    </span>} canSchedule={canSchedule} item={item} onOpenDetail={onOpenDetail} onSchedule={onSchedule} />
+  </div>;
+
   if (workflow.isPending) return <p className="p-3 text-sm text-muted-foreground">正在加载看板…</p>;
   if (workflow.isError) return <Banner bordered description={apiError(workflow.error, "无法加载项目流程")} fullMode={false} title="看板加载失败" type="danger" />;
   const stageOf = (status: ProjectWorkflowStatusView) => stageName(workflow.data, status.stage) ?? workStatusMeta[status.stage].label;
@@ -473,7 +523,9 @@ function WorkBoard({ projectId, filters, summary, canSchedule, onOpenDetail, onS
   return <div className="flex flex-col gap-3">
     <Select className="workbench-mobile-group" aria-label="看板状态分组" onChange={value => setMobileStatus(String(value))}
       optionList={statuses.map(status => ({ value: status.id, label: `${stageOf(status)} · ${status.name} · ${countOf(status) ?? "—"}` }))} value={mobileStatus ?? undefined} />
-    <div className="workbench-board" role="region" aria-label="需求看板">
+    {swimlane ? <LaneBoard columns={columns} countOf={countOf} dragging={Boolean(dragging)} dropTarget={dropTarget} laneOf={laneOf} onDragLeave={key => setDropTarget(current => current === key ? null : current)}
+      onDragOver={key => setDropTarget(key)} onDrop={dropInLane} renderCard={renderCard} requestPage={requestPage} stageOf={stageOf} statuses={statuses} swimlane={swimlane} /> : null}
+    {swimlane ? null : <div className="workbench-board" role="region" aria-label="需求看板">
       {statuses.map((status, index) => {
         const column = columns[status.id] ?? emptyColumn();
         const total = countOf(status);
@@ -498,26 +550,7 @@ function WorkBoard({ projectId, filters, summary, canSchedule, onOpenDetail, onS
                 size="small" theme="borderless" type="tertiary" /> : null}
             </span>
           </header>
-          {collapsed.has(status.id) ? null : <><div className="workbench-column__cards">{column.items.map(item => <div className="workbench-card" data-dragging={dragging?.item.id === item.id || undefined} draggable={!moves.saving}
-            data-insert={cardTarget?.itemId === item.id ? cardTarget.after ? "after" : "before" : undefined}
-            key={item.id} onDragEnd={endDrag} onDragStart={event => { event.dataTransfer.effectAllowed = "move"; event.dataTransfer.setData("text/plain", item.id); startDrag(item); }}
-            onDragOver={event => {
-              if (!manual || !dragging || dragging.item.statusId !== status.id || dragging.item.id === item.id) return;
-              const box = event.currentTarget.getBoundingClientRect();
-              setCardTarget({ itemId: item.id, after: event.clientY > box.top + box.height / 2 });
-            }}
-            onDrop={event => {
-              if (!manual || !dragging || dragging.item.statusId !== status.id) return;
-              event.preventDefault();
-              event.stopPropagation();
-              const box = event.currentTarget.getBoundingClientRect();
-              void reorder(status, item.id, event.clientY > box.top + box.height / 2);
-            }}>
-            <WorkCard display={display} action={<span className="inline-flex items-center gap-1">
-              {canSchedule && item.workflow.preset === "strict" ? <Button icon={<IconCalendarClock />} onClick={() => onSchedule(item)} size="small" theme="borderless">安排</Button> : null}
-              <MoveMenu item={item} onClaim={() => void moves.claim(item)} onPick={option => moves.perform(item, option)} onSendBack={target => moves.sendBack(item, target)} />
-            </span>} canSchedule={canSchedule} item={item} onOpenDetail={onOpenDetail} onSchedule={onSchedule} />
-          </div>)}</div>
+          {collapsed.has(status.id) ? null : <><div className="workbench-column__cards">{column.items.map(item => renderCard(item, status))}</div>
           {column.error ? <Banner bordered description={<div className="flex flex-wrap items-center gap-2"><span>{apiError(column.error, "无法加载该状态的需求")}</span><Button onClick={() => requestPage(status, column.nextPage)} size="small" theme="outline">重试</Button></div>} fullMode={false} title="此列加载失败" type="danger" /> : null}
           {column.loading ? <p className="p-3 text-xs text-muted-foreground">正在加载…</p> : null}
           {!column.loading && column.total !== null && column.items.length < column.total ? <Button onClick={() => requestPage(status, column.nextPage)} theme="borderless">加载更多（已加载 {column.items.length} / {column.total}）</Button> : null}
@@ -525,8 +558,66 @@ function WorkBoard({ projectId, filters, summary, canSchedule, onOpenDetail, onS
           </>}
         </section>;
       })}
-    </div>
+    </div>}
     {moves.reasonDialog}
+  </div>;
+}
+
+type Lane = { key: string; label: string; value: string | null; order: number };
+const laneField = { priority: "priority", kind: "kind", module: "moduleId", milestone: "milestoneId" } as const;
+
+/** The lane a card sits in when the board is grouped by `swimlane`; `value` is what the lane's field is set to. */
+function laneFor(swimlane: Swimlane, item: WorkItem, moduleNames: Map<string, string>, milestoneNames: Map<string, string>): Lane {
+  switch (swimlane) {
+    case "priority": return { key: item.priority, label: item.priorityLabel, value: item.priority, order: issuePriorities.indexOf(item.priority) };
+    case "kind": return { key: item.kind, label: item.kindLabel, value: item.kind, order: issueKinds.indexOf(item.kind) };
+    case "module": return item.moduleId ? { key: item.moduleId, label: moduleNames.get(item.moduleId) ?? "模块", value: item.moduleId, order: 0 } : { key: "none", label: "无模块", value: null, order: 1 };
+    case "milestone": return item.milestoneId ? { key: item.milestoneId, label: milestoneNames.get(item.milestoneId) ?? "里程碑", value: item.milestoneId, order: 0 } : { key: "none", label: "无里程碑", value: null, order: 1 };
+    case "assignee": return item.assignee ? { key: item.assignee.id, label: item.assignee.name, value: item.assignee.id, order: 0 } : { key: "none", label: "未分配", value: null, order: 1 };
+    case "handler": return item.handler ? { key: item.handler.id, label: item.handler.name, value: item.handler.id, order: 0 }
+      : item.awaitingClaim ? { key: "claim", label: "待认领", value: null, order: 1 } : { key: "none", label: "无处理人", value: null, order: 2 };
+  }
+}
+
+/** The board as rows of lanes: column headers once, then each lane across every column; loading more stays per column. */
+function LaneBoard({ statuses, columns, swimlane, laneOf, stageOf, countOf, renderCard, requestPage, dragging, dropTarget, onDragOver, onDragLeave, onDrop }: {
+  statuses: ProjectWorkflowStatusView[]; columns: BoardColumns; swimlane: Swimlane; laneOf: (item: WorkItem) => Lane;
+  stageOf: (status: ProjectWorkflowStatusView) => string; countOf: (status: ProjectWorkflowStatusView) => number | null;
+  renderCard: (item: WorkItem, status: ProjectWorkflowStatusView) => ReactNode; requestPage: (status: ProjectWorkflowStatusView, page: number) => void;
+  dragging: boolean; dropTarget: string | null; onDragOver: (key: string) => void; onDragLeave: (key: string) => void;
+  onDrop: (status: ProjectWorkflowStatusView, lane: Lane) => void;
+}) {
+  const lanes = new Map<string, Lane & { count: number }>();
+  for (const status of statuses) for (const item of columns[status.id]?.items ?? []) {
+    const lane = laneOf(item);
+    lanes.set(lane.key, { ...lane, count: (lanes.get(lane.key)?.count ?? 0) + 1 });
+  }
+  const ordered = [...lanes.values()].sort((left, right) => left.order - right.order || left.label.localeCompare(right.label));
+  return <div className="workbench-lanes" role="region" aria-label={`需求看板，按${swimlaneLabels[swimlane]}分组`} style={{ gridTemplateColumns: `repeat(${statuses.length}, minmax(220px, 1fr))` }}>
+    {statuses.map(status => <header className="workbench-column__header workbench-lanes__header" key={status.id}>
+      <span className="workbench-column__title"><span className="workbench-column__stage">{stageOf(status)}</span><Tag color={status.color} size="small" type="light">{status.name}</Tag></span>
+      <span>{countOf(status) ?? "—"} 项</span>
+    </header>)}
+    {ordered.length === 0 ? <p className="workbench-lanes__label text-sm text-muted-foreground">暂无需求。</p> : null}
+    {ordered.map(lane => <Fragment key={lane.key}>
+      <div className="workbench-lanes__label">{lane.label}<span className="text-xs text-muted-foreground">{lane.count} 项</span></div>
+      {statuses.map(status => {
+        const key = `${status.id}:${lane.key}`;
+        return <div className="workbench-lanes__cell" data-drop-over={dropTarget === key || undefined} key={key}
+          onDragLeave={() => onDragLeave(key)} onDragOver={event => { if (!dragging) return; event.preventDefault(); onDragOver(key); }}
+          onDrop={event => { event.preventDefault(); onDrop(status, lane); }}>
+          {(columns[status.id]?.items ?? []).filter(item => laneOf(item).key === lane.key).map(item => renderCard(item, status))}
+        </div>;
+      })}
+    </Fragment>)}
+    {statuses.map(status => {
+      const column = columns[status.id];
+      return <div className="workbench-lanes__footer" key={status.id}>
+        {column?.loading ? <p className="text-xs text-muted-foreground">正在加载…</p> : null}
+        {column && !column.loading && column.total !== null && column.items.length < column.total
+          ? <Button onClick={() => requestPage(status, column.nextPage)} size="small" theme="borderless">加载更多（{column.items.length} / {column.total}）</Button> : null}
+      </div>;
+    })}
   </div>;
 }
 
@@ -674,6 +765,15 @@ export function WorkSurface({ projectId, value, onChange, canUseManager, canIncl
   const workflow = useProjectWorkflow(projectId);
   const boardPreferences = useBoardPreferences(value.view === "board" ? projectId : null);
   const [boardSettingsOpen, setBoardSettingsOpen] = useState(false);
+  const { session } = useWorkspace();
+  const setSwimlane = useMutation({
+    mutationFn: (swimlane: Swimlane | null) => {
+      const current = boardPreferences.data!;
+      return workApi.updateBoardPreferences(projectId, { fields: current.personalFields, hiddenStatusIds: current.hiddenStatusIds, collapsedStatusIds: current.collapsedStatusIds, swimlane }, session.csrfToken);
+    },
+    onSuccess: view => queryClient.setQueryData(["boardPreferences", projectId], view),
+    onError: error => Toast.error(apiError(error, "无法保存泳道设置")),
+  });
   const boardRefresh = useQuery({ queryKey: ["work-board-refresh"], queryFn: () => 0, initialData: 0, staleTime: Infinity });
   const [refreshNonce, setRefreshNonce] = useState(0);
   const filters: WorkFilters = value;
@@ -710,6 +810,8 @@ export function WorkSurface({ projectId, value, onChange, canUseManager, canIncl
           <Button aria-pressed={value.view === "gantt"} className="work-view-tab" data-active={value.view === "gantt" || undefined} onClick={() => onChange({ ...value, view: "gantt", page: 1 })} theme="borderless">排期</Button>
         </div>
         {value.view === "board" && workflow.data && boardPreferences.data ? <Button onClick={() => setBoardSettingsOpen(true)} size="small" theme="borderless">卡片配置</Button> : null}
+        {value.view === "board" && boardPreferences.data ? <Select aria-label="泳道" disabled={setSwimlane.isPending} onChange={next => setSwimlane.mutate(next ? next as Swimlane : null)} size="small"
+          optionList={[{ value: "", label: "不分泳道" }, ...swimlanes.map(lane => ({ value: lane, label: `按${swimlaneLabels[lane]}分泳道` }))]} value={boardPreferences.data.swimlane ?? ""} /> : null}
         {value.view !== "gantt" ? <Select aria-label="排序" className="work-view-sort" onChange={next => onChange({ ...value, sort: next === "manual" ? "manual" : "created", page: 1 })}
           optionList={[{ value: "created", label: "最新创建" }, { value: "manual", label: "手动排序" }]} size="small" value={value.sort} /> : null}
         <div className="work-view-toolbar__facts" aria-live="polite">

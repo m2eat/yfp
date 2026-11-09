@@ -2312,7 +2312,7 @@ export class WorkService {
     });
   }
 
-  /** The viewer's own card fields and hidden or collapsed columns; statuses of other projects are dropped. */
+  /** The viewer's own card fields, hidden or collapsed columns and row grouping; statuses of other projects are dropped. */
   async updatePersonalBoardPreferences(actor: Actor, projectId: string, input: PersonalBoardPreferencesInput): Promise<BoardPreferencesView> {
     const parsed = personalBoardPreferencesInputSchema.parse(input);
     return tenantTransaction(this.runtime, actor, 'work', 'work.update_board_preferences', async tx => {
@@ -2323,6 +2323,7 @@ export class WorkService {
         cardFields: parsed.fields,
         hiddenStatusIds: [...new Set(parsed.hiddenStatusIds)].filter(id => own.has(id)),
         collapsedStatusIds: [...new Set(parsed.collapsedStatusIds)].filter(id => own.has(id)),
+        ...(parsed.swimlane !== undefined ? { swimlane: parsed.swimlane } : {}),
         updatedAt: new Date().toISOString(),
       };
       await tx.insert(personBoardPreferences).values({ tenantId: actor.tenantId, personId: actor.personId, projectId, ...values })
@@ -3811,7 +3812,7 @@ export class WorkService {
     const projectFields: CardField[] = project.cardFields ?? ['kind', ...(project.scenario.visibleFields.includes('priority') ? ['priority' as const] : []), 'assignee', 'due'];
     return {
       projectId: project.id, projectFields, personalFields: row?.cardFields ?? null, fields: row?.cardFields ?? projectFields,
-      hiddenStatusIds: row?.hiddenStatusIds ?? [], collapsedStatusIds: row?.collapsedStatusIds ?? [], canEditProject,
+      hiddenStatusIds: row?.hiddenStatusIds ?? [], collapsedStatusIds: row?.collapsedStatusIds ?? [], swimlane: row?.swimlane ?? null, canEditProject,
     };
   }
 

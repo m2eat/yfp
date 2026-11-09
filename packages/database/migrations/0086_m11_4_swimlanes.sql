@@ -1,0 +1,2 @@
+ALTER TABLE "person_board_preferences" ADD COLUMN "swimlane" text;--> statement-breakpoint
+ALTER TABLE "person_board_preferences" ADD CONSTRAINT "person_board_swimlane" CHECK ("person_board_preferences"."swimlane" is null or "person_board_preferences"."swimlane" in ('handler','assignee','priority','kind','module','milestone'));

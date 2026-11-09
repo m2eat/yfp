@@ -18,8 +18,19 @@ export type BoardPreferencesView = {
   fields: CardField[];
   hiddenStatusIds: string[];
   collapsedStatusIds: string[];
+  /** The viewer's row grouping; null for none. */
+  swimlane: Swimlane | null;
   canEditProject: boolean;
 };
+
+/** What a board can group its cards into rows by, besides nothing. */
+export const swimlanes = ['handler', 'assignee', 'priority', 'kind', 'module', 'milestone'] as const;
+export type Swimlane = typeof swimlanes[number];
+export const swimlaneLabels: Record<Swimlane, string> = {
+  handler: '当前处理人', assignee: '负责人', priority: '优先级', kind: '类型', module: '模块', milestone: '里程碑',
+};
+/** Lanes whose field a card changes when dragged into another lane; people change through assignment and roles instead. */
+export const editableSwimlanes = ['priority', 'kind', 'module', 'milestone'] as const satisfies readonly Swimlane[];
 
 export const projectCardFieldsInputSchema = z.object({ fields: cardFieldListSchema }).strict();
 export type ProjectCardFieldsInput = z.input<typeof projectCardFieldsInputSchema>;
@@ -28,5 +39,7 @@ export const personalBoardPreferencesInputSchema = z.object({
   fields: cardFieldListSchema.nullable(),
   hiddenStatusIds: z.array(z.uuid()).max(50),
   collapsedStatusIds: z.array(z.uuid()).max(50),
+  /** Omitted keeps the current grouping. */
+  swimlane: z.enum(swimlanes).nullable().optional(),
 }).strict();
 export type PersonalBoardPreferencesInput = z.input<typeof personalBoardPreferencesInputSchema>;

@@ -1,23 +1,33 @@
+/* Admin console: a full-height menu flush with the left edge, content beside it.
+   The negative margins cancel the workspace pane padding so the menu reaches the edges. */
 .management-layout {
   min-width: 0;
+  max-width: none;
+  margin: -20px -24px;
+  padding-bottom: 0;
 }
 
 .management-layout__body {
   display: grid;
   min-width: 0;
-  gap: 24px;
-  grid-template-columns: minmax(172px, 216px) minmax(0, 1fr);
+  min-height: calc(100dvh - 48px);
+  grid-template-columns: 208px minmax(0, 1fr);
   align-items: start;
 }
 
 .management-layout__navigation {
   position: sticky;
-  top: 16px;
+  /* Sticky offsets start inside the pane's 20px top padding. */
+  top: -20px;
   display: grid;
+  align-content: start;
+  height: calc(100dvh - 48px);
   min-width: 0;
+  overflow-y: auto;
   gap: 20px;
   border-right: 1px solid var(--semi-color-border);
-  padding: 4px 20px 4px 0;
+  padding: 16px 12px;
+  background: var(--yfp-color-sidebar);
 }
 
 .management-layout__nav-content {
@@ -36,9 +46,10 @@
 
 .management-layout__nav-label {
   margin: 0 0 2px;
+  padding: 0 10px;
   color: var(--semi-color-text-2);
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 500;
   line-height: 18px;
 }
 
@@ -64,23 +75,32 @@
 
 .management-layout__nav-item:hover {
   color: var(--semi-color-text-0);
-  background: var(--semi-color-fill-0);
+  background: var(--yfp-color-hover);
 }
 
 .management-layout__nav-item[aria-current="page"] {
   color: var(--semi-color-primary);
-  font-weight: 600;
+  font-weight: 500;
   background: var(--semi-color-primary-light-default);
 }
 
 .management-layout__content {
+  width: 100%;
+  max-width: 1160px;
+  margin-inline: auto;
   min-width: 0;
+  padding: 20px 32px 40px;
 }
 
 .management-layout__header {
   min-width: 0;
   padding-bottom: 16px;
   border-bottom: 1px solid var(--semi-color-border);
+}
+
+.management-layout__title.semi-typography {
+  font-size: 20px;
+  line-height: 28px;
 }
 
 .management-layout__title {
@@ -98,17 +118,26 @@
 }
 
 @media (max-width: 767px) {
+  .management-layout {
+    margin: -16px;
+  }
+
   .management-layout__body {
-    gap: 20px;
+    min-height: 0;
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .management-layout__content {
+    padding: 16px;
   }
 
   .management-layout__navigation {
     position: static;
+    height: auto;
     gap: 14px;
     border-right: 0;
     border-bottom: 1px solid var(--semi-color-border);
-    padding: 0 0 16px;
+    padding: 12px 16px;
   }
 
   .management-layout__nav-toggle {

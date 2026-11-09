@@ -67,7 +67,7 @@ export function OutboundWebhookSettings() {
   return <section aria-labelledby="outbound-webhooks-title" className="administration-surface">
     <header className="administration-surface__header">
       <div className="administration-surface__heading">
-        <h2 id="outbound-webhooks-title">出站 Webhook</h2>
+        <h2 id="outbound-webhooks-title">Webhook 列表</h2>
         <p>把工作项变更、报告提交、代码事件等推送给 CI、内部系统或其他 IM。每个事件以 JSON POST 发送并签名，失败会自动重试（最多 5 次），只推送创建之后发生的事件。</p>
       </div>
       <div className="administration-surface__header-actions"><CreateDialog /></div>

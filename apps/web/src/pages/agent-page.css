@@ -1,5 +1,5 @@
 .agent-page { display: flex; height: 100%; min-height: 0; flex-direction: column; background: var(--semi-color-bg-1); }
-.agent-page__toolbar { display: grid; grid-column: 1 / -1; grid-row: 1; grid-template-columns: 220px minmax(0, 1fr); min-height: 48px; border-bottom: 1px solid var(--semi-color-border); }
+.agent-page__toolbar { display: grid; grid-column: 1 / -1; grid-row: 1; grid-template-columns: 248px minmax(0, 1fr); min-height: 48px; border-bottom: 1px solid var(--semi-color-border); }
 .agent-page__heading { display: flex; min-width: 0; align-items: center; gap: 8px; padding: 8px 14px; background: var(--semi-color-fill-0); border-right: 1px solid var(--semi-color-border); }
 .agent-page__heading h1 { margin: 0; color: var(--semi-color-text-0); font-size: 14px; font-weight: 600; line-height: 20px; white-space: nowrap; }
 .agent-page__scope { display: flex; min-width: 0; align-items: center; justify-content: flex-end; gap: 8px; padding: 8px 20px; color: var(--semi-color-text-2); font-size: 12px; }
@@ -19,6 +19,7 @@
 
 .agent-page__automations {
   margin-left: 8px;
+  white-space: nowrap;
   padding: 2px 8px;
   border-radius: 6px;
   color: var(--semi-color-text-1);

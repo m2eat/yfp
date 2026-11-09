@@ -1,4 +1,4 @@
-.personal-workspace { display: flex; min-width: 0; height: calc(100svh - 104px); min-height: 480px; flex-direction: column; gap: 14px; }
+.personal-workspace { display: flex; min-width: 0; height: 100%; min-height: 480px; flex-direction: column; gap: 14px; }
 .personal-workspace__heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
 .personal-workspace__heading > div:first-child { display: flex; align-items: baseline; gap: 12px; }
 .personal-workspace__heading h1 { margin: 0; color: var(--semi-color-text-0); font-size: 22px; font-weight: 600; line-height: 32px; }

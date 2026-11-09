@@ -20,9 +20,9 @@
 @layer base {
   :root {
     --yfp-modal-body-padding: 24px;
-    --yfp-table-body-max-height: min(560px, 60vh);
+    /* Tables grow with their rows; the workspace content pane is the one scroller. */
+    --yfp-table-body-max-height: none;
   }
-
   *, *::before, *::after {
     box-sizing: border-box;
     border: 0 solid var(--semi-color-border);
@@ -54,6 +54,79 @@
     outline: 2px solid var(--semi-color-focus-border);
     outline-offset: 2px;
   }
+  /* Slim, quiet scrollbars that only darken under the pointer. */
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: rgba(31, 35, 41, .18) transparent;
+  }
+  *:hover {
+    scrollbar-color: rgba(31, 35, 41, .32) transparent;
+  }
+  ::-webkit-scrollbar { width: 8px; height: 8px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb { border: 2px solid transparent; border-radius: 8px; background: rgba(31, 35, 41, .2) padding-box; }
+  ::-webkit-scrollbar-thumb:hover { background-color: rgba(31, 35, 41, .36); }
+  ::selection { background: rgba(51, 112, 255, .2); }
+  /* Disclosure rows: a small rotating chevron instead of the browser triangle. */
+  summary {
+    display: flex;
+    width: fit-content;
+    max-width: 100%;
+    align-items: center;
+    gap: 4px;
+    list-style: none;
+    border-radius: 4px;
+    cursor: pointer;
+    user-select: none;
+    transition: color .15s ease;
+  }
+  summary::-webkit-details-marker { display: none; }
+  summary::before {
+    content: "";
+    flex: none;
+    width: 14px;
+    height: 14px;
+    background: currentColor;
+    -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M6 3.5 10.5 8 6 12.5' fill='none' stroke='black' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / contain no-repeat;
+    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M6 3.5 10.5 8 6 12.5' fill='none' stroke='black' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / contain no-repeat;
+    opacity: .75;
+    transition: transform .2s ease;
+  }
+  details[open] > summary::before { transform: rotate(90deg); }
+  summary:hover { color: var(--semi-color-primary); }
+  details[open] > summary ~ * { animation: yfp-disclosure .18s ease-out; }
+  @keyframes yfp-disclosure { from { opacity: 0; transform: translateY(-2px); } to { opacity: 1; transform: none; } }
+  @media (prefers-reduced-motion: reduce) {
+    summary::before, details[open] > summary ~ * { transition: none; animation: none; }
+  }
+}
+
+/* Unlayered so it outranks Semi's own unlayered theme variables. */
+/* Feishu-like neutrals and brand blue layered over Semi's light theme. */
+body:not([theme-mode="dark"]) {
+  --semi-color-primary: rgb(51, 112, 255);
+  --semi-color-primary-hover: rgb(78, 131, 253);
+  --semi-color-primary-active: rgb(36, 91, 219);
+  --semi-color-primary-light-default: rgba(51, 112, 255, .1);
+  --semi-color-primary-light-hover: rgba(51, 112, 255, .15);
+  --semi-color-primary-light-active: rgba(51, 112, 255, .2);
+  --semi-color-focus-border: rgb(51, 112, 255);
+  --semi-color-link: rgb(51, 112, 255);
+  --semi-color-link-hover: rgb(78, 131, 253);
+  --semi-color-text-0: rgb(31, 35, 41);
+  --semi-color-text-1: rgb(55, 60, 67);
+  --semi-color-text-2: rgb(100, 106, 115);
+  --semi-color-text-3: rgb(143, 149, 158);
+  --semi-color-border: rgb(222, 224, 227);
+  --semi-color-fill-0: rgba(31, 35, 41, .05);
+  --semi-color-fill-1: rgba(31, 35, 41, .08);
+  --semi-color-fill-2: rgba(31, 35, 41, .12);
+  --yfp-color-sidebar: rgb(245, 246, 247);
+  --yfp-color-hover: rgba(31, 35, 41, .08);
+}
+body[theme-mode="dark"] {
+  --yfp-color-sidebar: var(--semi-color-bg-0);
+  --yfp-color-hover: var(--semi-color-fill-1);
 }
 
 .page-layout { display: flex; width: 100%; max-width: 1280px; min-width: 0; margin-inline: auto; flex-direction: column; gap: 24px; padding-bottom: 32px; }
@@ -67,11 +140,17 @@
   gap: 16px 24px;
 }
 .page-header__copy { flex: 1 1 240px; min-width: 0; }
-.page-header__title.semi-typography { font-size: 22px; line-height: 30px; font-weight: 600; letter-spacing: -.02em; }
-.page-header__description.semi-typography { margin-top: 6px; color: var(--semi-color-text-2); font-size: 13px; line-height: 20px; }
+.page-header__title.semi-typography { font-size: 20px; line-height: 28px; font-weight: 600; }
+.page-header__description.semi-typography { margin-top: 4px; color: var(--semi-color-text-2); font-size: 13px; line-height: 20px; }
 .page-header__actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .workspace-shell .semi-button, .workspace-panel .semi-button { border-radius: 6px; }
-.workspace-shell .semi-card, .workspace-panel .semi-card { border-radius: 10px; }
+.workspace-shell .semi-card, .workspace-panel .semi-card { border-color: var(--semi-color-border); border-radius: 8px; }
+.workspace-shell .semi-card-shadows-hover:hover { box-shadow: 0 4px 12px rgba(31, 35, 41, .08); }
+.workspace-shell .semi-table-thead > .semi-table-row > .semi-table-row-head { background: var(--yfp-color-sidebar); color: var(--semi-color-text-2); font-size: 13px; font-weight: 500; }
+.workspace-shell .semi-table-tbody > .semi-table-row:hover > .semi-table-row-cell { background: var(--semi-color-fill-0); }
+.workspace-shell .semi-tabs-bar-line .semi-tabs-tab { font-size: 14px; }
+.semi-modal-content { border-radius: 12px; }
+.semi-dropdown-wrapper, .semi-popover-wrapper, .semi-select-option-list { border-radius: 8px; }
 .workspace-shell .semi-input-wrapper, .workspace-shell .semi-select,
 .workspace-panel .semi-input-wrapper, .workspace-panel .semi-select,
 .workspace-panel .semi-input-textarea-wrapper { border-radius: 6px; }
@@ -85,7 +164,7 @@
   :root { --yfp-modal-body-padding: 16px; }
   .page-header { gap: 16px; }
   .page-header__copy { flex-basis: 100%; }
-  .page-header__title.semi-typography { font-size: 22px; line-height: 30px; }
+  .page-header__title.semi-typography { font-size: 18px; line-height: 26px; }
   .page-header__actions { max-width: 100%; }
 }
 
@@ -102,3 +181,9 @@
   margin-left: 6px;
   vertical-align: middle;
 }
+
+/* Inline notices: quieter than Semi's defaults so they inform without shouting. */
+.semi-banner:not(.semi-banner-full) { border-radius: 8px; }
+.semi-banner.semi-banner-bordered { border-color: rgba(31, 35, 41, .08); }
+.semi-banner .semi-banner-title, .semi-banner .semi-banner-title .semi-typography { font-size: 14px; line-height: 22px; font-weight: 500; }
+.semi-banner .semi-banner-description, .semi-banner .semi-banner-description .semi-typography { color: var(--semi-color-text-1); font-size: 13px; line-height: 20px; }

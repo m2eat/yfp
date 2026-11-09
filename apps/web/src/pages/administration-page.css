@@ -205,7 +205,7 @@
   min-width: 0;
   overflow: hidden;
   border: 1px solid var(--semi-color-border);
-  border-radius: 10px;
+  border-radius: 8px;
   background: var(--semi-color-bg-1);
 }
 
@@ -1015,8 +1015,11 @@
   color: var(--semi-color-primary);
   font-size: 13px;
   line-height: 20px;
-  text-decoration: underline;
   text-underline-offset: 2px;
+}
+
+.authorization-grant__link:hover {
+  text-decoration: underline;
 }
 
 .authorization-grants__mobile-list {
@@ -1102,3 +1105,12 @@
   }
 }
 
+
+/* Sections nested in the authorization surface share its 20px inset. */
+.authorization-settings > .access-roles { padding: 20px; }
+.authorization-settings > .semi-banner { margin: 0 20px 20px; }
+.authorization-grants .semi-table-tbody > .semi-table-row > .semi-table-row-cell { padding-block: 10px; }
+
+.audit-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 12px 20px; border-bottom: 1px solid var(--semi-color-border); }
+.audit-entry { display: flex; min-width: 0; flex-direction: column; }
+.audit-entry > code { color: var(--semi-color-text-3); font-family: var(--semi-font-family-code, ui-monospace, SFMono-Regular, Menlo, monospace); font-size: 11px; line-height: 16px; }

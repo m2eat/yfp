@@ -255,7 +255,7 @@ export function AgentPolicySettings() {
   return <section aria-labelledby="agent-policy-title" className="administration-surface agent-policy">
     <header className="administration-surface__header">
       <div className="administration-surface__heading">
-        <h2 id="agent-policy-title">Agent 策略</h2>
+        <h2 id="agent-policy-title">使用规则</h2>
         <p>按角色决定谁可以使用 Agent、在哪些范围和渠道、能做到哪一步、可用哪些模型与配额。普通员工默认只能在个人范围自助使用，并有每日次数上限。</p>
       </div>
     </header>

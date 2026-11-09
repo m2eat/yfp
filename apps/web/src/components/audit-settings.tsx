@@ -5,6 +5,7 @@ import { Button, DatePicker, Input, Select, Table, Tag } from "@douyinfe/semi-ui
 import { useWorkspace } from "@/components/workspace";
 import { ErrorPanel, LoadingPanel } from "@/components/states";
 import { api, type AuditEntryView } from "@/lib/api";
+import { auditActionLabel } from "@/lib/audit-labels";
 import { formatDateTime } from "@/lib/format";
 
 /** Who did what: the audit log and executed commands (including Agent actions), newest first. */
@@ -29,11 +30,11 @@ export function AuditSettings() {
   return <section aria-labelledby="audit-title" className="administration-surface">
     <header className="administration-surface__header">
       <div className="administration-surface__heading">
-        <h2 id="audit-title">审计记录</h2>
+        <h2 id="audit-title">检索记录</h2>
         <p>检索组织内的管理操作与业务命令；经由 Agent 执行的操作会标注 Agent 及其运行。最多显示最近 200 条匹配记录。</p>
       </div>
     </header>
-    <div className="flex flex-wrap items-center gap-2 p-4">
+    <div className="audit-filters">
       <Select filter onChange={(value) => setPersonId(typeof value === "string" ? value : null)} onSearch={setPersonQuery} optionList={(people.data?.items ?? []).map((person) => ({ value: person.id, label: person.name }))} placeholder="人员" showClear style={{ width: 160 }} value={personId ?? undefined} />
       <Input onChange={setKeyword} placeholder="操作关键字，如 issue、position" showClear style={{ width: 220 }} value={keyword} />
       <DatePicker onChange={(value) => setRange(Array.isArray(value) && value.length === 2 ? [new Date(value[0] as Date), new Date(value[1] as Date)] : null)} type="dateRange" />
@@ -44,7 +45,7 @@ export function AuditSettings() {
         { dataIndex: "at", render: (value: string) => formatDateTime(value), title: "时间", width: 160 },
         { dataIndex: "actorName", title: "人员", width: 110 },
         { dataIndex: "source", render: (_value: string, row: AuditEntryView) => row.source === "command" ? <Tag color={row.via === "agent" ? "violet" : "blue"} size="small">{row.via === "agent" ? "Agent" : "界面"}</Tag> : <Tag size="small">管理</Tag>, title: "经由", width: 80 },
-        { dataIndex: "summary", render: (value: string, row: AuditEntryView) => <div className="flex flex-col"><span>{value}</span>{row.source === "command" ? <code className="text-xs text-muted-foreground">{row.action}</code> : null}</div>, title: "操作" },
+        { dataIndex: "summary", render: (value: string, row: AuditEntryView) => <div className="audit-entry"><span>{row.source === "audit" ? auditActionLabel(row.action) : value}</span><code>{row.action}</code></div>, title: "操作" },
       ]}
       dataSource={entries.data}
       pagination={{ pageSize: 20 }}

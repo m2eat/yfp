@@ -263,9 +263,9 @@ function DirectoryPanel() {
     },
     {
       dataIndex: "outstandingIssueCount",
-      render: (count: number) => count > 0 ? <Tag color="orange" size="small">{count} 项未完成工作</Tag> : <Tag color="green" size="small" type="ghost">无未完成工作</Tag>,
+      render: (count: number) => count > 0 ? <Tag color="orange" size="small">{count} 项未完成</Tag> : <Tag color="green" size="small" type="ghost">无未完成</Tag>,
       title: "工作状态",
-      width: 160,
+      width: 120,
     },
     {
       align: "right",
@@ -505,7 +505,7 @@ export function OrganizationTeamSettings() {
   return <section aria-labelledby="administration-teams-title" className="administration-surface administration-teams">
     <header className="administration-surface__header">
       <div className="administration-surface__heading">
-        <h2 id="administration-teams-title">团队</h2>
+        <h2 id="administration-teams-title">团队列表</h2>
         <p>团队名称用于项目归属。成员、报告管理员和提醒策略在「工作报告」中集中配置，且独立于项目访问权限。</p>
       </div>
       <div className="administration-surface__header-actions">

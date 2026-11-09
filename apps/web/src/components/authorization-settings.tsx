@@ -1,3 +1,4 @@
+import { resourceTypeLabel } from "@/lib/audit-labels";
 import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -159,7 +160,7 @@ function GrantList({ overview }: { overview: AuthorizationOverview }) {
     },
     {
       dataIndex: "resourceName",
-      render: (name: string, grant) => <div className="authorization-grant__scope"><strong>{name}</strong><span>{grant.resourceType}{grant.scopeVersion > 0 ? ` · 策略版本 ${grant.scopeVersion}` : ""}</span>{grant.includeDescendants ? <Tag color="blue" size="small" type="ghost">包含子项目</Tag> : <span>仅当前范围</span>}</div>,
+      render: (name: string, grant) => <div className="authorization-grant__scope"><strong>{name}</strong><span>{resourceTypeLabel(grant.resourceType)}{grant.scopeVersion > 0 ? ` · 策略版本 ${grant.scopeVersion}` : ""}</span>{grant.includeDescendants ? <Tag color="blue" size="small" type="ghost">包含子项目</Tag> : <span>仅当前范围</span>}</div>,
       title: "授权范围",
       width: 260,
     },

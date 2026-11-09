@@ -1,8 +1,8 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { Link, NavLink, Navigate, Outlet, useLocation, useNavigate, useSearchParams } from "react-router-dom";
-import { Avatar, Banner, Button, Dropdown, Nav, Select, Tag, Toast, Typography } from "@douyinfe/semi-ui";
-import { IconArrowLeft, IconBell, IconExit, IconMenu, IconPlus } from "@douyinfe/semi-icons";
+import { Avatar, Badge, Banner, Button, Dropdown, Select, Tag, Toast, Typography } from "@douyinfe/semi-ui";
+import { IconAIStrokedLevel3, IconArrowLeft, IconArticle, IconBell, IconCheckList, IconExit, IconFolder, IconGridView, IconHome, IconMenu, IconPlus, IconSetting, IconShield, IconUserGroup } from "@douyinfe/semi-icons";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ProjectAncestorView, ProjectView, SessionView, WorkContextView } from "@yfp/contracts";
 
@@ -259,31 +259,51 @@ function WorkspaceProvider({ session, onRefreshSession, children }: {
 }
 
 
+const navigationIcons: Record<string, ReactNode> = {
+  "/home": <IconHome />,
+  "/workbench": <IconCheckList />,
+  "/projects": <IconFolder />,
+  "/reports": <IconArticle />,
+  "/people": <IconUserGroup />,
+};
+
+function pathActive(pathname: string, paths: readonly string[]): boolean {
+  return paths.some(path => pathname === path || pathname.startsWith(`${path}/`));
+}
+
+function useUnreadNotifications(): number {
+  const notifications = useQuery({ queryKey: ["notifications"], queryFn: api.notifications, staleTime: 30_000, refetchInterval: 60_000 });
+  return notifications.data?.filter(notification => !notification.readAt).length ?? 0;
+}
+
 function WorkspaceNav() {
   const { rootProject, session } = useWorkspace();
   const { pathname } = useLocation();
   const entries = getWorkspaceNavigation(session);
-  const active = entries.find(entry => entry.activePaths.some(path => pathname === path || pathname.startsWith(`${path}/`)));
   const href = (entry: typeof entries[number]) => entry.projectScoped ? projectHref(entry.to, rootProject?.id ?? null) : entry.to;
-  return <>
-    <nav className="workspace-desktop-nav hidden min-w-0 lg:block" aria-label="主导航">
-      <Nav mode="horizontal" style={{ border: 0, background: "transparent" }}
-        selectedKeys={active ? [active.to] : []}
-        items={entries.map(entry => ({ itemKey: entry.to, text: entry.label }))}
-        renderWrapper={({ itemElement, props }) => {
-          const entry = entries.find(candidate => candidate.to === String(props.itemKey));
-          return <NavLink key={props.itemKey} style={{ textDecoration: "none" }} to={entry ? href(entry) : String(props.itemKey)}>{itemElement}</NavLink>;
-        }}
-      />
-    </nav>
-    <div className="workspace-mobile-nav lg:hidden">
-      <Dropdown clickToHide trigger="click" position="bottomLeft" render={<Dropdown.Menu>
-        {entries.map(entry => <Dropdown.Item key={entry.to}><Link className="block w-full" to={href(entry)}>{entry.label}</Link></Dropdown.Item>)}
-      </Dropdown.Menu>}>
-        <Button aria-label="打开主导航" theme="borderless" icon={<IconMenu />}>{active?.label ?? "导航"}</Button>
-      </Dropdown>
-    </div>
-  </>;
+  return <nav className="workspace-nav" aria-label="主导航">
+    {entries.map(entry => <Link key={entry.to} className="workspace-nav__item" aria-current={pathActive(pathname, entry.activePaths) ? "page" : undefined} to={href(entry)}>
+      <span className="workspace-nav__icon" aria-hidden="true">{navigationIcons[entry.to] ?? <IconGridView />}</span>{entry.label}
+    </Link>)}
+  </nav>;
+}
+
+function WorkspaceMobileNav() {
+  const { rootProject, session } = useWorkspace();
+  const { pathname } = useLocation();
+  const entries = getWorkspaceNavigation(session);
+  const active = entries.find(entry => pathActive(pathname, entry.activePaths));
+  const href = (entry: typeof entries[number]) => entry.projectScoped ? projectHref(entry.to, rootProject?.id ?? null) : entry.to;
+  return <div className="workspace-mobile-nav">
+    <Dropdown clickToHide trigger="click" position="bottomLeft" render={<Dropdown.Menu>
+      {entries.map(entry => <Dropdown.Item key={entry.to} active={entry === active} icon={navigationIcons[entry.to]}><Link className="block w-full" to={href(entry)}>{entry.label}</Link></Dropdown.Item>)}
+      <Dropdown.Divider />
+      <Dropdown.Item icon={<IconSetting />}><Link className="block w-full" to="/settings">个人设置</Link></Dropdown.Item>
+      {session.isAdmin ? <Dropdown.Item icon={<IconShield />}><Link className="block w-full" to="/admin">后台管理</Link></Dropdown.Item> : null}
+    </Dropdown.Menu>}>
+      <Button aria-label="打开主导航" theme="borderless" type="tertiary" icon={<IconMenu />}>{active?.label ?? "导航"}</Button>
+    </Dropdown>
+  </div>;
 }
 
 function AccountMenu() {
@@ -302,7 +322,9 @@ function AccountMenu() {
     <Dropdown.Divider />
     <Dropdown.Item icon={<IconExit />} disabled={logout.isPending} onClick={() => logout.mutate()}>{logout.isPending ? "正在退出" : "退出登录"}</Dropdown.Item>
   </Dropdown.Menu>}>
-    <Button aria-label="账户菜单" theme="borderless" style={{ padding: 0 }}><Avatar size="small" color="blue">{session.person.name.slice(0, 2).toUpperCase()}</Avatar></Button>
+    <button aria-label="账户菜单" className="workspace-account" type="button">
+      <Avatar size="extra-small" color="blue">{session.person.name.slice(0, 2).toUpperCase()}</Avatar>
+    </button>
   </Dropdown>;
 }
 
@@ -324,6 +346,7 @@ function WorkspaceHeader() {
   const contextProjectId = project?.id ?? projectLineage.at(-1)?.id ?? rootProject?.id ?? null;
   const taskSection = pathname.startsWith("/tasks") || pathname === "/review" || pathname === "/proposals";
   const memberSection = pathname.endsWith("/manage");
+  const unread = useUnreadNotifications();
   if (pathname === "/agent") return null;
   if (workAvailable && /^\/tasks\/[^/]+$/.test(pathname)) return <header className="workspace-header workspace-header--focused">
     <div className="workspace-focusbar">
@@ -337,11 +360,15 @@ function WorkspaceHeader() {
         <span className="workspace-brand-mark">研</span><span className="workspace-brand-name">研发协作</span>
       </NavLink>
       <WorkspaceNav />
+      <WorkspaceMobileNav />
       <div className="workspace-actions">
-        {session.agent.enabled ? <Button theme="light" onClick={() => navigate(projectHref("/agent", project?.id ?? null), {
+        {session.agent.enabled ? <Button className="workspace-agent-button" aria-label="Agent 工作台" theme="light" icon={<IconAIStrokedLevel3 />} onClick={() => navigate(projectHref("/agent", project?.id ?? null), {
           state: { workspaceAgentOrigin: { pathname, search: location.search, hash: location.hash } },
-        })}>Agent 工作台</Button> : null}
-        <Button aria-label="通知" theme="borderless" type="tertiary" icon={<IconBell />} onClick={() => navigate("/notifications")} />
+        })}><span className="workspace-agent-button__label">Agent 工作台</span></Button> : null}
+        {(() => {
+          const bell = <Button aria-label={unread ? `通知（${unread} 条未读）` : "通知"} theme="borderless" type="tertiary" icon={<IconBell />} onClick={() => navigate("/notifications")} />;
+          return unread ? <Badge dot type="danger">{bell}</Badge> : bell;
+        })()}
         <AccountMenu />
       </div>
     </div>
@@ -377,9 +404,17 @@ export function WorkspaceShell({ session, onRefreshSession }: { session: Session
   return <WorkspaceProvider session={session} onRefreshSession={onRefreshSession}>
     <WorkspacePanelProvider>
       <WorkspaceHeader />
-      <main className="workspace-main" data-workspace-main tabIndex={-1}><WorkspaceContent /></main>
+      <WorkspaceMain />
     </WorkspacePanelProvider>
   </WorkspaceProvider>;
+}
+
+function WorkspaceMain() {
+  const { pathname } = useLocation();
+  const main = useRef<HTMLElement>(null);
+  // The content pane is the scroll container, so a new page starts at its top like a fresh document would.
+  useEffect(() => { main.current?.scrollTo({ top: 0 }); }, [pathname]);
+  return <main className="workspace-main" data-workspace-main ref={main} tabIndex={-1}><WorkspaceContent /></main>;
 }
 
 function WorkspaceContent() {

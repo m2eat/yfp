@@ -4,21 +4,27 @@
 .notification-filters .semi-button[aria-pressed="true"]::after { position: absolute; right: 0; bottom: -1px; left: 0; height: 2px; background: var(--semi-color-primary); content: ""; }
 .notification-filters .semi-button-content { gap: 8px; }
 .notification-filters .semi-button-content > span { font-size: 12px; font-variant-numeric: tabular-nums; }
-.notification-list { min-width: 0; border: 1px solid var(--semi-color-border); border-radius: 10px; overflow: hidden; }
-.notification-item { display: flex; min-width: 0; flex-direction: column; gap: 12px; padding: 24px; border-bottom: 1px solid var(--semi-color-border); background: var(--semi-color-bg-1); }
+.notification-list { min-width: 0; border: 1px solid var(--semi-color-border); border-radius: 8px; overflow: hidden; }
+.notification-item { display: flex; min-width: 0; align-items: flex-start; gap: 10px; padding: 14px 16px; border-bottom: 1px solid var(--semi-color-border); background: var(--semi-color-bg-1); transition: background-color .15s ease; }
 .notification-item:last-child { border-bottom: 0; }
-.notification-item--unread { box-shadow: inset 3px 0 var(--semi-color-primary); }
-.notification-item__heading, .notification-item__heading > div { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.notification-item__heading { justify-content: space-between; gap: 8px 16px; }
-.notification-item__heading h2 { margin: 0; color: var(--semi-color-text-0); font-size: 15px; font-weight: 600; line-height: 24px; }
-.notification-item__heading time, .notification-item__read { color: var(--semi-color-text-2); font-size: 12px; }
-.notification-item__message { margin: 0; color: var(--semi-color-text-1); font-size: 14px; line-height: 1.75; white-space: pre-wrap; overflow-wrap: anywhere; }
-.notification-item__metadata { display: flex; min-width: 0; flex-direction: column; align-items: flex-start; gap: 10px; }
-.notification-item__metadata .semi-banner { width: 100%; overflow-wrap: anywhere; }
-.notification-item__actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.notification-item:hover { background: var(--semi-color-fill-0); }
+.notification-item__dot { flex: none; width: 8px; height: 8px; margin-top: 8px; border-radius: 50%; }
+.notification-item--unread .notification-item__dot { background: var(--semi-color-primary); }
+.notification-item__body { display: flex; flex: 1 1 auto; min-width: 0; flex-direction: column; gap: 4px; }
+.notification-item__message { margin: 0; color: var(--semi-color-text-1); font-size: 14px; line-height: 22px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.notification-item--unread .notification-item__message { color: var(--semi-color-text-0); font-weight: 500; }
+.notification-item__meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; color: var(--semi-color-text-2); font-size: 12px; line-height: 20px; }
+.notification-item__delivery--green { color: var(--semi-color-success); }
+.notification-item__delivery--blue { color: var(--semi-color-primary); }
+.notification-item__delivery--orange { color: var(--semi-color-warning); }
+.notification-item__delivery--red { color: var(--semi-color-danger); }
+.notification-item__note { margin: 2px 0 0; border-radius: 4px; padding: 4px 8px; background: var(--semi-color-fill-0); color: var(--semi-color-text-2); font-size: 12px; line-height: 18px; overflow-wrap: anywhere; }
+.notification-item__note--error { background: var(--semi-color-danger-light-default); color: var(--semi-color-danger); }
+.notification-item__actions { display: flex; flex: none; align-items: center; gap: 2px; opacity: .55; transition: opacity .15s ease; }
+.notification-item:hover .notification-item__actions, .notification-item:focus-within .notification-item__actions { opacity: 1; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 @media (max-width: 620px) {
   .notifications-page { gap: 20px; }
-  .notification-item { padding: 18px 16px; }
-  .notification-item__heading { align-items: flex-start; flex-direction: column; gap: 4px; }
-  .notification-item__actions .semi-button { font-size: 13px; }
+  .notification-item { flex-wrap: wrap; padding: 12px; }
+  .notification-item__actions { width: 100%; justify-content: flex-end; opacity: 1; }
 }

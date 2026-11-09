@@ -1011,6 +1011,23 @@ describe('项目流程配置', () => {
     expect(workflow.statuses.filter(status => status.stage === 'backlog').map(status => [status.name, status.archived])).toEqual([['需求池', false], ['待规划', false]]);
   });
 
+  it('工作项带出项目的状态与优先级名称，可按状态筛选并按状态汇总', async () => {
+    const f = await fixture(false);
+    let workflow = await work.createStatus(f.manager, f.projectId, { name: '需求池', stage: 'backlog', color: 'amber' });
+    const pool = workflow.statuses.find(status => status.name === '需求池')!;
+    workflow = await work.updatePriorityLevel(f.manager, f.projectId, 'high', { label: 'P1', color: 'orange', description: '', enabled: true });
+    const first = await work.createIssue(f.manager, f.projectId, { title: '默认状态', priority: 'high' });
+    const second = await work.createIssue(f.manager, f.projectId, { title: '放入需求池' });
+    const moved = await work.moveIssueStatus(f.manager, second.id, { version: second.rowVersion, statusId: pool.id });
+    expect(first).toMatchObject({ statusName: '待规划', statusColor: 'grey', priorityLabel: 'P1', priorityColor: 'orange' });
+    expect(moved).toMatchObject({ statusName: '需求池', statusColor: 'amber', priorityLabel: '中', priorityColor: 'blue' });
+    const filtered = await work.queryIssues(f.manager, f.projectId, { statusId: [pool.id] });
+    expect(filtered.items.map(item => item.id)).toEqual([second.id]);
+    const summary = await work.summarizeIssues(f.manager, f.projectId, {});
+    expect(summary.byStatus.backlog).toBe(2);
+    expect(summary.byStatusId).toEqual({ [first.statusId]: 1, [pool.id]: 1 });
+  });
+
   it('优先级可改名、配色并停用；停用的档位不能再选，已有的保留，默认档位不能停用', async () => {
     const f = await fixture(false);
     const kept = await work.createIssue(f.manager, f.projectId, { title: '原本为低', priority: 'low' });

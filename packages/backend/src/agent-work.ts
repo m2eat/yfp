@@ -35,6 +35,16 @@ const PROJECT_SCOPE = 'work.project';
 const TEAM_SCOPE = 'reports.team';
 const MAX_READ_ITEMS = 50;
 
+/** Status names or ids of the project, each matched to one status; an unknown name is refused so the filter never silently widens. */
+async function resolveStatusIds(work: WorkService, actor: Actor, projectId: string, statuses: string[]): Promise<string[]> {
+  const known = await work.listStatuses(actor, projectId);
+  return statuses.map(value => {
+    const match = known.find(status => status.id === value) ?? known.find(status => status.name.toLocaleLowerCase() === value.toLocaleLowerCase());
+    if (!match) throw new DomainError(404, 'STATUS_NOT_FOUND', `项目中没有名为「${value}」的状态`);
+    return match.id;
+  });
+}
+
 const emptyInputSchema = z.object({}).strict();
 const personalWorkToolInputSchema = z.object({
   relation: z.enum(['all', 'assigned', 'created', 'reviewing', 'accepting']).optional(),
@@ -51,7 +61,14 @@ const projectCandidateToolInputSchema = z.object({
 const ownIssueUpdateInputSchema = z.object({
   issueId: idSchema,
   version: z.number().int().positive(),
-  status: z.enum(['active', 'review', 'done']),
+  status: z.enum(['active', 'review', 'done']).describe('目标阶段'),
+  statusId: idSchema.optional().describe('目标阶段中的具体状态（来自 work_get_workflow）；不填则进入该阶段排第一的状态'),
+}).strict();
+const moveIssueStatusToolInputSchema = z.object({
+  issueId: idSchema,
+  version: z.number().int().positive().describe('最近读取到的工作项 version'),
+  statusId: idSchema.describe('同一阶段中的另一个启用状态（来自 work_get_workflow）'),
+  note: z.string().trim().min(1).max(2_000).optional().describe('记入状态历史的说明，如“已提测”'),
 }).strict();
 const agentIssueFieldsSchema = z.object({
   title: z.string().trim().min(1).max(200),
@@ -85,7 +102,8 @@ const commentIssueToolInputSchema = z.object({
 }).strict();
 const scopedIssueQueryInputSchema = z.object({
   page: z.number().int().positive().default(1),
-  status: z.array(z.enum(['triage', 'backlog', 'planned', 'active', 'review', 'done', 'cancelled'])).max(7).default([]),
+  status: z.array(z.enum(['triage', 'backlog', 'planned', 'active', 'review', 'done', 'cancelled'])).max(7).default([]).describe('按阶段过滤'),
+  statuses: z.array(z.string().trim().min(1).max(60)).max(20).default([]).describe('按项目状态过滤：状态名称或 ID（来自 work_get_workflow）'),
   includeDescendants: z.boolean().default(false),
   label: z.string().trim().min(1).max(30).optional().describe('只看带此标签的工作项'),
 }).strict();
@@ -526,6 +544,7 @@ export function createWorkAgentContribution(runtime: Runtime, work: WorkService,
               mode: manager ? 'project' : 'personal',
               includeDescendants: parsed.includeDescendants,
               status: parsed.status,
+              statusId: parsed.statuses.length ? await resolveStatusIds(work, context.actor, data.projectId, parsed.statuses) : [],
               ...(parsed.label ? { label: parsed.label } : {}),
               page: parsed.page,
               pageSize: 100,
@@ -542,7 +561,7 @@ export function createWorkAgentContribution(runtime: Runtime, work: WorkService,
         risk: 'direct',
         action: 'update_own_issue',
         scopes: [PROJECT_SCOPE],
-        description: '仅更新本人已确认负责的任务执行状态：简洁协作可开始或完成，严格事项可开始或提交审核；服务端按每项固定流程拒绝越权转换。',
+        description: '仅更新本人已确认负责的任务执行阶段：简洁协作可开始或完成，严格事项可开始或提交审核；可同时指定目标阶段中的具体状态。服务端按每项固定流程拒绝越权转换。',
         inputSchema: ownIssueUpdateInputSchema,
         available: (actor, scope) => ownIssueAvailable(work, actor, scope),
         execute: async (context, input) => {
@@ -557,10 +576,47 @@ export function createWorkAgentContribution(runtime: Runtime, work: WorkService,
           }
           await context.bindTarget(workResourceRef('project', data.projectId));
           const { result: updated, activity } = await runAgentCommand<IssueView>(commands, context, 'work.transition_issue', {
-            issueId: parsed.issueId, transition: { version: parsed.version, status: parsed.status },
+            issueId: parsed.issueId, transition: { version: parsed.version, status: parsed.status, ...(parsed.statusId ? { statusId: parsed.statusId } : {}) },
           });
           await recordIssueResults(context, work, [updated], {});
           return { ...updated, activity };
+        },
+      },
+      {
+        name: 'work_get_workflow',
+        contractVersion: CONTRACT_VERSION,
+        action: 'read_project_workflow',
+        scopes: [PROJECT_SCOPE],
+        description: '读取当前固定项目的流程配置：七个固定阶段（含项目自定义的显示名、是否启用）、各阶段下的状态（名称、说明、是否停用，排第一的是进入阶段时的默认状态）与优先级档位的名称和是否可选。工作项的 status 是阶段，statusId/statusName 是阶段内的具体状态。',
+        inputSchema: emptyInputSchema,
+        available: (actor, scope) => projectAvailable(work, actor, scope, false),
+        execute: async context => {
+          const { data, authorization } = await requireToolProject(work, context, false);
+          const workflow = await work.getWorkflow(context.actor, data.projectId);
+          await context.recordSources([projectSource(authorization.project, { manager: false })]);
+          await context.checkpoint();
+          return workflow;
+        },
+      },
+      {
+        name: 'work_move_issue_status',
+        contractVersion: CONTRACT_VERSION,
+        risk: 'direct',
+        action: 'move_issue_status',
+        scopes: [PROJECT_SCOPE],
+        description: '把工作项移到同一阶段内的另一个状态（如进行中阶段内从“开发中”移到“测试中”），不改变阶段；跨阶段请用对应的流转工具。负责人或项目负责人可移动进行中的工作，已结束工作的状态（结论）只有项目负责人能改。可撤销。',
+        inputSchema: moveIssueStatusToolInputSchema,
+        available: (actor, scope) => projectAvailable(work, actor, scope, false),
+        execute: async (context, input) => {
+          const { data } = await requireToolProject(work, context, false);
+          const parsed = input as z.infer<typeof moveIssueStatusToolInputSchema>;
+          await requireScopedIssue(work, context, data.projectId, parsed.issueId);
+          await context.bindTarget(workResourceRef('project', data.projectId));
+          const { result: issue, activity } = await runAgentCommand<IssueView>(commands, context, 'work.move_issue_status', {
+            issueId: parsed.issueId, move: { version: parsed.version, statusId: parsed.statusId, ...(parsed.note ? { note: parsed.note } : {}) },
+          });
+          await recordIssueResults(context, work, [issue], {});
+          return { ...issue, activity };
         },
       },
       {
@@ -829,7 +885,7 @@ export function createWorkAgentContribution(runtime: Runtime, work: WorkService,
           });
           await context.checkpoint();
           return {
-            window: view.window, counts: view.counts, byStatus: view.byStatus, byPriority: view.byPriority,
+            window: view.window, counts: view.counts, byStatus: view.byStatus, byProjectStatus: view.byProjectStatus, byPriority: view.byPriority,
             projects: view.scope.projects.map(item => item.name), loads: view.loads.slice(0, 30), notes: view.rules.notes,
             items: view.items.slice(0, 20), total: view.total,
           };

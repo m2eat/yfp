@@ -108,7 +108,7 @@ export function GanttView({ scheduled, scheduledPage, unscheduled, unscheduledPa
         <div className="work-gantt__heading">需求 / 负责人</div>
         {scheduled.items.map(item => <div className="work-gantt__row work-gantt__label" key={item.id}>
           <Button title={item.title} onClick={() => onOpenDetail(item.id)} theme="borderless">{item.title}</Button>
-          <span className="work-gantt__subline">{item.assignee?.name ?? "未分配"} · {item.blockedReason ? "阻塞" : statusLabels[item.status]}</span>
+          <span className="work-gantt__subline">{item.assignee?.name ?? "未分配"} · {item.blockedReason ? "阻塞" : item.statusName}</span>
         </div>)}
       </div>
       <div className="work-gantt__timeline" style={{ minWidth: totalDays * 44 }}>

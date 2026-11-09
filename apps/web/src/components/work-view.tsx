@@ -4,7 +4,8 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { QueryClient } from "@tanstack/react-query";
 import { Avatar, Banner, Button, Checkbox, Dropdown, Form, Input, Pagination, Select, Table, Tag } from "@douyinfe/semi-ui";
 import type { ColumnProps } from "@douyinfe/semi-ui/lib/es/table/interface";
-import { issuePriorityLabels, type WorkScenarioField } from "@yfp/contracts";
+import { issuePriorities, issuePriorityLabels, issueStageLabels, type ProjectStatusColor, type ProjectWorkflowView, type WorkScenarioField } from "@yfp/contracts";
+import { priorityName, stageName, useProjectWorkflow } from "@/lib/work-workflow";
 import { IconCalendarClock, IconRefresh } from "@douyinfe/semi-icons";
 
 import { GanttView } from "@/components/gantt-view";
@@ -30,13 +31,13 @@ import { focusFirstInvalidField } from "@/lib/form";
 import "@/components/workbench.css";
 
 export const workStatusMeta: Record<WorkStatus, { label: string; color: "grey" | "blue" | "cyan" | "orange" | "purple" | "green" | "red" }> = {
-  triage: { label: "待分诊", color: "grey" },
-  backlog: { label: "待规划", color: "grey" },
-  planned: { label: "已计划", color: "blue" },
-  active: { label: "进行中", color: "cyan" },
-  review: { label: "待评审", color: "purple" },
-  done: { label: "已完成", color: "green" },
-  cancelled: { label: "已取消", color: "red" },
+  triage: { label: issueStageLabels.triage, color: "grey" },
+  backlog: { label: issueStageLabels.backlog, color: "grey" },
+  planned: { label: issueStageLabels.planned, color: "blue" },
+  active: { label: issueStageLabels.active, color: "cyan" },
+  review: { label: issueStageLabels.review, color: "purple" },
+  done: { label: issueStageLabels.done, color: "green" },
+  cancelled: { label: issueStageLabels.cancelled, color: "red" },
 };
 
 export const workPriorityMeta: Record<WorkPriority, { label: string; color: "red" | "orange" | "blue" | "grey" | "white" }> = {
@@ -49,8 +50,6 @@ export const workPriorityMeta: Record<WorkPriority, { label: string; color: "red
 
 export const workKindMeta: Record<WorkKind, string> = { feature: "Feature", issue: "Issue" };
 
-const statusOptions = workStatuses.map(value => ({ value, label: workStatusMeta[value].label }));
-const priorityOptions = Object.entries(workPriorityMeta).map(([value, metadata]) => ({ value, label: metadata.label }));
 const kindOptions = Object.entries(workKindMeta).map(([value, label]) => ({ value, label }));
 
 type WorkFilters = Pick<WorkUrlState, "mode" | "includeDescendants" | "statuses" | "assigneeId" | "assignmentStatus" | "overdue" | "priority" | "kind" | "search">;
@@ -107,9 +106,20 @@ export function invalidateWorkData(queryClient: QueryClient, projectId: string, 
   void queryClient.invalidateQueries({ queryKey: ["proposals", projectId] });
 }
 
-export function WorkStatusTag({ status }: { status: WorkStatus }) {
+/** A stage, under the project's name for it when given. */
+export function WorkStatusTag({ status, label }: { status: WorkStatus; label?: string }) {
   const metadata = workStatusMeta[status];
-  return <Tag color={metadata.color} size="small" type="light">{metadata.label}</Tag>;
+  return <Tag color={metadata.color} size="small" type="light">{label ?? metadata.label}</Tag>;
+}
+
+/** An item's status as its project names and colors it; the stage shows on hover. */
+export function ItemStatusTag({ item }: { item: { status: WorkStatus; statusName: string; statusColor: ProjectStatusColor } }) {
+  return <span title={`阶段：${workStatusMeta[item.status].label}`}><Tag color={item.statusColor} size="small" type="light">{item.statusName}</Tag></span>;
+}
+
+/** An item's priority as its project names and colors it. */
+export function ItemPriorityTag({ item, suffix = "" }: { item: { priorityLabel: string; priorityColor: ProjectStatusColor }; suffix?: string }) {
+  return <Tag color={item.priorityColor} size="small" type="ghost">{item.priorityLabel}{suffix}</Tag>;
 }
 
 function DueDate({ item, showTargetDate }: { item: WorkItem; showTargetDate: boolean }) {
@@ -119,8 +129,9 @@ function DueDate({ item, showTargetDate }: { item: WorkItem; showTargetDate: boo
   return <span className="text-muted-foreground">未设置</span>;
 }
 
-function FilterControls({ value, canUseManager, canIncludeDescendants, people, onChange }: {
+function FilterControls({ value, canUseManager, canIncludeDescendants, people, workflow, onChange }: {
   value: WorkFilters;
+  workflow: ProjectWorkflowView | undefined;
   canUseManager: boolean;
   canIncludeDescendants: boolean;
   people: WorkPerson[];
@@ -137,7 +148,7 @@ function FilterControls({ value, canUseManager, canIncludeDescendants, people, o
   }, [onChange, searchDraft, value]);
 
   const selectedFilters = [
-    value.priority ? { key: "priority", label: `优先级：${workPriorityMeta[value.priority].label}`, clear: () => onChange({ ...value, priority: null }) } : null,
+    value.priority ? { key: "priority", label: `优先级：${priorityName(workflow, value.priority)}`, clear: () => onChange({ ...value, priority: null }) } : null,
     value.kind ? { key: "kind", label: `类型：${workKindMeta[value.kind]}`, clear: () => onChange({ ...value, kind: null }) } : null,
     value.assignmentStatus ? { key: "assignment", label: value.assignmentStatus === "pending_ack" ? "待确认安排" : value.assignmentStatus === "conflict" ? "安排冲突" : "已确认安排", clear: () => onChange({ ...value, assignmentStatus: null }) } : null,
     value.overdue ? { key: "overdue", label: "承诺逾期", clear: () => onChange({ ...value, overdue: false }) } : null,
@@ -151,12 +162,12 @@ function FilterControls({ value, canUseManager, canIncludeDescendants, people, o
         optionList={[{ value: "project", label: "仅本项目" }, ...(canIncludeDescendants ? [{ value: "descendants", label: "本项目及子项目" }] : []), { value: "personal", label: "我负责的" }]}
         value={value.includeDescendants ? "descendants" : value.mode} /> : null}
       <Input aria-label="搜索标题或说明" className="work-filters__search" maxLength={200} onChange={setSearchDraft} placeholder="搜索标题或说明" showClear value={searchDraft} />
-      <Select aria-label="状态筛选" className="work-filters__status" maxTagCount={1} multiple onChange={next => onChange({ ...value, statuses: Array.isArray(next) ? next as WorkStatus[] : [] })} optionList={statusOptions} placeholder="全部状态" showRestTagsPopover value={value.statuses} />
+      <Select aria-label="状态筛选" className="work-filters__status" maxTagCount={1} multiple onChange={next => onChange({ ...value, statuses: Array.isArray(next) ? next as WorkStatus[] : [] })} optionList={workStatuses.map(stage => ({ value: stage, label: stageName(workflow, stage) ?? workStatusMeta[stage].label }))} placeholder="全部阶段" showRestTagsPopover value={value.statuses} />
       {canUseManager && value.mode === "project" ? <Select aria-label="负责人筛选" className="work-filters__assignee" filter onChange={next => onChange({ ...value, assigneeId: next ? String(next) : null })} optionList={[{ value: "", label: "全部负责人" }, ...people.map(person => ({ value: person.id, label: person.name }))]} value={value.assigneeId ?? ""} /> : null}
       <Dropdown position="bottomRight" trigger="click" render={<Dropdown.Menu>
         <div className="work-filters__more">
           <Select aria-label="类型筛选" onChange={next => onChange({ ...value, kind: next ? next as WorkKind : null })} optionList={[{ value: "", label: "全部类型" }, ...kindOptions]} value={value.kind ?? ""} />
-          <Select aria-label="优先级筛选" onChange={next => onChange({ ...value, priority: next ? next as WorkPriority : null })} optionList={[{ value: "", label: "全部优先级" }, ...priorityOptions]} value={value.priority ?? ""} />
+          <Select aria-label="优先级筛选" onChange={next => onChange({ ...value, priority: next ? next as WorkPriority : null })} optionList={[{ value: "", label: "全部优先级" }, ...issuePriorities.map(level => ({ value: level, label: priorityName(workflow, level) }))]} value={value.priority ?? ""} />
           <Select aria-label="安排反馈筛选" onChange={next => onChange({ ...value, assignmentStatus: next ? next as WorkFilters["assignmentStatus"] : null })} optionList={[{ value: "", label: "全部安排" }, { value: "pending_ack", label: "待确认安排" }, { value: "accepted", label: "已确认安排" }, { value: "conflict", label: "安排冲突" }]} value={value.assignmentStatus ?? ""} />
           <Checkbox checked={value.overdue} onChange={event => onChange({ ...value, overdue: Boolean(event.target.checked) })}>仅承诺逾期</Checkbox>
         </div>
@@ -197,15 +208,15 @@ function WorkTable({ items, includeDescendants, canSchedule, visibleFields, onOp
       render: (_value: unknown, item: WorkItem) => <Button className="work-title-button" onClick={() => onOpenDetail(item.id)} type="tertiary" theme="borderless"><span className="work-title-button__text"><IssueKey value={item.key} />{item.title}</span>{item.labels.length ? <span className="work-title-button__labels">{item.labels.map(label => <Tag className="work-label" color="grey" key={label} size="small" type="ghost">{label}</Tag>)}</span> : null}</Button>,
     },
     { dataIndex: "kind", title: "类型", width: 100, render: (kind: WorkKind) => <Tag color="grey" size="small" type="ghost">{workKindMeta[kind]}</Tag> },
-    { dataIndex: "status", title: "状态", width: 110, render: (status: WorkStatus) => <WorkStatusTag status={status} /> },
+    { dataIndex: "status", title: "状态", width: 110, render: (_value: unknown, item: WorkItem) => <ItemStatusTag item={item} /> },
     { dataIndex: "assignee", title: "执行负责人", width: 140, render: (_value: unknown, item: WorkItem) => item.assignee?.name ?? "未分配" },
     ...(visibleFields.includes("targetDate") || items.some(item => item.committedDueAt) ? [{ dataIndex: "due", title: "截止", width: 170, render: (_value: unknown, item: WorkItem) => <DueDate item={item} showTargetDate={visibleFields.includes("targetDate")} /> }] : []),
-    ...(visibleFields.includes("priority") ? [{ dataIndex: "priority", title: "优先级", width: 100, render: (priority: WorkPriority) => <Tag color={workPriorityMeta[priority].color} size="small" type="ghost">{workPriorityMeta[priority].label}</Tag> }] : []),
+    ...(visibleFields.includes("priority") ? [{ dataIndex: "priority", title: "优先级", width: 100, render: (_value: unknown, item: WorkItem) => <ItemPriorityTag item={item} /> }] : []),
     ...(includeDescendants ? [{ dataIndex: "projectId", title: "所属项目", width: 160, render: (_value: unknown, item: WorkItem) => item.projectId }] : []),
     ...(canSchedule ? [{ title: "操作", width: 100, render: (_value: unknown, item: WorkItem) => item.workflow.preset === "strict" ? <Button icon={<IconCalendarClock />} onClick={() => onSchedule(item)} size="small" theme="borderless">安排</Button> : null }] : []),
   ], [canSchedule, includeDescendants, items, onOpenDetail, onSchedule, visibleFields]);
   const baseWidth = includeDescendants ? 1120 : 960;
-  if (compact) return <div className="work-compact-list">{items.map(item => <section key={item.id}><WorkStatusTag status={item.status} /><WorkCard canSchedule={canSchedule} item={item} onOpenDetail={onOpenDetail} onSchedule={onSchedule} /></section>)}</div>;
+  if (compact) return <div className="work-compact-list">{items.map(item => <section key={item.id}><ItemStatusTag item={item} /><WorkCard canSchedule={canSchedule} item={item} onOpenDetail={onOpenDetail} onSchedule={onSchedule} /></section>)}</div>;
   return <div className="work-view-table__scroll"><Table columns={columns} dataSource={items} pagination={false} rowKey="id" scroll={{ x: `max(100%, ${baseWidth + (canSchedule ? 100 : 0)}px)`, y: "var(--yfp-table-body-max-height)" }} /></div>;
 }
 
@@ -236,7 +247,7 @@ export function WorkCard({ item, canSchedule = false, onOpenDetail, onSchedule, 
     {context}
     <div className="work-item-card__tags">
       <Tag color={item.kind === "feature" ? "blue" : "purple"} size="small" type="light">{workKindMeta[item.kind]}</Tag>
-      {visibleFields?.includes("priority") && (item.priority === "urgent" || item.priority === "high") ? <Tag color={workPriorityMeta[item.priority].color} size="small" type="light">{workPriorityMeta[item.priority].label}优先级</Tag> : null}
+      {visibleFields?.includes("priority") && (item.priority === "urgent" || item.priority === "high") ? <ItemPriorityTag item={item} suffix="优先级" /> : null}
       {item.blockedReason ? <Tag color="red" size="small">已阻塞</Tag> : null}
       {item.assignmentStatus === "pending_ack" ? <Tag color="orange" size="small">待确认</Tag> : null}
     </div>
@@ -261,6 +272,7 @@ function WorkBoard({ projectId, filters, summary, canSchedule, onOpenDetail, onS
   refreshNonce: number;
 }) {
   const queryClient = useQueryClient();
+  const workflow = useProjectWorkflow(projectId);
   const statuses = useMemo<WorkStatus[]>(() => filters.statuses.length ? filters.statuses : [...workStatuses], [filters.statuses]);
   const signature = `${projectId}:${workFiltersKey(filters)}:${statuses.join(",")}:${refreshNonce}`;
   const generationRef = useRef(0);
@@ -320,13 +332,13 @@ function WorkBoard({ projectId, filters, summary, canSchedule, onOpenDetail, onS
   useEffect(() => onLoadedItems(statuses.flatMap(status => columns[status]?.items ?? [])), [columns, onLoadedItems, statuses]);
 
   return <div className="flex flex-col gap-3">
-    <Select className="workbench-mobile-group" aria-label="看板状态分组" onChange={value => setMobileStatus(value as WorkStatus)} optionList={statuses.map(status => ({ value: status, label: `${workStatusMeta[status].label} · ${summary?.[status] ?? "—"}` }))} value={mobileStatus} />
+    <Select className="workbench-mobile-group" aria-label="看板状态分组" onChange={value => setMobileStatus(value as WorkStatus)} optionList={statuses.map(status => ({ value: status, label: `${stageName(workflow.data, status) ?? workStatusMeta[status].label} · ${summary?.[status] ?? "—"}` }))} value={mobileStatus} />
     <div className="workbench-board" role="region" aria-label="需求看板">
       {statuses.map(status => {
         const column = columns[status] ?? emptyColumn();
         const total = summary?.[status] ?? column.total;
         return <section className="workbench-column" data-mobile-active={mobileStatus === status} key={status}>
-          <header className="workbench-column__header"><WorkStatusTag status={status} /><span>{total === undefined || total === null ? "统计加载中" : `${total} 项`}</span></header>
+          <header className="workbench-column__header"><WorkStatusTag label={stageName(workflow.data, status)} status={status} /><span>{total === undefined || total === null ? "统计加载中" : `${total} 项`}</span></header>
           <div className="workbench-column__cards">{column.items.map(item => <WorkCard canSchedule={canSchedule} item={item} key={item.id} onOpenDetail={onOpenDetail} onSchedule={onSchedule} />)}</div>
           {column.error ? <Banner bordered description={<div className="flex flex-wrap items-center gap-2"><span>{apiError(column.error, "无法加载该状态的需求")}</span><Button onClick={() => requestPage(status, column.nextPage)} size="small" theme="outline">重试</Button></div>} fullMode={false} title="此列加载失败" type="danger" /> : null}
           {column.loading ? <p className="p-3 text-xs text-muted-foreground">正在加载…</p> : null}
@@ -479,6 +491,7 @@ export function WorkSurface({ projectId, value, onChange, canUseManager, canIncl
   onLoadedItems: (items: WorkItem[]) => void;
 }) {
   const queryClient = useQueryClient();
+  const workflow = useProjectWorkflow(projectId);
   const boardRefresh = useQuery({ queryKey: ["work-board-refresh"], queryFn: () => 0, initialData: 0, staleTime: Infinity });
   const [refreshNonce, setRefreshNonce] = useState(0);
   const filters: WorkFilters = value;
@@ -521,7 +534,7 @@ export function WorkSurface({ projectId, value, onChange, canUseManager, canIncl
       </div>
       <Button icon={<IconRefresh />} loading={summary.isFetching || table.isFetching || scheduled.isFetching || unscheduled.isFetching} onClick={refresh} theme="borderless">刷新</Button>
     </div>
-    <FilterControls canIncludeDescendants={canIncludeDescendants} canUseManager={canUseManager} onChange={updateFilters} people={people} value={filters} />
+    <FilterControls canIncludeDescendants={canIncludeDescendants} canUseManager={canUseManager} onChange={updateFilters} people={people} value={filters} workflow={workflow.data} />
     <div className="work-view-content">
       {value.view === "table" ? table.isPending ? <LoadingPanel rows={5} /> : table.isError ? <ErrorPanel error={table.error} onRetry={() => table.refetch()} title="无法加载需求列表" /> : <>{table.data.items.length === 0 ? <div className="work-empty">没有符合当前筛选条件的需求。可清除筛选或改变范围。</div> : <WorkTable key={`${projectId}:${workFiltersKey(filters)}:${value.page}`} canSchedule={canSchedule} includeDescendants={value.includeDescendants} items={table.data.items} onOpenDetail={onOpenDetail} onSchedule={schedule} visibleFields={visibleFields} />}{table.data.total > 0 ? <div className="work-pagination"><Pagination currentPage={value.page} onPageChange={page => onChange({ ...value, page })} pageSize={50} showQuickJumper showTotal total={table.data.total} /></div> : null}{table.data.items.length === 0 && table.data.total > 0 ? <Banner bordered description="当前页已超出可用范围；请返回最后一个有效页。" fullMode={false} title="当前页无结果" type="warning" /> : null}</> : null}
       {value.view === "board" ? <WorkBoard canSchedule={canSchedule} filters={filters} onLoadedItems={onLoadedItems} onOpenDetail={onOpenDetail} onSchedule={schedule} projectId={projectId} refreshNonce={refreshNonce + (boardRefresh.data ?? 0)} summary={summary.data?.byStatus} /> : null}

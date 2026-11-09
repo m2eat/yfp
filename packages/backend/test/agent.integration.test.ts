@@ -531,6 +531,39 @@ describe('Pi-backed persistent agent runtime', () => {
     expect(await work.getIssue(f.manager, issue.id)).toMatchObject({ status: 'cancelled' });
   });
 
+  it('reads the workflow, filters by status name and moves an item within its stage, and the move can be undone', async () => {
+    const f = await fixture();
+    const backend = createBackend(runtime);
+    const agent = backend.get('agent');
+    const work = backend.get('work');
+    const commands = backend.get('commands');
+    const workflow = await work.createStatus(f.manager, f.projectId, { name: '需求池', stage: 'backlog', color: 'grey' });
+    const pool = workflow.statuses.find(status => status.name === '需求池')!;
+    const issue = await work.createIssue(f.manager, f.projectId, { title: '梳理需求池' });
+    provider.queueToolCall('work_get_workflow', {});
+    provider.queueToolCall('work_move_issue_status', { issueId: issue.id, version: issue.rowVersion, statusId: pool.id, note: '先放入需求池' });
+    provider.queueToolCall('work_list_issues', { statuses: ['需求池'] });
+    provider.queueText('已移入需求池。');
+
+    const session = await agent.createSession(f.manager, { scope: workScope(f.projectId), title: '状态移动' });
+    const submitted = await agent.sendMessage(f.manager, session.id, {
+      content: '把梳理需求池这项放进需求池。', clientMessageId: randomUUID(), expectedScopeVersion: session.scopeVersion,
+    });
+    await runAgentJob(agent, submitted.run.id);
+
+    expect(JSON.stringify(provider.requests[1])).toContain('需求池');
+    const [activity] = await commands.listActivities(f.manager);
+    expect(activity).toMatchObject({ command: 'work.move_issue_status', via: 'agent', undoable: true, summary: '将工作项「梳理需求池」移到「需求池」' });
+    const moved = await work.getIssue(f.manager, issue.id);
+    expect(moved).toMatchObject({ status: 'backlog', statusId: pool.id, statusName: '需求池' });
+    expect((await work.listStatusChanges(f.manager, issue.id)).at(-1)).toMatchObject({ via: 'agent', runId: submitted.run.id, note: '先放入需求池' });
+    const listed = JSON.parse(JSON.stringify(provider.requests[3]));
+    expect(JSON.stringify(listed)).toContain(issue.id);
+
+    await commands.undo(f.manager, activity!.id);
+    expect(await work.getIssue(f.manager, issue.id)).toMatchObject({ statusId: issue.statusId, statusName: '待规划' });
+  });
+
   it('records tool calls as run steps and expands a chosen command for the model', async () => {
     const f = await fixture();
     const agent = createBackend(runtime).get('agent');

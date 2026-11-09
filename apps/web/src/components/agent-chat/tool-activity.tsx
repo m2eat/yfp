@@ -31,6 +31,7 @@ const toolLabels: Record<string, string> = {
   work_get_assignment_context: '读取派单上下文',
   work_get_personal_summary: '读取个人工作汇总',
   work_get_scenario: '读取项目场景',
+  work_get_workflow: '读取项目流程',
   work_get_scoped_resource: '读取当前对象',
   work_list_assignment_projects: '列出可派单项目',
   work_list_capacity: '查看成员容量',
@@ -40,6 +41,7 @@ const toolLabels: Record<string, string> = {
   work_get_code_review: '查看代码评审',
   work_set_dependencies: '准备设置依赖',
   work_message_people: '准备发送消息',
+  work_move_issue_status: '移动工作项状态',
   feishu_archive_document: '准备存档到飞书',
   agent_create_word_document: '生成 Word 文件',
   agent_create_spreadsheet: '生成 Excel 文件',
@@ -55,7 +57,7 @@ const toolLabels: Record<string, string> = {
   work_update_own_issue: '更新我的工作项',
 };
 
-const writeTool = /_(create|update|comment|assign|batch|save|write|set|message|archive)_/;
+const writeTool = /_(create|update|comment|assign|batch|save|write|set|message|archive|move)_/;
 
 export function toolLabel(name: string): string {
   return toolLabels[name] ?? name.replace(/^[a-z]+_/, '').replaceAll('_', ' ');

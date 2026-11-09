@@ -15,7 +15,7 @@ import type {
 import { IconRefresh } from "@douyinfe/semi-icons";
 
 import { PlanBaselinePanel } from "@/components/plan-baseline";
-import { WorkStatusTag, workKindMeta, workPriorityMeta, workStatusMeta } from "@/components/work-view";
+import { ItemStatusTag, WorkStatusTag, workKindMeta, workPriorityMeta, workStatusMeta } from "@/components/work-view";
 import { ErrorPanel, LoadingPanel } from "@/components/states";
 import { useWorkspace } from "@/components/workspace";
 import { formatDate, formatHours } from "@/lib/format";
@@ -230,7 +230,13 @@ function MetricCards({ view, query, onMetric }: { view: WorkAnalysisView; query:
 
 function DistributionCards({ view, onPriority, onStatus }: { view: WorkAnalysisView; onPriority: (priority: IssuePriority) => void; onStatus: (status: WorkAnalysisIssue["status"]) => void }) {
   return <section aria-label="状态和优先级分布" className="work-analysis__distribution">
-    <article><h2>按状态</h2><div>{Object.entries(workStatusMeta).map(([status, metadata]) => <Button aria-label={`查看${metadata.label}需求`} key={status} onClick={() => onStatus(status as WorkAnalysisIssue["status"])} theme="borderless"><span>{metadata.label}</span><strong>{view.byStatus[status as WorkAnalysisIssue["status"]]}</strong></Button>)}</div></article>
+    <article><h2>按阶段</h2><div>{Object.entries(workStatusMeta).map(([status, metadata]) => <Button aria-label={`查看${metadata.label}需求`} key={status} onClick={() => onStatus(status as WorkAnalysisIssue["status"])} theme="borderless"><span>{metadata.label}</span><strong>{view.byStatus[status as WorkAnalysisIssue["status"]]}</strong></Button>)}</div></article>
+    {view.byProjectStatus.length > 0 ? <article><h2>按项目状态</h2><div>{view.byProjectStatus.map(entry => {
+      const projectName = view.scope.projects.length > 1 ? view.scope.projects.find(project => project.id === entry.projectId)?.name : null;
+      return <span className="work-analysis__status-count" key={entry.statusId} title={`阶段：${workStatusMeta[entry.stage].label}`}>
+        <Tag color={entry.color} size="small" type="light">{projectName ? `${projectName} · ${entry.name}` : entry.name}</Tag><strong>{entry.count}</strong>
+      </span>;
+    })}</div></article> : null}
     <article><h2>按优先级</h2><div>{Object.entries(workPriorityMeta).map(([priority, metadata]) => <Button aria-label={`查看${metadata.label}优先级需求`} key={priority} onClick={() => onPriority(priority as IssuePriority)} theme="borderless"><span>{metadata.label}</span><strong>{view.byPriority[priority as IssuePriority]}</strong></Button>)}</div></article>
   </section>;
 }
@@ -304,7 +310,7 @@ function PersonnelLoads({ capacityStaleDays, loads, formatTime, onPerson }: { ca
 function IssueSourceRows({ items, onOpenDetail, formatTime }: { items: WorkAnalysisIssue[]; onOpenDetail: (issueId: string) => void; formatTime: FormatTime }) {
   if (!items.length) return <p className="work-analysis__empty">当前指标和筛选条件下没有来源需求。</p>;
   return <div className="work-analysis__issue-list">{items.map(item => <article key={item.id}>
-    <header><div><Button aria-label={`打开需求：${item.title}`} onClick={() => onOpenDetail(item.id)} theme="borderless">{item.title}</Button><p>{item.projectName} · {workKindMeta[item.kind]} · <span className={`work-analysis__priority work-analysis__priority--${item.priority}`}>{workPriorityMeta[item.priority].label}</span></p></div><WorkStatusTag status={item.status} /></header>
+    <header><div><Button aria-label={`打开需求：${item.title}`} onClick={() => onOpenDetail(item.id)} theme="borderless">{item.title}</Button><p>{item.projectName} · {workKindMeta[item.kind]} · <span className={`work-analysis__priority work-analysis__priority--${item.priority}`}>{item.priorityLabel}</span></p></div><ItemStatusTag item={item} /></header>
     <dl>
       <div><dt>实际负责人</dt><dd>{personName(item.assignee, "未分派")}</dd></div>
       <div><dt>评审 / 验收</dt><dd>{personName(item.reviewer, "未指定评审")}{item.acceptor ? ` / ${personName(item.acceptor, "")}` : ""}</dd></div>

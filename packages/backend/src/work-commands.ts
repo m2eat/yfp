@@ -112,7 +112,7 @@ export function createWorkCommands(runtime: Runtime, work: WorkService, collabor
     input: transitionIssueCommandInput,
     async execute(actor, input, via) {
       const issue = await work.transitionIssue(actor, input.issueId, input.transition, via.kind === 'agent' ? via.run : undefined);
-      return { result: issue, subject: issueRef(issue.id), summary: `将工作项「${issue.title}」改为 ${issue.status}` };
+      return { result: issue, subject: issueRef(issue.id), summary: `将工作项「${issue.title}」改为「${issue.statusName}」` };
     },
   };
 

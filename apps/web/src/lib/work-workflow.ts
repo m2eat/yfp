@@ -1,0 +1,28 @@
+import { useQuery } from "@tanstack/react-query";
+import { issuePriorities, issuePriorityLabels, type IssuePriority, type IssueStatus, type ProjectWorkflowView } from "@yfp/contracts";
+
+import { workApi } from "@/lib/work-api";
+
+/** A project's stages, statuses and priority levels; shares its cache with the workflow settings tab. */
+export function useProjectWorkflow(projectId: string | null | undefined) {
+  return useQuery({
+    queryKey: ["projectWorkflow", projectId],
+    queryFn: () => workApi.workflow(projectId!),
+    enabled: Boolean(projectId),
+    staleTime: 60_000,
+  });
+}
+
+/** Levels that can be chosen, under the project's names; a disabled level stays listed while the item still has it. */
+export function priorityChoices(workflow: ProjectWorkflowView | undefined, current?: IssuePriority) {
+  if (!workflow) return issuePriorities.map(level => ({ value: level, label: issuePriorityLabels[level] }));
+  return workflow.priorities.filter(level => level.enabled || level.level === current).map(level => ({ value: level.level, label: level.label }));
+}
+
+export function priorityName(workflow: ProjectWorkflowView | undefined, level: IssuePriority): string {
+  return workflow?.priorities.find(entry => entry.level === level)?.label ?? issuePriorityLabels[level];
+}
+
+export function stageName(workflow: ProjectWorkflowView | undefined, stage: IssueStatus): string | undefined {
+  return workflow?.stages.find(entry => entry.stage === stage)?.label;
+}

@@ -7,7 +7,7 @@ import type { AssistantScopeInput, IssueStatus, ReportsAssistantScopeData } from
 
 import { projectHref, useWorkspace } from "@/components/workspace";
 import { useWorkspacePanel } from "@/components/workspace-panel";
-import { WorkStatusTag } from "@/components/work-view";
+import { ItemStatusTag } from "@/components/work-view";
 import { formatDate, formatDateTime } from "@/lib/format";
 import { type WorkItem, type WorkQuery, workApi } from "@/lib/work-api";
 import { reportApi } from "@/lib/report-api";
@@ -153,7 +153,7 @@ function WorkRow({ item, onOpen, onPrompt, promptDisabled }: {
     <div className="agent-work-context__row-main">
       <Button className="agent-work-context__title" onClick={() => onOpen(item.id)} theme="borderless" type="tertiary">{item.title}</Button>
       <span className="agent-work-context__id" title={item.id}>#{item.id.slice(0, 8)}</span>
-      <div className="agent-work-context__tags"><WorkStatusTag status={item.status} />{assignment ? <Tag color={assignment.color} size="small" type="light">{assignment.label}</Tag> : null}{item.blockedReason ? <Tag color="red" size="small" type="light">已阻塞</Tag> : null}</div>
+      <div className="agent-work-context__tags"><ItemStatusTag item={item} />{assignment ? <Tag color={assignment.color} size="small" type="light">{assignment.label}</Tag> : null}{item.blockedReason ? <Tag color="red" size="small" type="light">已阻塞</Tag> : null}</div>
       {dates.length ? <p className="agent-work-context__dates">{dates.join(" · ")}</p> : null}
       {item.blockedReason ? <p className="agent-work-context__blocked">阻塞：{item.blockedReason}</p> : null}
     </div>

@@ -296,7 +296,7 @@ const toIntakeView = (intake: typeof workIntakes.$inferSelect): IntakeView => ({
 
 type IssueScopeInput = Pick<IssueQuery,
   'mode' | 'includeDescendants' | 'status' | 'assigneeId' | 'assignmentStatus' | 'overdue' | 'kind' | 'priority' | 'search' | 'label'
-> & Partial<Pick<IssueQuery, 'schedule' | 'windowStart' | 'windowEnd'>>;
+> & Partial<Pick<IssueQuery, 'schedule' | 'windowStart' | 'windowEnd' | 'statusId'>>;
 
 type PersonalWorkScopeInput = Pick<PersonalWorkSummaryQuery, 'projectId' | 'relation' | 'focus' | 'search'> & {
   status?: PersonalWorkQuery['status'];
@@ -1048,10 +1048,13 @@ export class WorkService {
       unscheduled: sql<number>`count(*) filter (where ${issues.plannedStart} is null or ${issues.plannedEnd} is null)`,
       earliestPlannedStart: sql<string | null>`min(${issues.plannedStart}) filter (where ${issues.plannedStart} is not null and ${issues.plannedEnd} is not null)`,
     }).from(issues).where(resolved.predicate);
+    const statusCounts = await moduleReadDatabase(this.runtime).select({ statusId: issues.statusId, count: sql<number>`count(*)` })
+      .from(issues).where(resolved.predicate).groupBy(issues.statusId);
     return {
       asOf: new Date(summary!.asOf).toISOString(),
       scope: resolved.scope,
       total: Number(summary?.total ?? 0),
+      byStatusId: Object.fromEntries(statusCounts.map(row => [row.statusId, Number(row.count)])),
       byStatus: {
         triage: Number(summary?.triage ?? 0),
         backlog: Number(summary?.backlog ?? 0),
@@ -1272,6 +1275,7 @@ export class WorkService {
       inArray(issues.projectId, projectIds),
       input.mode === 'personal' ? eq(issues.assigneeId, actor.personId) : undefined,
       input.status.length > 0 ? inArray(issues.status, input.status) : undefined,
+      input.statusId?.length ? inArray(issues.statusId, input.statusId) : undefined,
       input.assigneeId ? eq(issues.assigneeId, input.assigneeId) : undefined,
       input.assignmentStatus ? eq(issues.assignmentStatus, input.assignmentStatus) : undefined,
       input.overdue ? and(
@@ -2630,14 +2634,22 @@ export class WorkService {
     const db: Executor = tx ?? moduleReadDatabase(this.runtime);
     const issueIds = records.map(issue => issue.id);
     const assigneeIds = [...new Set(records.map(issue => issue.assigneeId).filter((id): id is string => id !== null))];
-    const [assignees, dependencies] = await Promise.all([
+    const statusIds = [...new Set(records.map(issue => issue.statusId))];
+    const projectIds = [...new Set(records.map(issue => issue.projectId))];
+    const [assignees, dependencies, statusRows, priorityRows] = await Promise.all([
       assigneeIds.length > 0
         ? db.select().from(people).where(and(eq(people.tenantId, actor.tenantId), inArray(people.id, assigneeIds)))
         : Promise.resolve([]),
       db.select({ dependency: issueDependencies, target: issues }).from(issueDependencies)
         .innerJoin(issues, and(eq(issues.tenantId, issueDependencies.tenantId), eq(issues.id, issueDependencies.dependsOnIssueId)))
         .where(and(eq(issueDependencies.tenantId, actor.tenantId), inArray(issueDependencies.issueId, issueIds))),
+      db.select({ id: projectStatuses.id, name: projectStatuses.name, color: projectStatuses.color }).from(projectStatuses)
+        .where(and(eq(projectStatuses.tenantId, actor.tenantId), inArray(projectStatuses.id, statusIds))),
+      db.select().from(projectPrioritySettings)
+        .where(and(eq(projectPrioritySettings.tenantId, actor.tenantId), inArray(projectPrioritySettings.projectId, projectIds))),
     ]);
+    const statusMap = new Map(statusRows.map(status => [status.id, status]));
+    const prioritySetting = (projectId: string, level: IssuePriority) => priorityRows.find(row => row.projectId === projectId && row.level === level);
     const assigneeMap = new Map(assignees.map(person => [person.id, person]));
     const dependenciesByIssue = new Map<string, IssueView['dependencySummaries']>();
     for (const row of dependencies) {
@@ -2649,7 +2661,11 @@ export class WorkService {
     return records.map(issue => {
       const dependencySummaries = dependenciesByIssue.get(issue.id) ?? [];
       const assignee = issue.assigneeId ? assigneeMap.get(issue.assigneeId) ?? null : null;
+      const status = statusMap.get(issue.statusId)!;
+      const priority = prioritySetting(issue.projectId, issue.priority);
       return {
+        statusName: status.name, statusColor: status.color,
+        priorityLabel: priority?.label ?? issuePriorityLabels[issue.priority], priorityColor: priority?.color ?? defaultPriorityColors[issue.priority],
         number: issue.number, key: issue.key, moduleId: issue.moduleId, milestoneId: issue.milestoneId, labels: issue.labels,
         id: issue.id, projectId: issue.projectId, teamId: issue.teamId, title: issue.title, body: issue.body, acceptance: issue.acceptance,
         ownerId: issue.ownerId, priority: issue.priority, kind: issue.kind, estimateHours: issue.estimateHours, targetDate: issue.targetDate,

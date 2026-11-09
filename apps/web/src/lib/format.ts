@@ -1,3 +1,4 @@
+import { issueStageLabels } from "@yfp/contracts";
 import type {
   AssignmentStatus,
   CapacityView,
@@ -50,16 +51,7 @@ export function mondayFor(date = new Date()): string {
 }
 
 export function issueStatusLabel(status: IssueStatus): string {
-  const labels: Record<IssueStatus, string> = {
-    triage: "待分诊",
-    backlog: "待规划",
-    planned: "已计划",
-    active: "进行中",
-    review: "待评审",
-    done: "已完成",
-    cancelled: "已取消",
-  };
-  return labels[status];
+  return issueStageLabels[status];
 }
 
 export function assignmentStatusLabel(status: AssignmentStatus | null): string | null {

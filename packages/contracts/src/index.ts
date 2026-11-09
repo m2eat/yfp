@@ -4,6 +4,7 @@ import type { ResourceRef } from './resources.js';
 import type { TenantModuleAvailabilityView } from './tenant-modules.js';
 import type { IssueWorkflow, WorkScenario } from './work-scenarios.js';
 import { issuePrioritySchema, type IssuePriority } from './priorities.js';
+import type { ProjectStatusColor } from './project-statuses.js';
 export const idSchema = z.uuid();
 export const dateSchema = z.iso.date();
 export const dateTimeSchema = z.iso.datetime({ offset: true });
@@ -52,6 +53,8 @@ const issueBaseQuerySchema = z.object({
   mode: z.enum(['project', 'personal']).default('project'),
   includeDescendants: z.boolean().default(false),
   status: z.array(issueStatusSchema).max(7).default([]), assigneeId: idSchema.optional(),
+  /** Project statuses (`ProjectStatusView.id`); combined with `status` both must match. */
+  statusId: z.array(idSchema).max(50).default([]),
   assignmentStatus: z.enum(['pending_ack', 'accepted', 'conflict']).optional(), overdue: z.boolean().optional(),
   kind: issueKindSchema.optional(), priority: issuePrioritySchema.optional(), search: text(200).optional(),
   label: text(30).min(1).optional(),
@@ -410,7 +413,9 @@ export type IssueView = {
   number: number; key: string; moduleId: string | null; milestoneId: string | null; labels: string[];
   id: string; projectId: string; teamId: string; title: string; body: string; acceptance: string;
   ownerId: string | null; priority: IssuePriority; kind: IssueKind; estimateHours: number | null; targetDate: string | null;
-  reviewerId: string | null; acceptorId: string | null; status: IssueStatus; statusId: string; assigneeId: string | null; assignee: PersonView | null;
+  reviewerId: string | null; acceptorId: string | null; status: IssueStatus; assigneeId: string | null; assignee: PersonView | null;
+  /** The project's status and how the project names and colors it and the priority. */
+  statusId: string; statusName: string; statusColor: ProjectStatusColor; priorityLabel: string; priorityColor: ProjectStatusColor;
   assignmentStatus: AssignmentStatus | null; proposedDueAt: string | null; committedDueAt: string | null; responseNote: string | null;
   plannedStart: string | null; plannedEnd: string | null; blockedReason: string | null; actualStartedAt: string | null; actualCompletedAt: string | null;
   dependencyIds: string[]; dependencySummaries: DependencySummary[];
@@ -423,7 +428,7 @@ export type WorkQueryView = {
 };
 export type WorkSummaryView = {
   asOf: string; scope: { projectId: string; includeDescendants: boolean; mode: 'project' | 'personal' };
-  total: number; byStatus: Record<IssueStatus, number>; pendingConfirmation: number; conflicts: number; overdue: number;
+  total: number; byStatus: Record<IssueStatus, number>; byStatusId: Record<string, number>; pendingConfirmation: number; conflicts: number; overdue: number;
   scheduled: number; unscheduled: number; earliestPlannedStart: string | null;
 };
 export type ProjectWorkSummariesView = {

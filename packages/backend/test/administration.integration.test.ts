@@ -550,7 +550,14 @@ describe('真实隔离数据库中的管理闭环', () => {
     expect(filename).toContain('受限项目-工作项-');
     const lines = csv.replace('\uFEFF', '').trim().split('\r\n');
     expect(lines[0]).toBe('编号,标题,类型,状态,优先级,执行人,模块,里程碑,标签,估算工时,目标日期,承诺完成,创建时间,完成时间');
-    expect(lines[1]).toMatch(/^P\d+-1,"'=HYPERLINK\(""x""\)",需求,待办,中,,,,支付,8,/);
+    expect(lines[1]).toMatch(/^P\d+-1,"'=HYPERLINK\(""x""\)",需求,待规划,中,,,,支付,8,/);
+    // The project's own names for the status and the priority level.
+    const workflow = await work.getWorkflow(f.manager, f.projectId);
+    const backlog = workflow.statuses.find(status => status.stage === 'backlog')!;
+    await work.updateStatus(f.manager, f.projectId, backlog.id, { version: backlog.rowVersion, name: '需求池' });
+    await work.updatePriorityLevel(f.manager, f.projectId, 'medium', { label: 'P2', color: 'blue', description: '', enabled: true });
+    const renamed = (await exporter.projectIssuesCsv(f.manager, f.projectId)).csv.replace('\uFEFF', '').trim().split('\r\n');
+    expect(renamed[1]).toMatch(/,需求,需求池,P2,/);
     expect(csvCell('a,b')).toBe('"a,b"');
   });
 

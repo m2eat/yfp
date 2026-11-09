@@ -446,3 +446,5 @@
   .work-analysis__issue-list footer .semi-button { align-self: flex-start; }
   .work-analysis__pagination { justify-content: flex-start; }
 }
+
+.work-analysis__status-count { display: inline-flex; align-items: center; gap: 6px; margin: 4px 12px 4px 0; }

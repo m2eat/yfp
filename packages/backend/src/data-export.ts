@@ -1,4 +1,4 @@
-import { issuePriorityLabels, type Actor, type IssuePriority, type IssueView } from '@yfp/contracts';
+import type { Actor, IssuePriority, IssueView } from '@yfp/contracts';
 import type { Runtime } from '@yfp/database';
 import { z } from 'zod';
 import type { AccessService } from './access.js';
@@ -6,9 +6,6 @@ import { DomainError } from './errors.js';
 import { tenantTransaction } from './tenant-transaction.js';
 import type { WorkService } from './work.js';
 
-const statusNames: Record<IssueView['status'], string> = {
-  triage: '待分诊', backlog: '待办', planned: '已计划', active: '进行中', review: '审核中', done: '已完成', cancelled: '已取消',
-};
 const kindNames = { feature: '需求', issue: '缺陷' } as const;
 
 /** One CSV cell: quoted when needed, and guarded against spreadsheet formula injection. */
@@ -41,7 +38,7 @@ export class DataExportService {
     }
     const header = ['编号', '标题', '类型', '状态', '优先级', '执行人', '模块', '里程碑', '标签', '估算工时', '目标日期', '承诺完成', '创建时间', '完成时间'];
     const rows = items.map(issue => [
-      issue.key, issue.title, kindNames[issue.kind], statusNames[issue.status], issuePriorityLabels[issue.priority], issue.assignee?.name ?? '',
+      issue.key, issue.title, kindNames[issue.kind], issue.statusName, issue.priorityLabel, issue.assignee?.name ?? '',
       issue.moduleId ? moduleNames.get(issue.moduleId) ?? '' : '', issue.milestoneId ? milestoneNames.get(issue.milestoneId) ?? '' : '',
       issue.labels.join('、'), issue.estimateHours ?? '', issue.targetDate ?? '', issue.committedDueAt ?? '', issue.createdAt, issue.actualCompletedAt ?? '',
     ]);

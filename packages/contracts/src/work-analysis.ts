@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { issuePrioritySchema, type IssuePriority } from './priorities.js';
+import type { ProjectStatusColor } from './project-statuses.js';
 import type { AssignmentStatus, IssueKind, IssueStatus } from './index.js';
 
 export const workAnalysisMetricSchema = z.enum([
@@ -43,6 +44,12 @@ export type WorkAnalysisIssue = {
   kind: IssueKind;
   priority: IssuePriority;
   status: IssueStatus;
+  /** How the issue's project names its status and priority. */
+  statusId: string;
+  statusName: string;
+  statusColor: ProjectStatusColor;
+  priorityLabel: string;
+  priorityColor: ProjectStatusColor;
   assignmentStatus: AssignmentStatus | null;
   assignee: WorkAnalysisPerson | null;
   reviewer: WorkAnalysisPerson | null;
@@ -92,6 +99,8 @@ export type WorkAnalysisView = {
   counts: Record<WorkAnalysisMetric, number>;
   byStatus: Record<IssueStatus, number>;
   byPriority: Record<IssuePriority, number>;
+  /** Counts per project status, in stage order; statuses without work are left out. */
+  byProjectStatus: Array<{ projectId: string; statusId: string; name: string; stage: IssueStatus; color: ProjectStatusColor; count: number }>;
   durations: {
     averageAgeSeconds: number | null;
     ageKnownCount: number;

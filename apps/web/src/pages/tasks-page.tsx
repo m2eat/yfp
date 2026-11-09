@@ -13,11 +13,11 @@ import { ThreadPanel } from "@/components/thread-panel";
 import { WorkAnalysisSurface } from "@/components/work-analysis";
 import {
   ScheduleProposalSurface,
-  WorkStatusTag,
+  ItemPriorityTag,
+  ItemStatusTag,
   WorkSurface,
   invalidateWorkData,
   workKindMeta,
-  workPriorityMeta,
   workStatusMeta,
 } from "@/components/work-view";
 import { projectHref, useWorkContext, useWorkspace } from "@/components/workspace";
@@ -42,6 +42,7 @@ import {
   workApi,
 } from "@/lib/work-api";
 import "./tasks-page.css";
+import { priorityChoices, useProjectWorkflow } from "@/lib/work-workflow";
 import { endpoint } from "@/lib/api";
 import { IssueImportDialog } from "@/components/issue-import-dialog";
 
@@ -66,7 +67,6 @@ const simpleStatusTransitions: Record<WorkStatus, TransitionStatus[]> = {
 };
 
 const kindOptions = Object.entries(workKindMeta).map(([value, label]) => ({ value, label }));
-const priorityOptions = Object.entries(workPriorityMeta).map(([value, meta]) => ({ value, label: meta.label }));
 
 type IssueFormValues = {
   title?: string;
@@ -141,7 +141,9 @@ function issueResource(id: string): MarkdownViewSource {
   return { owner: "work", type: "issue", contractVersion: 1, id };
 }
 
-function IssueFields({ people, scenario, disabled = false, includePeople = true, markdown, source, modules = [], currentModuleId = null, milestones = [], currentMilestoneId = null, labels = [] }: {
+function IssueFields({ projectId, currentPriority, people, scenario, disabled = false, includePeople = true, markdown, source, modules = [], currentModuleId = null, milestones = [], currentMilestoneId = null, labels = [] }: {
+  projectId: string;
+  currentPriority?: WorkPriority;
   people: WorkPerson[];
   modules?: ProjectModuleView[];
   currentModuleId?: string | null;
@@ -156,6 +158,7 @@ function IssueFields({ people, scenario, disabled = false, includePeople = true,
 }) {
   const visible = new Set(scenario.visibleFields);
   const strict = scenario.preset === "strict";
+  const workflow = useProjectWorkflow(projectId);
   const peopleOptions = [{ value: "", label: "未指定" }, ...people.filter(person => person.active).map(person => ({ value: person.id, label: person.name }))];
   const moduleOptions = [{ value: "", label: "不指定" }, ...modules
     .filter(module => !module.archived || module.id === currentModuleId)
@@ -167,7 +170,7 @@ function IssueFields({ people, scenario, disabled = false, includePeople = true,
     <Form.Input disabled={disabled} field="title" label="标题" placeholder="一句话描述要做的事" maxLength={200} rules={[{ required: true, message: "请输入标题。" }]} />
     <div className="grid gap-4 sm:grid-cols-2">
       <Form.Select disabled={disabled} field="kind" label="类型" optionList={kindOptions} />
-      {visible.has("priority") ? <Form.Select disabled={disabled} field="priority" label="优先级" optionList={priorityOptions} /> : null}
+      {visible.has("priority") ? <Form.Select disabled={disabled} field="priority" label="优先级" optionList={priorityChoices(workflow.data, currentPriority)} /> : null}
       {moduleOptions.length > 1 ? <Form.Select disabled={disabled} extraText={includePeople ? "未指定评审人时使用模块的默认评审人。" : undefined} field="moduleId" label="模块" optionList={moduleOptions} /> : null}
       {milestoneOptions.length > 1 ? <Form.Select disabled={disabled} field="milestoneId" label="里程碑" optionList={milestoneOptions} /> : null}
     </div>
@@ -298,7 +301,7 @@ export function CreateWorkSurface({ projectId, mode }: { projectId: string; mode
     {capturedScenario.preset === "simple" ? <Banner bordered closeIcon={null} description="保存后由项目管理者直接分派；实际负责人确认后可开始和完成，无需工时、容量或审核。" fullMode={false} title="简洁协作" type="info" /> : null}
     {scenarioNotice}
     <Form<IssueFormValues> autoScrollToError onSubmitFail={focusFirstInvalidField} className="work-create-form" initValues={{ kind: "feature", priority: "medium" }} key={`${mode}:${projectId}:${formEpoch}`} onValueChange={() => setDirty(true)} onSubmit={createOfficial}>
-      <IssueFields disabled={scenarioChanged} labels={(projectLabels.data ?? []).map(item => item.label)} milestones={milestones.data ?? []} modules={modules.data ?? []} people={people} scenario={capturedScenario} />
+      <IssueFields disabled={scenarioChanged} projectId={projectId} labels={(projectLabels.data ?? []).map(item => item.label)} milestones={milestones.data ?? []} modules={modules.data ?? []} people={people} scenario={capturedScenario} />
       {error ? <Banner bordered description={error} fullMode={false} title="无法创建需求" type="danger" /> : null}
       <Button className="work-create-form__submit" disabled={scenarioChanged} theme="solid" htmlType="submit" loading={createIssue.isPending}>创建需求</Button>
     </Form>
@@ -432,7 +435,7 @@ function DetailEditor({ item, people, scenario, onSaved }: { item: WorkItem; peo
   return <Form<IssueFormValues> autoScrollToError onSubmitFail={focusFirstInvalidField} className="work-detail-editor"
     initValues={{ title: draftItem.title, body: draftItem.body, acceptance: draftItem.acceptance, kind: draftItem.kind, priority: draftItem.priority, estimateHours: draftItem.estimateHours === null ? "" : String(draftItem.estimateHours), targetDate: draftItem.targetDate ?? undefined, reviewerId: draftItem.reviewerId, acceptorId: draftItem.acceptorId, moduleId: draftItem.moduleId ?? "", milestoneId: draftItem.milestoneId ?? "", labels: draftItem.labels }}
     key={`${draftItem.id}:${draftItem.rowVersion}`} onValueChange={() => setDirty(true)} onSubmit={submit}>{draftItem.rowVersion !== item.rowVersion ? <Banner closeIcon={null} fullMode={false} type="warning" title="内容已被更新" description="上方详情已显示最新事实；你的输入和原始版本仍保留。核对后可取消本次编辑，再从最新版本重新编辑。" /> : null}
-  <IssueFields currentMilestoneId={item.milestoneId} currentModuleId={item.moduleId} includePeople labels={(projectLabels.data ?? []).map(entry => entry.label)} milestones={milestones.data ?? []} markdown={{ body: draftItem.body, acceptance: draftItem.acceptance }} modules={modules.data ?? []} people={people} scenario={scenario} source={issueResource(item.id)} />
+  <IssueFields currentMilestoneId={item.milestoneId} currentModuleId={item.moduleId} currentPriority={item.priority} projectId={item.projectId} includePeople labels={(projectLabels.data ?? []).map(entry => entry.label)} milestones={milestones.data ?? []} markdown={{ body: draftItem.body, acceptance: draftItem.acceptance }} modules={modules.data ?? []} people={people} scenario={scenario} source={issueResource(item.id)} />
   {error ? <Banner bordered description={error} fullMode={false} title="未保存" type="danger" /> : null}
   <div className="flex gap-2">
     <Button theme="solid" htmlType="submit" loading={save.isPending}>保存</Button>
@@ -686,9 +689,9 @@ export function TaskDetailSurface({ taskId, initialIntent, embedded = false }: {
     <header className="work-detail-surface__heading">
       <div>
         <div className="work-detail-surface__tags">
-          <WorkStatusTag status={item.status} />
+          <ItemStatusTag item={item} />
           <Tag color="grey" size="small" type="ghost">{workKindMeta[item.kind]}</Tag>
-          {itemScenario.visibleFields.includes("priority") ? <Tag color={workPriorityMeta[item.priority].color} size="small" type="ghost">{workPriorityMeta[item.priority].label}优先级</Tag> : null}
+          {itemScenario.visibleFields.includes("priority") ? <ItemPriorityTag item={item} suffix="优先级" /> : null}
           <Tag color={simpleWorkflow ? "cyan" : "purple"} size="small" type="light">{simpleWorkflow ? "简洁协作" : "严格安排"} · 配置 v{item.workflow.scenarioVersion}</Tag>
           {item.assignmentStatus === "pending_ack" ? <Tag color="orange" size="small">待确认安排</Tag> : null}
           {item.blockedReason ? <Tag color="red" size="small">已阻塞</Tag> : null}
@@ -837,7 +840,7 @@ function IntakeDecision({ intake, scenario, pending, error, onAccept, onReject, 
         if (!input) return setValidationError("请填写正式需求标题和有效工时。");
         setValidationError(null);
         onAccept({ ...input, scenarioVersion: capturedScenario.version }, markClean);
-      }}><IssueFields markdown={{ body: intake.body }} people={[]} includePeople={false} scenario={capturedScenario} />
+      }}><IssueFields markdown={{ body: intake.body }} people={[]} includePeople={false} projectId={intake.projectId} scenario={capturedScenario} />
       <div className="flex gap-2"><Button htmlType="submit" loading={pending}>接收并创建</Button><Button disabled={pending} onClick={close} theme="outline">取消</Button></div></Form>
     </div>
     <div hidden={mode !== "reject"}>

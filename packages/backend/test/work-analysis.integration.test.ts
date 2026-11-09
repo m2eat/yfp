@@ -126,6 +126,18 @@ function query(f: Fixture, input: Partial<WorkAnalysisInput> = {}) {
 }
 
 describe('D03.2 authorized management analysis', () => {
+  it('names each item status and priority as its project does and counts work per project status', async () => {
+    const f = await fixture();
+    const workflow = await work.createStatus(f.manager, f.rootId, { name: '需求池', stage: 'backlog', color: 'amber' });
+    const pool = workflow.statuses.find(status => status.name === '需求池')!;
+    await work.updatePriorityLevel(f.manager, f.rootId, 'medium', { label: 'P2', color: 'blue', description: '', enabled: true });
+    await seedIssue(f, { title: '默认', priority: 'medium' });
+    await seedIssue(f, { title: '池中', statusId: pool.id });
+    const view = await query(f);
+    expect(view.byProjectStatus.filter(entry => entry.projectId === f.rootId).map(entry => [entry.name, entry.stage, entry.count])).toEqual([['待规划', 'backlog', 1], ['需求池', 'backlog', 1]]);
+    expect(view.items.find(item => item.title === '池中')).toMatchObject({ statusId: pool.id, statusName: '需求池', statusColor: 'amber', priorityLabel: 'P2' });
+  });
+
   it('uses one authorized unique collection for hierarchy counts and paginated drilldowns', async () => {
     const f = await fixture();
     const own = await work.createIssue(f.manager, f.rootId, { title: '实际业务创建', body: '', acceptance: '可下钻', estimateHours: 4, targetDate: null });

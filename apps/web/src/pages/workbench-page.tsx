@@ -7,7 +7,7 @@ import type { IssueStatus, PersonalWorkFocus, PersonalWorkItemView, PersonalWork
 import { EmptyPanel, IssueKey } from "@/components/states";
 import { useWorkContext, useWorkspace } from "@/components/workspace";
 import { useWorkspacePanel } from "@/components/workspace-panel";
-import { WorkCard, WorkStatusTag } from "@/components/work-view";
+import { ItemStatusTag, WorkCard } from "@/components/work-view";
 import { workApi } from "@/lib/work-api";
 import { formatDate, formatDateTime } from "@/lib/format";
 import "./workbench-page.css";
@@ -59,7 +59,7 @@ function ArrangementCard({ item, projectName, onOpen }: { item: PersonalWorkItem
     <div className="personal-arrangement__content">
       <span className="personal-arrangement__project">{projectName}</span>
       <Button className="personal-arrangement__title" theme="borderless" type="tertiary" onClick={() => onOpen(item.id)}><IssueKey value={item.key} />{item.title}</Button>
-      <div className="personal-arrangement__state"><WorkStatusTag status={item.status} />{item.assignmentStatus === "pending_ack" ? <Tag color="orange" size="small">待我确认{simple ? "分派" : "安排"}</Tag> : item.assignmentStatus === "conflict" ? <Tag color="red" size="small">已反馈冲突</Tag> : item.assignmentStatus === "accepted" ? <Tag color="green" size="small">已确认{simple ? "分派" : "安排"}</Tag> : null}</div>
+      <div className="personal-arrangement__state"><ItemStatusTag item={item} />{item.assignmentStatus === "pending_ack" ? <Tag color="orange" size="small">待我确认{simple ? "分派" : "安排"}</Tag> : item.assignmentStatus === "conflict" ? <Tag color="red" size="small">已反馈冲突</Tag> : item.assignmentStatus === "accepted" ? <Tag color="green" size="small">已确认{simple ? "分派" : "安排"}</Tag> : null}</div>
       <dl className="personal-arrangement__dates">
         <div><dt>计划区间</dt><dd>{item.plannedStart || item.plannedEnd ? `${item.plannedStart ? formatDate(item.plannedStart) : "开始待定"} — ${item.plannedEnd ? formatDate(item.plannedEnd) : "结束待定"}` : simple ? "按负责人确认后推进" : "尚未排定"}</dd></div>
         <div><dt>{item.committedDueAt ? "承诺截止" : item.proposedDueAt ? "拟定截止" : "目标日期"}</dt><dd>{item.committedDueAt ? formatDateTime(item.committedDueAt) : item.proposedDueAt ? formatDateTime(item.proposedDueAt) : item.targetDate ? formatDate(item.targetDate) : "尚未设置"}</dd></div>

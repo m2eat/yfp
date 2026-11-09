@@ -1,7 +1,10 @@
 import {
+  defaultPriorityColors,
+  issuePriorityLabels,
   workAnalysisQuerySchema,
   type Actor,
   type IssuePriority,
+  type ProjectStatusColor,
   type WorkAnalysisInput,
   type WorkAnalysisIssue,
   type WorkAnalysisLoad,
@@ -27,6 +30,11 @@ type PageIssue = {
   kind: 'feature' | 'issue';
   priority: IssuePriority;
   status: WorkAnalysisIssue['status'];
+  statusId: string;
+  statusName: string;
+  statusColor: ProjectStatusColor;
+  priorityLabel: string | null;
+  priorityColor: ProjectStatusColor | null;
   assignmentStatus: WorkAnalysisIssue['assignmentStatus'];
   targetDate: string | null;
   committedDueAt: string | null;
@@ -139,6 +147,7 @@ export async function queryWorkAnalysis(
     const commonWhere = issueWhere(actor, scopeIds, query);
     const metricWhere = metricPredicate('i', query.metric, bounds, actor.tenantId, bounds.timezone);
     const summary = await summaryFor(db, commonWhere, bounds, query.metric, actor.tenantId);
+    const byProjectStatus = await projectStatusCountsFor(db, commonWhere);
     const histories = await historySummaryFor(db, commonWhere, bounds, actor.tenantId);
     const page = await pageFor(db, commonWhere, metricWhere, query);
     const events = page.length === 0 ? [] : await eventsFor(db, actor.tenantId, page.map(item => item.id));
@@ -206,6 +215,7 @@ export async function queryWorkAnalysis(
         done: number(summary.doneStatus),
         cancelled: number(summary.cancelledStatus),
       },
+      byProjectStatus,
       byPriority: {
         urgent: number(summary.urgentPriority),
         high: number(summary.highPriority),
@@ -582,6 +592,17 @@ async function historySummaryFor(
   return result.rows[0] as HistorySummaryRow ?? { reviewSeconds: 0, reviewUnknown: 0, blockedSeconds: 0, blockedUnknown: 0 };
 }
 
+async function projectStatusCountsFor(db: AnalysisDatabase, where: SQL): Promise<WorkAnalysisView['byProjectStatus']> {
+  const result = await db.execute(sql`
+    select status.project_id as "projectId", status.id as "statusId", status.name, status.stage, status.color, count(*)::int as count
+    from issues i inner join project_statuses status on status.tenant_id = i.tenant_id and status.id = i.status_id
+    where ${where}
+    group by status.project_id, status.id, status.name, status.stage, status.color, status.position
+    order by status.project_id, array_position(array['triage','backlog','planned','active','review','done','cancelled'], status.stage), status.position
+  `);
+  return (result.rows as WorkAnalysisView['byProjectStatus']).map(row => ({ ...row, count: Number(row.count) }));
+}
+
 async function pageFor(
   db: AnalysisDatabase,
   where: SQL,
@@ -592,6 +613,8 @@ async function pageFor(
   const result = await db.execute(sql`
     select
       i.id, i.project_id as "projectId", project.name as "projectName", i.title, i.kind, i.priority, i.status,
+      i.status_id as "statusId", status.name as "statusName", status.color as "statusColor",
+      priority_setting.label as "priorityLabel", priority_setting.color as "priorityColor",
       i.assignment_status as "assignmentStatus", i.target_date as "targetDate", i.committed_due_at as "committedDueAt",
       i.updated_at as "updatedAt", i.row_version as "rowVersion", i.estimate_hours as "estimateHours",
       i.actual_started_at as "actualStartedAt", i.actual_completed_at as "actualCompletedAt", i.blocked_reason as "blockedReason",
@@ -600,6 +623,9 @@ async function pageFor(
       acceptor.id as "acceptorId", acceptor.name as "acceptorName", acceptor.active as "acceptorActive"
     from issues i
     inner join projects project on project.tenant_id = i.tenant_id and project.id = i.project_id
+    inner join project_statuses status on status.tenant_id = i.tenant_id and status.id = i.status_id
+    left join project_priority_settings priority_setting on priority_setting.tenant_id = i.tenant_id
+      and priority_setting.project_id = i.project_id and priority_setting.level = i.priority
     left join people assignee on assignee.tenant_id = i.tenant_id and assignee.id = i.assignee_id
     left join people reviewer on reviewer.tenant_id = i.tenant_id and reviewer.id = i.reviewer_id
     left join people acceptor on acceptor.tenant_id = i.tenant_id and acceptor.id = i.acceptor_id
@@ -803,6 +829,11 @@ function toIssue(issue: PageIssue, history: IssueHistory | undefined, bounds: Bo
     kind: issue.kind,
     priority: issue.priority,
     status: issue.status,
+    statusId: issue.statusId,
+    statusName: issue.statusName,
+    statusColor: issue.statusColor,
+    priorityLabel: issue.priorityLabel ?? issuePriorityLabels[issue.priority],
+    priorityColor: issue.priorityColor ?? defaultPriorityColors[issue.priority],
     assignmentStatus: issue.assignmentStatus,
     assignee: personFromPage(issue.assigneeId, issue.assigneeName, issue.assigneeActive),
     reviewer: personFromPage(issue.reviewerId, issue.reviewerName, issue.reviewerActive),
@@ -910,6 +941,7 @@ function emptyAnalysis(
     counts: zeroMetrics,
     byStatus: { triage: 0, backlog: 0, planned: 0, active: 0, review: 0, done: 0, cancelled: 0 },
     byPriority: { urgent: 0, high: 0, medium: 0, low: 0, none: 0 },
+    byProjectStatus: [],
     durations: {
       averageAgeSeconds: null, ageKnownCount: 0, ageUnknownCount: 0,
       averageCompletionSeconds: null, completionKnownCount: 0, completionUnknownCount: 0,

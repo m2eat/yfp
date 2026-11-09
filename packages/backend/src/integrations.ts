@@ -298,7 +298,7 @@ export class IntegrationService {
   private async applyAcceptance(execution: ModuleJobExecution, event: CallbackEvent, actor: Actor): Promise<void> {
     const work = this.workService();
     try {
-      await work.transitionIssue(actor, event.objectId, { status: 'done', version: event.objectVersion });
+      await work.transitionIssue(actor, event.objectId, { status: 'done', version: event.objectVersion }, undefined, 'webhook');
     } catch (error) {
       // A retry after the acceptance already went through finds the item done at the next version.
       const issue = await work.getIssue(actor, event.objectId).catch(() => null);

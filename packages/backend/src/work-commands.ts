@@ -5,6 +5,7 @@ import {
   issueInputSchema,
   issueUpdateInputSchema,
   markdownContentSchema,
+  moveIssueStatusInputSchema,
   resourceRefSchema,
   simpleIssueAssignmentInputSchema,
   transitionInputSchema,
@@ -28,6 +29,7 @@ const editableIssueFields = [
 export const createIssueCommandInput = z.object({ projectId: id, issue: issueInputSchema }).strict();
 export const updateIssueCommandInput = z.object({ issueId: id, changes: issueUpdateInputSchema }).strict();
 export const transitionIssueCommandInput = z.object({ issueId: id, transition: transitionInputSchema }).strict();
+export const moveIssueStatusCommandInput = z.object({ issueId: id, move: moveIssueStatusInputSchema }).strict();
 export const assignSimpleIssueCommandInput = z.object({ issueId: id, assignment: simpleIssueAssignmentInputSchema }).strict();
 export const batchUpdateIssuesCommandInput = z.object({
   items: z.array(z.object({ issueId: id, changes: issueUpdateInputSchema }).strict()).min(1).max(20)
@@ -111,6 +113,29 @@ export function createWorkCommands(runtime: Runtime, work: WorkService, collabor
     async execute(actor, input, via) {
       const issue = await work.transitionIssue(actor, input.issueId, input.transition, via.kind === 'agent' ? via.run : undefined);
       return { result: issue, subject: issueRef(issue.id), summary: `将工作项「${issue.title}」改为 ${issue.status}` };
+    },
+  };
+
+  // Undoable: a move within a stage records no start or completion facts.
+  const moveIssueStatus: CommandDefinition<z.output<typeof moveIssueStatusCommandInput>, IssueView> = {
+    name: 'work.move_issue_status',
+    owner: 'work',
+    risk: 'direct',
+    input: moveIssueStatusCommandInput,
+    async execute(actor, input, via) {
+      const before = await work.getIssue(actor, input.issueId);
+      const moved = await work.moveIssueStatus(actor, input.issueId, input.move, via.kind === 'agent' ? via.run : undefined);
+      const target = (await work.listStatuses(actor, moved.projectId)).find(status => status.id === moved.statusId);
+      return {
+        result: moved, subject: issueRef(moved.id), summary: `将工作项「${moved.title}」移到「${target?.name ?? moved.status}」`,
+        undo: { issueId: moved.id, rowVersion: moved.rowVersion, previousStatusId: before.statusId },
+      };
+    },
+    async undo(actor, data) {
+      const { issueId, rowVersion, previousStatusId } = z.object({
+        issueId: id, rowVersion: z.number().int().positive(), previousStatusId: id,
+      }).parse(data);
+      await work.moveIssueStatus(actor, issueId, { version: rowVersion, statusId: previousStatusId }).catch(staleUndo);
     },
   };
 
@@ -224,7 +249,7 @@ export function createWorkCommands(runtime: Runtime, work: WorkService, collabor
     },
   };
 
-  return [createIssue, updateIssue, transitionIssue, publishComment, assignSimpleIssue, batchUpdateIssues, setDependencies, messagePeople];
+  return [createIssue, updateIssue, transitionIssue, moveIssueStatus, publishComment, assignSimpleIssue, batchUpdateIssues, setDependencies, messagePeople];
 }
 
 function batchSummary(issues: readonly IssueView[]): string {

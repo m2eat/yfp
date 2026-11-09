@@ -1,7 +1,8 @@
 import { sql } from 'drizzle-orm';
 import { pgTable, uuid, text, boolean, integer, doublePrecision, timestamp, date, jsonb, bigserial, primaryKey, unique, uniqueIndex, foreignKey, check, index } from 'drizzle-orm/pg-core';
 import type { PgTableExtraConfigValue } from 'drizzle-orm/pg-core';
-import type { ProposalContent, IssueStatus, AssignmentStatus, RunStatus, IssueKind, IssuePriority, AssistantScope, ResourceRef, AssistantCapabilitySnapshot, AssistantTaskInput, NotificationSource, WorkScenario, IssueWorkflow } from '@yfp/contracts';
+import type { DomainEventVia } from './event-schema.js';
+import type { ProposalContent, IssueStatus, AssignmentStatus, RunStatus, IssueKind, IssuePriority, ProjectStatusColor, AssistantScope, ResourceRef, AssistantCapabilitySnapshot, AssistantTaskInput, NotificationSource, WorkScenario, IssueWorkflow } from '@yfp/contracts';
 
 export const tenants = pgTable('tenants', {
   id: uuid().defaultRandom().primaryKey(), name: text().notNull(),
@@ -178,6 +179,25 @@ export const capacityWindows = pgTable('capacity_windows', {
   check('capacity_monday', sql`extract(isodow from ${t.weekStart}) = 1`),
   check('capacity_hours_bounds', sql`${t.grossHours} between 0 and 168 and ${t.unavailableHours} between 0 and 168 and ${t.fixedHours} between 0 and 168 and ${t.bufferHours} between 0 and 168`),
 ]);
+/**
+ * A project's named position inside one fixed stage. A trigger gives every new project one status per stage, and
+ * issues inserted or moved to another stage without naming a status land on the stage's first active status.
+ */
+export const projectStatuses = pgTable('project_statuses', {
+  id: uuid().defaultRandom().primaryKey(), tenantId: uuid('tenant_id').notNull(), projectId: uuid('project_id').notNull(),
+  name: text().notNull(), stage: text().$type<IssueStatus>().notNull(), color: text().$type<ProjectStatusColor>().notNull(),
+  position: integer().notNull(), description: text().notNull().default(''), archived: boolean().notNull().default(false),
+  rowVersion: integer('row_version').notNull().default(1),
+  createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' }).notNull().defaultNow(),
+}, (t): PgTableExtraConfigValue[] => [unique().on(t.tenantId, t.id), unique('project_statuses_stage_unique').on(t.tenantId, t.projectId, t.id, t.stage),
+  foreignKey({ columns: [t.tenantId, t.projectId], foreignColumns: [projects.tenantId, projects.id] }).onDelete('cascade'),
+  uniqueIndex('project_statuses_name_unique').on(t.tenantId, t.projectId, sql`lower(${t.name})`).where(sql`not ${t.archived}`),
+  index('project_statuses_stage_idx').on(t.tenantId, t.projectId, t.stage, t.position),
+  check('project_status_stage', sql`${t.stage} in ('triage','backlog','planned','active','review','done','cancelled')`),
+  check('project_status_color', sql`${t.color} in ('grey','blue','cyan','green','orange','red','purple','violet','indigo','teal','amber','pink')`),
+  check('project_status_name', sql`char_length(${t.name}) between 1 and 30 and ${t.name} = btrim(${t.name})`),
+  check('project_status_description', sql`char_length(${t.description}) <= 200`),
+]);
 export const issues = pgTable('issues', {
   id: uuid().defaultRandom().primaryKey(), tenantId: uuid('tenant_id').notNull(), projectId: uuid('project_id').notNull(), teamId: uuid('team_id').notNull(),
   title: text().notNull(), body: text().notNull().default(''), acceptance: text().notNull().default(''), ownerId: uuid('owner_id'),
@@ -195,7 +215,10 @@ export const issues = pgTable('issues', {
   moduleId: uuid('module_id'), milestoneId: uuid('milestone_id'),
   /** Free-form labels; suggestions come from labels already used in the project. */
   labels: text().array().notNull().default(sql`'{}'::text[]`),
+  /** Set by the database when omitted; always a status of the issue's project in the issue's stage. */
+  statusId: uuid('status_id').notNull().$defaultFn(() => sql`null`),
 }, t => [unique().on(t.tenantId, t.id),
+  foreignKey({ columns: [t.tenantId, t.projectId, t.statusId, t.status], foreignColumns: [projectStatuses.tenantId, projectStatuses.projectId, projectStatuses.id, projectStatuses.stage], name: 'issues_status_fk' }),
   check('issue_labels', sql`cardinality(${t.labels}) <= 10`),
   index('issues_labels_idx').using('gin', t.labels),
   foreignKey({ columns: [t.tenantId, t.milestoneId], foreignColumns: [milestones.tenantId, milestones.id] }),
@@ -218,6 +241,23 @@ export const issues = pgTable('issues', {
     and ${t.workflow}->>'preset' in ('strict','simple') and ${t.workflow}->'contractVersion' = '1'::jsonb
     and jsonb_typeof(${t.workflow}->'scenarioVersion') = 'number' and (${t.workflow}->>'scenarioVersion') ~ '^[1-9][0-9]*$'`),
   index('issues_project_idx').on(t.tenantId, t.projectId),
+]);
+/** Every change of an issue's status, from its creation on; a stage change is a status change. */
+export const issueStatusChanges = pgTable('issue_status_changes', {
+  id: uuid().defaultRandom().primaryKey(), tenantId: uuid('tenant_id').notNull(), issueId: uuid('issue_id').notNull(),
+  fromStatusId: uuid('from_status_id'), toStatusId: uuid('to_status_id').notNull(),
+  fromStage: text('from_stage').$type<IssueStatus>(), toStage: text('to_stage').$type<IssueStatus>().notNull(),
+  actorId: uuid('actor_id').notNull(), via: text().$type<DomainEventVia>().notNull(), runId: uuid('run_id'), note: text(),
+  createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' }).notNull().defaultNow(),
+}, t => [
+  foreignKey({ columns: [t.tenantId, t.issueId], foreignColumns: [issues.tenantId, issues.id] }).onDelete('cascade'),
+  foreignKey({ columns: [t.tenantId, t.fromStatusId], foreignColumns: [projectStatuses.tenantId, projectStatuses.id] }).onDelete('cascade'),
+  foreignKey({ columns: [t.tenantId, t.toStatusId], foreignColumns: [projectStatuses.tenantId, projectStatuses.id] }).onDelete('cascade'),
+  foreignKey({ columns: [t.tenantId, t.actorId], foreignColumns: [people.tenantId, people.id] }),
+  check('issue_status_change_via', sql`${t.via} in ('ui','agent','automation','webhook','system')`),
+  check('issue_status_change_from', sql`(${t.fromStatusId} is null) = (${t.fromStage} is null)`),
+  check('issue_status_change_note', sql`${t.note} is null or char_length(${t.note}) <= 2000`),
+  index('issue_status_changes_issue_idx').on(t.tenantId, t.issueId, t.createdAt),
 ]);
 export const issueFeatureHistories = pgTable('issue_feature_histories', {
   id: uuid().defaultRandom().primaryKey(), tenantId: uuid('tenant_id').notNull(), issueId: uuid('issue_id').notNull(),

@@ -198,6 +198,8 @@ async function cleanupTenant(tenantId: string, personIds: string[]): Promise<voi
     issue_dependencies: true,
     issue_feature_histories: true,
     issue_feature_history_links: true,
+    // Removed by cascade with their issues and projects.
+    issue_status_changes: true,
     issues: true,
     memberships: true,
     role_grants: true,
@@ -205,6 +207,7 @@ async function cleanupTenant(tenantId: string, personIds: string[]): Promise<voi
     notifications: true,
     people: true,
     projects: true,
+    project_statuses: true,
     proposals: true,
     run_events: true,
     runs: true,

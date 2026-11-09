@@ -99,7 +99,11 @@ export const approveInputSchema = z.object({ version: z.number().int().positive(
 export const responseInputSchema = z.object({
   version: z.number().int().positive(), response: z.enum(['accept', 'conflict']), note: text(2000),
 }).strict().refine(value => value.response !== 'conflict' || value.note.length > 0, '反馈冲突时请填写原因');
-export const transitionInputSchema = z.object({ version: z.number().int().positive(), status: z.enum(['active', 'review', 'done', 'cancelled']) }).strict();
+export const transitionInputSchema = z.object({
+  version: z.number().int().positive(), status: z.enum(['active', 'review', 'done', 'cancelled']),
+  /** A status of the target stage; without one the issue lands on the stage's first status. */
+  statusId: idSchema.optional(),
+}).strict();
 export const blockInputSchema = z.object({ version: z.number().int().positive(), reason: text(2000).nullable() }).strict();
 export const returnInputSchema = z.object({ version: z.number().int().positive(), reason: text(2000).min(1) }).strict();
 export const reopenInputSchema = z.object({ version: z.number().int().positive(), reason: text(2000).min(1) }).strict();
@@ -406,7 +410,7 @@ export type IssueView = {
   number: number; key: string; moduleId: string | null; milestoneId: string | null; labels: string[];
   id: string; projectId: string; teamId: string; title: string; body: string; acceptance: string;
   ownerId: string | null; priority: IssuePriority; kind: IssueKind; estimateHours: number | null; targetDate: string | null;
-  reviewerId: string | null; acceptorId: string | null; status: IssueStatus; assigneeId: string | null; assignee: PersonView | null;
+  reviewerId: string | null; acceptorId: string | null; status: IssueStatus; statusId: string; assigneeId: string | null; assignee: PersonView | null;
   assignmentStatus: AssignmentStatus | null; proposedDueAt: string | null; committedDueAt: string | null; responseNote: string | null;
   plannedStart: string | null; plannedEnd: string | null; blockedReason: string | null; actualStartedAt: string | null; actualCompletedAt: string | null;
   dependencyIds: string[]; dependencySummaries: DependencySummary[];
@@ -502,3 +506,4 @@ export * from './commands.js';
 export * from './access.js';
 export * from './automations.js';
 export * from './priorities.js';
+export * from './project-statuses.js';

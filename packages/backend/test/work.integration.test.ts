@@ -12,6 +12,7 @@ import {
   issueDependencies,
   issueFeatureHistories,
   issueFeatureHistoryLinks,
+  issueStatusChanges,
   issues,
   memberships,
   moduleJobs,
@@ -20,6 +21,7 @@ import {
   people,
   roleGrants,
   projects,
+  projectStatuses,
   proposals,
   runEvents,
   runs,
@@ -846,5 +848,89 @@ describe('真实数据库中的派单和员工反馈', () => {
     const approved = await work.approveProposal(f.manager, proposal.id, approval(proposal));
     expect(approved).toMatchObject({ status: 'applied', contentHash: proposal.contentHash, content: proposal.content });
     expect(await work.getIssue(f.manager, issue.id)).toMatchObject({ workflow: { preset: 'strict', scenarioVersion: 1 }, assignmentStatus: 'pending_ack' });
+  });
+});
+
+describe('项目状态与状态历史', () => {
+  async function simpleProject(f: Fixture) {
+    return work.updateScenario(f.manager, f.projectId, { expectedVersion: 1, settings: workScenarioDefaults('simple'), reason: '直接分派' });
+  }
+  async function addStatus(f: Fixture, name: string, stage: 'active' | 'done' | 'cancelled', position: number, archived = false) {
+    const [row] = await runtime.db.insert(projectStatuses).values({ tenantId: f.tenantId, projectId: f.projectId, name, stage, color: 'teal', position, archived }).returning();
+    return row!;
+  }
+  const simpleVersions = new Map<string, number>();
+  async function started(f: Fixture, title: string, statusId?: string) {
+    if (!simpleVersions.has(f.projectId)) simpleVersions.set(f.projectId, (await simpleProject(f)).version);
+    const issue = await work.createIssue(f.manager, f.projectId, { title, scenarioVersion: simpleVersions.get(f.projectId)! });
+    const assigned = await work.assignSimpleIssue(f.manager, issue.id, { version: issue.rowVersion, personId: f.employee.personId, reason: '负责实现' });
+    const accepted = await work.respondToIssue(f.employee, assigned.id, { version: assigned.rowVersion, response: 'accept', note: '' });
+    return work.transitionIssue(f.employee, accepted.id, { version: accepted.rowVersion, status: 'active', ...(statusId ? { statusId } : {}) });
+  }
+
+  it('每个项目有七个默认状态，工作项创建时落在所属阶段的第一个状态并记入历史', async () => {
+    const f = await fixture(false);
+    const statuses = await work.listStatuses(f.employee, f.projectId);
+    expect(statuses.map(status => [status.stage, status.name])).toEqual([
+      ['triage', '待分诊'], ['backlog', '待规划'], ['planned', '已计划'], ['active', '进行中'], ['review', '待验收'], ['done', '已完成'], ['cancelled', '已取消'],
+    ]);
+    await expect(work.listStatuses(f.outsider, f.projectId)).rejects.toMatchObject({ status: 403 });
+    const issue = await work.createIssue(f.manager, f.projectId, { title: '建立状态模型' });
+    expect(issue.statusId).toBe(statuses.find(status => status.stage === 'backlog')!.id);
+    expect(await work.listStatusChanges(f.manager, issue.id)).toMatchObject([
+      { fromStatusId: null, fromStage: null, toStatusId: issue.statusId, toStage: 'backlog', actorId: f.manager.personId, via: 'ui' },
+    ]);
+  });
+
+  it('流转可指定目标阶段的状态，未指定时落在阶段的第一个未停用状态', async () => {
+    const f = await fixture(false);
+    await addStatus(f, '开发中', 'active', -1, true);
+    const testing = await addStatus(f, '测试中', 'active', 1);
+    const other = await work.listStatuses(f.manager, f.projectId);
+    const defaultActive = other.find(status => status.stage === 'active' && status.name === '进行中')!;
+    const plain = await started(f, '默认状态');
+    expect(plain.statusId).toBe(defaultActive.id);
+    const chosen = await started(f, '指定状态', testing.id);
+    expect(chosen.statusId).toBe(testing.id);
+    const done = other.find(status => status.stage === 'done')!;
+    await expect(work.transitionIssue(f.employee, plain.id, { version: plain.rowVersion, status: 'done', statusId: testing.id }))
+      .rejects.toMatchObject({ code: 'STATUS_STAGE_MISMATCH' });
+    const finished = await work.transitionIssue(f.employee, plain.id, { version: plain.rowVersion, status: 'done', statusId: done.id });
+    expect(finished).toMatchObject({ status: 'done', statusId: done.id });
+    expect((await work.listStatusChanges(f.manager, plain.id)).map(change => change.toStage)).toEqual(['backlog', 'planned', 'active', 'done']);
+  });
+
+  it('阶段内移动只限负责人或项目负责人，已结束工作项的结论只有项目负责人能改', async () => {
+    const f = await fixture(false);
+    const testing = await addStatus(f, '测试中', 'active', 1);
+    const archived = await addStatus(f, '已废弃', 'active', 2, true);
+    const duplicate = await addStatus(f, '重复', 'cancelled', 1);
+    const issue = await started(f, '阶段内移动');
+    await expect(work.moveIssueStatus(f.manager, issue.id, { version: issue.rowVersion - 1, statusId: testing.id })).rejects.toMatchObject({ code: 'ISSUE_VERSION_CONFLICT' });
+    await expect(work.moveIssueStatus(f.employee, issue.id, { version: issue.rowVersion, statusId: archived.id })).rejects.toMatchObject({ code: 'STATUS_ARCHIVED' });
+    await expect(work.moveIssueStatus(f.employee, issue.id, { version: issue.rowVersion, statusId: duplicate.id })).rejects.toMatchObject({ code: 'STATUS_STAGE_MISMATCH' });
+    await expect(work.moveIssueStatus(f.employee, issue.id, { version: issue.rowVersion, statusId: issue.statusId })).rejects.toMatchObject({ code: 'STATUS_UNCHANGED' });
+    await expect(work.moveIssueStatus(f.outsider, issue.id, { version: issue.rowVersion, statusId: testing.id })).rejects.toMatchObject({ status: 403 });
+    const moved = await work.moveIssueStatus(f.employee, issue.id, { version: issue.rowVersion, statusId: testing.id, note: '提测' });
+    expect(moved).toMatchObject({ status: 'active', statusId: testing.id, rowVersion: issue.rowVersion + 1 });
+    expect((await work.listStatusChanges(f.manager, issue.id)).at(-1)).toMatchObject({
+      fromStatusId: issue.statusId, toStatusId: testing.id, fromStage: 'active', toStage: 'active', actorId: f.employee.personId, note: '提测',
+    });
+    const cancelled = await work.transitionIssue(f.manager, moved.id, { version: moved.rowVersion, status: 'cancelled' });
+    await expect(work.moveIssueStatus(f.employee, cancelled.id, { version: cancelled.rowVersion, statusId: duplicate.id })).rejects.toMatchObject({ code: 'STATUS_MOVE_DENIED' });
+    expect(await work.moveIssueStatus(f.manager, cancelled.id, { version: cancelled.rowVersion, statusId: duplicate.id })).toMatchObject({ statusId: duplicate.id });
+  });
+
+  it('数据库拒绝其他项目或其他阶段的状态，并拒绝改动仍在使用的状态所属阶段', async () => {
+    const f = await fixture(false);
+    const issue = await work.createIssue(f.manager, f.projectId, { title: '一致性' });
+    const [foreign] = await runtime.db.select().from(projectStatuses).where(and(eq(projectStatuses.projectId, f.privateProjectId), eq(projectStatuses.stage, 'backlog')));
+    await expect(runtime.db.update(issues).set({ statusId: foreign!.id }).where(eq(issues.id, issue.id))).rejects.toThrow();
+    const [active] = await runtime.db.select().from(projectStatuses).where(and(eq(projectStatuses.projectId, f.projectId), eq(projectStatuses.stage, 'active')));
+    await expect(runtime.db.update(issues).set({ statusId: active!.id }).where(eq(issues.id, issue.id))).rejects.toThrow();
+    await expect(runtime.db.update(projectStatuses).set({ stage: 'planned' }).where(eq(projectStatuses.id, issue.statusId))).rejects.toThrow();
+    const [raw] = await runtime.db.insert(issues).values({ tenantId: f.tenantId, projectId: f.projectId, teamId: (await runtime.db.select().from(projects).where(eq(projects.id, f.projectId)))[0]!.teamId, title: '直接写入', status: 'triage' }).returning();
+    expect(raw!.statusId).toBe((await work.listStatuses(f.manager, f.projectId)).find(status => status.stage === 'triage')!.id);
+    expect(await runtime.db.select().from(issueStatusChanges).where(eq(issueStatusChanges.issueId, raw!.id))).toEqual([]);
   });
 });

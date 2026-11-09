@@ -105,6 +105,12 @@ import {
   type UnlinkCodePullInput,
   type UpdateCodeConnectionInput,
   issuePriorityLabels,
+  issueStatusSchema,
+  moveIssueStatusInputSchema,
+  type IssueStatusChangeView,
+  type MoveIssueStatusInput,
+  type ProjectStatusView,
+  type StatusChangeVia,
 } from '@yfp/contracts';
 import {
   allocations,
@@ -114,9 +120,11 @@ import {
   feishuChats,
   issueCommitments,
   issueDependencies,
+  issueStatusChanges,
   issueFeatureHistories,
   issueFeatureHistoryLinks,
   issues,
+  projectStatuses,
   memberships,
   people,
   projectChatBindings,
@@ -184,6 +192,7 @@ type Transaction = Parameters<Parameters<Runtime['db']['transaction']>[0]>[0];
 type Executor = Runtime['db'] | Transaction;
 type ProjectRecord = typeof projects.$inferSelect;
 type IssueRecord = typeof issues.$inferSelect;
+type ProjectStatusRecord = typeof projectStatuses.$inferSelect;
 type NotificationReader = {
   enqueueEvent(tx: Transaction, input: NotificationEventInput): Promise<void>;
   listNotifications(actor: Actor): Promise<NotificationView[]>;
@@ -1347,6 +1356,7 @@ export class WorkService {
         workflow, status: issue.status === 'triage' && workflow.preset === 'simple' ? 'backlog' : issue.status,
         rowVersion: sql`${issues.rowVersion} + 1`, updatedAt: new Date().toISOString(),
       }).where(and(eq(issues.tenantId, actor.tenantId), eq(issues.id, issue.id))).returning();
+      await this.recordStatusChange(tx, actor, issue, updated!);
       await this.audit(tx, actor, 'issue.workflow_migrated', issue.id, {
         before: issue.workflow, after: workflow, previousStatus: issue.status, reason: parsed.reason,
       });
@@ -1370,6 +1380,7 @@ export class WorkService {
         status: 'planned', assigneeId: parsed.personId, assignmentStatus: 'pending_ack',
         responseNote: null, rowVersion: sql`${issues.rowVersion} + 1`, updatedAt: new Date().toISOString(),
       }).where(and(eq(issues.tenantId, actor.tenantId), eq(issues.id, issue.id))).returning();
+      await this.recordStatusChange(tx, actor, issue, updated!);
       await this.audit(tx, actor, 'issue.simple_assigned', issue.id, {
         priorAssigneeId: issue.assigneeId, assigneeId: parsed.personId, reason: parsed.reason, workflow: issue.workflow,
       });
@@ -1616,6 +1627,7 @@ export class WorkService {
         status: 'backlog', assigneeId: null, assignmentStatus: null,
         workflow,
       }).returning();
+      await this.recordStatusChange(tx, actor, null, issue!);
       await this.audit(tx, actor, 'issue.created', issue.id, { projectId });
       return (await this.toIssueViews(actor, [issue], await this.authorizedProjectIds(actor), tx))[0]!;
     });
@@ -1665,13 +1677,17 @@ export class WorkService {
     return updatedIssue;
   }
 
-  async transitionIssue(actor: Actor, issueId: string, input: TransitionInput, run?: { id: string; token: string }): Promise<IssueView> {
+  async transitionIssue(
+    actor: Actor, issueId: string, input: TransitionInput, run?: { id: string; token: string }, via: StatusChangeVia = run ? 'agent' : 'ui',
+  ): Promise<IssueView> {
     const parsed = transitionInputSchema.parse(input);
     const transition = () => tenantTransaction(this.runtime, actor, 'work', 'work.transition_issue', async tx => {
       const issue = await this.lockIssue(tx, actor.tenantId, issueId);
       if (run) await this.assertWritableRun(tx, actor, issue.projectId, run);
       const authorization = await this.requireWritableProject(actor, issue.projectId, false, tx);
       if (issue.rowVersion !== parsed.version) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
+      const target = parsed.statusId ? await this.requireActiveStatus(tx, actor.tenantId, issue.projectId, parsed.statusId) : null;
+      if (target && target.stage !== parsed.status) throw new DomainError(409, 'STATUS_STAGE_MISMATCH', '所选状态不属于目标阶段');
       const now = new Date().toISOString();
       if (issue.workflow.preset === 'simple' && parsed.status === 'review') {
         throw new DomainError(409, 'WORKFLOW_REVIEW_NOT_SUPPORTED', '简洁协作由当前负责人直接完成，不进入审核流程');
@@ -1719,12 +1735,14 @@ export class WorkService {
       }
       const [updated] = await tx.update(issues).set({
         status: parsed.status,
+        ...(target ? { statusId: target.id } : {}),
         actualStartedAt: parsed.status === 'active' ? (issue.actualStartedAt ?? now) : issue.actualStartedAt,
         actualCompletedAt: parsed.status === 'done' ? now : issue.actualCompletedAt,
         rowVersion: sql`${issues.rowVersion} + 1`,
         updatedAt: now,
       }).where(and(eq(issues.tenantId, actor.tenantId), eq(issues.id, issue.id), eq(issues.rowVersion, parsed.version))).returning();
       if (!updated) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
+      await this.recordStatusChange(tx, actor, issue, updated, { via, runId: run?.id ?? null });
       await this.audit(tx, actor, 'issue.transitioned', issue.id, { from: issue.status, to: parsed.status, version: parsed.version });
       if (parsed.status === 'review') {
         await this.enqueueNotification(tx, {
@@ -1795,6 +1813,7 @@ export class WorkService {
         status: 'active', responseNote: parsed.reason, rowVersion: sql`${issues.rowVersion} + 1`, updatedAt: new Date().toISOString(),
       }).where(and(eq(issues.tenantId, actor.tenantId), eq(issues.id, issue.id), eq(issues.rowVersion, parsed.version))).returning();
       if (!updated) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
+      await this.recordStatusChange(tx, actor, issue, updated, {}, parsed.reason);
       await this.audit(tx, actor, 'issue.returned', issue.id, { reason: parsed.reason });
       if (updated.assigneeId) {
         await this.enqueueNotification(tx, {
@@ -1827,11 +1846,65 @@ export class WorkService {
         rowVersion: sql`${issues.rowVersion} + 1`, updatedAt: new Date().toISOString(),
       }).where(and(eq(issues.tenantId, actor.tenantId), eq(issues.id, issue.id), eq(issues.rowVersion, parsed.version))).returning();
       if (!updated) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
+      await this.recordStatusChange(tx, actor, issue, updated, {}, parsed.reason);
       await this.audit(tx, actor, 'issue.reopened', issue.id, { reason: parsed.reason });
       return (await this.toIssueViews(actor, [updated], await this.authorizedProjectIds(actor), tx))[0]!;
     });
     await this.requestManagementScan(actor, reopened.projectId, `issue:${reopened.id}:reopened:${reopened.rowVersion}`);
     return reopened;
+  }
+
+  /** A project's statuses, archived ones included, in stage order and then position. */
+  async listStatuses(actor: Actor, projectId: string): Promise<ProjectStatusView[]> {
+    await this.requireProject(actor, projectId);
+    const rows = await moduleReadDatabase(this.runtime).select().from(projectStatuses)
+      .where(and(eq(projectStatuses.tenantId, actor.tenantId), eq(projectStatuses.projectId, projectId)))
+      .orderBy(asc(projectStatuses.position), asc(projectStatuses.createdAt), asc(projectStatuses.id));
+    const stageOrder = issueStatusSchema.options;
+    return rows.sort((left, right) => stageOrder.indexOf(left.stage) - stageOrder.indexOf(right.stage)).map(row => ({
+      id: row.id, projectId: row.projectId, name: row.name, stage: row.stage, color: row.color, position: row.position,
+      description: row.description, archived: row.archived, rowVersion: row.rowVersion,
+    }));
+  }
+
+  /** The issue's status history, oldest first. */
+  async listStatusChanges(actor: Actor, issueId: string): Promise<IssueStatusChangeView[]> {
+    await this.getIssue(actor, issueId);
+    const rows = await moduleReadDatabase(this.runtime).select().from(issueStatusChanges)
+      .where(and(eq(issueStatusChanges.tenantId, actor.tenantId), eq(issueStatusChanges.issueId, issueId)))
+      .orderBy(asc(issueStatusChanges.createdAt), asc(issueStatusChanges.id));
+    return rows.map(row => ({
+      id: row.id, issueId: row.issueId, fromStatusId: row.fromStatusId, toStatusId: row.toStatusId, fromStage: row.fromStage,
+      toStage: row.toStage, actorId: row.actorId, via: row.via, runId: row.runId, note: row.note, createdAt: row.createdAt,
+    }));
+  }
+
+  /**
+   * Moves an issue to another status of its current stage; moving between stages is a transition. The assignee or a
+   * project manager may move open work; for finished work the status is its closing conclusion, which only managers change.
+   */
+  async moveIssueStatus(actor: Actor, issueId: string, input: MoveIssueStatusInput, run?: { id: string; token: string }): Promise<IssueView> {
+    const parsed = moveIssueStatusInputSchema.parse(input);
+    return tenantTransaction(this.runtime, actor, 'work', 'work.move_issue_status', async tx => {
+      const issue = await this.lockIssue(tx, actor.tenantId, issueId);
+      if (run) await this.assertWritableRun(tx, actor, issue.projectId, run);
+      const authorization = await this.requireWritableProject(actor, issue.projectId, false, tx);
+      if (issue.rowVersion !== parsed.version) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
+      const target = await this.requireActiveStatus(tx, actor.tenantId, issue.projectId, parsed.statusId);
+      if (target.stage !== issue.status) throw new DomainError(409, 'STATUS_STAGE_MISMATCH', '只能移到同一阶段的其他状态，跨阶段请使用流转');
+      if (target.id === issue.statusId) throw new DomainError(409, 'STATUS_UNCHANGED', '工作项已处于该状态');
+      const closed = issue.status === 'done' || issue.status === 'cancelled';
+      if (authorization.membership.role !== 'manager' && (closed || issue.assigneeId !== actor.personId)) {
+        throw new DomainError(403, 'STATUS_MOVE_DENIED', closed ? '仅项目负责人可以修改已结束工作项的结论' : '仅负责人或项目负责人可以移动状态');
+      }
+      const [updated] = await tx.update(issues).set({
+        statusId: target.id, rowVersion: sql`${issues.rowVersion} + 1`, updatedAt: new Date().toISOString(),
+      }).where(and(eq(issues.tenantId, actor.tenantId), eq(issues.id, issue.id), eq(issues.rowVersion, parsed.version))).returning();
+      if (!updated) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
+      await this.recordStatusChange(tx, actor, issue, updated, { runId: run?.id ?? null }, parsed.note ?? null);
+      await this.audit(tx, actor, 'issue.status_moved', issue.id, { from: issue.statusId, to: target.id, note: parsed.note ?? null });
+      return (await this.toIssueViews(actor, [updated], await this.authorizedProjectIds(actor), tx))[0]!;
+    });
   }
 
   async listDependencies(actor: Actor, issueId: string): Promise<IssueView['dependencySummaries']> {
@@ -2032,6 +2105,7 @@ export class WorkService {
         plannedEnd: proposal.content.plannedEnd, responseNote: null, rowVersion: sql`${issues.rowVersion} + 1`, updatedAt: now,
       }).where(and(eq(issues.tenantId, actor.tenantId), eq(issues.id, issue.id), eq(issues.rowVersion, proposal.content.issueVersion))).returning();
       if (!updatedIssue) throw new DomainError(409, 'ISSUE_CHANGED', '任务已变更，请重新生成安排提案');
+      await this.recordStatusChange(tx, actor, issue, updatedIssue);
       await tx.insert(allocations).values({
         id: randomUUID(), tenantId: actor.tenantId, issueId: issue.id, personId: proposal.content.personId,
         weekStart: proposal.content.weekStart, hours: proposal.content.hours, state: 'tentative',
@@ -2279,6 +2353,7 @@ export class WorkService {
       await tx.update(workIntakes).set({ status: 'accepted', issueId: issue.id, rowVersion: sql`${workIntakes.rowVersion} + 1` }).where(and(
         eq(workIntakes.tenantId, actor.tenantId), eq(workIntakes.id, intake.id), eq(workIntakes.rowVersion, parsed.version),
       ));
+      await this.recordStatusChange(tx, actor, null, issue!);
       await this.audit(tx, actor, 'intake.accepted', intake.id, { issueId: issue.id });
       return (await this.toIssueViews(actor, [issue], await this.authorizedProjectIds(actor), tx))[0]!;
     });
@@ -2392,7 +2467,7 @@ export class WorkService {
         number: issue.number, key: issue.key, moduleId: issue.moduleId, milestoneId: issue.milestoneId, labels: issue.labels,
         id: issue.id, projectId: issue.projectId, teamId: issue.teamId, title: issue.title, body: issue.body, acceptance: issue.acceptance,
         ownerId: issue.ownerId, priority: issue.priority, kind: issue.kind, estimateHours: issue.estimateHours, targetDate: issue.targetDate,
-        reviewerId: issue.reviewerId, acceptorId: issue.acceptorId, status: issue.status, assigneeId: issue.assigneeId,
+        reviewerId: issue.reviewerId, acceptorId: issue.acceptorId, status: issue.status, statusId: issue.statusId, assigneeId: issue.assigneeId,
         assignee: assignee ? toPersonView(assignee) : null, assignmentStatus: issue.assignmentStatus, proposedDueAt: issue.proposedDueAt,
         committedDueAt: issue.committedDueAt, responseNote: issue.responseNote, plannedStart: issue.plannedStart, plannedEnd: issue.plannedEnd,
         blockedReason: issue.blockedReason, actualStartedAt: issue.actualStartedAt, actualCompletedAt: issue.actualCompletedAt,
@@ -2523,6 +2598,29 @@ export class WorkService {
         stack.push(...(graph.get(current) ?? []));
       }
     }
+  }
+
+  /** Records a status change of `after`, or its first status when `before` is null; a save that kept the status records nothing. */
+  private async recordStatusChange(
+    tx: Transaction, actor: Actor, before: Pick<IssueRecord, 'statusId' | 'status'> | null, after: IssueRecord,
+    origin: { via?: StatusChangeVia; runId?: string | null } = {}, note: string | null = null,
+  ): Promise<void> {
+    if (before && before.statusId === after.statusId) return;
+    const runId = origin.runId ?? null;
+    await tx.insert(issueStatusChanges).values({
+      tenantId: after.tenantId, issueId: after.id, fromStatusId: before?.statusId ?? null, toStatusId: after.statusId,
+      fromStage: before?.status ?? null, toStage: after.status, actorId: actor.personId,
+      via: origin.via ?? (runId ? 'agent' : 'ui'), runId, note,
+    });
+  }
+
+  private async requireActiveStatus(tx: Transaction, tenantId: string, projectId: string, statusId: string): Promise<ProjectStatusRecord> {
+    const [status] = await tx.select().from(projectStatuses).where(and(
+      eq(projectStatuses.tenantId, tenantId), eq(projectStatuses.projectId, projectId), eq(projectStatuses.id, statusId),
+    ));
+    if (!status) throw new DomainError(404, 'STATUS_NOT_FOUND', '状态不存在或不属于该项目');
+    if (status.archived) throw new DomainError(409, 'STATUS_ARCHIVED', `状态「${status.name}」已停用`);
+    return status;
   }
 
   private async enqueueNotification(tx: Transaction, input: NotificationEventInput): Promise<void> {

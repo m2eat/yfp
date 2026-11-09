@@ -514,7 +514,7 @@ export class CodeWebhookService {
       return;
     }
     try {
-      await this.work.transitionIssue({ tenantId: connection.tenantId, personId }, issueId, { status: 'review', version: issue.rowVersion });
+      await this.work.transitionIssue({ tenantId: connection.tenantId, personId }, issueId, { status: 'review', version: issue.rowVersion }, undefined, 'webhook');
       notes.push(`${issue.key} 已自动提交审核`);
     } catch (error) {
       if (!(error instanceof DomainError)) throw error;

@@ -159,10 +159,10 @@ const contentRenderers: ComponentProps<typeof AIChatDialogue>['renderDialogueCon
 };
 
 /** What a running run has streamed so far: thinking, tool calls and answer text in arrival order, rebuilt from its events. */
-type RunStream = { lastEventId: number; parts: StreamPart[] };
+type RunStream = { lastEventId: number; lastEventAt: number | null; parts: StreamPart[] };
 
 function applyStreamEvent(stream: RunStream | undefined, event: RunEventView): RunStream {
-  const current = stream ?? { lastEventId: 0, parts: [] };
+  const current = stream ?? { lastEventId: 0, lastEventAt: null, parts: [] };
   if (event.id <= current.lastEventId) return current;
   const payload = event.payload;
   const at = Date.parse(event.createdAt);
@@ -174,7 +174,8 @@ function applyStreamEvent(stream: RunStream | undefined, event: RunEventView): R
   };
   if (event.type === 'thinking_delta' && typeof payload.delta === 'string') {
     if (last?.kind === 'thinking' && last.endedAt === null) parts[parts.length - 1] = { ...last, text: last.text + payload.delta };
-    else parts.push({ kind: 'thinking', text: payload.delta, startedAt: at, endedAt: null });
+    // Some providers send thinking as one summary, so it is timed from the event before it rather than its first delta.
+    else parts.push({ kind: 'thinking', text: payload.delta, startedAt: current.lastEventAt ?? at, endedAt: null });
   } else if (event.type === 'model_delta' && typeof payload.delta === 'string') {
     closeThinking();
     if (last?.kind === 'text') parts[parts.length - 1] = { ...last, text: last.text + payload.delta };
@@ -192,8 +193,8 @@ function applyStreamEvent(stream: RunStream | undefined, event: RunEventView): R
       ...part.step, status: payload.isError === true ? 'failed' : 'succeeded',
       durationMs: typeof payload.durationMs === 'number' ? payload.durationMs : null,
     } };
-  } else return { ...current, lastEventId: event.id };
-  return { lastEventId: event.id, parts };
+  } else return { ...current, lastEventId: event.id, lastEventAt: at };
+  return { lastEventId: event.id, lastEventAt: at, parts };
 }
 
 function streamSteps(stream: RunStream | undefined): AssistantRunStepView[] {

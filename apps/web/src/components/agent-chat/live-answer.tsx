@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ComponentProps } from 'react';
-import type { MarkdownRender } from '@douyinfe/semi-ui';
+import { MarkdownRender } from '@douyinfe/semi-ui';
 import { IconBulb, IconChevronDown } from '@douyinfe/semi-icons';
 import type { AssistantRunStepView } from '@yfp/contracts';
 import { StreamingText } from './streaming-text';
@@ -42,7 +42,7 @@ export function ThinkingBlock({ text, startedAt, endedAt, active }: { text: stri
       <span className="agent-thinking__time">{seconds > 0 ? `${seconds} 秒` : active ? '' : '不到 1 秒'}</span>
       <IconChevronDown className="agent-thinking__chevron" />
     </button>
-    {open && text ? <div className="agent-thinking__body" ref={body}>{text}</div> : null}
+    {open && text ? <div className="agent-thinking__body" ref={body}><MarkdownRender format="md" raw={text} /></div> : null}
   </section>;
 }
 

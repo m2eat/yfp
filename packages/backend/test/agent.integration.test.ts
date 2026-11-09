@@ -559,13 +559,17 @@ describe('Pi-backed persistent agent runtime', () => {
     expect(detail.messages[0]!.content).toContain('command:create-issue');
     expect(detail.runs[0]!.thinking).toBeUndefined();
 
-    // Thinking streamed after the tool call is kept with the run as its own pass.
+    // Thinking streamed after the tool call is kept with the run as its own pass, timed from the event before it
+    // until the answer starts, even when the provider sends it all at once.
+    const event = (type: string, payload: Record<string, unknown>, createdAt: string) => ({ tenantId: f.tenantId, runId: submitted.run.id, type, payload, createdAt });
     await runtime.db.insert(runEvents).values([
-      { tenantId: f.tenantId, runId: submitted.run.id, type: 'thinking_delta', payload: { delta: '先确认风险' }, createdAt: '2026-01-01T00:00:00.000Z' },
-      { tenantId: f.tenantId, runId: submitted.run.id, type: 'thinking_delta', payload: { delta: '，再回复。' }, createdAt: '2026-01-01T00:00:02.500Z' },
+      event('tool_finished', { toolCallId: 'later', toolName: 'work_list_issues', isError: false }, '2099-01-01T00:00:00.000Z'),
+      event('thinking_delta', { delta: '先确认风险' }, '2099-01-01T00:00:04.000Z'),
+      event('thinking_delta', { delta: '，再回复。' }, '2099-01-01T00:00:04.000Z'),
+      event('model_delta', { delta: '好' }, '2099-01-01T00:00:04.500Z'),
     ]);
     const withThinking = await agent.getSession(f.manager, session.id);
-    expect(withThinking.runs[0]!.thinking).toEqual({ text: '先确认风险，再回复。', durationMs: 2500 });
+    expect(withThinking.runs[0]!.thinking).toEqual({ text: '先确认风险，再回复。', durationMs: 4500 });
   });
 
   it('offers a person\'s own commands only to them and only in the scopes they chose', async () => {

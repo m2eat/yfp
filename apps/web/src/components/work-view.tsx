@@ -251,7 +251,8 @@ export function WorkCard({ item, canSchedule = false, onOpenDetail, onSchedule, 
   const overdue = item.status !== "done" && item.status !== "cancelled" && Boolean(item.committedDueAt && new Date(item.committedDueAt).getTime() < Date.now());
   const canScheduleItem = canSchedule && item.workflow.preset === "strict";
   const shows = (field: CardField) => display ? display.fields.includes(field) : field === "kind" || field === "assignee" || field === "due" || field === "priority";
-  const showPriority = display ? shows("priority") && item.priority !== "none" : visibleFields?.includes("priority") && (item.priority === "urgent" || item.priority === "high");
+  // The default level (medium) and "none" stay quiet so the levels that matter stand out.
+  const showPriority = display ? shows("priority") && item.priority !== "none" && item.priority !== "medium" : visibleFields?.includes("priority") && (item.priority === "urgent" || item.priority === "high");
   const moduleName = shows("module") && item.moduleId ? display?.moduleNames.get(item.moduleId) : undefined;
   const milestoneName = shows("milestone") && item.milestoneId ? display?.milestoneNames.get(item.milestoneId) : undefined;
   return <article className="work-item-card">
@@ -409,7 +410,7 @@ function WorkBoard({ projectId, filters, summary, canSchedule, onOpenDetail, onS
     setColumns(columnsNow => ({ ...columnsNow, [status.id]: { ...(columnsNow[status.id] ?? emptyColumn()), items: [...rest.slice(0, at), current.item, ...rest.slice(at)] } }));
     try {
       await workApi.reorderIssue(current.item.id, place, session.csrfToken);
-      Toast.success({ content: <span className="inline-flex items-center gap-2">已调整顺序<Button onClick={() => {
+      Toast.success({ duration: 8, content: <span className="inline-flex items-center gap-2">已调整顺序<Button onClick={() => {
         workApi.reorderIssue(current.item.id, back, session.csrfToken).then(() => invalidateWorkData(queryClient, projectId), error => Toast.error(apiError(error, "撤销失败，顺序可能已被调整")));
       }} size="small" theme="borderless">撤销</Button></span> });
     } catch (error) {
@@ -449,7 +450,9 @@ function WorkBoard({ projectId, filters, summary, canSchedule, onOpenDetail, onS
         const total = countOf(status);
         const option = dragging && status.id !== dragging.item.statusId ? optionFor(status.id) : undefined;
         const dropState = !dragging || status.id === dragging.item.statusId ? undefined : !dragging.options ? "pending" : option?.available ? "allowed" : "blocked";
+        // Name the stage over its first column, unless that column alone already says it.
         const firstOfStage = index === 0 || statuses[index - 1]!.stage !== status.stage;
+        const stageAlone = firstOfStage && statuses[index + 1]?.stage !== status.stage && stageOf(status) === status.name;
         return <section aria-label={`${stageOf(status)} · ${status.name}`} className="workbench-column" data-collapsed={collapsed.has(status.id) || undefined} data-drop={dropState} data-drop-over={dropTarget === status.id || undefined}
           data-mobile-active={mobileStatus === status.id} key={status.id} title={dropState === "blocked" ? option?.reason ?? `不能移到「${status.name}」` : undefined}
           onDragLeave={() => setDropTarget(current => current === status.id ? null : current)}
@@ -457,7 +460,7 @@ function WorkBoard({ projectId, filters, summary, canSchedule, onOpenDetail, onS
           onDrop={event => { event.preventDefault(); void drop(status); }}>
           <header className="workbench-column__header">
             <span className="workbench-column__title">
-              {firstOfStage ? <span className="workbench-column__stage">{stageOf(status)}</span> : null}
+              {firstOfStage && !stageAlone ? <span className="workbench-column__stage">{stageOf(status)}</span> : null}
               <Tag color={status.color} size="small" type="light">{status.name}</Tag>
             </span>
             <span className="inline-flex items-center gap-1">{total === null ? "统计加载中" : `${total} 项`}

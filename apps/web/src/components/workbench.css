@@ -38,6 +38,7 @@
 .workbench-board { display: flex; align-items: flex-start; gap: 16px; overflow-x: auto; padding-bottom: 4px; }
 .workbench-column { display: grid; flex: 1 0 260px; align-content: start; min-height: 210px; overflow: hidden; border-radius: 10px; background: var(--semi-color-fill-0); }
 .workbench-column[data-collapsed] { flex: 0 0 170px; min-height: 0; }
+.workbench-column[data-collapsed] .workbench-column__header { flex-wrap: wrap; white-space: nowrap; }
 .workbench-column__header { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 12px 12px 6px; color: var(--semi-color-text-2); font-size: 12px; }
 .workbench-column__cards { display: grid; gap: 8px; padding: 6px 12px 12px; }
 .workbench-column__title { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }

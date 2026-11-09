@@ -47,6 +47,8 @@ export function useBoardMoves(onMoved: (item: WorkItem) => void) {
         }
       } : null;
       Toast.success({
+        // Long enough to reach the undo button.
+        duration: undo ? 8 : 3,
         content: <span className="inline-flex items-center gap-2">「{moved.title}」已到「{moved.statusName}」{undo ? <Button onClick={() => void undo()} size="small" theme="borderless">撤销</Button> : null}</span>,
       });
     } catch (error) {

@@ -16,6 +16,7 @@ import {
   projects,
   reportTeamPolicies,
   roleGrants,
+  runEvents,
   runs,
   teams,
   tenants,
@@ -556,6 +557,15 @@ describe('Pi-backed persistent agent runtime', () => {
       startedAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/),
     })]);
     expect(detail.messages[0]!.content).toContain('command:create-issue');
+    expect(detail.runs[0]!.thinking).toBeUndefined();
+
+    // Thinking streamed after the tool call is kept with the run as its own pass.
+    await runtime.db.insert(runEvents).values([
+      { tenantId: f.tenantId, runId: submitted.run.id, type: 'thinking_delta', payload: { delta: '先确认风险' }, createdAt: '2026-01-01T00:00:00.000Z' },
+      { tenantId: f.tenantId, runId: submitted.run.id, type: 'thinking_delta', payload: { delta: '，再回复。' }, createdAt: '2026-01-01T00:00:02.500Z' },
+    ]);
+    const withThinking = await agent.getSession(f.manager, session.id);
+    expect(withThinking.runs[0]!.thinking).toEqual({ text: '先确认风险，再回复。', durationMs: 2500 });
   });
 
   it('offers a person\'s own commands only to them and only in the scopes they chose', async () => {

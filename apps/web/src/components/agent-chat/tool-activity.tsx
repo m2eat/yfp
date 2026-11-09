@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { IconAlertCircle, IconChevronDown, IconEditStroked, IconSearch, IconSpin, IconTickCircle } from '@douyinfe/semi-icons';
 import type { AssistantRunStepView } from '@yfp/contracts';
 import './tool-activity.css';
@@ -75,29 +75,35 @@ function duration(ms: number | null): string | null {
   return ms < 1_000 ? `${ms} ms` : `${(ms / 1_000).toFixed(1)} s`;
 }
 
-function summary(steps: AssistantRunStepView[], live: boolean): string {
-  const running = steps.find(step => step.status === 'running');
-  if (live && running) return `正在${toolLabel(running.toolName)}…`;
+function summary(steps: AssistantRunStepView[], running: AssistantRunStepView | undefined): string {
+  if (running) return `正在${toolLabel(running.toolName)}…`;
   const labels = [...new Set(steps.map(step => toolLabel(step.toolName)))];
   const shown = labels.slice(0, 3).join('、') + (labels.length > 3 ? ` 等 ${labels.length} 项` : '');
   return `已完成 ${steps.length} 步：${shown}`;
 }
 
-/** The tools a run called, shown above the answer: open while running, a one-line summary afterwards. */
+function StepState({ step }: { step: AssistantRunStepView }) {
+  if (step.status === 'running') return <span className="agent-tools__meta is-running"><IconSpin spin />进行中</span>;
+  if (step.status === 'failed') return <span className="agent-tools__meta agent-tools__error"><IconAlertCircle />失败</span>;
+  return <span className="agent-tools__meta is-done"><IconTickCircle />{duration(step.durationMs) ?? '完成'}</span>;
+}
+
+/**
+ * The tools a run called, shown in the answer. While a call is running the block stays open with a status bar per
+ * step; once every call settled it folds into a one-line summary the person can reopen.
+ */
 export function ToolActivity({ steps, live }: { steps: AssistantRunStepView[]; live: boolean }) {
-  const [open, setOpen] = useState(live);
-  useEffect(() => {
-    if (live) setOpen(true);
-  }, [live]);
+  const [choice, setChoice] = useState<boolean | null>(null);
+  const running = live ? steps.find(step => step.status === 'running') : undefined;
+  const open = choice ?? Boolean(running);
   if (steps.length === 0) return null;
   const failed = steps.filter(step => step.status === 'failed').length;
-  const running = live && steps.some(step => step.status === 'running');
-  return <section className={`agent-tools${open ? ' is-open' : ''}`} aria-label="Agent 工具调用">
-    <button aria-expanded={open} className="agent-tools__summary" onClick={() => setOpen(value => !value)} type="button">
+  return <section className={`agent-tools${open ? ' is-open' : ''}${running ? ' is-running' : ''}`} aria-label="Agent 工具调用">
+    <button aria-expanded={open} className="agent-tools__summary" onClick={() => setChoice(!open)} type="button">
       <span className={`agent-tools__state${running ? ' is-running' : failed > 0 ? ' is-failed' : ''}`}>
         {running ? <IconSpin spin /> : failed > 0 ? <IconAlertCircle /> : <IconTickCircle />}
       </span>
-      <span className="agent-tools__title">{summary(steps, live)}</span>
+      <span className={`agent-tools__title${running ? ' agent-shimmer' : ''}`}>{summary(steps, running)}</span>
       {failed > 0 ? <span className="agent-tools__failed">{failed} 步失败</span> : null}
       <IconChevronDown className="agent-tools__chevron" />
     </button>
@@ -109,9 +115,7 @@ export function ToolActivity({ steps, live }: { steps: AssistantRunStepView[]; l
         <div className="agent-tools__body">
           <div className="agent-tools__line">
             <span className="agent-tools__name">{toolLabel(step.toolName)}</span>
-            <span className="agent-tools__meta">
-              {step.status === 'running' ? <IconSpin spin /> : step.status === 'failed' ? <span className="agent-tools__error">失败</span> : duration(step.durationMs)}
-            </span>
+            <StepState step={step} />
           </div>
           {step.args ? <code className="agent-tools__args" title={step.args}>{step.args}</code> : null}
         </div>

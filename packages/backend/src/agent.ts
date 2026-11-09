@@ -32,6 +32,7 @@ import {
   type AssistantRunInputKind,
   type AssistantRunInputView,
   type AssistantRunStepView,
+  type AssistantRunThinkingView,
   type AssistantScope,
   type AssistantScopeInput,
   type AssistantSessionDetailView,
@@ -214,8 +215,13 @@ export class AgentService {
   }
 
   private async runViews(actor: Actor, records: RunRecord[]): Promise<RunView[]> {
-    const steps = await this.runSteps(actor.tenantId, records.map(run => run.id));
-    return Promise.all(records.map(run => this.runView(actor, run, steps.get(run.id) ?? [])));
+    const runIds = records.map(run => run.id);
+    const [steps, thinking] = await Promise.all([this.runSteps(actor.tenantId, runIds), this.runThinking(actor.tenantId, runIds)]);
+    return Promise.all(records.map(async run => {
+      const view = await this.runView(actor, run, steps.get(run.id) ?? []);
+      const runThinking = thinking.get(run.id);
+      return runThinking ? { ...view, thinking: runThinking } : view;
+    }));
   }
 
   /** Replaces `[/名称](command:key)` with the command's instruction when it applies to this scope. */
@@ -904,6 +910,9 @@ export class AgentService {
       agent.subscribe(async event => {
         if (event.type === 'message_update' && event.assistantMessageEvent.type === 'text_delta') {
           await this.appendRunEvent(claimed, token, 'model_delta', { delta: event.assistantMessageEvent.delta });
+        }
+        if (event.type === 'message_update' && event.assistantMessageEvent.type === 'thinking_delta') {
+          await this.appendRunEvent(claimed, token, 'thinking_delta', { delta: event.assistantMessageEvent.delta });
         }
         if (event.type === 'tool_execution_start') {
           await this.appendRunEvent(claimed, token, 'tool_started', {
@@ -1904,6 +1913,35 @@ export class AgentService {
       createdAt: run.createdAt,
       updatedAt: run.updatedAt,
     };
+  }
+
+  /** The thinking a run streamed, one pass per stretch between tool calls, with the time spent thinking. */
+  private async runThinking(tenantId: string, runIds: string[]): Promise<Map<string, AssistantRunThinkingView>> {
+    if (runIds.length === 0) return new Map();
+    const result = await this.runtime.db.execute<{ runId: string; text: string; durationMs: unknown }>(sql`
+      with events as (
+        select e.run_id, e.id, e.type, e.payload ->> 'delta' as delta, e.created_at,
+          count(*) filter (where e.type = 'tool_started') over (partition by e.run_id order by e.id) as pass
+        from run_events e
+        where e.tenant_id = ${tenantId}
+          and e.run_id = any(${sql.param(runIds)}::uuid[])
+          and e.type in ('thinking_delta', 'tool_started')
+      ), passes as (
+        select run_id, pass, string_agg(delta, '' order by id) as text, min(created_at) as started_at, max(created_at) as ended_at
+        from events
+        where type = 'thinking_delta'
+        group by run_id, pass
+      )
+      select run_id as "runId",
+        string_agg(text, E'\n\n' order by pass) as text,
+        sum(extract(epoch from ended_at - started_at) * 1000) as "durationMs"
+      from passes
+      group by run_id
+    `);
+    return new Map(result.rows.flatMap(row => {
+      const text = row.text.trim();
+      return text ? [[row.runId, { text, durationMs: Math.round(Number(row.durationMs) || 0) }] as const] : [];
+    }));
   }
 
   /** Tool calls per run, rebuilt from the run's tool events. */

@@ -2,7 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import type { ReactNode } from "react";
 import { Link, NavLink, Navigate, Outlet, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { Avatar, Badge, Banner, Button, Dropdown, Select, Tag, Toast, Typography } from "@douyinfe/semi-ui";
-import { IconAIStrokedLevel3, IconArrowLeft, IconArticle, IconBell, IconCheckList, IconExit, IconFolder, IconGridView, IconHome, IconMenu, IconPlus, IconSetting, IconShield, IconUserGroup } from "@douyinfe/semi-icons";
+import { IconArrowLeft, IconArticle, IconBell, IconCheckList, IconExit, IconFolder, IconGridView, IconHome, IconMenu, IconPlus, IconSetting, IconShield, IconUserGroup } from "@douyinfe/semi-icons";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ProjectAncestorView, ProjectView, SessionView, WorkContextView } from "@yfp/contracts";
 
@@ -362,9 +362,6 @@ function WorkspaceHeader() {
       <WorkspaceNav />
       <WorkspaceMobileNav />
       <div className="workspace-actions">
-        {session.agent.enabled ? <Button className="workspace-agent-button" aria-label="Agent 工作台" theme="light" icon={<IconAIStrokedLevel3 />} onClick={() => navigate(projectHref("/agent", project?.id ?? null), {
-          state: { workspaceAgentOrigin: { pathname, search: location.search, hash: location.hash } },
-        })}><span className="workspace-agent-button__label">Agent 工作台</span></Button> : null}
         {(() => {
           const bell = <Button aria-label={unread ? `通知（${unread} 条未读）` : "通知"} theme="borderless" type="tertiary" icon={<IconBell />} onClick={() => navigate("/notifications")} />;
           return unread ? <Badge dot type="danger">{bell}</Badge> : bell;

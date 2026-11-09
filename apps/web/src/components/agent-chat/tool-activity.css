@@ -125,10 +125,29 @@
 }
 
 .agent-tools__meta {
+  display: inline-flex;
   flex: none;
+  align-items: center;
+  gap: 4px;
   color: var(--semi-color-text-2);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
+}
+
+.agent-tools__meta.is-running {
+  color: var(--semi-color-ai-purple, var(--semi-color-primary));
+}
+
+.agent-tools__meta.is-done .semi-icon {
+  color: var(--semi-color-success);
+}
+
+.agent-tools.is-running {
+  border-color: rgba(var(--semi-violet-5), 0.35);
+}
+
+.agent-tools__step.is-running .agent-tools__name {
+  font-weight: 500;
 }
 
 .agent-tools__error {

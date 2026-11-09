@@ -68,6 +68,7 @@ import type {
   ProposalView,
   AssistantCommandView,
   AssistantRunStepView,
+  AssistantRunThinkingView,
   RunEventView,
   RunStatus,
   RunView,
@@ -85,7 +86,7 @@ import { invalidateWorkData } from '@/components/work-view';
 import { AgentWorkContext } from '@/components/agent-work-context';
 import { AgentManagement } from '@/components/agent-management';
 import { RunFiles } from '@/components/agent-chat/run-files';
-import { StreamingText } from '@/components/agent-chat/streaming-text';
+import { LiveAnswer, ThinkingBlock, type StreamPart } from '@/components/agent-chat/live-answer';
 import { isFileTool, isWriteTool, ToolActivity } from '@/components/agent-chat/tool-activity';
 import { useMentionExtension, useMentionSearch } from '@/components/agent-chat/mentions';
 import {
@@ -153,31 +154,57 @@ const contentRenderers: ComponentProps<typeof AIChatDialogue>['renderDialogueCon
   yfp_tools: (item: { steps: AssistantRunStepView[]; live: boolean }) => <ToolActivity live={item.live} steps={item.steps} />,
   yfp_results: (item: { runId: string; csrfToken: string }) => <RunResults csrfToken={item.csrfToken} runId={item.runId} />,
   yfp_files: (item: { runId: string }) => <RunFiles runId={item.runId} />,
-  yfp_streaming: (item: { text: string }) => <StreamingText markdownProps={markdownRenderProps} text={item.text} />,
+  yfp_live: (item: { parts: StreamPart[]; queued: boolean }) => <LiveAnswer markdownProps={markdownRenderProps} parts={item.parts} queued={item.queued} />,
+  yfp_thinking: (item: AssistantRunThinkingView) => <ThinkingBlock active={false} endedAt={item.durationMs} startedAt={0} text={item.text} />,
 };
 
-/** What a running run has streamed so far: answer text and tool progress, rebuilt from its events. */
-type RunStream = { lastEventId: number; text: string; steps: AssistantRunStepView[] };
+/** What a running run has streamed so far: thinking, tool calls and answer text in arrival order, rebuilt from its events. */
+type RunStream = { lastEventId: number; parts: StreamPart[] };
 
 function applyStreamEvent(stream: RunStream | undefined, event: RunEventView): RunStream {
-  const current = stream ?? { lastEventId: 0, text: '', steps: [] };
+  const current = stream ?? { lastEventId: 0, parts: [] };
   if (event.id <= current.lastEventId) return current;
-  const next = { ...current, lastEventId: event.id };
   const payload = event.payload;
-  if (event.type === 'model_delta' && typeof payload.delta === 'string') return { ...next, text: current.text + payload.delta };
-  if (event.type === 'tool_started' && typeof payload.toolCallId === 'string' && typeof payload.toolName === 'string') {
-    return { ...next, steps: [...current.steps, {
+  const at = Date.parse(event.createdAt);
+  const parts = current.parts.slice();
+  const last = parts.at(-1);
+  // Thinking ends when the model starts answering or calls a tool.
+  const closeThinking = () => {
+    if (last?.kind === 'thinking' && last.endedAt === null) parts[parts.length - 1] = { ...last, endedAt: at };
+  };
+  if (event.type === 'thinking_delta' && typeof payload.delta === 'string') {
+    if (last?.kind === 'thinking' && last.endedAt === null) parts[parts.length - 1] = { ...last, text: last.text + payload.delta };
+    else parts.push({ kind: 'thinking', text: payload.delta, startedAt: at, endedAt: null });
+  } else if (event.type === 'model_delta' && typeof payload.delta === 'string') {
+    closeThinking();
+    if (last?.kind === 'text') parts[parts.length - 1] = { ...last, text: last.text + payload.delta };
+    else parts.push({ kind: 'text', text: payload.delta });
+  } else if (event.type === 'tool_started' && typeof payload.toolCallId === 'string' && typeof payload.toolName === 'string') {
+    closeThinking();
+    parts.push({ kind: 'tool', step: {
       toolCallId: payload.toolCallId, toolName: payload.toolName, status: 'running',
       args: typeof payload.args === 'string' ? payload.args : null, durationMs: null, startedAt: event.createdAt,
-    }] };
-  }
-  if (event.type === 'tool_finished' && typeof payload.toolCallId === 'string') {
-    return { ...next, steps: current.steps.map(step => step.toolCallId === payload.toolCallId ? {
-      ...step, status: payload.isError === true ? 'failed' as const : 'succeeded' as const,
+    } });
+  } else if (event.type === 'tool_finished' && typeof payload.toolCallId === 'string') {
+    const index = parts.findIndex(part => part.kind === 'tool' && part.step.toolCallId === payload.toolCallId);
+    const part = parts[index];
+    if (part?.kind === 'tool') parts[index] = { kind: 'tool', step: {
+      ...part.step, status: payload.isError === true ? 'failed' : 'succeeded',
       durationMs: typeof payload.durationMs === 'number' ? payload.durationMs : null,
-    } : step) };
-  }
-  return next;
+    } };
+  } else return { ...current, lastEventId: event.id };
+  return { lastEventId: event.id, parts };
+}
+
+function streamSteps(stream: RunStream | undefined): AssistantRunStepView[] {
+  return stream?.parts.flatMap(part => part.kind === 'tool' ? [part.step] : []) ?? [];
+}
+
+/** The live parts to show for a running run; the run's own steps fill in when the stream joined late. */
+function liveParts(run: RunView, stream: RunStream | undefined): StreamPart[] {
+  if (stream && streamSteps(stream).length >= run.steps.length) return stream.parts;
+  const text = stream?.parts.flatMap(part => part.kind === 'text' ? [part.text] : []).join('') ?? '';
+  return [...run.steps.map(step => ({ kind: 'tool' as const, step })), ...(text ? [{ kind: 'text' as const, text }] : [])];
 }
 
 const reasoningNames: Record<AssistantReasoning, string> = {
@@ -558,7 +585,7 @@ export function AgentAssistant({ open, suggestedScope, presentation = 'panel', i
         if (isTerminalEvent(runEvent)) source.close();
         if (runEvent.type === 'command' || runEvent.type === 'command_pending' || isTerminalEvent(runEvent)) void queryClient.invalidateQueries({ queryKey: activityQueryKey });
         // Streaming text and tool progress are kept locally; only state changes refresh the session.
-        if (runEvent.type === 'model_delta' || runEvent.type === 'tool_started' || runEvent.type === 'tool_finished') return;
+        if (runEvent.type === 'model_delta' || runEvent.type === 'thinking_delta' || runEvent.type === 'tool_started' || runEvent.type === 'tool_finished') return;
         void queryClient.invalidateQueries({ queryKey: ['assistant', 'session', selectedSessionId] });
         void queryClient.invalidateQueries({ queryKey: ['assistant', 'runs'] });
       });
@@ -1683,14 +1710,27 @@ function userChat(message: AssistantSessionDetailView['messages'][number]): Chat
   };
 }
 
-function answerContent(steps: AssistantRunStepView[], live: boolean, text: string, results: { runId: string; csrfToken: string } | null = null) {
+/** A settled answer: what the model thought, the tools it called, then its text. */
+function answerContent(steps: AssistantRunStepView[], text: string, results: { runId: string; csrfToken: string } | null = null, thinking?: AssistantRunThinkingView) {
   return [
-    ...(steps.length > 0 ? [{ type: 'yfp_tools', steps, live }] : []),
-    ...(text ? [live ? { type: 'yfp_streaming', text } : { type: 'message', content: [{ type: 'output_text', text }] }] : []),
+    ...(thinking ? [{ type: 'yfp_thinking', ...thinking }] : []),
+    ...(steps.length > 0 ? [{ type: 'yfp_tools', steps, live: false }] : []),
+    ...(text ? [{ type: 'message', content: [{ type: 'output_text', text }] }] : []),
     // Result cards once the run settled, only when it used a tool that changes or prepares something.
-    ...(results && !live && steps.some(step => isWriteTool(step.toolName) && step.status === 'succeeded') ? [{ type: 'yfp_results', ...results }] : []),
-    ...(results && !live && steps.some(step => isFileTool(step.toolName) && step.status === 'succeeded') ? [{ type: 'yfp_files', runId: results.runId }] : []),
+    ...(results && steps.some(step => isWriteTool(step.toolName) && step.status === 'succeeded') ? [{ type: 'yfp_results', ...results }] : []),
+    ...(results && steps.some(step => isFileTool(step.toolName) && step.status === 'succeeded') ? [{ type: 'yfp_files', runId: results.runId }] : []),
   ];
+}
+
+/** A run's stored thinking, or what this page saw stream until the session detail catches up. */
+function runThinking(run: RunView, stream: RunStream | undefined): AssistantRunThinkingView | undefined {
+  if (run.thinking) return run.thinking;
+  const passes = stream?.parts.flatMap(part => part.kind === 'thinking' ? [part] : []) ?? [];
+  if (passes.length === 0) return undefined;
+  return {
+    text: passes.map(part => part.text).join('\n\n'),
+    durationMs: passes.reduce((total, part) => total + (part.endedAt ?? part.startedAt) - part.startedAt, 0),
+  };
 }
 
 /** Persisted messages plus, for a run without an answer yet, a live or failed answer built from the run. */
@@ -1707,11 +1747,10 @@ function buildChats(detail: AssistantSessionDetailView, runStreams: Record<strin
       if (!run || answered.has(run.id) || lastMessageOfRun.get(run.id) !== index) continue;
       const stream = runStreams[run.id];
       if (isPendingRun(run)) {
-        const steps = stream && stream.steps.length >= run.steps.length ? stream.steps : run.steps;
-        chats.push({ id: `run-${run.id}`, role: 'assistant', status: 'in_progress', createdAt: Date.parse(run.createdAt), content: answerContent(steps, true, stream?.text ?? '') });
+        chats.push({ id: `run-${run.id}`, role: 'assistant', status: 'in_progress', createdAt: Date.parse(run.createdAt), content: [{ type: 'yfp_live', parts: liveParts(run, stream), queued: run.status === 'queued' }] });
       } else if (run.status === 'failed' || run.status === 'cancelled') {
         const reason = streamErrors[run.id] ?? run.error ?? (run.status === 'cancelled' ? '已停止本次回答。' : '本次运行失败。');
-        chats.push({ id: `run-${run.id}`, role: 'assistant', status: 'failed', createdAt: Date.parse(run.updatedAt), content: answerContent(run.steps, false, reason, { runId: run.id, csrfToken }) });
+        chats.push({ id: `run-${run.id}`, role: 'assistant', status: 'failed', createdAt: Date.parse(run.updatedAt), content: answerContent(run.steps, reason, { runId: run.id, csrfToken }, runThinking(run, stream)) });
       }
       continue;
     }
@@ -1720,7 +1759,7 @@ function buildChats(detail: AssistantSessionDetailView, runStreams: Record<strin
       role: 'assistant',
       status: run ? dialogueStatus(run) : 'completed',
       createdAt: Date.parse(message.createdAt),
-      content: answerContent(run?.steps ?? [], false, message.content, run ? { runId: run.id, csrfToken } : null),
+      content: answerContent(run?.steps ?? [], message.content, run ? { runId: run.id, csrfToken } : null, run ? runThinking(run, runStreams[run.id]) : undefined),
     });
   }
   return chats;

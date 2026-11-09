@@ -464,11 +464,15 @@ export type AssistantRunStepView = {
   toolCallId: string; toolName: string; status: 'running' | 'succeeded' | 'failed';
   args: string | null; durationMs: number | null; startedAt: string;
 };
+/** The model's reasoning during a run; separate thinking passes are joined by blank lines. */
+export type AssistantRunThinkingView = { text: string; durationMs: number };
 export type RunView = {
   id: string; scope: AssistantScope | null; target: ResourceRef | null;
   artifacts: AssistantArtifactView[]; prompt: string; status: RunStatus; attempt: number;
   resultText: string | null; error: string | null; createdAt: string; updatedAt: string;
   steps: AssistantRunStepView[];
+  /** Present on session detail runs that streamed thinking. */
+  thinking?: AssistantRunThinkingView;
 };
 export type RunEventView = { id: number; runId: string; type: string; payload: Record<string, unknown>; createdAt: string };
 export type ApiError = { error: { code: string; message: string } };

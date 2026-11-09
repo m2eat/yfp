@@ -247,7 +247,10 @@ export function serializeWorkUrlState(current: URLSearchParams, state: WorkUrlSt
   return next;
 }
 
-export function workFiltersKey(state: Pick<WorkUrlState, "mode" | "includeDescendants" | "statuses" | "assigneeId" | "assignmentStatus" | "overdue" | "priority" | "kind" | "search"> & { sort?: WorkSort }): string {
+export function workFiltersKey(
+  state: Pick<WorkUrlState, "mode" | "includeDescendants" | "statuses" | "assigneeId" | "assignmentStatus" | "overdue" | "priority" | "kind" | "search">
+    & Partial<Pick<WorkUrlState, "severity" | "label" | "labelGroup">> & { sort?: WorkSort },
+): string {
   return JSON.stringify({
     mode: state.mode,
     includeDescendants: state.includeDescendants,
@@ -257,6 +260,9 @@ export function workFiltersKey(state: Pick<WorkUrlState, "mode" | "includeDescen
     overdue: state.overdue,
     priority: state.priority,
     kind: state.kind,
+    severity: state.severity ?? null,
+    label: state.label ?? null,
+    labelGroup: state.labelGroup ?? null,
     search: state.search,
     sort: state.sort ?? "created",
   });

@@ -134,6 +134,9 @@ function DueDate({ item, showTargetDate }: { item: WorkItem; showTargetDate: boo
   return <span className="text-muted-foreground">未设置</span>;
 }
 
+/** Selects inside the "更多筛选" dropdown open above it; at their default layer the dropdown panel covers their options. */
+const moreFilterLayer = 1100;
+
 function FilterControls({ value, canUseManager, canIncludeDescendants, people, workflow, onChange }: {
   value: WorkFilters;
   workflow: ProjectWorkflowView | undefined;
@@ -177,12 +180,12 @@ function FilterControls({ value, canUseManager, canIncludeDescendants, people, w
       {canUseManager && value.mode === "project" ? <Select aria-label="负责人筛选" className="work-filters__assignee" filter onChange={next => onChange({ ...value, assigneeId: next ? String(next) : null })} optionList={[{ value: "", label: "全部负责人" }, ...people.map(person => ({ value: person.id, label: person.name }))]} value={value.assigneeId ?? ""} /> : null}
       <Dropdown position="bottomRight" trigger="click" render={<Dropdown.Menu>
         <div className="work-filters__more">
-          <Select aria-label="类型筛选" onChange={next => onChange({ ...value, kind: next ? next as WorkKind : null })} optionList={[{ value: "", label: "全部类型" }, ...issueKinds.map(kind => ({ value: kind, label: kindName(workflow, kind) }))]} value={value.kind ?? ""} />
-          {labelChoices.length > 0 ? <Select aria-label="标签筛选" filter onChange={next => onChange({ ...value, label: next ? String(next) : null })} optionList={[{ value: "", label: "全部标签" }, ...labelChoices.map(label => ({ value: label.name, label: label.group ? `${label.group} · ${label.name}` : label.name }))]} value={value.label ?? ""} /> : null}
-          {labelGroups.length > 0 ? <Select aria-label="标签组筛选" onChange={next => onChange({ ...value, labelGroup: next ? String(next) : null })} optionList={[{ value: "", label: "全部标签组" }, ...labelGroups.map(group => ({ value: group, label: group }))]} value={value.labelGroup ?? ""} /> : null}
-          <Select aria-label="严重程度筛选" onChange={next => onChange({ ...value, severity: next ? next as IssueSeverity : null })} optionList={[{ value: "", label: "全部严重程度" }, ...issueSeverities.map(level => ({ value: level, label: severityName(workflow, level) }))]} value={value.severity ?? ""} />
-          <Select aria-label="优先级筛选" onChange={next => onChange({ ...value, priority: next ? next as WorkPriority : null })} optionList={[{ value: "", label: "全部优先级" }, ...issuePriorities.map(level => ({ value: level, label: priorityName(workflow, level) }))]} value={value.priority ?? ""} />
-          <Select aria-label="安排反馈筛选" onChange={next => onChange({ ...value, assignmentStatus: next ? next as WorkFilters["assignmentStatus"] : null })} optionList={[{ value: "", label: "全部安排" }, { value: "pending_ack", label: "待确认安排" }, { value: "accepted", label: "已确认安排" }, { value: "conflict", label: "安排冲突" }]} value={value.assignmentStatus ?? ""} />
+          <Select aria-label="类型筛选" zIndex={moreFilterLayer} onChange={next => onChange({ ...value, kind: next ? next as WorkKind : null })} optionList={[{ value: "", label: "全部类型" }, ...issueKinds.map(kind => ({ value: kind, label: kindName(workflow, kind) }))]} value={value.kind ?? ""} />
+          {labelChoices.length > 0 ? <Select aria-label="标签筛选" zIndex={moreFilterLayer} filter onChange={next => onChange({ ...value, label: next ? String(next) : null })} optionList={[{ value: "", label: "全部标签" }, ...labelChoices.map(label => ({ value: label.name, label: label.group ? `${label.group} · ${label.name}` : label.name }))]} value={value.label ?? ""} /> : null}
+          {labelGroups.length > 0 ? <Select aria-label="标签组筛选" zIndex={moreFilterLayer} onChange={next => onChange({ ...value, labelGroup: next ? String(next) : null })} optionList={[{ value: "", label: "全部标签组" }, ...labelGroups.map(group => ({ value: group, label: group }))]} value={value.labelGroup ?? ""} /> : null}
+          <Select aria-label="严重程度筛选" zIndex={moreFilterLayer} onChange={next => onChange({ ...value, severity: next ? next as IssueSeverity : null })} optionList={[{ value: "", label: "全部严重程度" }, ...issueSeverities.map(level => ({ value: level, label: severityName(workflow, level) }))]} value={value.severity ?? ""} />
+          <Select aria-label="优先级筛选" zIndex={moreFilterLayer} onChange={next => onChange({ ...value, priority: next ? next as WorkPriority : null })} optionList={[{ value: "", label: "全部优先级" }, ...issuePriorities.map(level => ({ value: level, label: priorityName(workflow, level) }))]} value={value.priority ?? ""} />
+          <Select aria-label="安排反馈筛选" zIndex={moreFilterLayer} onChange={next => onChange({ ...value, assignmentStatus: next ? next as WorkFilters["assignmentStatus"] : null })} optionList={[{ value: "", label: "全部安排" }, { value: "pending_ack", label: "待确认安排" }, { value: "accepted", label: "已确认安排" }, { value: "conflict", label: "安排冲突" }]} value={value.assignmentStatus ?? ""} />
           <Checkbox checked={value.overdue} onChange={event => onChange({ ...value, overdue: Boolean(event.target.checked) })}>仅承诺逾期</Checkbox>
         </div>
       </Dropdown.Menu>}><Button className="work-filters__more-button" theme="outline">更多筛选{selectedFilters.length ? ` · ${selectedFilters.length}` : ""}</Button></Dropdown>

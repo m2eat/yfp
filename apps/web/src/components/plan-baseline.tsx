@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Banner, Button, Checkbox, Input, Pagination, Tag } from "@douyinfe/semi-ui";
+import { currentIssuePriority, issuePriorityLabels } from "@yfp/contracts";
 import type {
   PlanBaselineComparisonItem,
   PlanBaselinePerson,
@@ -112,7 +113,7 @@ function SnapshotDetails({ label, snapshot, timezone }: { label: string; snapsho
         <div><dt>上级项目 / 根项目</dt><dd>{snapshot.projectParentRestricted ? "受限上级项目（标识已脱敏）" : snapshot.projectParentId ?? "无（根项目）"}</dd></div>
         <div><dt>项目归档状态</dt><dd>{snapshot.projectArchived ? "已归档" : "未归档"}</dd></div>
         <div><dt>状态</dt><dd>{statusValue(snapshot.status)}</dd></div>
-        <div><dt>类型 / 优先级</dt><dd>{snapshot.kind} / {snapshot.priority}</dd></div>
+        <div><dt>类型 / 优先级</dt><dd>{snapshot.kind} / {issuePriorityLabels[currentIssuePriority(snapshot.priority)]}</dd></div>
         <div><dt>需求负责人</dt><dd>{personValue(snapshot.owner)}</dd></div>
         <div><dt>执行负责人</dt><dd>{personValue(snapshot.assignee)}</dd></div>
         <div><dt>评审 / 验收</dt><dd>{personValue(snapshot.reviewer)} / {personValue(snapshot.acceptor)}</dd></div>

@@ -1,4 +1,5 @@
 import type {
+  IssuePriority,
   CodeInstanceRepositoryList,
   CodePlatformInstanceView,
   CodeRepositoryAssignmentInput,
@@ -166,7 +167,7 @@ export type AuditEntryView = {
 
 export type IssueImportResult = {
   rows: Array<{
-    line: number; title: string; kind: "feature" | "issue"; priority: "low" | "normal" | "high"; labels: string[];
+    line: number; title: string; kind: "feature" | "issue"; priority: IssuePriority; labels: string[];
     estimateHours: number | null; targetDate: string | null; moduleName: string | null; milestoneName: string | null; errors: string[];
   }>;
   valid: number; invalid: number; created: number; ignoredColumns: string[];

@@ -1,4 +1,4 @@
-import type { Actor, IssueView } from '@yfp/contracts';
+import { issuePriorityLabels, type Actor, type IssuePriority, type IssueView } from '@yfp/contracts';
 import type { Runtime } from '@yfp/database';
 import { z } from 'zod';
 import type { AccessService } from './access.js';
@@ -9,7 +9,6 @@ import type { WorkService } from './work.js';
 const statusNames: Record<IssueView['status'], string> = {
   triage: '待分诊', backlog: '待办', planned: '已计划', active: '进行中', review: '审核中', done: '已完成', cancelled: '已取消',
 };
-const priorityNames = { low: '低', normal: '中', high: '高' } as const;
 const kindNames = { feature: '需求', issue: '缺陷' } as const;
 
 /** One CSV cell: quoted when needed, and guarded against spreadsheet formula injection. */
@@ -42,7 +41,7 @@ export class DataExportService {
     }
     const header = ['编号', '标题', '类型', '状态', '优先级', '执行人', '模块', '里程碑', '标签', '估算工时', '目标日期', '承诺完成', '创建时间', '完成时间'];
     const rows = items.map(issue => [
-      issue.key, issue.title, kindNames[issue.kind], statusNames[issue.status], priorityNames[issue.priority], issue.assignee?.name ?? '',
+      issue.key, issue.title, kindNames[issue.kind], statusNames[issue.status], issuePriorityLabels[issue.priority], issue.assignee?.name ?? '',
       issue.moduleId ? moduleNames.get(issue.moduleId) ?? '' : '', issue.milestoneId ? milestoneNames.get(issue.milestoneId) ?? '' : '',
       issue.labels.join('、'), issue.estimateHours ?? '', issue.targetDate ?? '', issue.committedDueAt ?? '', issue.createdAt, issue.actualCompletedAt ?? '',
     ]);
@@ -80,14 +79,18 @@ export function parseCsv(text: string): string[][] {
 
 export const issueImportInputSchema = z.object({ csv: z.string().min(1).max(2_000_000), dryRun: z.boolean().default(true) }).strict();
 export type IssueImportRow = {
-  line: number; title: string; kind: 'feature' | 'issue'; priority: 'low' | 'normal' | 'high'; labels: string[];
+  line: number; title: string; kind: 'feature' | 'issue'; priority: IssuePriority; labels: string[];
   estimateHours: number | null; targetDate: string | null; moduleName: string | null; milestoneName: string | null; errors: string[];
 };
 export type IssueImportResult = { rows: IssueImportRow[]; valid: number; invalid: number; created: number; ignoredColumns: string[] };
 
 const MAX_IMPORT_ROWS = 500;
 const kindValues: Record<string, 'feature' | 'issue'> = { 需求: 'feature', feature: 'feature', 缺陷: 'issue', 问题: 'issue', issue: 'issue', bug: 'issue' };
-const priorityValues: Record<string, 'low' | 'normal' | 'high'> = { 高: 'high', high: 'high', 中: 'normal', 普通: 'normal', normal: 'normal', 低: 'low', low: 'low' };
+/** Current labels and values, plus the three-level names used before (`普通`, `normal`). */
+const priorityValues: Record<string, IssuePriority> = {
+  紧急: 'urgent', urgent: 'urgent', 高: 'high', high: 'high', 中: 'medium', medium: 'medium', 普通: 'medium', normal: 'medium',
+  低: 'low', low: 'low', 无: 'none', none: 'none',
+};
 const importColumns = ['标题', '描述', '验收标准', '类型', '优先级', '标签', '估算工时', '目标日期', '模块', '里程碑'] as const;
 
 /** Reverses the export's formula guard so an exported file imports unchanged. */
@@ -128,8 +131,8 @@ export class IssueImportService {
       const kind = kindText ? kindValues[kindText.toLowerCase()] : 'feature';
       if (!kind) errors.push(`类型“${kindText}”应为需求或缺陷`);
       const priorityText = column(row, '优先级');
-      const priority = priorityText ? priorityValues[priorityText.toLowerCase()] : 'normal';
-      if (!priority) errors.push(`优先级“${priorityText}”应为高、中或低`);
+      const priority = priorityText ? priorityValues[priorityText.toLowerCase()] : 'medium';
+      if (!priority) errors.push(`优先级“${priorityText}”应为紧急、高、中、低或无`);
       const hoursText = column(row, '估算工时');
       const estimateHours = hoursText ? Number(hoursText) : null;
       if (estimateHours !== null && !(Number.isFinite(estimateHours) && estimateHours > 0 && estimateHours <= 10_000)) errors.push(`估算工时“${hoursText}”不是正数`);
@@ -142,7 +145,7 @@ export class IssueImportService {
       const labels = [...new Set(column(row, '标签').split(/[、，,;；]/).map(label => label.trim()).filter(Boolean))];
       if (labels.length > 20 || labels.some(label => label.length > 30)) errors.push('标签最多 20 个，每个不超过 30 字');
       return {
-        line: index + 2, title, kind: kind ?? 'feature', priority: priority ?? 'normal', labels, estimateHours: errors.length ? null : estimateHours,
+        line: index + 2, title, kind: kind ?? 'feature', priority: priority ?? 'medium', labels, estimateHours: errors.length ? null : estimateHours,
         targetDate, moduleName, milestoneName, errors, body: column(row, '描述'), acceptance: column(row, '验收标准'),
       };
     });

@@ -104,6 +104,7 @@ import {
   type LinkCodePullInput,
   type UnlinkCodePullInput,
   type UpdateCodeConnectionInput,
+  issuePriorityLabels,
 } from '@yfp/contracts';
 import {
   allocations,
@@ -303,9 +304,9 @@ function candidateFit(input: {
       score += 6;
       reasons.push(`岗位「${position.name}」相关`);
     }
-    if (issue.priority === 'high' && grade) {
+    if ((issue.priority === 'urgent' || issue.priority === 'high') && grade) {
       score += Math.min(10, Math.max(0, grade.rank));
-      reasons.push(`高优先级工作，职级 ${grade.name}`);
+      reasons.push(`${issuePriorityLabels[issue.priority]}优先级工作，职级 ${grade.name}`);
     }
   }
   const estimate = issue?.estimateHours ?? null;
@@ -1648,6 +1649,16 @@ export class WorkService {
       }).where(and(eq(issues.tenantId, actor.tenantId), eq(issues.id, issueId), eq(issues.rowVersion, parsed.version))).returning();
       if (!updated) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
       await this.audit(tx, actor, 'issue.updated', issueId, { version: parsed.version });
+      if (updated.priority === 'urgent' && issue.priority !== 'urgent' && updated.assigneeId && updated.assigneeId !== actor.personId) {
+        await this.enqueueNotification(tx, {
+          actor,
+          source: issueNotificationSource(issue.id, updated.rowVersion),
+          eventKey: `issue:${issue.id}:urgent:${updated.rowVersion}`,
+          kind: 'issue_urgent',
+          message: `${updated.key} ${updated.title} 已被标为紧急`,
+          personIds: [updated.assigneeId],
+        });
+      }
       return (await this.toIssueViews(actor, [updated], await this.authorizedProjectIds(actor), tx))[0]!;
     });
     await this.requestManagementScan(actor, updatedIssue.projectId, `issue:${updatedIssue.id}:updated:${updatedIssue.rowVersion}`);

@@ -91,7 +91,7 @@ describe('command bus', () => {
     expect(activity.summary).toBe('修改工作项「新标题」的 title、priority');
 
     await commands().undo(manager, activity.id);
-    expect(await work().getIssue(manager, created.id)).toMatchObject({ title: '原标题', priority: 'normal' });
+    expect(await work().getIssue(manager, created.id)).toMatchObject({ title: '原标题', priority: 'medium' });
 
     const { result: again, activity: second } = await commands().execute<IssueView>(manager, 'work.update_issue', {
       issueId: updated.id, changes: { version: updated.rowVersion + 1, body: 'Agent 写入' },
@@ -215,7 +215,7 @@ describe('confirmation commands', () => {
 
     await work().updateIssue(f.manager, second.id, { version: second.rowVersion, title: '乙（人工改过）' });
     await expect(commands().confirm(f.manager, pending.id)).rejects.toMatchObject({ code: 'ISSUE_VERSION_CONFLICT' });
-    expect(await work().getIssue(f.manager, first.id)).toMatchObject({ priority: 'normal', rowVersion: first.rowVersion });
+    expect(await work().getIssue(f.manager, first.id)).toMatchObject({ priority: 'medium', rowVersion: first.rowVersion });
     expect((await commands().listActivities(f.manager)).find(item => item.id === pending.id)).toMatchObject({ status: 'pending' });
     await commands().reject(f.manager, pending.id);
 

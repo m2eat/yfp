@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { IssuePriority } from './priorities.js';
 import type { Actor, CapacityView, IntakeView, IssueView, NotificationPreviewView } from './index.js';
 import type { WorkScenario } from './work-scenarios.js';
 import type { MarkdownContent } from './markdown.js';
@@ -296,7 +297,7 @@ export type IntakePreparationView = {
     title: string;
     body: string;
     acceptance: string;
-    priority: 'low' | 'normal' | 'high';
+    priority: IssuePriority;
     kind: 'feature' | 'issue';
     estimateHours: number | null;
     targetDate: string | null;

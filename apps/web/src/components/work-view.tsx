@@ -4,7 +4,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { QueryClient } from "@tanstack/react-query";
 import { Avatar, Banner, Button, Checkbox, Dropdown, Form, Input, Pagination, Select, Table, Tag } from "@douyinfe/semi-ui";
 import type { ColumnProps } from "@douyinfe/semi-ui/lib/es/table/interface";
-import type { WorkScenarioField } from "@yfp/contracts";
+import { issuePriorityLabels, type WorkScenarioField } from "@yfp/contracts";
 import { IconCalendarClock, IconRefresh } from "@douyinfe/semi-icons";
 
 import { GanttView } from "@/components/gantt-view";
@@ -39,10 +39,12 @@ export const workStatusMeta: Record<WorkStatus, { label: string; color: "grey" |
   cancelled: { label: "已取消", color: "red" },
 };
 
-export const workPriorityMeta: Record<WorkPriority, { label: string; color: "grey" | "blue" | "orange" }> = {
-  low: { label: "低", color: "grey" },
-  normal: { label: "普通", color: "blue" },
-  high: { label: "高", color: "orange" },
+export const workPriorityMeta: Record<WorkPriority, { label: string; color: "red" | "orange" | "blue" | "grey" | "white" }> = {
+  urgent: { label: issuePriorityLabels.urgent, color: "red" },
+  high: { label: issuePriorityLabels.high, color: "orange" },
+  medium: { label: issuePriorityLabels.medium, color: "blue" },
+  low: { label: issuePriorityLabels.low, color: "grey" },
+  none: { label: issuePriorityLabels.none, color: "white" },
 };
 
 export const workKindMeta: Record<WorkKind, string> = { feature: "Feature", issue: "Issue" };
@@ -234,7 +236,7 @@ export function WorkCard({ item, canSchedule = false, onOpenDetail, onSchedule, 
     {context}
     <div className="work-item-card__tags">
       <Tag color={item.kind === "feature" ? "blue" : "purple"} size="small" type="light">{workKindMeta[item.kind]}</Tag>
-      {visibleFields?.includes("priority") && item.priority === "high" ? <Tag color="orange" size="small" type="light">高优先级</Tag> : null}
+      {visibleFields?.includes("priority") && (item.priority === "urgent" || item.priority === "high") ? <Tag color={workPriorityMeta[item.priority].color} size="small" type="light">{workPriorityMeta[item.priority].label}优先级</Tag> : null}
       {item.blockedReason ? <Tag color="red" size="small">已阻塞</Tag> : null}
       {item.assignmentStatus === "pending_ack" ? <Tag color="orange" size="small">待确认</Tag> : null}
     </div>

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { Banner, Button, Checkbox, Input, Pagination, Select, Tag } from "@douyinfe/semi-ui";
+import { issuePriorities, type IssuePriority } from "@yfp/contracts";
 import type {
   PlanBaselineScopeInput,
   WorkAnalysisIssue,
@@ -128,7 +129,7 @@ function parseAnalysisFilters(params: URLSearchParams, currentProjectId: string,
   const rawKind = params.get("analysisKind");
   if (rawKind !== null && !oneOf(rawKind, ["feature", "issue"] as const)) invalid.push("类型");
   const rawPriority = params.get("analysisPriority");
-  if (rawPriority !== null && !oneOf(rawPriority, ["low", "normal", "high"] as const)) invalid.push("优先级");
+  if (rawPriority !== null && !oneOf(rawPriority, issuePriorities)) invalid.push("优先级");
   const rawStatus = params.get("analysisStatus");
   if (rawStatus !== null && !oneOf(rawStatus, ["triage", "backlog", "planned", "active", "review", "done", "cancelled"] as const)) invalid.push("状态");
   const rawMetric = params.get("analysisMetric");
@@ -148,7 +149,7 @@ function parseAnalysisFilters(params: URLSearchParams, currentProjectId: string,
     weekStart,
     personId: isUuid(rawPersonId) ? rawPersonId : undefined,
     kind: oneOf(rawKind, ["feature", "issue"] as const) ? rawKind : undefined,
-    priority: oneOf(rawPriority, ["low", "normal", "high"] as const) ? rawPriority : undefined,
+    priority: oneOf(rawPriority, issuePriorities) ? rawPriority : undefined,
     status: oneOf(rawStatus, ["triage", "backlog", "planned", "active", "review", "done", "cancelled"] as const) ? rawStatus : undefined,
     search,
     metric: oneOf(rawMetric, metricValues) ? rawMetric : "all",
@@ -227,10 +228,10 @@ function MetricCards({ view, query, onMetric }: { view: WorkAnalysisView; query:
   </section>;
 }
 
-function DistributionCards({ view, onPriority, onStatus }: { view: WorkAnalysisView; onPriority: (priority: "low" | "normal" | "high") => void; onStatus: (status: WorkAnalysisIssue["status"]) => void }) {
+function DistributionCards({ view, onPriority, onStatus }: { view: WorkAnalysisView; onPriority: (priority: IssuePriority) => void; onStatus: (status: WorkAnalysisIssue["status"]) => void }) {
   return <section aria-label="状态和优先级分布" className="work-analysis__distribution">
     <article><h2>按状态</h2><div>{Object.entries(workStatusMeta).map(([status, metadata]) => <Button aria-label={`查看${metadata.label}需求`} key={status} onClick={() => onStatus(status as WorkAnalysisIssue["status"])} theme="borderless"><span>{metadata.label}</span><strong>{view.byStatus[status as WorkAnalysisIssue["status"]]}</strong></Button>)}</div></article>
-    <article><h2>按优先级</h2><div>{Object.entries(workPriorityMeta).map(([priority, metadata]) => <Button aria-label={`查看${metadata.label}优先级需求`} key={priority} onClick={() => onPriority(priority as "low" | "normal" | "high")} theme="borderless"><span>{metadata.label}</span><strong>{view.byPriority[priority as "low" | "normal" | "high"]}</strong></Button>)}</div></article>
+    <article><h2>按优先级</h2><div>{Object.entries(workPriorityMeta).map(([priority, metadata]) => <Button aria-label={`查看${metadata.label}优先级需求`} key={priority} onClick={() => onPriority(priority as IssuePriority)} theme="borderless"><span>{metadata.label}</span><strong>{view.byPriority[priority as IssuePriority]}</strong></Button>)}</div></article>
   </section>;
 }
 
@@ -509,7 +510,7 @@ function AnalysisView({ onMetric, onOpenDetail, onPageChange, onPerson, onPriori
   onOpenDetail: (issueId: string) => void;
   onPageChange: (page: number) => void;
   onPerson: (personId: string) => void;
-  onPriority: (priority: "low" | "normal" | "high") => void;
+  onPriority: (priority: IssuePriority) => void;
   onStatus: (status: WorkAnalysisIssue["status"]) => void;
   query: AnalysisFilters;
   view: WorkAnalysisView;

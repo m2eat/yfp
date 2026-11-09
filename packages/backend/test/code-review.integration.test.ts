@@ -323,7 +323,7 @@ async function linkedIssue(f: Fixture) {
     requiredChecks: [{ name: 'verify', publisher: 'app:9' }], checksExemptionReason: '', enabled: true, authorized: true,
   });
   const issue = await work.createIssue(f.manager, f.projectId, {
-    title: '关联代码的严格工作项', body: '不复制仓库内容', acceptance: '通过合并、检查和本地审核', priority: 'normal', estimateHours: 1, targetDate: null,
+    title: '关联代码的严格工作项', body: '不复制仓库内容', acceptance: '通过合并、检查和本地审核', priority: 'medium', estimateHours: 1, targetDate: null,
     reviewerId: f.reviewer.personId, acceptorId: f.acceptor.personId,
   });
   const review = await work.linkCodePull(f.manager, issue.id, { version: issue.rowVersion, connectionId: connection.id, number: 7 });
@@ -474,7 +474,7 @@ describe('Code Review Work seam through the real code-platform HTTP adapter', ()
     expect(disabled.enabled).toBe(false);
 
     const simple = await work.createIssue(f.manager, f.projectId, {
-      title: '无代码关联的简洁协作', body: '', acceptance: '完成', priority: 'normal', estimateHours: null, targetDate: null,
+      title: '无代码关联的简洁协作', body: '', acceptance: '完成', priority: 'medium', estimateHours: null, targetDate: null,
     });
     await runtime.db.update(issues).set({
       workflow: { preset: 'simple', contractVersion: 1, scenarioVersion: 1 }, status: 'active', assigneeId: f.manager.personId, assignmentStatus: 'accepted',
@@ -527,7 +527,7 @@ describe('code-platform webhooks', () => {
       requiredChecks: [{ name: 'verify', publisher: 'app:9' }], checksExemptionReason: '', enabled: true, authorized: true,
     });
     const issue = await work.createIssue(f.manager, f.projectId, {
-      title: '退款', body: '', acceptance: '可退款', priority: 'normal', estimateHours: 1, targetDate: null,
+      title: '退款', body: '', acceptance: '可退款', priority: 'medium', estimateHours: 1, targetDate: null,
       reviewerId: f.reviewer.personId, acceptorId: f.acceptor.personId,
     });
     await runtime.db.update(issues).set({ status: 'active', assigneeId: f.manager.personId, assignmentStatus: 'accepted' }).where(eq(issues.id, issue.id));
@@ -601,7 +601,7 @@ describe('code-platform webhooks', () => {
       readerIds: [f.manager.personId], targetBranch: 'main', requiredChecks: [], checksExemptionReason: '仅测试路由', enabled: true, authorized: true,
     });
     const issue = await work.createIssue(f.manager, f.projectId, {
-      title: '统一回调', body: '', acceptance: '自动关联', priority: 'normal', estimateHours: 1, targetDate: null,
+      title: '统一回调', body: '', acceptance: '自动关联', priority: 'medium', estimateHours: 1, targetDate: null,
       reviewerId: f.reviewer.personId, acceptorId: f.acceptor.personId,
     });
     await expect(webhooks.receiveForInstance(f.instanceId, Buffer.from('{}'), {})).rejects.toMatchObject({ code: 'WEBHOOK_NOT_CONFIGURED' });
@@ -676,7 +676,7 @@ describe('organization code platform instances', () => {
     const connection = await work.createCodeConnection(f.manager, f.projectId, input);
     expect(connection).toMatchObject({ usesSharedCredential: true, credentialConfigured: false, instanceUrl: protocol.url });
     const issue = await work.createIssue(f.manager, f.projectId, {
-      title: '共享令牌读取', body: '', acceptance: '读取成功', priority: 'normal', estimateHours: 1, targetDate: null,
+      title: '共享令牌读取', body: '', acceptance: '读取成功', priority: 'medium', estimateHours: 1, targetDate: null,
       reviewerId: f.reviewer.personId, acceptorId: f.acceptor.personId,
     });
     protocol.lastAuthorization = null;

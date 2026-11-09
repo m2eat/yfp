@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { issuePrioritySchema, type IssuePriority } from './priorities.js';
 import type { AssignmentStatus, IssueKind, IssueStatus } from './index.js';
 
 export const workAnalysisMetricSchema = z.enum([
@@ -14,7 +15,7 @@ export const workAnalysisQuerySchema = z.object({
   weekStart: z.iso.date().refine(value => new Date(`${value}T00:00:00Z`).getUTCDay() === 1, '统计窗口必须从周一开始'),
   personId: z.uuid().optional(),
   kind: z.enum(['feature', 'issue']).optional(),
-  priority: z.enum(['low', 'normal', 'high']).optional(),
+  priority: issuePrioritySchema.optional(),
   status: z.enum(['triage', 'backlog', 'planned', 'active', 'review', 'done', 'cancelled']).optional(),
   search: z.string().trim().max(200).default(''),
   metric: workAnalysisMetricSchema.default('all'),
@@ -40,7 +41,7 @@ export type WorkAnalysisIssue = {
   projectName: string;
   title: string;
   kind: IssueKind;
-  priority: 'low' | 'normal' | 'high';
+  priority: IssuePriority;
   status: IssueStatus;
   assignmentStatus: AssignmentStatus | null;
   assignee: WorkAnalysisPerson | null;
@@ -90,7 +91,7 @@ export type WorkAnalysisView = {
   rules: { issueStaleDays: number; capacityStaleDays: number; targetRiskDays: number; notes: string[] };
   counts: Record<WorkAnalysisMetric, number>;
   byStatus: Record<IssueStatus, number>;
-  byPriority: Record<'low' | 'normal' | 'high', number>;
+  byPriority: Record<IssuePriority, number>;
   durations: {
     averageAgeSeconds: number | null;
     ageKnownCount: number;

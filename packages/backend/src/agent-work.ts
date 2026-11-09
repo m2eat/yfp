@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import {
   idSchema,
+  issuePrioritySchema,
   personalAssistantScopeDataSchema,
   proposalInputSchema,
   reportsAssistantScopeDataSchema,
@@ -56,7 +57,7 @@ const agentIssueFieldsSchema = z.object({
   title: z.string().trim().min(1).max(200),
   body: z.string().max(12_000).optional(),
   acceptance: z.string().max(6_000).optional(),
-  priority: z.enum(['low', 'normal', 'high']).optional(),
+  priority: issuePrioritySchema.optional(),
   kind: z.enum(['feature', 'issue']).optional(),
   estimateHours: z.number().positive().max(168).nullable().optional(),
   targetDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),

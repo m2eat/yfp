@@ -1,6 +1,7 @@
 import {
   workAnalysisQuerySchema,
   type Actor,
+  type IssuePriority,
   type WorkAnalysisInput,
   type WorkAnalysisIssue,
   type WorkAnalysisLoad,
@@ -24,7 +25,7 @@ type PageIssue = {
   projectName: string;
   title: string;
   kind: 'feature' | 'issue';
-  priority: 'low' | 'normal' | 'high';
+  priority: IssuePriority;
   status: WorkAnalysisIssue['status'];
   assignmentStatus: WorkAnalysisIssue['assignmentStatus'];
   targetDate: string | null;
@@ -206,9 +207,11 @@ export async function queryWorkAnalysis(
         cancelled: number(summary.cancelledStatus),
       },
       byPriority: {
-        low: number(summary.lowPriority),
-        normal: number(summary.normalPriority),
+        urgent: number(summary.urgentPriority),
         high: number(summary.highPriority),
+        medium: number(summary.mediumPriority),
+        low: number(summary.lowPriority),
+        none: number(summary.nonePriority),
       },
       durations: {
         averageAgeSeconds: nullableNumber(summary.averageAgeSeconds),
@@ -439,9 +442,11 @@ async function summaryFor(
       count(*) filter (where b.status = 'review') as "reviewStatus",
       count(*) filter (where b.status = 'done') as "doneStatus",
       count(*) filter (where b.status = 'cancelled') as "cancelledStatus",
-      count(*) filter (where b.priority = 'low') as "lowPriority",
-      count(*) filter (where b.priority = 'normal') as "normalPriority",
+      count(*) filter (where b.priority = 'urgent') as "urgentPriority",
       count(*) filter (where b.priority = 'high') as "highPriority",
+      count(*) filter (where b.priority = 'medium') as "mediumPriority",
+      count(*) filter (where b.priority = 'low') as "lowPriority",
+      count(*) filter (where b.priority = 'none') as "nonePriority",
       avg(extract(epoch from (${bounds.asOf}::timestamptz - b.actual_started_at))) filter (where b.status not in ('done', 'cancelled') and b.actual_started_at is not null) as "averageAgeSeconds",
       count(*) filter (where b.status not in ('done', 'cancelled') and b.actual_started_at is not null) as "ageKnownCount",
       count(*) filter (where b.status not in ('done', 'cancelled') and b.actual_started_at is null) as "ageUnknownCount",
@@ -904,7 +909,7 @@ function emptyAnalysis(
     },
     counts: zeroMetrics,
     byStatus: { triage: 0, backlog: 0, planned: 0, active: 0, review: 0, done: 0, cancelled: 0 },
-    byPriority: { low: 0, normal: 0, high: 0 },
+    byPriority: { urgent: 0, high: 0, medium: 0, low: 0, none: 0 },
     durations: {
       averageAgeSeconds: null, ageKnownCount: 0, ageUnknownCount: 0,
       averageCompletionSeconds: null, completionKnownCount: 0, completionUnknownCount: 0,

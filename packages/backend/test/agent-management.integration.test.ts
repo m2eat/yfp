@@ -380,7 +380,7 @@ describe('项目管理风险工作流', () => {
       title: '审核证据任务',
       body: '已完成实现，等待审核',
       acceptance: '审核当前讨论中的已发布证据',
-      priority: 'normal',
+      priority: 'medium',
       kind: 'feature',
       estimateHours: 2,
       targetDate: null,

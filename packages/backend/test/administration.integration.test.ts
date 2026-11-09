@@ -56,7 +56,7 @@ const issueInput = {
   title: '可移交的项目任务',
   body: '需要在项目管理闭环中持续可见',
   acceptance: '管理者可以安全维护人员和项目状态',
-  priority: 'normal' as const,
+  priority: 'medium' as const,
   estimateHours: 8,
   targetDate: null,
 };
@@ -566,7 +566,10 @@ describe('真实隔离数据库中的管理闭环', () => {
 
     const broken = await importer.importIssues(f.manager, f.projectId, { csv: '标题,优先级,模块\n好的,高,\n,急,不存在\n', dryRun: false });
     expect(broken).toMatchObject({ valid: 1, invalid: 1, created: 0 });
-    expect(broken.rows[1]!.errors).toEqual(['标题为空', '优先级“急”应为高、中或低', '模块“不存在”不存在']);
+    expect(broken.rows[1]!.errors).toEqual(['标题为空', '优先级“急”应为紧急、高、中、低或无', '模块“不存在”不存在']);
+    // Five levels by name, and the three-level `普通` written before them.
+    const levels = await importer.importIssues(f.manager, f.projectId, { csv: '标题,优先级\n甲,普通\n乙,紧急\n丙,无\n丁,normal\n' });
+    expect(levels.rows.map(row => row.priority)).toEqual(['medium', 'urgent', 'none', 'medium']);
     expect(await work.listIssues(f.manager, f.projectId)).toEqual([]);
 
     expect(await importer.importIssues(f.manager, f.projectId, { csv, dryRun: false })).toMatchObject({ created: 2 });

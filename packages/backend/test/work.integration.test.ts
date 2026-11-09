@@ -49,7 +49,7 @@ monday.setUTCHours(0, 0, 0, 0);
 monday.setUTCDate(monday.getUTCDate() + ((8 - monday.getUTCDay()) % 7 || 7));
 const weekStart = monday.toISOString().slice(0, 10);
 const dueAt = new Date(monday.getTime() + 4 * 86400000 + 9 * 3600000).toISOString();
-const issueInput = { title: '交付可验收功能', body: '实现既定接口与页面', acceptance: '业务路径完成且权限检查通过', priority: 'normal' as const, estimateHours: 12, targetDate: null };
+const issueInput = { title: '交付可验收功能', body: '实现既定接口与页面', acceptance: '业务路径完成且权限检查通过', priority: 'medium' as const, estimateHours: 12, targetDate: null };
 
 beforeAll(async () => {
   if (!process.env.TEST_DATABASE_URL || new URL(process.env.TEST_DATABASE_URL).pathname !== '/yfp_test') throw new Error('Run migrations against isolated /yfp_test and set TEST_DATABASE_URL');
@@ -628,17 +628,17 @@ describe('真实数据库中的派单和员工反馈', () => {
       {
         id: randomUUID(), tenantId: f.tenantId, projectId: f.privateProjectId, teamId: project!.teamId,
         title: '普通成员无资格的本人任务', body: '', acceptance: '', ownerId: f.employee.personId,
-        priority: 'normal', kind: 'feature', status: 'backlog',
+        priority: 'medium', kind: 'feature', status: 'backlog',
       },
       {
         id: randomUUID(), tenantId: f.tenantId, projectId: f.projectId, teamId: project!.teamId,
         title: '管理员无资格的本人任务', body: '', acceptance: '', ownerId: f.outsider.personId,
-        priority: 'normal', kind: 'feature', status: 'backlog',
+        priority: 'medium', kind: 'feature', status: 'backlog',
       },
       {
         id: randomUUID(), tenantId: f.tenantId, projectId: archivedProjectId, teamId: project!.teamId,
         title: '归档项目的本人任务', body: '', acceptance: '', ownerId: f.employee.personId,
-        priority: 'normal', kind: 'feature', status: 'backlog',
+        priority: 'medium', kind: 'feature', status: 'backlog',
       },
     ]);
 
@@ -711,7 +711,7 @@ describe('真实数据库中的派单和员工反馈', () => {
     await runtime.db.insert(issues).values(Array.from({ length: 101 }, (_, index) => ({
       id: randomUUID(), tenantId: f.tenantId, projectId: f.projectId, teamId: project!.teamId,
       title: `分页个人任务 ${index}`, body: '', acceptance: '', ownerId: f.employee.personId,
-      priority: 'normal' as const, kind: 'feature' as const, status: 'backlog' as const,
+      priority: 'medium' as const, kind: 'feature' as const, status: 'backlog' as const,
     })));
 
     const first = await work.queryPersonalWork(f.employee, { search: '分页个人任务', page: 1, pageSize: 100 });
@@ -757,6 +757,28 @@ describe('真实数据库中的派单和员工反馈', () => {
     expect(await work.listCommitments(f.employee, done.id)).toEqual([]);
     expect((await work.listCapacity(f.manager, f.projectId, weekStart)).find(row => row.person.id === f.employee.personId))
       .toMatchObject({ known: false, availableHours: null, remainingHours: null, allocatedHours: 0 });
+  });
+
+  it('标为紧急时通知负责人，仍为紧急的后续修改不重复通知', async () => {
+    const f = await fixture(false);
+    const scenario = await work.updateScenario(f.manager, f.projectId, {
+      expectedVersion: 1, settings: workScenarioDefaults('simple'), reason: '直接分派',
+    });
+    const issue = await work.createIssue(f.manager, f.projectId, { title: '修复线上支付回调', scenarioVersion: scenario.version });
+    expect(issue.priority).toBe('medium');
+    const urgentNotices = async () => (await runtime.db.select({ personId: notifications.personId }).from(notifications)
+      .where(and(eq(notifications.tenantId, f.tenantId), eq(notifications.kind, 'issue_urgent')))).map(row => row.personId);
+    const unassigned = await work.updateIssue(f.manager, issue.id, { version: issue.rowVersion, priority: 'urgent' });
+    expect(await urgentNotices()).toEqual([]);
+    const normal = await work.updateIssue(f.manager, unassigned.id, { version: unassigned.rowVersion, priority: 'high' });
+    const assigned = await work.assignSimpleIssue(f.manager, normal.id, { version: normal.rowVersion, personId: f.employee.personId, reason: '熟悉支付回调' });
+    const urgent = await work.updateIssue(f.manager, assigned.id, { version: assigned.rowVersion, priority: 'urgent' });
+    expect(await urgentNotices()).toEqual([f.employee.personId]);
+    const retitled = await work.updateIssue(f.manager, urgent.id, { version: urgent.rowVersion, title: '修复线上支付回调超时' });
+    expect(await urgentNotices()).toHaveLength(1);
+    const lowered = await work.updateIssue(f.manager, retitled.id, { version: retitled.rowVersion, priority: 'none' });
+    await work.updateIssue(f.manager, lowered.id, { version: lowered.rowVersion, priority: 'urgent' });
+    expect(await urgentNotices()).toEqual([f.employee.personId, f.employee.personId]);
   });
 
   it('项目模板更新不改变已确认严格承诺，仅显式迁移未安排事项并拒绝旧场景版本', async () => {

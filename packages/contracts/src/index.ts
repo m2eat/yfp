@@ -3,6 +3,7 @@ import type { AssistantArtifactView, AssistantScope } from './assistant.js';
 import type { ResourceRef } from './resources.js';
 import type { TenantModuleAvailabilityView } from './tenant-modules.js';
 import type { IssueWorkflow, WorkScenario } from './work-scenarios.js';
+import { issuePrioritySchema, type IssuePriority } from './priorities.js';
 export const idSchema = z.uuid();
 export const dateSchema = z.iso.date();
 export const dateTimeSchema = z.iso.datetime({ offset: true });
@@ -30,7 +31,7 @@ export const issueLabelsSchema = z.array(z.string().trim().min(1).max(30)).max(1
   .transform(labels => [...new Set(labels)]);
 export const issueInputSchema = z.object({
   title: text(200).min(1), body: text(12_000).default(''), acceptance: text(6_000).default(''),
-  priority: z.enum(['low', 'normal', 'high']).default('normal'), kind: issueKindSchema.default('feature'),
+  priority: issuePrioritySchema.default('medium'), kind: issueKindSchema.default('feature'),
   estimateHours: hours.positive().nullable().default(null), targetDate: dateSchema.nullable().default(null),
   reviewerId: idSchema.nullable().default(null), acceptorId: idSchema.nullable().default(null),
   /** With a module and no reviewer, the module's default reviewer is used. */
@@ -41,7 +42,7 @@ export const issueInputSchema = z.object({
 }).strict();
 export const issueUpdateInputSchema = z.object({
   version: z.number().int().positive(), title: text(200).min(1).optional(), body: text(12_000).optional(),
-  acceptance: text(6_000).optional(), priority: z.enum(['low', 'normal', 'high']).optional(),
+  acceptance: text(6_000).optional(), priority: issuePrioritySchema.optional(),
   kind: issueKindSchema.optional(), estimateHours: hours.positive().nullable().optional(),
   targetDate: dateSchema.nullable().optional(), reviewerId: idSchema.nullable().optional(),
   acceptorId: idSchema.nullable().optional(), moduleId: idSchema.nullable().optional(), milestoneId: idSchema.nullable().optional(),
@@ -52,7 +53,7 @@ const issueBaseQuerySchema = z.object({
   includeDescendants: z.boolean().default(false),
   status: z.array(issueStatusSchema).max(7).default([]), assigneeId: idSchema.optional(),
   assignmentStatus: z.enum(['pending_ack', 'accepted', 'conflict']).optional(), overdue: z.boolean().optional(),
-  kind: issueKindSchema.optional(), priority: z.enum(['low', 'normal', 'high']).optional(), search: text(200).optional(),
+  kind: issueKindSchema.optional(), priority: issuePrioritySchema.optional(), search: text(200).optional(),
   label: text(30).min(1).optional(),
 }).strict();
 export const issueQuerySchema = issueBaseQuerySchema.extend({
@@ -249,6 +250,7 @@ export const notificationKindLabels = {
   code_checks_failed: '关联代码检查失败',
   automation_notice: '自动化提醒',
   issue_message: '同事就工作项发来的消息',
+  issue_urgent: '工作项被标为紧急',
 } as const;
 const hhmm = z.string().regex(/^([01][0-9]|2[0-3]):[0-5][0-9]$/, '时间格式为 HH:MM');
 export const notificationPreferencesInputSchema = z.object({
@@ -403,7 +405,7 @@ export type IssueView = {
   /** `number` is per project; `key` is the display key such as `PAY-12`. */
   number: number; key: string; moduleId: string | null; milestoneId: string | null; labels: string[];
   id: string; projectId: string; teamId: string; title: string; body: string; acceptance: string;
-  ownerId: string | null; priority: 'low' | 'normal' | 'high'; kind: IssueKind; estimateHours: number | null; targetDate: string | null;
+  ownerId: string | null; priority: IssuePriority; kind: IssueKind; estimateHours: number | null; targetDate: string | null;
   reviewerId: string | null; acceptorId: string | null; status: IssueStatus; assigneeId: string | null; assignee: PersonView | null;
   assignmentStatus: AssignmentStatus | null; proposedDueAt: string | null; committedDueAt: string | null; responseNote: string | null;
   plannedStart: string | null; plannedEnd: string | null; blockedReason: string | null; actualStartedAt: string | null; actualCompletedAt: string | null;
@@ -499,3 +501,4 @@ export * from './deployment.js';
 export * from './commands.js';
 export * from './access.js';
 export * from './automations.js';
+export * from './priorities.js';

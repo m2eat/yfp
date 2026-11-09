@@ -4,7 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { IconDelete, IconEditStroked, IconPlay, IconPlus } from "@douyinfe/semi-icons";
 import { Banner, Button, Form, Modal, Popconfirm, Switch, Tag, Toast } from "@douyinfe/semi-ui";
 import {
-  automationTemplates, type AutomationAction, type AutomationInput, type AutomationTrigger, type AutomationView,
+  automationTemplates, issuePriorities, issuePriorityLabels, type IssuePriority, type AutomationAction, type AutomationInput, type AutomationTrigger, type AutomationView,
 } from "@yfp/contracts";
 
 import { useWorkspace } from "@/components/workspace";
@@ -45,7 +45,7 @@ function actionText(action: AutomationAction) {
 
 type FormValues = {
   name?: string; projectId?: string; triggerKind?: "schedule" | "event"; time?: string; weekdays?: number[]; eventTypes?: string[];
-  labels?: string[]; priorities?: Array<"low" | "normal" | "high">; actionKind?: "agent" | "notify"; prompt?: string; roles?: string[]; message?: string;
+  labels?: string[]; priorities?: IssuePriority[]; actionKind?: "agent" | "notify"; prompt?: string; roles?: string[]; message?: string;
 };
 
 function toValues(input: AutomationInput | AutomationView): FormValues {
@@ -123,7 +123,7 @@ function AutomationDialog({ automation }: { automation?: AutomationView }) {
             <Form.Select allowCreate field="eventTypes" filter label="事件" multiple optionList={eventOptions} rules={[{ required: true, message: "至少选择一个事件。" }]} style={{ width: "100%" }} />
             <div className="grid gap-4 sm:grid-cols-2">
               <Form.Select allowCreate extraText="仅对工作项事件生效，留空表示不限。" field="labels" filter label="限定标签" multiple optionList={[]} style={{ width: "100%" }} />
-              <Form.Select field="priorities" label="限定优先级" multiple optionList={[{ value: "high", label: "高" }, { value: "normal", label: "中" }, { value: "low", label: "低" }]} style={{ width: "100%" }} />
+              <Form.Select field="priorities" label="限定优先级" multiple optionList={issuePriorities.map(value => ({ value, label: issuePriorityLabels[value] }))} style={{ width: "100%" }} />
             </div>
           </> : <div className="grid gap-4 sm:grid-cols-[160px_1fr]">
             <Form.Input field="time" label="时间" placeholder="09:30" rules={[{ pattern: /^([01][0-9]|2[0-3]):[0-5][0-9]$/, message: "格式为 HH:MM。" }]} />

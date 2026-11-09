@@ -13,7 +13,7 @@ import { clearTestModuleState } from './module-fixtures.js';
 let runtime: Runtime;
 let work: WorkService;
 const tenantIds = new Set<string>();
-const issueInput = { title: '准入次序验证任务', body: '', acceptance: '', priority: 'normal' as const, estimateHours: 1, targetDate: null };
+const issueInput = { title: '准入次序验证任务', body: '', acceptance: '', priority: 'medium' as const, estimateHours: 1, targetDate: null };
 const manifest = createModuleManifest(Object.values(builtinModuleCatalog), 'standard');
 
 function barrier<T = void>() {

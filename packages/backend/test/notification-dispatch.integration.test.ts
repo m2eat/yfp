@@ -145,7 +145,7 @@ async function fixture(): Promise<Fixture> {
     body: '通知发送真实 SDK 协议测试。',
     acceptance: '真实外部操作记录准确保存。',
     estimateHours: 1,
-    priority: 'normal',
+    priority: 'medium',
     status: 'backlog',
   });
   return { issueId, manager, projectId, recipient, tenantId };

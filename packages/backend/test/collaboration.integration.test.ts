@@ -138,7 +138,7 @@ async function fixture(): Promise<Fixture> {
     title: '讨论对象',
     body: '',
     acceptance: '',
-    priority: 'normal',
+    priority: 'medium',
     status: 'backlog',
   });
   return { tenantId, projectId, issueId, manager, member, outsider };
@@ -411,7 +411,7 @@ describe('协作讨论权限、修订和上传绑定', () => {
       title: '另一项工作',
       body: '',
       acceptance: '',
-      priority: 'normal',
+      priority: 'medium',
       status: 'backlog',
     });
     const bytes = Buffer.from('thread-private-evidence', 'utf8');
@@ -554,7 +554,7 @@ describe('协作讨论权限、修订和上传绑定', () => {
       body: '',
       acceptance: '',
       ownerId: f.manager.personId,
-      priority: 'normal',
+      priority: 'medium',
       kind: 'feature',
       status: 'backlog',
     });

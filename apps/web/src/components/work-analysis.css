@@ -370,9 +370,11 @@
   margin-top: 4px;
 }
 
-.work-analysis__priority--low { color: var(--semi-color-text-2); }
-.work-analysis__priority--normal { color: var(--semi-color-primary); }
+.work-analysis__priority--urgent { color: var(--semi-color-danger); }
 .work-analysis__priority--high { color: var(--semi-color-warning); }
+.work-analysis__priority--medium { color: var(--semi-color-primary); }
+.work-analysis__priority--low,
+.work-analysis__priority--none { color: var(--semi-color-text-2); }
 
 .work-analysis__issue-list dl {
   grid-template-columns: repeat(3, minmax(0, 1fr));

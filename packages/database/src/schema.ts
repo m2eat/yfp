@@ -1,7 +1,7 @@
 import { sql } from 'drizzle-orm';
 import { pgTable, uuid, text, boolean, integer, doublePrecision, timestamp, date, jsonb, bigserial, primaryKey, unique, uniqueIndex, foreignKey, check, index } from 'drizzle-orm/pg-core';
 import type { PgTableExtraConfigValue } from 'drizzle-orm/pg-core';
-import type { ProposalContent, IssueStatus, AssignmentStatus, RunStatus, IssueKind, AssistantScope, ResourceRef, AssistantCapabilitySnapshot, AssistantTaskInput, NotificationSource, WorkScenario, IssueWorkflow } from '@yfp/contracts';
+import type { ProposalContent, IssueStatus, AssignmentStatus, RunStatus, IssueKind, IssuePriority, AssistantScope, ResourceRef, AssistantCapabilitySnapshot, AssistantTaskInput, NotificationSource, WorkScenario, IssueWorkflow } from '@yfp/contracts';
 
 export const tenants = pgTable('tenants', {
   id: uuid().defaultRandom().primaryKey(), name: text().notNull(),
@@ -181,7 +181,7 @@ export const capacityWindows = pgTable('capacity_windows', {
 export const issues = pgTable('issues', {
   id: uuid().defaultRandom().primaryKey(), tenantId: uuid('tenant_id').notNull(), projectId: uuid('project_id').notNull(), teamId: uuid('team_id').notNull(),
   title: text().notNull(), body: text().notNull().default(''), acceptance: text().notNull().default(''), ownerId: uuid('owner_id'),
-  priority: text().$type<'low' | 'normal' | 'high'>().notNull().default('normal'), kind: text().$type<IssueKind>().notNull().default('feature'),
+  priority: text().$type<IssuePriority>().notNull().default('medium'), kind: text().$type<IssueKind>().notNull().default('feature'),
   estimateHours: doublePrecision('estimate_hours'), status: text().$type<IssueStatus>().notNull().default('triage'), assigneeId: uuid('assignee_id'),
   reviewerId: uuid('reviewer_id'), acceptorId: uuid('acceptor_id'), assignmentStatus: text('assignment_status').$type<AssignmentStatus>(), targetDate: date('target_date'),
   plannedStart: date('planned_start'), plannedEnd: date('planned_end'), proposedDueAt: timestamp('proposed_due_at', { withTimezone: true, mode: 'string' }),
@@ -208,7 +208,7 @@ export const issues = pgTable('issues', {
   foreignKey({ columns: [t.tenantId, t.reviewerId], foreignColumns: [people.tenantId, people.id] }),
   foreignKey({ columns: [t.tenantId, t.acceptorId], foreignColumns: [people.tenantId, people.id] }),
   check('issue_status', sql`${t.status} in ('triage','backlog','planned','active','review','done','cancelled')`),
-  check('issue_kind', sql`${t.kind} in ('feature','issue')`), check('issue_priority', sql`${t.priority} in ('low','normal','high')`),
+  check('issue_kind', sql`${t.kind} in ('feature','issue')`), check('issue_priority', sql`${t.priority} in ('urgent','high','medium','low','none')`),
   check('issue_estimate', sql`${t.estimateHours} is null or ${t.estimateHours} > 0 and ${t.estimateHours} <= 168`),
   check('issue_assignment', sql`(${t.assigneeId} is null and ${t.assignmentStatus} is null) or (${t.assigneeId} is not null and ${t.assignmentStatus} in ('pending_ack','accepted','conflict'))`),
   check('issue_plan_range', sql`${t.plannedStart} is null or ${t.plannedEnd} is null or ${t.plannedStart} <= ${t.plannedEnd}`),

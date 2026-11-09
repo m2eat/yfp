@@ -2,10 +2,11 @@ import { useRef, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Banner, Button, Modal, Table, Tag, Toast } from "@douyinfe/semi-ui";
 
+import { issuePriorityLabels, type IssuePriority } from "@yfp/contracts";
+
 import { api, type IssueImportResult } from "@/lib/api";
 import { modalBodyStyle } from "@/lib/form";
 
-const priorityNames = { low: "低", normal: "中", high: "高" } as const;
 const template = "﻿标题,描述,验收标准,类型,优先级,标签,估算工时,目标日期,模块,里程碑\r\n示例：支付对账,,,需求,高,支付、后端,8,2026-12-01,,\r\n";
 
 /** Import work items from a CSV with the export's columns: preview every row first, then create them all at once. */
@@ -56,7 +57,7 @@ export function IssueImportDialog({ csrfToken, disabled, projectId }: { csrfToke
               { dataIndex: "line", title: "行", width: 56 },
               { dataIndex: "title", title: "标题" },
               { dataIndex: "kind", render: (value: string) => value === "issue" ? "缺陷" : "需求", title: "类型", width: 64 },
-              { dataIndex: "priority", render: (value: keyof typeof priorityNames) => priorityNames[value], title: "优先级", width: 64 },
+              { dataIndex: "priority", render: (value: IssuePriority) => issuePriorityLabels[value], title: "优先级", width: 64 },
               { dataIndex: "moduleName", render: (value: string | null) => value ?? "", title: "模块", width: 100 },
               { dataIndex: "errors", render: (errors: string[]) => errors.length ? <span className="text-xs text-[var(--semi-color-danger)]">{errors.join("；")}</span> : <Tag color="green" size="small">可导入</Tag>, title: "校验" },
             ]}

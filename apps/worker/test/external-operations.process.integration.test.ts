@@ -264,7 +264,7 @@ async function createNotificationFixture(label: string): Promise<NotificationFix
     body: 'A real production notification producer must bind this delivery to its qualified job.',
     acceptance: 'The provider request is emitted only from the compiled Worker process.',
     estimateHours: 1,
-    priority: 'normal',
+    priority: 'medium',
     status: 'backlog',
   });
 

@@ -105,7 +105,7 @@ function issueInput(values: IssueFormValues): IssuePayloadValues | null {
     body: String(values.body ?? "").trim(),
     acceptance: String(values.acceptance ?? "").trim(),
     kind: values.kind ?? "feature",
-    priority: values.priority ?? "normal",
+    priority: values.priority ?? "medium",
     estimateHours,
     targetDate: asDateString(values.targetDate),
     reviewerId: values.reviewerId || null,
@@ -297,7 +297,7 @@ export function CreateWorkSurface({ projectId, mode }: { projectId: string; mode
     <p className="work-create-surface__intro">创建到 <strong>{currentName}</strong>。此草稿固定使用{capturedScenario.preset === "simple" ? "简洁协作" : "严格安排"}配置 v{capturedScenario.version}。</p>
     {capturedScenario.preset === "simple" ? <Banner bordered closeIcon={null} description="保存后由项目管理者直接分派；实际负责人确认后可开始和完成，无需工时、容量或审核。" fullMode={false} title="简洁协作" type="info" /> : null}
     {scenarioNotice}
-    <Form<IssueFormValues> autoScrollToError onSubmitFail={focusFirstInvalidField} className="work-create-form" initValues={{ kind: "feature", priority: "normal" }} key={`${mode}:${projectId}:${formEpoch}`} onValueChange={() => setDirty(true)} onSubmit={createOfficial}>
+    <Form<IssueFormValues> autoScrollToError onSubmitFail={focusFirstInvalidField} className="work-create-form" initValues={{ kind: "feature", priority: "medium" }} key={`${mode}:${projectId}:${formEpoch}`} onValueChange={() => setDirty(true)} onSubmit={createOfficial}>
       <IssueFields disabled={scenarioChanged} labels={(projectLabels.data ?? []).map(item => item.label)} milestones={milestones.data ?? []} modules={modules.data ?? []} people={people} scenario={capturedScenario} />
       {error ? <Banner bordered description={error} fullMode={false} title="无法创建需求" type="danger" /> : null}
       <Button className="work-create-form__submit" disabled={scenarioChanged} theme="solid" htmlType="submit" loading={createIssue.isPending}>创建需求</Button>
@@ -832,7 +832,7 @@ function IntakeDecision({ intake, scenario, pending, error, onAccept, onReject, 
     {scenario.version !== capturedScenario.version ? <Banner bordered closeIcon={null} description={`当前处理草稿固定为配置 v${capturedScenario.version}；项目已更新为 v${scenario.version}。请取消后重新打开，不能静默采用新规则。`} fullMode={false} title="项目协作配置已更新" type="warning" /> : null}
     {error || validationError ? <Banner bordered description={validationError ?? issueError(error, "处理失败，请核对请求状态后重试。")} fullMode={false} title="请求尚未处理" type="danger" /> : null}
     <div hidden={mode !== "accept"}>
-      <Form<IssueFormValues> autoScrollToError onSubmitFail={focusFirstInvalidField} initValues={{ title: intake.title, body: intake.body, kind: "issue", priority: "normal", targetDate: intake.requestedDate ?? undefined }} onValueChange={() => setDirty(true)} onSubmit={values => {
+      <Form<IssueFormValues> autoScrollToError onSubmitFail={focusFirstInvalidField} initValues={{ title: intake.title, body: intake.body, kind: "issue", priority: "medium", targetDate: intake.requestedDate ?? undefined }} onValueChange={() => setDirty(true)} onSubmit={values => {
         const input = issueInput(values);
         if (!input) return setValidationError("请填写正式需求标题和有效工时。");
         setValidationError(null);

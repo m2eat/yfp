@@ -212,7 +212,7 @@ async function proposalFacts(f: Fixture, work: WorkService) {
   });
   const issue = await work.createIssue(f.manager, f.projectId, {
     title: '由 Pi 工具创建提案的任务', body: '通过真实工具协议验证提案写入。',
-    acceptance: '创建待审批提案且不直接改派。', priority: 'normal',
+    acceptance: '创建待审批提案且不直接改派。', priority: 'medium',
     estimateHours: 12, targetDate: null,
   });
   return {

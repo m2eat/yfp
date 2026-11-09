@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { issuePrioritySchema } from './priorities.js';
 
 export const automationRecipientRoleSchema = z.enum([
   'assignee', 'reviewer', 'acceptor', 'creator', 'project_lead', 'project_managers', 'module_owner', 'assignee_manager', 'actor_manager',
@@ -14,7 +15,7 @@ export const automationTriggerSchema = z.discriminatedUnion('kind', [
 /** Filters for event triggers on work items; empty means any. */
 export const automationConditionsSchema = z.object({
   labels: z.array(z.string().trim().min(1).max(30)).max(10).default([]),
-  priorities: z.array(z.enum(['low', 'normal', 'high'])).max(3).default([]),
+  priorities: z.array(issuePrioritySchema).max(5).default([]),
 }).strict();
 
 export const automationActionSchema = z.discriminatedUnion('kind', [

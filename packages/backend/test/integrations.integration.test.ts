@@ -168,7 +168,7 @@ async function fixture(): Promise<Fixture> {
     body: '用于验证受控提醒和回调边界。',
     acceptance: '只处理与版本和收件人精确匹配的动作。',
     estimateHours: 8,
-    priority: 'normal',
+    priority: 'medium',
     status: 'backlog',
   });
   return { tenantId, projectId, issueId, manager, recipient, outsider, recipientOpenId, outsiderOpenId };

@@ -830,7 +830,7 @@ class WorkManagementCheckingContribution implements ManagementWorkCheckingContri
         title: intake.title,
         body: intake.body,
         acceptance: '',
-        priority: 'normal',
+        priority: 'medium',
         kind: 'feature',
         estimateHours: null,
         targetDate: intake.requestedDate,

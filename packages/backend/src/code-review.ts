@@ -1238,20 +1238,14 @@ export async function refreshCodeReviewForCompletion(
 }
 
 /** Enforces linked-code completion and records acceptance in the caller's issue transition transaction. */
-export async function enforceCodeCompletion(
-  tx: ModuleTransaction,
-  actor: Actor,
-  issue: Issue,
-): Promise<boolean> {
-  await lockActiveReviewRows(tx, actor.tenantId, issue.id);
-  const state = await reviewState(tx, actor.tenantId, issue.id);
-  const active = activeState(state);
-  if (active.length === 0) return false;
+/** The code gate on completing `issue` as `actor`; returns the evidence hash the acceptance is about. */
+async function assertCodeCompletionAllowed(
+  tx: ModuleTransaction, actor: Actor, issue: Issue, state: Awaited<ReturnType<typeof reviewState>>, active: ReturnType<typeof activeState>,
+): Promise<string> {
   if (issue.workflow.preset !== 'strict') throw new DomainError(409, 'CODE_REVIEW_STRICT_WORKFLOW_REQUIRED', '关联代码的工作项必须使用严格流程');
   if (issue.acceptorId !== actor.personId) throw new DomainError(403, 'DESIGNATED_ACCEPTOR_REQUIRED', '关联代码工作项只能由当前指定验收人完成');
   await currentProjectDuty(tx, actor, issue.projectId, 'acceptor');
   for (const { connection } of active) await assertConnectionReader(tx, actor, connection);
-  await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`code-review:${actor.tenantId}:${issue.id}`}, 0))`);
   assertCompletionEvidence(state);
   const contentHash = reviewContentHash(state);
   const latest = latestCurrentTechnicalDecision(issue, state.decisions, contentHash);
@@ -1261,6 +1255,37 @@ export async function enforceCodeCompletion(
   if (!await technicalDecisionStillQualified(tx, issue, state, latest)) {
     throw new DomainError(409, 'CODE_TECHNICAL_REVIEWER_REVOKED', '技术审核人已不再是当前指定、具备职责且有仓库读取权限的审核人');
   }
+  return contentHash;
+}
+
+/**
+ * Whether completing `issue` as `actor` passes the code gate on the evidence stored now, without locking or recording
+ * anything. `required` is false when no code is linked; completing still refreshes the evidence first.
+ */
+export async function codeCompletionCheck(tx: ModuleTransaction, actor: Actor, issue: Issue): Promise<{ required: boolean; reason: string | null }> {
+  const state = await reviewState(tx, actor.tenantId, issue.id);
+  const active = activeState(state);
+  if (active.length === 0) return { required: false, reason: null };
+  try {
+    await assertCodeCompletionAllowed(tx, actor, issue, state, active);
+    return { required: true, reason: null };
+  } catch (error) {
+    if (error instanceof DomainError) return { required: true, reason: error.message };
+    throw error;
+  }
+}
+
+export async function enforceCodeCompletion(
+  tx: ModuleTransaction,
+  actor: Actor,
+  issue: Issue,
+): Promise<boolean> {
+  await lockActiveReviewRows(tx, actor.tenantId, issue.id);
+  const state = await reviewState(tx, actor.tenantId, issue.id);
+  const active = activeState(state);
+  if (active.length === 0) return false;
+  await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`code-review:${actor.tenantId}:${issue.id}`}, 0))`);
+  const contentHash = await assertCodeCompletionAllowed(tx, actor, issue, state, active);
   await tx.insert(codeReviewDecisions).values({
     id: randomUUID(), tenantId: actor.tenantId, issueId: issue.id, kind: 'accepted', actorId: actor.personId,
     issueVersion: issue.rowVersion, contentHash, evidence: frozenDecisionEvidence(state),

@@ -599,6 +599,23 @@ export function createWorkAgentContribution(runtime: Runtime, work: WorkService,
         },
       },
       {
+        name: 'work_get_transitions',
+        contractVersion: CONTRACT_VERSION,
+        action: 'read_issue_transitions',
+        scopes: [PROJECT_SCOPE],
+        description: '读取当前用户能把某个工作项移到哪些状态：每个状态给出动作（start 开始、submit 提交审核、complete 完成、cancel 取消、return 退回、reopen 重新打开、move 阶段内移动）、现在是否可执行，以及不可执行的原因。变更状态前先读取，按原因向用户说明，不要尝试不可执行的动作。',
+        inputSchema: z.object({ issueId: idSchema }).strict(),
+        available: (actor, scope) => projectAvailable(work, actor, scope, false),
+        execute: async (context, input) => {
+          const { data } = await requireToolProject(work, context, false);
+          const { issueId } = input as { issueId: string };
+          const issue = await requireScopedIssue(work, context, data.projectId, issueId);
+          const transitions = await work.listTransitions(context.actor, issueId);
+          await recordIssueResults(context, work, [issue], {});
+          return transitions;
+        },
+      },
+      {
         name: 'work_move_issue_status',
         contractVersion: CONTRACT_VERSION,
         risk: 'direct',

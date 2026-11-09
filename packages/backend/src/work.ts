@@ -129,6 +129,8 @@ import {
   type ProjectStatusRestoreInput,
   type ProjectStatusUpdateInput,
   type ProjectWorkflowView,
+  type IssueTransitionAction,
+  type IssueTransitionsView,
   type IssueStatusChangeView,
   type MoveIssueStatusInput,
   type ProjectStatusView,
@@ -200,6 +202,7 @@ import {
   checkCodeConnection as checkCodeConnectionCommand,
   createCodeConnection as createCodeConnectionCommand,
   decideCodeReview as decideCodeReviewCommand,
+  codeCompletionCheck,
   enforceCodeCompletion,
   getCodeReview as getCodeReviewQuery,
   getCodeDecisionEvidence as getCodeDecisionEvidenceQuery,
@@ -1840,8 +1843,10 @@ export class WorkService {
       if (authorization.membership.role !== 'manager' && issue.reviewerId !== actor.personId && issue.acceptorId !== actor.personId) {
         throw new DomainError(403, 'REVIEWER_REQUIRED', '仅指定审核/验收人或项目负责人可以退回任务');
       }
+      const target = parsed.statusId ? await this.requireActiveStatus(tx, actor.tenantId, issue.projectId, parsed.statusId) : null;
+      if (target && target.stage !== 'active') throw new DomainError(409, 'STATUS_STAGE_MISMATCH', '退回只能进入进行中阶段的状态');
       const [updated] = await tx.update(issues).set({
-        status: 'active', responseNote: parsed.reason, rowVersion: sql`${issues.rowVersion} + 1`, updatedAt: new Date().toISOString(),
+        status: 'active', ...(target ? { statusId: target.id } : {}), responseNote: parsed.reason, rowVersion: sql`${issues.rowVersion} + 1`, updatedAt: new Date().toISOString(),
       }).where(and(eq(issues.tenantId, actor.tenantId), eq(issues.id, issue.id), eq(issues.rowVersion, parsed.version))).returning();
       if (!updated) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
       await this.recordStatusChange(tx, actor, issue, updated, {}, parsed.reason);
@@ -1868,11 +1873,13 @@ export class WorkService {
       const issue = await this.lockIssue(tx, actor.tenantId, issueId);
       await this.requireWritableProject(actor, issue.projectId, true, tx);
       if (issue.rowVersion !== parsed.version) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
+      const target = parsed.statusId ? await this.requireActiveStatus(tx, actor.tenantId, issue.projectId, parsed.statusId) : null;
+      if (target && target.stage !== 'backlog') throw new DomainError(409, 'STATUS_STAGE_MISMATCH', '重新打开只能进入待规划阶段的状态');
       await tx.update(issueCommitments).set({ state: 'superseded', supersededAt: new Date().toISOString() }).where(and(
         eq(issueCommitments.tenantId, actor.tenantId), eq(issueCommitments.issueId, issue.id), eq(issueCommitments.state, 'committed'),
       ));
       const [updated] = await tx.update(issues).set({
-        status: 'backlog', assigneeId: null, assignmentStatus: null, proposedDueAt: null, committedDueAt: null,
+        status: 'backlog', ...(target ? { statusId: target.id } : {}), assigneeId: null, assignmentStatus: null, proposedDueAt: null, committedDueAt: null,
         plannedStart: null, plannedEnd: null, actualCompletedAt: null, blockedReason: null, responseNote: parsed.reason,
         rowVersion: sql`${issues.rowVersion} + 1`, updatedAt: new Date().toISOString(),
       }).where(and(eq(issues.tenantId, actor.tenantId), eq(issues.id, issue.id), eq(issues.rowVersion, parsed.version))).returning();
@@ -1883,6 +1890,84 @@ export class WorkService {
     });
     await this.requestManagementScan(actor, reopened.projectId, `issue:${reopened.id}:reopened:${reopened.rowVersion}`);
     return reopened;
+  }
+
+  /**
+   * Every other active status of the issue's project, with whether the current user could move the issue there now and,
+   * if not, why. The rules are those of the commands themselves; the code gate is judged on the evidence stored now.
+   */
+  async listTransitions(actor: Actor, issueId: string): Promise<IssueTransitionsView> {
+    await this.getIssue(actor, issueId);
+    return tenantTransaction(this.runtime, actor, 'work', 'work.list_transitions', async tx => {
+      const [issue] = await tx.select().from(issues).where(and(eq(issues.tenantId, actor.tenantId), eq(issues.id, issueId)));
+      if (!issue) throw new DomainError(404, 'ISSUE_NOT_FOUND', '任务不存在');
+      let denied: string | null = null;
+      let manager = false;
+      try {
+        manager = (await this.requireWritableProject(actor, issue.projectId, false, tx)).membership.role === 'manager';
+      } catch (error) {
+        if (!(error instanceof DomainError)) throw error;
+        denied = error.message;
+      }
+      const workflow = await this.workflowView(tx, actor.tenantId, issue.projectId, false);
+      const stageLabel = (stage: IssueStatus) => workflow.stages.find(entry => entry.stage === stage)!.label;
+      const enabled = new Set(workflow.stages.filter(stage => stage.enabled).map(stage => stage.stage));
+      const unresolved = (await tx.select({ status: issues.status }).from(issueDependencies)
+        .innerJoin(issues, and(eq(issues.tenantId, issueDependencies.tenantId), eq(issues.id, issueDependencies.dependsOnIssueId)))
+        .where(and(eq(issueDependencies.tenantId, actor.tenantId), eq(issueDependencies.issueId, issue.id), eq(issueDependencies.kind, 'blocks'))))
+        .some(blocker => blocker.status !== 'done');
+      const code = issue.status === 'review' && issue.workflow.preset === 'strict' ? await codeCompletionCheck(tx, actor, issue) : null;
+      const executor = issue.assigneeId === actor.personId && issue.assignmentStatus === 'accepted';
+      const simple = issue.workflow.preset === 'simple';
+      const closed = issue.status === 'done' || issue.status === 'cancelled';
+      const verdict = (stage: IssueStatus): { action: IssueTransitionAction | null; reason: string | null } => {
+        if (stage === issue.status) {
+          return { action: 'move', reason: closed ? manager ? null : '仅项目负责人可以修改已结束工作项的结论' : manager || issue.assigneeId === actor.personId ? null : '仅负责人或项目负责人可以移动状态' };
+        }
+        if (closed) {
+          if (stage === 'backlog') return { action: 'reopen', reason: manager ? null : '仅项目负责人可以重新打开' };
+          return { action: null, reason: '已结束的工作项需先重新打开' };
+        }
+        if (stage === 'cancelled') return { action: 'cancel', reason: manager ? null : '仅项目负责人可以取消未结束任务' };
+        if (stage === 'active' && issue.status === 'review') {
+          return { action: 'return', reason: manager || issue.reviewerId === actor.personId || issue.acceptorId === actor.personId ? null : '仅指定审核/验收人或项目负责人可以退回任务' };
+        }
+        if (stage === 'active' && issue.status === 'planned') {
+          return { action: 'start', reason: !executor ? '只有已确认负责人可以开始已计划任务' : issue.blockedReason ? '请先解除阻塞后再开始任务' : unresolved ? '存在尚未完成的硬前置任务' : null };
+        }
+        if (stage === 'review' && issue.status === 'active') {
+          return { action: 'submit', reason: simple ? '简洁协作由当前负责人直接完成，不进入审核流程' : executor ? null : '只有当前负责人可以提交审核' };
+        }
+        if (stage === 'done' && simple && issue.status === 'active') {
+          return { action: 'complete', reason: !executor ? '只有已确认的当前负责人可以完成进行中的协作事项' : unresolved ? '存在尚未完成的硬前置任务' : issue.blockedReason ? '阻塞中的工作项不能完成' : null };
+        }
+        if (stage === 'done' && !simple && issue.status === 'review') {
+          // Completing refreshes the code evidence first; this judges what was read last.
+          const gate = code?.required
+            ? code.reason && `${code.reason}（依据最近一次读取的代码证据）`
+            : issue.acceptorId === actor.personId || manager ? null : '仅指定验收人或项目负责人可以完成审核中的任务';
+          return { action: 'complete', reason: gate ?? (issue.blockedReason ? '阻塞中的工作项不能完成' : null) };
+        }
+        if (stage === 'planned') return { action: null, reason: '工作项经分派进入已计划' };
+        return { action: null, reason: `不能从「${stageLabel(issue.status)}」直接进入「${stageLabel(stage)}」` };
+      };
+      const verdicts = new Map(issueStatusSchema.options.map(stage => [stage, verdict(stage)]));
+      const active = workflow.statuses.filter(status => !status.archived);
+      const firstOfStage = new Map<IssueStatus, string>();
+      for (const status of active) if (!firstOfStage.has(status.stage)) firstOfStage.set(status.stage, status.id);
+      return {
+        issueId: issue.id, version: issue.rowVersion,
+        options: active.filter(status => status.id !== issue.statusId && (enabled.has(status.stage) || status.stage === issue.status)).map(status => {
+          const { action, reason } = verdicts.get(status.stage)!;
+          return {
+            statusId: status.id, statusName: status.name, statusColor: status.color, stage: status.stage,
+            isDefault: firstOfStage.get(status.stage) === status.id, action,
+            available: action !== null && reason === null && denied === null, reason: denied ?? reason,
+            needsReason: action === 'return' || action === 'reopen',
+          };
+        }),
+      };
+    });
   }
 
   /** A project's statuses, archived ones included, in stage order and then position. */

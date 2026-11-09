@@ -32,6 +32,7 @@ const toolLabels: Record<string, string> = {
   work_get_personal_summary: '读取个人工作汇总',
   work_get_scenario: '读取项目场景',
   work_get_workflow: '读取项目流程',
+  work_get_transitions: '查看可执行的状态变更',
   work_get_scoped_resource: '读取当前对象',
   work_list_assignment_projects: '列出可派单项目',
   work_list_capacity: '查看成员容量',

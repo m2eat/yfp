@@ -53,7 +53,7 @@ import type {
   WorkScenarioView,
   WorkSummaryView,
   WorkItemVersionView, MilestoneInput, MilestoneUpdateInput, MilestoneView, ProjectCandidateView, ProjectModuleInput, ProjectModuleUpdateInput, ProjectModuleView,
-  IssuePriority, ProjectPriorityUpdateInput, ProjectStageUpdateInput, ProjectStatusArchiveInput, ProjectStatusCreateInput,
+  IssuePriority, IssueTransitionsView, MoveIssueStatusInput, ProjectPriorityUpdateInput, ProjectStageUpdateInput, ProjectStatusArchiveInput, ProjectStatusCreateInput,
   ProjectStatusReorderInput, ProjectStatusRestoreInput, ProjectStatusUpdateInput, ProjectWorkflowView } from "@yfp/contracts";
 
 import { request } from "@/lib/api";
@@ -218,6 +218,8 @@ export const workApi = {
   createIssue: (projectId: string, input: IssueCreateInput, csrfToken: string) => request<WorkItem>(`/projects/${projectId}/issues`, { method: "POST", csrfToken, body: input }),
   updateIssue: (issueId: string, input: IssueUpdateInput, csrfToken: string) => request<WorkItem>(`/issues/${issueId}`, { method: "PUT", csrfToken, body: input }),
   transitionIssue: (issueId: string, input: IssueTransitionInput, csrfToken: string) => request<WorkItem>(`/issues/${issueId}/transition`, { method: "POST", csrfToken, body: input }),
+  issueTransitions: (issueId: string) => request<IssueTransitionsView>(`/issues/${issueId}/transitions`),
+  moveIssueStatus: (issueId: string, input: MoveIssueStatusInput, csrfToken: string) => request<WorkItem>(`/issues/${issueId}/move-status`, { method: "POST", csrfToken, body: input }),
   respondToIssue: (issueId: string, input: IssueResponseInput, csrfToken: string) => request<WorkItem>(`/issues/${issueId}/respond`, { method: "POST", csrfToken, body: input }),
   assignSimpleIssue: (issueId: string, input: SimpleIssueAssignmentInput, csrfToken: string) => request<WorkItem>(`/issues/${issueId}/simple-assignment`, { method: "POST", csrfToken, body: input }),
   migrateIssueWorkflow: (issueId: string, input: IssueWorkflowMigrationInput, csrfToken: string) => request<WorkItem>(`/issues/${issueId}/workflow`, { method: "POST", csrfToken, body: input }),

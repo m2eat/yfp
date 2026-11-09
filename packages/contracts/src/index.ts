@@ -108,8 +108,10 @@ export const transitionInputSchema = z.object({
   statusId: idSchema.optional(),
 }).strict();
 export const blockInputSchema = z.object({ version: z.number().int().positive(), reason: text(2000).nullable() }).strict();
-export const returnInputSchema = z.object({ version: z.number().int().positive(), reason: text(2000).min(1) }).strict();
-export const reopenInputSchema = z.object({ version: z.number().int().positive(), reason: text(2000).min(1) }).strict();
+/** Returns reviewed work to the active stage, to `statusId` when given. */
+export const returnInputSchema = z.object({ version: z.number().int().positive(), reason: text(2000).min(1), statusId: idSchema.optional() }).strict();
+/** Reopens finished work into the backlog stage, to `statusId` when given. */
+export const reopenInputSchema = z.object({ version: z.number().int().positive(), reason: text(2000).min(1), statusId: idSchema.optional() }).strict();
 export const dependencySetInputSchema = z.object({
   version: z.number().int().positive(),
   dependencies: z.array(z.object({ dependsOnIssueId: idSchema, kind: z.enum(['blocks', 'relates']) }).strict()).max(100),

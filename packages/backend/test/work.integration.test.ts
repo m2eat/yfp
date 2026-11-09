@@ -1041,3 +1041,83 @@ describe('项目流程配置', () => {
     expect(preview.rows.map(row => [row.priority, row.errors])).toEqual([['high', []], ['low', ['优先级“低”在该项目中已停用']]]);
   });
 });
+
+describe('可执行流转', () => {
+  type Options = Awaited<ReturnType<WorkService['listTransitions']>>['options'];
+  const byName = (options: Options, name: string) => options.find(option => option.statusName === name)!;
+  /** The offered verdict must match what the real command does. */
+  async function agrees(option: Options[number], run: () => Promise<unknown>) {
+    if (option.available) await expect(run()).resolves.toBeTruthy();
+    else await expect(run()).rejects.toMatchObject({ message: option.reason });
+  }
+
+  it('严格安排：选项与命令的实际结果一致，并给出不可执行的原因', async () => {
+    const f = await fixture();
+    await work.createStatus(f.manager, f.projectId, { name: '作废', stage: 'cancelled', color: 'grey' });
+    const { proposal } = await assignment(f);
+    await work.approveProposal(f.manager, proposal.id, approval(proposal));
+    const [planned] = await work.listIssues(f.employee, f.projectId);
+    const accepted = await work.respondToIssue(f.employee, planned!.id, { version: planned!.rowVersion, response: 'accept', note: '确认' });
+
+    const managerView = await work.listTransitions(f.manager, accepted.id);
+    expect(managerView.version).toBe(accepted.rowVersion);
+    expect(byName(managerView.options, '进行中')).toMatchObject({ action: 'start', available: false, reason: '只有已确认负责人可以开始已计划任务' });
+    expect(byName(managerView.options, '待验收')).toMatchObject({ action: null, available: false, reason: '不能从「已计划」直接进入「待验收」' });
+    expect(byName(managerView.options, '作废')).toMatchObject({ action: 'cancel', available: true, isDefault: false });
+    expect(byName(managerView.options, '已取消')).toMatchObject({ action: 'cancel', available: true, isDefault: true });
+    expect(managerView.options.some(option => option.statusId === accepted.statusId)).toBe(false);
+    await agrees(byName(managerView.options, '进行中'), () => work.transitionIssue(f.manager, accepted.id, { version: accepted.rowVersion, status: 'active' }));
+
+    const employeeView = await work.listTransitions(f.employee, accepted.id);
+    expect(byName(employeeView.options, '已取消')).toMatchObject({ available: false, reason: '仅项目负责人可以取消未结束任务' });
+    await agrees(byName(employeeView.options, '已取消'), () => work.transitionIssue(f.employee, accepted.id, { version: accepted.rowVersion, status: 'cancelled' }));
+    const start = byName(employeeView.options, '进行中');
+    expect(start).toMatchObject({ action: 'start', available: true });
+    const active = await work.transitionIssue(f.employee, accepted.id, { version: accepted.rowVersion, status: 'active', statusId: start.statusId });
+
+    const submit = byName((await work.listTransitions(f.employee, active.id)).options, '待验收');
+    expect(submit).toMatchObject({ action: 'submit', available: true });
+    const review = await work.transitionIssue(f.employee, active.id, { version: active.rowVersion, status: 'review' });
+
+    const employeeReview = await work.listTransitions(f.employee, review.id);
+    expect(byName(employeeReview.options, '已完成')).toMatchObject({ action: 'complete', available: false, reason: '仅指定验收人或项目负责人可以完成审核中的任务' });
+    expect(byName(employeeReview.options, '进行中')).toMatchObject({ action: 'return', needsReason: true, available: false });
+    await agrees(byName(employeeReview.options, '已完成'), () => work.transitionIssue(f.employee, review.id, { version: review.rowVersion, status: 'done' }));
+    await agrees(byName(employeeReview.options, '进行中'), () => work.returnIssue(f.employee, review.id, { version: review.rowVersion, reason: '返工' }));
+    const managerReview = await work.listTransitions(f.manager, review.id);
+    expect(byName(managerReview.options, '进行中')).toMatchObject({ action: 'return', available: true });
+    const complete = byName(managerReview.options, '已完成');
+    expect(complete).toMatchObject({ action: 'complete', available: true });
+    const done = await work.transitionIssue(f.manager, review.id, { version: review.rowVersion, status: 'done' });
+
+    const closed = await work.listTransitions(f.employee, done.id);
+    expect(byName(closed.options, '待规划')).toMatchObject({ action: 'reopen', available: false, reason: '仅项目负责人可以重新打开' });
+    expect(byName(closed.options, '进行中')).toMatchObject({ action: null, reason: '已结束的工作项需先重新打开' });
+    const reopen = byName((await work.listTransitions(f.manager, done.id)).options, '待规划');
+    expect(reopen).toMatchObject({ action: 'reopen', available: true, needsReason: true });
+    expect(await work.reopenIssue(f.manager, done.id, { version: done.rowVersion, reason: '回归失败', statusId: reopen.statusId })).toMatchObject({ status: 'backlog', statusId: reopen.statusId });
+  });
+
+  it('简洁协作：阻塞与依赖使开始不可执行，阶段内移动只限负责人，停用的阶段不列出', async () => {
+    const f = await fixture(false);
+    const scenario = await work.updateScenario(f.manager, f.projectId, { expectedVersion: 1, settings: workScenarioDefaults('simple'), reason: '直接分派' });
+    await work.createStatus(f.manager, f.projectId, { name: '测试中', stage: 'active', color: 'teal' });
+    const issue = await work.createIssue(f.manager, f.projectId, { title: '简洁事项', scenarioVersion: scenario.version });
+    const assigned = await work.assignSimpleIssue(f.manager, issue.id, { version: issue.rowVersion, personId: f.employee.personId, reason: '负责' });
+    const accepted = await work.respondToIssue(f.employee, assigned.id, { version: assigned.rowVersion, response: 'accept', note: '' });
+    const blocked = await work.blockIssue(f.employee, accepted.id, { version: accepted.rowVersion, reason: '等待场地' });
+    const blockedStart = byName((await work.listTransitions(f.employee, blocked.id)).options, '进行中');
+    expect(blockedStart).toMatchObject({ action: 'start', available: false, reason: '请先解除阻塞后再开始任务' });
+    await agrees(blockedStart, () => work.transitionIssue(f.employee, blocked.id, { version: blocked.rowVersion, status: 'active' }));
+    const cleared = await work.blockIssue(f.employee, blocked.id, { version: blocked.rowVersion, reason: null });
+    const active = await work.transitionIssue(f.employee, cleared.id, { version: cleared.rowVersion, status: 'active' });
+
+    const options = (await work.listTransitions(f.employee, active.id)).options;
+    expect(options.some(option => option.stage === 'review' || option.stage === 'triage')).toBe(false);
+    expect(byName(options, '测试中')).toMatchObject({ action: 'move', available: true });
+    expect(byName(options, '已完成')).toMatchObject({ action: 'complete', available: true });
+    await expect(work.listTransitions(f.outsider, active.id)).rejects.toMatchObject({ status: 403 });
+    const moved = await work.moveIssueStatus(f.employee, active.id, { version: active.rowVersion, statusId: byName(options, '测试中').statusId });
+    expect(byName((await work.listTransitions(f.manager, moved.id)).options, '进行中')).toMatchObject({ action: 'move', available: true });
+  });
+});

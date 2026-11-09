@@ -18,6 +18,7 @@ import {
   milestoneUpdateInputSchema,
   projectModuleInputSchema,
   projectModuleUpdateInputSchema,
+  moveIssueStatusInputSchema,
   issuePrioritySchema,
   issueStatusSchema,
   projectPriorityUpdateInputSchema,
@@ -626,6 +627,16 @@ export class WorkController {
   @Post('issues/:issueId/transition')
   transitionIssue(@Req() request: Request, @Param('issueId') issueId: unknown, @Body() body: unknown) {
     return this.uiCommand(request, 'work.transition_issue', { issueId: idSchema.parse(issueId), transition: transitionInputSchema.parse(body) });
+  }
+
+  @Get('issues/:issueId/transitions')
+  listTransitions(@Req() request: Request, @Param('issueId') issueId: unknown) {
+    return this.work.listTransitions(this.auth.requireActor(request), idSchema.parse(issueId));
+  }
+
+  @Post('issues/:issueId/move-status')
+  moveIssueStatus(@Req() request: Request, @Param('issueId') issueId: unknown, @Body() body: unknown) {
+    return this.uiCommand(request, 'work.move_issue_status', { issueId: idSchema.parse(issueId), move: moveIssueStatusInputSchema.parse(body) });
   }
 
   @Post('issues/:issueId/respond')

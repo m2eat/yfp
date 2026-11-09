@@ -78,3 +78,23 @@ export const projectStatusArchiveInputSchema = z.object({ version: z.number().in
 export type ProjectStatusArchiveInput = z.input<typeof projectStatusArchiveInputSchema>;
 export const projectStatusRestoreInputSchema = z.object({ version: z.number().int().positive() }).strict();
 export type ProjectStatusRestoreInput = z.input<typeof projectStatusRestoreInputSchema>;
+
+/**
+ * What moving to a status would do: `start`, `submit` and `complete` advance the work, `return` sends reviewed work back,
+ * `reopen` brings finished work back, `cancel` closes it and `move` changes status within the stage. `null` means the
+ * status cannot be reached from where the work is.
+ */
+export type IssueTransitionAction = 'start' | 'submit' | 'complete' | 'cancel' | 'return' | 'reopen' | 'move';
+export type IssueTransitionOption = {
+  statusId: string; statusName: string; statusColor: ProjectStatusColor; stage: IssueStatus;
+  /** The stage's first status, where work lands when no status is named. */
+  isDefault: boolean;
+  action: IssueTransitionAction | null;
+  available: boolean;
+  /** Why the current user cannot make this move now. */
+  reason: string | null;
+  /** `return` and `reopen` ask for a reason. */
+  needsReason: boolean;
+};
+/** Every other active status of the project, as the current user could or could not move the issue there. */
+export type IssueTransitionsView = { issueId: string; version: number; options: IssueTransitionOption[] };

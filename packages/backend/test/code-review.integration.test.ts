@@ -432,11 +432,17 @@ describe('Code Review Work seam through the real code-platform HTTP adapter', ()
     await runtime.db.update(memberships).set({ duties: [] }).where(and(
       eq(memberships.tenantId, f.tenantId), eq(memberships.projectId, f.projectId), eq(memberships.personId, f.reviewer.personId),
     ));
+    // The options judge the evidence read last, so read the merge before comparing them with completion.
+    await work.refreshCodeReview(f.acceptor, issue.id, { version: issue.rowVersion });
+    const completeOption = async (actor: typeof f.acceptor) => (await work.listTransitions(actor, issue.id)).options.find(option => option.stage === 'done')!;
+    expect(await completeOption(f.acceptor)).toMatchObject({ action: 'complete', available: false, reason: '技术审核人已不再是当前指定、具备职责且有仓库读取权限的审核人（依据最近一次读取的代码证据）' });
     await expect(work.transitionIssue(f.acceptor, issue.id, { version: issue.rowVersion, status: 'done' }))
       .rejects.toMatchObject({ code: 'CODE_TECHNICAL_REVIEWER_REVOKED' });
     await runtime.db.update(memberships).set({ duties: ['reviewer'] }).where(and(
       eq(memberships.tenantId, f.tenantId), eq(memberships.projectId, f.projectId), eq(memberships.personId, f.reviewer.personId),
     ));
+    expect(await completeOption(f.manager)).toMatchObject({ available: false, reason: '关联代码工作项只能由当前指定验收人完成（依据最近一次读取的代码证据）' });
+    expect(await completeOption(f.acceptor)).toMatchObject({ available: true, reason: null });
     await expect(work.transitionIssue(f.manager, issue.id, { version: issue.rowVersion, status: 'done' }))
       .rejects.toMatchObject({ code: 'DESIGNATED_ACCEPTOR_REQUIRED' });
     const done = await work.transitionIssue(f.acceptor, issue.id, { version: issue.rowVersion, status: 'done' });

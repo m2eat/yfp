@@ -4,10 +4,9 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { FormApi } from "@douyinfe/semi-ui/lib/es/form/interface";
 import { Banner, Button, Card, Dropdown, Form, Modal, TabPane, Tabs, Tag, Toast } from "@douyinfe/semi-ui";
 import { IconAlertCircle, IconArrowLeft, IconCalendarClock, IconChevronDown, IconEditStroked, IconPlus, IconTickCircle } from "@douyinfe/semi-icons";
-import { workScenarioDefaults, type MilestoneView, type ProjectModuleView, type WorkScenario } from "@yfp/contracts";
+import { workScenarioDefaults, type IssueTransitionOption, type MilestoneView, type ProjectModuleView, type WorkScenario } from "@yfp/contracts";
 
 import { MarkdownSourceField, MarkdownView, type MarkdownViewSource } from "@/components/markdown-view";
-import { codeReviewBlockerText } from "@/lib/code-review";
 import { ReminderDialog } from "@/components/project-integrations";
 import { ThreadPanel } from "@/components/thread-panel";
 import { WorkAnalysisSurface } from "@/components/work-analysis";
@@ -33,38 +32,18 @@ import {
   type IssueCreateInput,
   type IssueResponseInput,
   type IssueUpdateInput,
+  type IssueTransitionInput,
   type ProjectMemberDuty,
   type WorkItem,
   type WorkKind,
   type WorkPerson,
   type WorkPriority,
-  type WorkStatus,
   workApi,
 } from "@/lib/work-api";
 import "./tasks-page.css";
 import { priorityChoices, useProjectWorkflow } from "@/lib/work-workflow";
 import { endpoint } from "@/lib/api";
 import { IssueImportDialog } from "@/components/issue-import-dialog";
-
-type TransitionStatus = "active" | "review" | "done" | "cancelled";
-const statusTransitions: Record<WorkStatus, TransitionStatus[]> = {
-  triage: ["cancelled"],
-  backlog: ["cancelled"],
-  planned: ["active", "cancelled"],
-  active: ["review", "cancelled"],
-  review: ["done", "cancelled"],
-  done: [],
-  cancelled: [],
-};
-const simpleStatusTransitions: Record<WorkStatus, TransitionStatus[]> = {
-  triage: ["cancelled"],
-  backlog: ["cancelled"],
-  planned: ["active", "cancelled"],
-  active: ["done", "cancelled"],
-  review: ["cancelled"],
-  done: [],
-  cancelled: [],
-};
 
 const kindOptions = Object.entries(workKindMeta).map(([value, label]) => ({ value, label }));
 
@@ -443,34 +422,57 @@ function DetailEditor({ item, people, scenario, onSaved }: { item: WorkItem; peo
   </div></Form>;
 }
 
-function StatusActions({ item, onSaved, primary = false }: { item: WorkItem; onSaved: (next: WorkItem) => void; primary?: boolean }) {
+const forwardLabels = { start: "开始执行", submit: "提交审核", complete: "验收完成" } as const;
+
+function optionLabel(option: IssueTransitionOption, simple: boolean): string {
+  switch (option.action) {
+    case "start":
+    case "submit": return option.isDefault ? forwardLabels[option.action] : `${forwardLabels[option.action]}（${option.statusName}）`;
+    case "complete": return `${simple ? "完成任务" : "验收完成"}${option.isDefault ? "" : `（${option.statusName}）`}`;
+    case "cancel": return option.isDefault ? "取消需求" : `取消为「${option.statusName}」`;
+    case "move": return `移到「${option.statusName}」`;
+    default: return option.statusName;
+  }
+}
+
+/** The moves the server says the current user can make now; return and reopen ask for a reason in LifecycleActions. */
+function useIssueTransitions(item: WorkItem) {
   const { session, workAuthorizationEpoch } = useWorkspace();
-  const { projects } = useWorkContext();
-  const [error, setError] = useState<string | null>(null);
-  const manager = projects.some(project => project.id === item.projectId && project.role === "manager");
-  const executor = item.assigneeId === session.person.id && item.assignmentStatus === "accepted";
-  const simple = item.workflow.preset === "simple";
-  const codeReview = useQuery({
-    queryKey: ["issue-code-review", item.id, session.tenant.id, session.person.id, workAuthorizationEpoch],
-    queryFn: () => workApi.getCodeReview(item.id),
-    enabled: !simple && item.status === "review",
+  return useQuery({
+    queryKey: ["issue-transitions", item.id, item.rowVersion, session.person.id, workAuthorizationEpoch],
+    queryFn: () => workApi.issueTransitions(item.id),
   });
-  const transition = useMutation({ mutationFn: (status: TransitionStatus) => workApi.transitionIssue(item.id, { version: item.rowVersion, status }, session.csrfToken) });
-  const candidates = (simple ? simpleStatusTransitions : statusTransitions)[item.status].filter(status => (primary ? status !== "cancelled" : status === "cancelled") && (status === "cancelled" ? manager : status === "done" ? simple ? executor : manager || item.acceptorId === session.person.id : executor));
-  if (!candidates.length) return null;
-  const candidate = candidates[0];
-  const hasActiveCodeLinks = codeReview.data?.links.some(link => link.active) ?? false;
-  const codeGateBlocked = candidate === "done" && !simple && (codeReview.isPending || codeReview.isError || !codeReview.data || (hasActiveCodeLinks && (!codeReview.data.reviewApproved || codeReview.data.blockers.length > 0)));
-  const codeGateReason = codeReview.isPending
-    ? "正在读取当前代码准入事实；确认前不会发送业务验收命令。"
-    : codeReview.isError
-      ? "无法读取当前代码准入事实；为避免绕过可能存在的代码门禁，验收完成已暂停。"
-      : codeReview.data
-        ? [...codeReview.data.blockers.map(codeReviewBlockerText), ...(hasActiveCodeLinks && !codeReview.data.reviewApproved ? ["当前需求版本尚无有效的本地技术批准。"] : [])].join("；")
-        : "";
-  const label = candidate === "done" && simple ? "完成任务" : ({ active: "开始执行", review: "提交审核", done: "验收完成", cancelled: "取消需求" } satisfies Record<TransitionStatus, string>)[candidate];
-  if (primary) return <div className="flex flex-col gap-2"><Button disabled={codeGateBlocked} loading={transition.isPending} onClick={() => transition.mutate(candidate, { onSuccess: onSaved, onError: reason => setError(issueError(reason, candidate === "done" && !simple ? "业务验收被当前代码门禁拒绝；请刷新并核对代码证据。" : "无法变更状态")) })}>{label}</Button>{codeGateBlocked ? <Banner bordered closeIcon={null} description={`${codeGateReason} 请在“代码评审”中关联/刷新实际证据并完成指定评审；满足后仍需由指定验收人点击这里的现有“验收完成”命令，代码插件不会自动完成任务。`} fullMode={false} title="代码准入尚未满足" type="warning" /> : null}{error ? <Banner fullMode={false} type="danger" description={error} /> : null}</div>;
-  return <div className="flex flex-col gap-2"><Dropdown clickToHide position="bottomLeft" trigger="click" render={<Dropdown.Menu>{candidates.map(status => <Dropdown.Item key={status} onClick={() => { setError(null); transition.mutate(status, { onSuccess: onSaved, onError: reason => setError(issueError(reason, "无法变更状态；请核对最新需求事实。")) }); }}>{status === "done" && simple ? "完成任务" : ({ active: "开始执行", review: "提交审核", done: "验收完成", cancelled: "取消需求" } satisfies Record<TransitionStatus, string>)[status]}</Dropdown.Item>)}</Dropdown.Menu>}><Button disabled={transition.isPending} icon={<IconChevronDown />} theme="outline">变更状态</Button></Dropdown>{error ? <Banner bordered description={error} fullMode={false} title="操作失败" type="danger" /> : null}</div>;
+}
+
+function StatusActions({ item, onSaved, primary = false }: { item: WorkItem; onSaved: (next: WorkItem) => void; primary?: boolean }) {
+  const { session } = useWorkspace();
+  const [error, setError] = useState<string | null>(null);
+  const simple = item.workflow.preset === "simple";
+  const transitions = useIssueTransitions(item);
+  const run = useMutation({
+    mutationFn: (option: IssueTransitionOption) => option.action === "move"
+      ? workApi.moveIssueStatus(item.id, { version: item.rowVersion, statusId: option.statusId }, session.csrfToken)
+      : workApi.transitionIssue(item.id, { version: item.rowVersion, status: option.stage as IssueTransitionInput["status"], statusId: option.statusId }, session.csrfToken),
+  });
+  const options = (transitions.data?.version === item.rowVersion ? transitions.data.options : []).filter(option => option.action !== "return" && option.action !== "reopen" && option.action !== null);
+  const forward = options.filter(option => option.action === "start" || option.action === "submit" || option.action === "complete");
+  const main = forward.find(option => option.available && option.isDefault) ?? forward.find(option => option.available);
+  const go = (option: IssueTransitionOption) => {
+    setError(null);
+    run.mutate(option, { onSuccess: onSaved, onError: reason => setError(issueError(reason, "无法变更状态；请核对最新需求事实。")) });
+  };
+  const failure = error ? <Banner bordered description={error} fullMode={false} title="操作失败" type="danger" /> : null;
+  if (primary) {
+    if (main) return <div className="flex flex-col gap-2"><Button loading={run.isPending} onClick={() => go(main)}>{optionLabel(main, simple)}</Button>{failure}</div>;
+    // An acceptor or manager waiting on the code gate sees why acceptance is not open yet.
+    const gated = !simple && item.status === "review" && (item.acceptorId === session.person.id || options.some(option => option.action === "cancel" && option.available))
+      ? forward.find(option => option.action === "complete" && option.isDefault && option.reason) : undefined;
+    if (!gated) return failure;
+    return <div className="flex flex-col gap-2"><Button disabled>{optionLabel(gated, simple)}</Button><Banner bordered closeIcon={null} description={`${gated.reason} 请在“代码评审”中关联或刷新实际证据并完成指定评审；满足后再由指定验收人验收，代码集成不会自动完成任务。`} fullMode={false} title="暂不能验收" type="warning" />{failure}</div>;
+  }
+  const rest = options.filter(option => option.available && option !== main);
+  if (!rest.length) return failure;
+  return <div className="flex flex-col gap-2"><Dropdown clickToHide position="bottomLeft" trigger="click" render={<Dropdown.Menu>{rest.map(option => <Dropdown.Item key={option.statusId} onClick={() => go(option)}>{optionLabel(option, simple)}</Dropdown.Item>)}</Dropdown.Menu>}><Button disabled={run.isPending} icon={<IconChevronDown />} theme="outline">变更状态</Button></Dropdown>{failure}</div>;
 }
 
 function BlockActions({ item, onSaved }: { item: WorkItem; onSaved: (next: WorkItem) => void }) {
@@ -548,7 +550,11 @@ function LifecycleActions({ item, onSaved }: { item: WorkItem; onSaved: (next: W
   const mutation = useMutation({ mutationFn: (reason: string) => command!.kind === "return"
     ? workApi.returnIssue(item.id, { version: command!.version, reason }, session.csrfToken)
     : workApi.reopenIssue(item.id, { version: command!.version, reason }, session.csrfToken) });
-  if (!command && item.status !== "review" && item.status !== "done") return null;
+  const transitions = useIssueTransitions(item);
+  const offered = transitions.data?.version === item.rowVersion ? transitions.data.options : [];
+  const returnable = offered.some(option => option.action === "return" && option.available);
+  const reopenable = offered.some(option => option.action === "reopen" && option.available);
+  if (!command && !returnable && !reopenable) return null;
   return <div className="flex flex-col gap-2">{command ? <Form<ReasonValues> autoScrollToError onSubmitFail={focusFirstInvalidField} onValueChange={() => setDirty(true)} onSubmit={values => {
     const reason = String(values.reason ?? "").trim();
     if (!reason) return setError("请填写原因。");
@@ -556,7 +562,7 @@ function LifecycleActions({ item, onSaved }: { item: WorkItem; onSaved: (next: W
   }}><Form.TextArea field="reason" label="原因" maxLength={2000} rows={3} rules={[{ required: true, message: "请填写原因。" }]} />
   {error ? <Banner bordered description={error} fullMode={false} title="操作失败" type="danger" /> : null}
   <Button htmlType="submit" loading={mutation.isPending}>{command.kind === "return" ? "确认退回" : "确认重新打开"}</Button>
-  <Button disabled={mutation.isPending} onClick={() => { setCommand(null); setDirty(false); markClean(); }} theme="borderless">取消</Button></Form> : <Button onClick={() => setCommand({ kind: item.status === "review" ? "return" : "reopen", version: item.rowVersion })} theme="outline">{item.status === "review" ? "退回返工" : "重新打开"}</Button>}</div>;
+  <Button disabled={mutation.isPending} onClick={() => { setCommand(null); setDirty(false); markClean(); }} theme="borderless">取消</Button></Form> : <Button onClick={() => setCommand({ kind: returnable ? "return" : "reopen", version: item.rowVersion })} theme="outline">{returnable ? "退回返工" : "重新打开"}</Button>}</div>;
 }
 
 function WorkItemHistory({ item }: { item: WorkItem }) {
@@ -733,9 +739,9 @@ export function TaskDetailSurface({ taskId, initialIntent, embedded = false }: {
                 {canManage && membersReady ? <DetailEditor item={item} onSaved={saved} people={people} scenario={itemScenario} /> : null}
                 {canManage && detailProject ? <WorkflowMigrationActions item={item} onSaved={saved} scenario={detailProject.scenario} /> : null}
                 {canManage && !simpleWorkflow && membersReady && item.status !== "backlog" && item.status !== "triage" && item.status !== "done" && item.status !== "cancelled" ? <Button icon={<IconCalendarClock />} onClick={() => { setScheduleVisited(true); setScheduleOpen(true); }}>调整安排</Button> : null}
-                {canManage ? <StatusActions item={item} onSaved={saved} /> : null}
+                <StatusActions item={item} onSaved={saved} />
                 {canBlock ? <BlockActions item={item} onSaved={saved} /> : null}
-                {canReturn || (canManage && item.status === "done") ? <LifecycleActions item={item} onSaved={saved} /> : null}
+                <LifecycleActions item={item} onSaved={saved} />
                 {canManage ? <DependencyActions item={item} onSaved={saved} /> : null}
                 {canManage ? <ReminderDialog projectId={item.projectId} source={{ resource: issueResource(item.id), label: item.title }} /> : null}
               </div></details> : null}

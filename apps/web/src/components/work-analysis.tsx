@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { Banner, Button, Checkbox, Input, Pagination, Select, Tag } from "@douyinfe/semi-ui";
-import { issueKinds, issuePriorities, type IssuePriority } from "@yfp/contracts";
+import { issueKinds, issuePriorities, type FlowDurations, type IssuePriority } from "@yfp/contracts";
 import type {
   PlanBaselineScopeInput,
   WorkAnalysisIssue,
@@ -254,6 +254,40 @@ function DurationFacts({ view }: { view: WorkAnalysisView }) {
   return <section aria-labelledby="work-analysis-duration-title" className="work-analysis__section">
     <header className="work-analysis__section-heading"><div><h2 id="work-analysis-duration-title">周期与等待时长</h2><p>只有有实际来源事件的时长才会显示；未知不以 0 代替。</p></div></header>
     <dl className="work-analysis__duration-grid">{facts.map(([label, value, known, unknown]) => <div key={label}><dt>{label}</dt><dd>{value}</dd><small>{known === null ? "窗口内来源区间" : known > 0 ? `已知 ${known} 项` : "暂无已知项"}{unknown > 0 ? ` · 未知 ${unknown} 项` : ""}</small></div>)}</dl>
+  </section>;
+}
+
+function flowValue(durations: FlowDurations): string {
+  return durations.medianSeconds === null ? "暂无" : `${secondsValue(durations.medianSeconds)}（85% ≤ ${secondsValue(durations.p85Seconds!)}）`;
+}
+
+/** Project scope only: stays, send-backs, handoff waits, throughput and cycle time, from status history. */
+function FlowFacts({ projectId }: { projectId: string }) {
+  const [weeks, setWeeks] = useState(4);
+  const flow = useQuery({ queryKey: ["flow-metrics", projectId, weeks], queryFn: () => workApi.flowMetrics(projectId, weeks), staleTime: 60_000 });
+  return <section aria-labelledby="work-analysis-flow-title" className="work-analysis__section">
+    <header className="work-analysis__section-heading">
+      <div><h2 id="work-analysis-flow-title">流动</h2><p>来自状态历史：每个状态停留多久、在哪里被打回、移交后等多久。状态历史开始之前的工作计为未知。</p></div>
+      <Select aria-label="统计周数" onChange={value => setWeeks(Number(value))} optionList={[2, 4, 8, 12].map(value => ({ value, label: `最近 ${value} 周` }))} size="small" value={weeks} />
+    </header>
+    {flow.isPending ? <p className="text-sm text-muted-foreground">正在计算…</p> : flow.isError ? <ErrorPanel error={flow.error} onRetry={() => flow.refetch()} title="无法读取流动度量" /> : <>
+      <dl className="work-analysis__duration-grid">
+        <div><dt>周期时间（进入进行中 → 完成）</dt><dd>{flowValue(flow.data.cycle)}</dd><small>已知 {flow.data.cycle.count} 项{flow.data.cycle.unknown ? ` · 未知 ${flow.data.cycle.unknown} 项` : ""}</small></div>
+        <div><dt>移交后等待</dt><dd>{flowValue(flow.data.handoffWait)}</dd><small>{flow.data.handoffWait.count} 次移交</small></div>
+        <div><dt>每周完成</dt><dd>{flow.data.throughput.map(week => week.done).join(" / ")}</dd><small>自 {flow.data.throughput[0]?.weekStart} 起逐周</small></div>
+      </dl>
+      <table className="work-analysis__flow-table">
+        <thead><tr><th>状态</th><th>停留（中位数）</th><th>当前</th><th>最久</th><th>进入 / 打回</th><th>移交等待</th></tr></thead>
+        <tbody>{flow.data.statuses.filter(status => status.stage !== "done" && status.stage !== "cancelled").map(status => <tr key={status.statusId}>
+          <td><Tag color={status.color} size="small" type="light">{status.name}</Tag></td>
+          <td>{flowValue(status.stay)}</td>
+          <td>{status.current}</td>
+          <td>{status.oldestCurrentSeconds === null ? "—" : secondsValue(status.oldestCurrentSeconds)}</td>
+          <td>{status.entries} / {status.sentBack}{status.sendBackRate !== null && status.sentBack > 0 ? `（${Math.round(status.sendBackRate * 100)}%）` : ""}</td>
+          <td>{flowValue(status.handoffWait)}</td>
+        </tr>)}</tbody>
+      </table>
+    </>}
   </section>;
 }
 
@@ -534,6 +568,7 @@ function AnalysisView({ onMetric, onOpenDetail, onPageChange, onPerson, onPriori
     <MetricCards onMetric={onMetric} query={query} view={view} />
     <DistributionCards onPriority={onPriority} onStatus={onStatus} view={view} />
     <DurationFacts view={view} />
+    {query.scope === "project" && query.projectId ? <FlowFacts projectId={query.projectId} /> : null}
     <CompletenessFacts view={view} formatTime={formatTime} />
     <PersonnelLoads capacityStaleDays={view.rules.capacityStaleDays} loads={view.loads} formatTime={formatTime} onPerson={onPerson} />
     <section aria-labelledby="work-analysis-source-title" className="work-analysis__section">

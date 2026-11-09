@@ -149,6 +149,9 @@ import {
   claimIssueInputSchema,
   defaultHandlerRoles,
   defaultKindColors,
+  flowMetricsQuerySchema,
+  type FlowMetricsQuery,
+  type FlowMetricsView,
   projectStatusRuleDeleteInputSchema,
   projectStatusRuleInputSchema,
   projectStatusRuleReorderInputSchema,
@@ -251,6 +254,7 @@ import {
   readModuleAvailability,
   withTenantInvocation,
 } from './tenant-transaction.js';
+import { computeFlowMetrics } from './flow-metrics.js';
 import type { NotificationEventInput } from './notification-events.js';
 import { requireModuleJob } from './module-jobs.js';
 import {
@@ -2330,6 +2334,24 @@ export class WorkService {
         .onConflictDoUpdate({ target: [personBoardPreferences.tenantId, personBoardPreferences.personId, personBoardPreferences.projectId], set: values });
       return this.boardPreferencesView(tx, actor, project, membership.role === 'manager' && !project.archived);
     });
+  }
+
+  /** How work moved through the project over the last weeks, from status history; any project member may read it. */
+  async flowMetrics(actor: Actor, projectId: string, input: FlowMetricsQuery = {}): Promise<FlowMetricsView> {
+    const parsed = flowMetricsQuerySchema.parse(input);
+    await this.requireProject(actor, projectId);
+    const db = moduleReadDatabase(this.runtime);
+    const [statuses, changes] = await Promise.all([
+      this.listStatuses(actor, projectId),
+      db.select({
+        issueId: issueStatusChanges.issueId, fromStatusId: issueStatusChanges.fromStatusId, toStatusId: issueStatusChanges.toStatusId,
+        fromStage: issueStatusChanges.fromStage, toStage: issueStatusChanges.toStage, fromHandlerId: issueStatusChanges.fromHandlerId,
+        toHandlerId: issueStatusChanges.toHandlerId, sentBack: issueStatusChanges.sentBack, at: issueStatusChanges.createdAt,
+      }).from(issueStatusChanges)
+        .innerJoin(issues, and(eq(issues.tenantId, issueStatusChanges.tenantId), eq(issues.id, issueStatusChanges.issueId)))
+        .where(and(eq(issueStatusChanges.tenantId, actor.tenantId), eq(issues.projectId, projectId))),
+    ]);
+    return computeFlowMetrics(projectId, statuses, changes.map(change => ({ ...change, at: new Date(change.at).toISOString() })), new Date(), parsed.weeks);
   }
 
   /** A project's statuses, archived ones included, in stage order and then position. */

@@ -64,6 +64,9 @@ const projectCandidateToolInputSchema = z.object({
   weekStart: z.iso.date().optional(),
   issueId: idSchema.optional().describe('为该工作项排序候选人：模块负责人、技能与熟练度、岗位、容量、职级与当前负载'),
 }).strict();
+const flowMetricsToolInputSchema = z.object({
+  weeks: z.number().int().min(1).max(26).optional().describe('统计最近几周，默认 4'),
+}).strict();
 const issueVersionToolInputSchema = z.object({
   issueId: idSchema,
   version: z.number().int().positive().describe('最近读取到的工作项 version'),
@@ -995,6 +998,22 @@ export function createWorkAgentContribution(runtime: Runtime, work: WorkService,
           await context.recordSources([projectSource(authorization.project, { manager: false })]);
           await context.checkpoint();
           return milestones;
+        },
+      },
+      {
+        name: 'work_flow_metrics',
+        contractVersion: CONTRACT_VERSION,
+        action: 'read_flow_metrics',
+        scopes: [PROJECT_SCOPE],
+        description: '读取当前固定项目最近几周的流动度量（来自状态历史）：各状态已离开工作的停留时间（中位数、85 分位）、仍在其中的数量与最久停留、进入次数与打回率、移交后的等待时间，每周完成数与周期时间。用于回答“哪里堵了”“哪个环节最慢”；状态历史开始前的工作计为未知，不要推测。时间单位为秒。',
+        inputSchema: flowMetricsToolInputSchema,
+        available: (actor, scope) => projectAvailable(work, actor, scope, false),
+        execute: async (context, input) => {
+          const { data, authorization } = await requireToolProject(work, context, false);
+          const metrics = await work.flowMetrics(context.actor, data.projectId, input as z.infer<typeof flowMetricsToolInputSchema>);
+          await context.recordSources([projectSource(authorization.project, { manager: false })]);
+          await context.checkpoint();
+          return metrics;
         },
       },
       {

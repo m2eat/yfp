@@ -1097,6 +1097,20 @@ describe('项目状态与状态历史', () => {
       .toBe(payTester.personId);
   });
 
+  it('流动度量读取项目的状态历史，项目外的人不能读取', async () => {
+    const f = await fixture(false);
+    const testing = (await work.createStatus(f.manager, f.projectId, { name: '测试中', stage: 'active', color: 'teal', handlerRole: 'tester', claimable: true }))
+      .statuses.find(status => status.name === '测试中')!;
+    const issue = await started(f, '度量');
+    await work.moveIssueStatus(f.employee, issue.id, { version: issue.rowVersion, statusId: testing.id });
+    await expect(work.flowMetrics(f.outsider, f.projectId)).rejects.toMatchObject({ status: 403 });
+    const metrics = await work.flowMetrics(f.employee, f.projectId, { weeks: 2 });
+    expect(metrics.weeks).toBe(2);
+    expect(metrics.statuses.find(status => status.statusId === testing.id)).toMatchObject({ current: 1, entries: 1 });
+    expect(metrics.statuses.find(status => status.name === '进行中')).toMatchObject({ current: 0, entries: 1, stay: { count: 1 } });
+    expect(metrics.throughput).toHaveLength(2);
+  });
+
   it('每个项目有七个默认状态，工作项创建时落在所属阶段的第一个状态并记入历史', async () => {
     const f = await fixture(false);
     const statuses = await work.listStatuses(f.employee, f.projectId);

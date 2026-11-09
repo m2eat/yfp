@@ -448,3 +448,7 @@
 }
 
 .work-analysis__status-count { display: inline-flex; align-items: center; gap: 6px; margin: 4px 12px 4px 0; }
+.work-analysis__flow-table { width: 100%; margin-top: 12px; border-collapse: collapse; font-size: 13px; }
+.work-analysis__flow-table th, .work-analysis__flow-table td { padding: 6px 8px; border-bottom: 1px solid var(--semi-color-border); text-align: left; white-space: nowrap; }
+.work-analysis__flow-table th { color: var(--semi-color-text-2); font-weight: 500; }
+@media (max-width: 720px) { .work-analysis__flow-table { display: block; overflow-x: auto; } }

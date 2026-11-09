@@ -111,6 +111,7 @@ const scopedIssueQueryInputSchema = z.object({
   statuses: z.array(z.string().trim().min(1).max(60)).max(20).default([]).describe('按项目状态过滤：状态名称或 ID（来自 work_get_workflow）'),
   includeDescendants: z.boolean().default(false),
   label: z.string().trim().min(1).max(30).optional().describe('只看带此标签的工作项'),
+  handlerId: idSchema.optional().describe('只看当前处理人是此人的工作项'),
 }).strict();
 const setDependenciesToolInputSchema = z.object({
   issueId: idSchema,
@@ -551,6 +552,7 @@ export function createWorkAgentContribution(runtime: Runtime, work: WorkService,
               status: parsed.status,
               statusId: parsed.statuses.length ? await resolveStatusIds(work, context.actor, data.projectId, parsed.statuses) : [],
               ...(parsed.label ? { label: parsed.label } : {}),
+              ...(parsed.handlerId ? { handlerId: parsed.handlerId } : {}),
               page: parsed.page,
               pageSize: 100,
             }),

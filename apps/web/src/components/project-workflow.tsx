@@ -3,7 +3,10 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { IconArrowDown, IconArrowUp, IconEditStroked, IconPlus } from "@douyinfe/semi-icons";
 import { Banner, Button, Form, Modal, Select, Switch, Tag, Toast } from "@douyinfe/semi-ui";
 import {
+  defaultHandlerRoles,
+  issueRoles,
   projectStatusColors,
+  type IssueRole,
   type IssueStatus,
   type ProjectPriorityView,
   type ProjectRecordView,
@@ -42,11 +45,22 @@ function useWorkflowChange<I>(projectId: string, change: (input: I, csrfToken: s
   });
 }
 
-type StatusValues = { name?: string; color?: ProjectStatusColor; description?: string };
+type StatusValues = { name?: string; color?: ProjectStatusColor; description?: string; handlerRole?: IssueRole | "" };
+const closedStages: IssueStatus[] = ["done", "cancelled"];
 
-function StatusDialog({ projectId, stage, status, onClose }: { projectId: string; stage: ProjectStageView; status?: ProjectWorkflowStatusView; onClose: () => void }) {
+function roleLabel(roles: ProjectRoleView[], role: IssueRole): string {
+  return roles.find(entry => entry.role === role)?.label ?? role;
+}
+
+function StatusDialog({ projectId, stage, status, roles, onClose }: {
+  projectId: string; stage: ProjectStageView; status?: ProjectWorkflowStatusView; roles: ProjectRoleView[]; onClose: () => void;
+}) {
+  const closed = closedStages.includes(stage.stage);
   const save = useWorkflowChange<StatusValues>(projectId, (values, csrf) => {
-    const input = { name: String(values.name ?? "").trim(), color: values.color ?? "grey", description: String(values.description ?? "").trim() };
+    const input = {
+      name: String(values.name ?? "").trim(), color: values.color ?? "grey", description: String(values.description ?? "").trim(),
+      ...closed ? {} : { handlerRole: values.handlerRole || null },
+    };
     return status
       ? workApi.updateStatus(projectId, status.id, { version: status.rowVersion, ...input }, csrf)
       : workApi.createStatus(projectId, { stage: stage.stage, ...input }, csrf);
@@ -55,11 +69,13 @@ function StatusDialog({ projectId, stage, status, onClose }: { projectId: string
     title={status ? `编辑状态 ${status.name}` : `在「${stage.label}」中添加状态`} visible width={dialogWidth}>
     <div className="project-dialog">
       <p className="project-dialog__intro">状态是阶段内的细分位置，例如进行中阶段下的“开发中”“测试中”。所属阶段决定流转规则和统计口径，创建后不能更改。</p>
-      <Form<StatusValues> autoScrollToError className="project-dialog__form" initValues={{ name: status?.name ?? "", color: status?.color ?? "blue", description: status?.description ?? "" }}
+      <Form<StatusValues> autoScrollToError className="project-dialog__form" initValues={{ name: status?.name ?? "", color: status?.color ?? "blue", description: status?.description ?? "", handlerRole: (status ? status.handlerRole : defaultHandlerRoles[stage.stage]) ?? "" }}
         onSubmit={values => save.mutate(values, { onSuccess: onClose })} onSubmitFail={focusFirstInvalidField}>
         <Form.Input field="name" label="名称" maxLength={30} placeholder="如：测试中、测试服部署" rules={[{ required: true, message: "请输入状态名称。" }]} />
         <Form.Select field="color" label="颜色" optionList={colorOptions} style={{ width: "100%" }} />
         <Form.TextArea field="description" label="说明" maxLength={200} rows={2} placeholder="什么样的工作处于这个状态" />
+        {closed ? null : <Form.Select extraText="工作进入这个状态时，由该角色的人处理；修改只影响以后进入的工作。" field="handlerRole" label="处理角色" style={{ width: "100%" }}
+          optionList={[{ value: "", label: "无（没有特定处理人）" }, ...issueRoles.map(role => ({ value: role, label: roleLabel(roles, role) }))]} />}
         {save.isError ? <Banner bordered description={errorMessage(save.error, "保存失败")} fullMode={false} title="无法保存状态" type="danger" /> : null}
         <div className="project-dialog__actions">
           <Button disabled={save.isPending} onClick={onClose} theme="borderless">取消</Button>
@@ -161,8 +177,8 @@ type Dialog =
   | { kind: "priority"; level: ProjectPriorityView }
   | { kind: "role"; role: ProjectRoleView };
 
-function StageBlock({ projectId, stage, statuses, canEdit, onDialog }: {
-  projectId: string; stage: ProjectStageView; statuses: ProjectWorkflowStatusView[]; canEdit: boolean; onDialog: (dialog: Dialog) => void;
+function StageBlock({ projectId, stage, statuses, roles, canEdit, onDialog }: {
+  projectId: string; stage: ProjectStageView; statuses: ProjectWorkflowStatusView[]; roles: ProjectRoleView[]; canEdit: boolean; onDialog: (dialog: Dialog) => void;
 }) {
   const active = statuses.filter(status => !status.archived);
   const archived = statuses.filter(status => status.archived);
@@ -195,6 +211,7 @@ function StageBlock({ projectId, stage, statuses, canEdit, onDialog }: {
       {active.map((status, index) => <li key={status.id}>
         <Tag color={status.color} size="small" type="light">{status.name}</Tag>
         {index === 0 && active.length > 1 ? <span className="text-xs text-muted-foreground">默认</span> : null}
+        {status.handlerRole ? <span className="text-xs text-muted-foreground">处理：{roleLabel(roles, status.handlerRole)}</span> : null}
         <span className="project-workflow__description">{status.description}</span>
         <span className="text-xs text-muted-foreground">{status.issueCount} 项</span>
         {canEdit ? <span className="project-workflow__status-actions">
@@ -252,7 +269,7 @@ export function ProjectWorkflowPanel({ project }: { project: ProjectRecordView }
         </div>
       </div>
       <div className="project-workflow__stages">
-        {view.stages.map(stage => <StageBlock canEdit={view.canEdit} key={stage.stage} onDialog={setDialog} projectId={project.id} stage={stage} statuses={statusesOf(stage.stage)} />)}
+        {view.stages.map(stage => <StageBlock canEdit={view.canEdit} key={stage.stage} onDialog={setDialog} projectId={project.id} roles={view.roles} stage={stage} statuses={statusesOf(stage.stage)} />)}
       </div>
     </section>
     <section aria-labelledby="project-priority-heading" className="project-manage-section">
@@ -284,7 +301,7 @@ export function ProjectWorkflowPanel({ project }: { project: ProjectRecordView }
       </ol>
     </section>
     {dialog?.kind === "role" ? <RoleLabelDialog onClose={close} projectId={project.id} role={dialog.role} /> : null}
-    {dialog?.kind === "status" ? <StatusDialog onClose={close} projectId={project.id} stage={dialog.stage} status={dialog.status} /> : null}
+    {dialog?.kind === "status" ? <StatusDialog onClose={close} projectId={project.id} roles={view.roles} stage={dialog.stage} status={dialog.status} /> : null}
     {dialog?.kind === "archive" ? <ArchiveDialog onClose={close} projectId={project.id} siblings={statusesOf(dialog.status.stage).filter(status => !status.archived && status.id !== dialog.status.id)} status={dialog.status} /> : null}
     {dialog?.kind === "stage" ? <StageLabelDialog onClose={close} projectId={project.id} stage={dialog.stage} /> : null}
     {dialog?.kind === "priority" ? <PriorityDialog level={dialog.level} onClose={close} projectId={project.id} /> : null}

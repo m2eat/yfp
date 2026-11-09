@@ -31,7 +31,7 @@ import {
   workIntakes,
   type Runtime,
 } from '@yfp/database';
-import type { Actor, ProposalView } from '@yfp/contracts';
+import type { Actor, Duty, ProposalView } from '@yfp/contracts';
 import { workScenarioDefaults } from '@yfp/contracts';
 import { failModuleJob, requireModuleJob } from '../src/module-jobs.js';
 import { createBackend } from '../src/modules.js';
@@ -867,6 +867,59 @@ describe('项目状态与状态历史', () => {
     const accepted = await work.respondToIssue(f.employee, assigned.id, { version: assigned.rowVersion, response: 'accept', note: '' });
     return work.transitionIssue(f.employee, accepted.id, { version: accepted.rowVersion, status: 'active', ...(statusId ? { statusId } : {}) });
   }
+
+  async function addMember(f: Fixture, name: string, duties: Duty[]): Promise<Actor> {
+    const member: Actor = { tenantId: f.tenantId, personId: randomUUID() };
+    await runtime.db.insert(people).values({ id: member.personId, tenantId: f.tenantId, name });
+    await runtime.db.insert(memberships).values({ tenantId: f.tenantId, projectId: f.projectId, personId: member.personId, duties });
+    await runtime.db.insert(roleGrants).values(projectGrant(f.tenantId, member.personId, f.projectId, 'member'));
+    return member;
+  }
+
+  it('进入状态时按处理角色算出当前处理人，角色换人时跟随，修改状态的处理角色不影响已在其中的工作', async () => {
+    const f = await fixture(false);
+    const tester = await addMember(f, '测试工程师', ['tester']);
+    const statuses = await work.listStatuses(f.manager, f.projectId);
+    expect(Object.fromEntries(statuses.map(status => [status.stage, status.handlerRole]))).toEqual({
+      triage: null, backlog: null, planned: 'assignee', active: 'assignee', review: 'acceptor', done: null, cancelled: null,
+    });
+    await expect(work.createStatus(f.manager, f.projectId, { name: '已上线', stage: 'done', color: 'green', handlerRole: 'releaser' }))
+      .rejects.toMatchObject({ code: 'HANDLER_ROLE_CLOSED_STAGE' });
+    const testing = (await work.createStatus(f.manager, f.projectId, { name: '测试中', stage: 'active', color: 'teal', handlerRole: 'tester' }))
+      .statuses.find(status => status.name === '测试中')!;
+    const developing = statuses.find(status => status.stage === 'active')!;
+    const issue = await started(f, '移交测试');
+    expect(issue).toMatchObject({ handlerRole: 'assignee', handlerId: f.employee.personId, awaitingClaim: false });
+    const moved = await work.moveIssueStatus(f.employee, issue.id, { version: issue.rowVersion, statusId: testing.id });
+    expect(moved).toMatchObject({ handlerRole: 'tester', handlerId: null, handler: null, awaitingClaim: true });
+    const staffed = await work.updateIssue(f.manager, moved.id, { version: moved.rowVersion, testerId: tester.personId });
+    expect(staffed).toMatchObject({ handlerId: tester.personId, handler: { name: '测试工程师' }, awaitingClaim: false });
+    await expect(work.moveIssueStatus(f.employee, staffed.id, { version: staffed.rowVersion, statusId: developing.id })).rejects.toMatchObject({ code: 'STATUS_MOVE_DENIED' });
+    expect((await work.listTransitions(f.employee, staffed.id)).options.find(option => option.statusId === developing.id))
+      .toMatchObject({ action: 'move', available: false, reason: '仅当前处理人或项目负责人可以移动状态' });
+    await work.updateStatus(f.manager, f.projectId, testing.id, { version: testing.rowVersion, handlerRole: 'releaser' });
+    expect(await work.getIssue(f.manager, staffed.id)).toMatchObject({ handlerRole: 'tester', handlerId: tester.personId });
+    expect((await work.queryIssues(f.manager, f.projectId, { handlerId: tester.personId })).items.map(item => item.id)).toEqual([staffed.id]);
+    const returned = await work.moveIssueStatus(tester, staffed.id, { version: staffed.rowVersion, statusId: developing.id });
+    expect(returned).toMatchObject({ handlerRole: 'assignee', handlerId: f.employee.personId });
+    expect((await work.listStatusChanges(f.manager, issue.id)).slice(-2)).toMatchObject([
+      { toStatusId: testing.id, fromHandlerId: f.employee.personId, toHandlerId: null },
+      { toStatusId: developing.id, fromHandlerId: tester.personId, toHandlerId: f.employee.personId },
+    ]);
+  });
+
+  it('当前处理人可以完成简洁协作的工作项，完成后没有处理人', async () => {
+    const f = await fixture(false);
+    const tester = await addMember(f, '测试工程师', ['tester']);
+    const testing = (await work.createStatus(f.manager, f.projectId, { name: '测试中', stage: 'active', color: 'teal', handlerRole: 'tester' }))
+      .statuses.find(status => status.name === '测试中')!;
+    const issue = await started(f, '测完即完成');
+    const staffed = await work.updateIssue(f.manager, issue.id, { version: issue.rowVersion, testerId: tester.personId });
+    const moved = await work.moveIssueStatus(f.employee, staffed.id, { version: staffed.rowVersion, statusId: testing.id });
+    expect((await work.listTransitions(tester, moved.id)).options.find(option => option.stage === 'done')).toMatchObject({ action: 'complete', available: true });
+    const done = await work.transitionIssue(tester, moved.id, { version: moved.rowVersion, status: 'done' });
+    expect(done).toMatchObject({ status: 'done', handlerRole: null, handlerId: null, awaitingClaim: false });
+  });
 
   it('每个项目有七个默认状态，工作项创建时落在所属阶段的第一个状态并记入历史', async () => {
     const f = await fixture(false);

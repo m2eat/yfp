@@ -267,6 +267,9 @@ export function WorkCard({ item, canSchedule = false, onOpenDetail, onSchedule, 
       {shows("estimate") && item.estimateHours !== null ? <Tag color="grey" size="small" type="ghost">{item.estimateHours} 小时</Tag> : null}
       {item.blockedReason ? <Tag color="red" size="small">已阻塞</Tag> : null}
       {item.assignmentStatus === "pending_ack" ? <Tag color="orange" size="small">待确认</Tag> : null}
+      {shows("handler") && item.awaitingClaim ? <Tag color="amber" size="small">待认领</Tag> : null}
+      {/* The handler is news only when someone other than the shown assignee holds the work. */}
+      {shows("handler") && item.handler && (item.handlerId !== item.assigneeId || !shows("assignee")) ? <Tag color="violet" size="small" type="ghost">处理：{item.handler.name}</Tag> : null}
     </div>
     <div className="work-item-card__footer">
       {shows("assignee") ? <span className="work-item-card__person"><Avatar size="extra-extra-small" color={item.assignee ? "blue" : "grey"}>{item.assignee?.name.slice(0, 1) ?? "?"}</Avatar><span>{item.assignee?.name ?? "未分配"}</span></span> : <span />}

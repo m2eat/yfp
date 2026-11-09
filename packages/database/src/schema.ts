@@ -149,7 +149,7 @@ export const projects = pgTable('projects', {
   check('project_status', sql`${t.status} in ('planning','active','paused')`),
   unique('projects_key_unique').on(t.tenantId, t.key),
   check('project_key', sql`${t.key} ~ '^[A-Z][A-Z0-9]{1,9}$'`),
-  check('project_card_fields', sql`${t.cardFields} is null or ${t.cardFields} <@ array['kind','priority','labels','assignee','due','module','milestone','estimate']::text[]`),
+  check('project_card_fields', sql`${t.cardFields} is null or ${t.cardFields} <@ array['kind','priority','labels','assignee','handler','due','module','milestone','estimate']::text[]`),
   check('project_dates', sql`${t.startDate} is null or ${t.endDate} is null or ${t.startDate} <= ${t.endDate}`),
   check('project_parent_not_self', sql`${t.parentId} is null or ${t.parentId} <> ${t.id}`),
   check('project_scenario', sql`jsonb_typeof(${t.scenario}) = 'object'
@@ -190,6 +190,8 @@ export const projectStatuses = pgTable('project_statuses', {
   id: uuid().defaultRandom().primaryKey(), tenantId: uuid('tenant_id').notNull(), projectId: uuid('project_id').notNull(),
   name: text().notNull(), stage: text().$type<IssueStatus>().notNull(), color: text().$type<ProjectStatusColor>().notNull(),
   position: integer().notNull(), description: text().notNull().default(''), archived: boolean().notNull().default(false),
+  /** Who handles work in this status; work entering it takes this role, so later changes here do not reach it. */
+  handlerRole: text('handler_role').$type<IssueRole>(),
   rowVersion: integer('row_version').notNull().default(1),
   createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' }).notNull().defaultNow(),
 }, (t): PgTableExtraConfigValue[] => [unique().on(t.tenantId, t.id), unique('project_statuses_stage_unique').on(t.tenantId, t.projectId, t.id, t.stage),
@@ -200,6 +202,7 @@ export const projectStatuses = pgTable('project_statuses', {
   check('project_status_color', sql`${t.color} in ('grey','blue','cyan','green','orange','red','purple','violet','indigo','teal','amber','pink')`),
   check('project_status_name', sql`char_length(${t.name}) between 1 and 30 and ${t.name} = btrim(${t.name})`),
   check('project_status_description', sql`char_length(${t.description}) <= 200`),
+  check('project_status_handler_role', sql`${t.handlerRole} is null or ${t.handlerRole} in ('creator','assignee','reviewer','tester','acceptor','releaser')`),
 ]);
 /** A project's changes to a stage's name or use; a stage without a row keeps its default name and is enabled. */
 export const projectStageSettings = pgTable('project_stage_settings', {
@@ -243,7 +246,7 @@ export const personBoardPreferences = pgTable('person_board_preferences', {
 }, t => [primaryKey({ columns: [t.tenantId, t.personId, t.projectId] }),
   foreignKey({ columns: [t.tenantId, t.projectId], foreignColumns: [projects.tenantId, projects.id] }).onDelete('cascade'),
   foreignKey({ columns: [t.tenantId, t.personId], foreignColumns: [people.tenantId, people.id] }).onDelete('cascade'),
-  check('person_board_card_fields', sql`${t.cardFields} is null or ${t.cardFields} <@ array['kind','priority','labels','assignee','due','module','milestone','estimate']::text[]`),
+  check('person_board_card_fields', sql`${t.cardFields} is null or ${t.cardFields} <@ array['kind','priority','labels','assignee','handler','due','module','milestone','estimate']::text[]`),
 ]);
 export const issues = pgTable('issues', {
   id: uuid().defaultRandom().primaryKey(), tenantId: uuid('tenant_id').notNull(), projectId: uuid('project_id').notNull(), teamId: uuid('team_id').notNull(),
@@ -266,7 +269,15 @@ export const issues = pgTable('issues', {
   statusId: uuid('status_id').notNull().$defaultFn(() => sql`null`),
   /** Manual order within the project, smallest first; new work goes on top. Not a business fact, so no version bump. */
   rank: doublePrecision().notNull().$defaultFn(() => sql`null`),
+  /**
+   * The role that handles the issue in its current status, taken from the status when the issue entered it, and the
+   * person in that role. Both are kept by the database: the handler follows when the role's person changes.
+   */
+  handlerRole: text('handler_role').$type<IssueRole>(), handlerId: uuid('handler_id'),
 }, t => [unique().on(t.tenantId, t.id),
+  foreignKey({ columns: [t.tenantId, t.handlerId], foreignColumns: [people.tenantId, people.id] }),
+  check('issue_handler_role', sql`${t.handlerRole} is null or ${t.handlerRole} in ('creator','assignee','reviewer','tester','acceptor','releaser')`),
+  index('issues_handler_idx').on(t.tenantId, t.handlerId).where(sql`${t.handlerId} is not null and ${t.status} not in ('done', 'cancelled')`),
   index('issues_rank_idx').on(t.tenantId, t.projectId, t.rank),
   foreignKey({ columns: [t.tenantId, t.projectId, t.statusId, t.status], foreignColumns: [projectStatuses.tenantId, projectStatuses.projectId, projectStatuses.id, projectStatuses.stage], name: 'issues_status_fk' }),
   check('issue_labels', sql`cardinality(${t.labels}) <= 10`),
@@ -300,8 +311,11 @@ export const issueStatusChanges = pgTable('issue_status_changes', {
   fromStatusId: uuid('from_status_id'), toStatusId: uuid('to_status_id').notNull(),
   fromStage: text('from_stage').$type<IssueStatus>(), toStage: text('to_stage').$type<IssueStatus>().notNull(),
   actorId: uuid('actor_id').notNull(), via: text().$type<DomainEventVia>().notNull(), runId: uuid('run_id'), note: text(),
+  fromHandlerId: uuid('from_handler_id'), toHandlerId: uuid('to_handler_id'),
   createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' }).notNull().defaultNow(),
 }, t => [
+  foreignKey({ columns: [t.tenantId, t.fromHandlerId], foreignColumns: [people.tenantId, people.id] }),
+  foreignKey({ columns: [t.tenantId, t.toHandlerId], foreignColumns: [people.tenantId, people.id] }),
   foreignKey({ columns: [t.tenantId, t.issueId], foreignColumns: [issues.tenantId, issues.id] }).onDelete('cascade'),
   foreignKey({ columns: [t.tenantId, t.fromStatusId], foreignColumns: [projectStatuses.tenantId, projectStatuses.id] }).onDelete('cascade'),
   foreignKey({ columns: [t.tenantId, t.toStatusId], foreignColumns: [projectStatuses.tenantId, projectStatuses.id] }).onDelete('cascade'),

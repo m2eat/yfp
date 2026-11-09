@@ -5,7 +5,7 @@ import type { TenantModuleAvailabilityView } from './tenant-modules.js';
 import type { IssueWorkflow, WorkScenario } from './work-scenarios.js';
 import { issuePrioritySchema, type IssuePriority } from './priorities.js';
 import type { ProjectStatusColor } from './project-statuses.js';
-import { dutySchema, type Duty } from './issue-roles.js';
+import { dutySchema, type Duty, type IssueRole } from './issue-roles.js';
 export const idSchema = z.uuid();
 export const dateSchema = z.iso.date();
 export const dateTimeSchema = z.iso.datetime({ offset: true });
@@ -56,6 +56,7 @@ const issueBaseQuerySchema = z.object({
   status: z.array(issueStatusSchema).max(7).default([]), assigneeId: idSchema.optional(),
   /** Project statuses (`ProjectStatusView.id`); combined with `status` both must match. */
   statusId: z.array(idSchema).max(50).default([]),
+  handlerId: idSchema.optional(),
   assignmentStatus: z.enum(['pending_ack', 'accepted', 'conflict']).optional(), overdue: z.boolean().optional(),
   kind: issueKindSchema.optional(), priority: issuePrioritySchema.optional(), search: text(200).optional(),
   label: text(30).min(1).optional(),
@@ -421,6 +422,8 @@ export type IssueView = {
   reviewerId: string | null; testerId: string | null; acceptorId: string | null; releaserId: string | null; status: IssueStatus; assigneeId: string | null; assignee: PersonView | null;
   /** The project's status and how the project names and colors it and the priority. */
   statusId: string; statusName: string; statusColor: ProjectStatusColor; priorityLabel: string; priorityColor: ProjectStatusColor;
+  /** Who handles the issue in its current status; with a handler role but nobody in it, the issue awaits a claim. */
+  handlerRole: IssueRole | null; handlerId: string | null; handler: PersonView | null; awaitingClaim: boolean;
   assignmentStatus: AssignmentStatus | null; proposedDueAt: string | null; committedDueAt: string | null; responseNote: string | null;
   plannedStart: string | null; plannedEnd: string | null; blockedReason: string | null; actualStartedAt: string | null; actualCompletedAt: string | null;
   dependencyIds: string[]; dependencySummaries: DependencySummary[];

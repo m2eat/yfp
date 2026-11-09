@@ -1,10 +1,10 @@
 import { z } from 'zod';
 
 /** Fields a work card can show besides its key and title. */
-export const cardFields = ['kind', 'priority', 'labels', 'assignee', 'due', 'module', 'milestone', 'estimate'] as const;
+export const cardFields = ['kind', 'priority', 'labels', 'assignee', 'handler', 'due', 'module', 'milestone', 'estimate'] as const;
 export type CardField = typeof cardFields[number];
 export const cardFieldLabels: Record<CardField, string> = {
-  kind: '类型', priority: '优先级', labels: '标签', assignee: '负责人', due: '截止', module: '模块', milestone: '里程碑', estimate: '估算',
+  kind: '类型', priority: '优先级', labels: '标签', assignee: '负责人', handler: '当前处理人', due: '截止', module: '模块', milestone: '里程碑', estimate: '估算',
 };
 const cardFieldListSchema = z.array(z.enum(cardFields)).max(cardFields.length).refine(fields => new Set(fields).size === fields.length, '字段不能重复');
 

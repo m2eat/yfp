@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import type { IssueStatus } from './index.js';
 import type { IssuePriority } from './priorities.js';
-import type { ProjectRoleView } from './issue-roles.js';
+import { issueRoleSchema, type IssueRole, type ProjectRoleView } from './issue-roles.js';
 
 /** Tag colors a project status may use. */
 export const projectStatusColors = ['grey', 'blue', 'cyan', 'green', 'orange', 'red', 'purple', 'violet', 'indigo', 'teal', 'amber', 'pink'] as const;
@@ -11,6 +11,8 @@ export type ProjectStatusColor = typeof projectStatusColors[number];
 export type ProjectStatusView = {
   id: string; projectId: string; name: string; stage: IssueStatus; color: ProjectStatusColor; position: number;
   description: string; archived: boolean; rowVersion: number;
+  /** The role that handles work in this status; null means nobody in particular. */
+  handlerRole: IssueRole | null;
 };
 
 /** Moves an issue to another status of its current stage. */
@@ -23,11 +25,16 @@ export type StatusChangeVia = 'ui' | 'agent' | 'automation' | 'webhook' | 'syste
 export type IssueStatusChangeView = {
   id: string; issueId: string; fromStatusId: string | null; toStatusId: string; fromStage: IssueStatus | null; toStage: IssueStatus;
   actorId: string; via: StatusChangeVia; runId: string | null; note: string | null; createdAt: string;
+  fromHandlerId: string | null; toHandlerId: string | null;
 };
 
 /** Default names of the fixed stages. */
 export const issueStageLabels: Record<IssueStatus, string> = {
   triage: '待分诊', backlog: '待规划', planned: '已计划', active: '进行中', review: '待验收', done: '已完成', cancelled: '已取消',
+};
+/** Who handles work in a new status of each stage: the assignee does the work, the acceptor accepts it, closed work has nobody. */
+export const defaultHandlerRoles: Record<IssueStatus, IssueRole | null> = {
+  triage: null, backlog: null, planned: 'assignee', active: 'assignee', review: 'acceptor', done: null, cancelled: null,
 };
 /** Stages a project may switch off; review only while no work follows the strict workflow. */
 export const optionalStages = ['triage', 'review'] as const satisfies readonly IssueStatus[];
@@ -62,10 +69,13 @@ export type ProjectPriorityUpdateInput = z.input<typeof projectPriorityUpdateInp
 export const projectStatusCreateInputSchema = z.object({
   name: statusName, stage: z.enum(['triage', 'backlog', 'planned', 'active', 'review', 'done', 'cancelled']),
   color: colorSchema, description: statusDescription.default(''),
+  /** Defaults to the stage's usual handler (`defaultHandlerRoles`). */
+  handlerRole: issueRoleSchema.nullable().optional(),
 }).strict();
 export type ProjectStatusCreateInput = z.input<typeof projectStatusCreateInputSchema>;
 export const projectStatusUpdateInputSchema = z.object({
   version: z.number().int().positive(), name: statusName.optional(), color: colorSchema.optional(), description: statusDescription.optional(),
+  handlerRole: issueRoleSchema.nullable().optional(),
 }).strict().refine(input => Object.keys(input).length > 1, '请至少修改一项');
 export type ProjectStatusUpdateInput = z.input<typeof projectStatusUpdateInputSchema>;
 /** The new order of all active statuses of one stage; the first becomes the stage's default. */

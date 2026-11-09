@@ -144,6 +144,7 @@ import {
   type MoveIssueStatusInput,
   type ProjectStatusView,
   type StatusChangeVia,
+  defaultHandlerRoles,
   issueRoleLabels,
   issueRoleSchema,
   issueRoles,
@@ -318,7 +319,7 @@ const toIntakeView = (intake: typeof workIntakes.$inferSelect): IntakeView => ({
 
 type IssueScopeInput = Pick<IssueQuery,
   'mode' | 'includeDescendants' | 'status' | 'assigneeId' | 'assignmentStatus' | 'overdue' | 'kind' | 'priority' | 'search' | 'label'
-> & Partial<Pick<IssueQuery, 'schedule' | 'windowStart' | 'windowEnd' | 'statusId'>>;
+> & Partial<Pick<IssueQuery, 'schedule' | 'windowStart' | 'windowEnd' | 'statusId' | 'handlerId'>>;
 
 type PersonalWorkScopeInput = Pick<PersonalWorkSummaryQuery, 'projectId' | 'relation' | 'focus' | 'search'> & {
   status?: PersonalWorkQuery['status'];
@@ -393,6 +394,16 @@ export async function withProjectLeadNames<T extends ProjectProfileView>(db: Exe
   const names = new Map((await db.select({ id: people.id, name: people.name }).from(people)
     .where(and(eq(people.tenantId, tenantId), inArray(people.id, leadIds)))).map(row => [row.id, row.name]));
   return views.map(view => view.leadId ? { ...view, leadName: names.get(view.leadId) ?? null } : view);
+}
+
+/** Who moves work along on the assignee's behalf: its handler, or the assignee while nobody handles it. */
+function drivesIssue(issue: Pick<IssueRecord, 'handlerId' | 'assigneeId'>, personId: string): boolean {
+  return issue.handlerId ? issue.handlerId === personId : issue.assigneeId === personId;
+}
+
+/** Finished work has nobody to hand it to. */
+function assertHandlerRoleFits(stage: IssueStatus, role: IssueRole | null): void {
+  if (role && (stage === 'done' || stage === 'cancelled')) throw new DomainError(409, 'HANDLER_ROLE_CLOSED_STAGE', '已结束阶段的状态没有处理人');
 }
 
 export class WorkService {
@@ -1299,6 +1310,7 @@ export class WorkService {
       input.mode === 'personal' ? eq(issues.assigneeId, actor.personId) : undefined,
       input.status.length > 0 ? inArray(issues.status, input.status) : undefined,
       input.statusId?.length ? inArray(issues.statusId, input.statusId) : undefined,
+      input.handlerId ? eq(issues.handlerId, input.handlerId) : undefined,
       input.assigneeId ? eq(issues.assigneeId, input.assigneeId) : undefined,
       input.assignmentStatus ? eq(issues.assignmentStatus, input.assignmentStatus) : undefined,
       input.overdue ? and(
@@ -1753,13 +1765,15 @@ export class WorkService {
         if (issue.blockedReason) throw new DomainError(409, 'ISSUE_BLOCKED', '请先解除阻塞后再开始任务');
         await this.assertHardDependenciesResolved(tx, actor.tenantId, issue.id);
       } else if (parsed.status === 'review') {
-        if (issue.status !== 'active' || issue.assigneeId !== actor.personId || issue.assignmentStatus !== 'accepted') {
-          throw new DomainError(409, 'INVALID_ISSUE_TRANSITION', '只有当前负责人可以提交审核');
+        const executor = issue.assigneeId === actor.personId && issue.assignmentStatus === 'accepted';
+        if (issue.status !== 'active' || !(executor || issue.handlerId === actor.personId)) {
+          throw new DomainError(409, 'INVALID_ISSUE_TRANSITION', '只有当前负责人或当前处理人可以提交审核');
         }
       } else if (parsed.status === 'done') {
         if (issue.workflow.preset === 'simple') {
-          if (issue.status !== 'active' || issue.assigneeId !== actor.personId || issue.assignmentStatus !== 'accepted') {
-            throw new DomainError(403, 'ISSUE_ASSIGNEE_COMPLETION_REQUIRED', '只有已确认的当前负责人可以完成进行中的协作事项');
+          const executor = issue.assigneeId === actor.personId && issue.assignmentStatus === 'accepted';
+          if (issue.status !== 'active' || !(executor || issue.handlerId === actor.personId)) {
+            throw new DomainError(403, 'ISSUE_ASSIGNEE_COMPLETION_REQUIRED', '只有已确认的当前负责人或当前处理人可以完成进行中的协作事项');
           }
           await this.assertHardDependenciesResolved(tx, actor.tenantId, issue.id);
         } else {
@@ -1938,11 +1952,12 @@ export class WorkService {
         .some(blocker => blocker.status !== 'done');
       const code = issue.status === 'review' && issue.workflow.preset === 'strict' ? await codeCompletionCheck(tx, actor, issue) : null;
       const executor = issue.assigneeId === actor.personId && issue.assignmentStatus === 'accepted';
+      const handling = issue.handlerId === actor.personId;
       const simple = issue.workflow.preset === 'simple';
       const closed = issue.status === 'done' || issue.status === 'cancelled';
       const verdict = (stage: IssueStatus): { action: IssueTransitionAction | null; reason: string | null } => {
         if (stage === issue.status) {
-          return { action: 'move', reason: closed ? manager ? null : '仅项目负责人可以修改已结束工作项的结论' : manager || issue.assigneeId === actor.personId ? null : '仅负责人或项目负责人可以移动状态' };
+          return { action: 'move', reason: closed ? manager ? null : '仅项目负责人可以修改已结束工作项的结论' : manager || drivesIssue(issue, actor.personId) ? null : '仅当前处理人或项目负责人可以移动状态' };
         }
         if (closed) {
           if (stage === 'backlog') return { action: 'reopen', reason: manager ? null : '仅项目负责人可以重新打开' };
@@ -1956,10 +1971,10 @@ export class WorkService {
           return { action: 'start', reason: !executor ? '只有已确认负责人可以开始已计划任务' : issue.blockedReason ? '请先解除阻塞后再开始任务' : unresolved ? '存在尚未完成的硬前置任务' : null };
         }
         if (stage === 'review' && issue.status === 'active') {
-          return { action: 'submit', reason: simple ? '简洁协作由当前负责人直接完成，不进入审核流程' : executor ? null : '只有当前负责人可以提交审核' };
+          return { action: 'submit', reason: simple ? '简洁协作由当前负责人直接完成，不进入审核流程' : executor || handling ? null : '只有当前负责人或当前处理人可以提交审核' };
         }
         if (stage === 'done' && simple && issue.status === 'active') {
-          return { action: 'complete', reason: !executor ? '只有已确认的当前负责人可以完成进行中的协作事项' : unresolved ? '存在尚未完成的硬前置任务' : issue.blockedReason ? '阻塞中的工作项不能完成' : null };
+          return { action: 'complete', reason: !(executor || handling) ? '只有已确认的当前负责人或当前处理人可以完成进行中的协作事项' : unresolved ? '存在尚未完成的硬前置任务' : issue.blockedReason ? '阻塞中的工作项不能完成' : null };
         }
         if (stage === 'done' && !simple && issue.status === 'review') {
           // Completing refreshes the code evidence first; this judges what was read last.
@@ -2083,7 +2098,7 @@ export class WorkService {
     const stageOrder = issueStatusSchema.options;
     return rows.sort((left, right) => stageOrder.indexOf(left.stage) - stageOrder.indexOf(right.stage)).map(row => ({
       id: row.id, projectId: row.projectId, name: row.name, stage: row.stage, color: row.color, position: row.position,
-      description: row.description, archived: row.archived, rowVersion: row.rowVersion,
+      description: row.description, archived: row.archived, rowVersion: row.rowVersion, handlerRole: row.handlerRole,
     }));
   }
 
@@ -2166,8 +2181,10 @@ export class WorkService {
       }).from(projectStatuses).where(and(eq(projectStatuses.tenantId, actor.tenantId), eq(projectStatuses.projectId, projectId)));
       if (Number(counts?.active ?? 0) >= 50) throw new DomainError(409, 'STATUS_LIMIT', '每个项目最多 50 个启用的状态');
       await this.assertStatusNameFree(tx, actor.tenantId, projectId, parsed.name, null);
+      const handlerRole = parsed.handlerRole === undefined ? defaultHandlerRoles[parsed.stage] : parsed.handlerRole;
+      assertHandlerRoleFits(parsed.stage, handlerRole);
       const [row] = await tx.insert(projectStatuses).values({
-        tenantId: actor.tenantId, projectId, name: parsed.name, stage: parsed.stage, color: parsed.color, description: parsed.description,
+        tenantId: actor.tenantId, projectId, name: parsed.name, stage: parsed.stage, color: parsed.color, description: parsed.description, handlerRole,
         position: counts?.lastPosition === null || counts?.lastPosition === undefined ? 0 : Number(counts.lastPosition) + 1,
       }).returning();
       await this.audit(tx, actor, 'workflow.status_created', row!.id, { projectId, name: row!.name, stage: row!.stage });
@@ -2181,9 +2198,13 @@ export class WorkService {
       await this.requireWritableProject(actor, projectId, true, tx);
       const status = await this.lockStatus(tx, actor.tenantId, projectId, statusId, version);
       if (changes.name !== undefined && !status.archived) await this.assertStatusNameFree(tx, actor.tenantId, projectId, changes.name, status.id);
+      if (changes.handlerRole !== undefined) assertHandlerRoleFits(status.stage, changes.handlerRole);
+      // Work already in the status keeps its handler; only work entering it later takes the new role.
       await tx.update(projectStatuses).set({ ...changes, rowVersion: sql`${projectStatuses.rowVersion} + 1` })
         .where(and(eq(projectStatuses.tenantId, actor.tenantId), eq(projectStatuses.id, status.id)));
-      await this.audit(tx, actor, 'workflow.status_updated', status.id, { projectId, before: { name: status.name, color: status.color, description: status.description }, after: changes });
+      await this.audit(tx, actor, 'workflow.status_updated', status.id, {
+        projectId, before: { name: status.name, color: status.color, description: status.description, handlerRole: status.handlerRole }, after: changes,
+      });
       return this.workflowView(tx, actor.tenantId, projectId, true);
     });
   }
@@ -2272,6 +2293,7 @@ export class WorkService {
     return rows.map(row => ({
       id: row.id, issueId: row.issueId, fromStatusId: row.fromStatusId, toStatusId: row.toStatusId, fromStage: row.fromStage,
       toStage: row.toStage, actorId: row.actorId, via: row.via, runId: row.runId, note: row.note, createdAt: row.createdAt,
+      fromHandlerId: row.fromHandlerId, toHandlerId: row.toHandlerId,
     }));
   }
 
@@ -2290,8 +2312,8 @@ export class WorkService {
       if (target.stage !== issue.status) throw new DomainError(409, 'STATUS_STAGE_MISMATCH', '只能移到同一阶段的其他状态，跨阶段请使用流转');
       if (target.id === issue.statusId) throw new DomainError(409, 'STATUS_UNCHANGED', '工作项已处于该状态');
       const closed = issue.status === 'done' || issue.status === 'cancelled';
-      if (authorization.membership.role !== 'manager' && (closed || issue.assigneeId !== actor.personId)) {
-        throw new DomainError(403, 'STATUS_MOVE_DENIED', closed ? '仅项目负责人可以修改已结束工作项的结论' : '仅负责人或项目负责人可以移动状态');
+      if (authorization.membership.role !== 'manager' && (closed || !drivesIssue(issue, actor.personId))) {
+        throw new DomainError(403, 'STATUS_MOVE_DENIED', closed ? '仅项目负责人可以修改已结束工作项的结论' : '仅当前处理人或项目负责人可以移动状态');
       }
       const [updated] = await tx.update(issues).set({
         statusId: target.id, rowVersion: sql`${issues.rowVersion} + 1`, updatedAt: new Date().toISOString(),
@@ -2840,7 +2862,7 @@ export class WorkService {
     if (records.length === 0) return [];
     const db: Executor = tx ?? moduleReadDatabase(this.runtime);
     const issueIds = records.map(issue => issue.id);
-    const assigneeIds = [...new Set(records.map(issue => issue.assigneeId).filter((id): id is string => id !== null))];
+    const assigneeIds = [...new Set(records.flatMap(issue => [issue.assigneeId, issue.handlerId]).filter((id): id is string => id !== null))];
     const statusIds = [...new Set(records.map(issue => issue.statusId))];
     const projectIds = [...new Set(records.map(issue => issue.projectId))];
     const [assignees, dependencies, statusRows, priorityRows] = await Promise.all([
@@ -2868,10 +2890,13 @@ export class WorkService {
     return records.map(issue => {
       const dependencySummaries = dependenciesByIssue.get(issue.id) ?? [];
       const assignee = issue.assigneeId ? assigneeMap.get(issue.assigneeId) ?? null : null;
+      const handler = issue.handlerId ? assigneeMap.get(issue.handlerId) ?? null : null;
       const status = statusMap.get(issue.statusId)!;
       const priority = prioritySetting(issue.projectId, issue.priority);
       return {
         statusName: status.name, statusColor: status.color,
+        handlerRole: issue.handlerRole, handlerId: issue.handlerId, handler: handler ? toPersonView(handler) : null,
+        awaitingClaim: issue.handlerId === null && (appointedIssueRoles as readonly (IssueRole | null)[]).includes(issue.handlerRole),
         priorityLabel: priority?.label ?? issuePriorityLabels[issue.priority], priorityColor: priority?.color ?? defaultPriorityColors[issue.priority],
         number: issue.number, key: issue.key, moduleId: issue.moduleId, milestoneId: issue.milestoneId, labels: issue.labels,
         id: issue.id, projectId: issue.projectId, teamId: issue.teamId, title: issue.title, body: issue.body, acceptance: issue.acceptance,
@@ -3011,7 +3036,7 @@ export class WorkService {
 
   /** Records a status change of `after`, or its first status when `before` is null; a save that kept the status records nothing. */
   private async recordStatusChange(
-    tx: Transaction, actor: Actor, before: Pick<IssueRecord, 'statusId' | 'status'> | null, after: IssueRecord,
+    tx: Transaction, actor: Actor, before: Pick<IssueRecord, 'statusId' | 'status' | 'handlerId'> | null, after: IssueRecord,
     origin: { via?: StatusChangeVia; runId?: string | null } = {}, note: string | null = null,
   ): Promise<void> {
     if (before && before.statusId === after.statusId) return;
@@ -3019,7 +3044,7 @@ export class WorkService {
     await tx.insert(issueStatusChanges).values({
       tenantId: after.tenantId, issueId: after.id, fromStatusId: before?.statusId ?? null, toStatusId: after.statusId,
       fromStage: before?.status ?? null, toStage: after.status, actorId: actor.personId,
-      via: origin.via ?? (runId ? 'agent' : 'ui'), runId, note,
+      via: origin.via ?? (runId ? 'agent' : 'ui'), runId, note, fromHandlerId: before?.handlerId ?? null, toHandlerId: after.handlerId,
     });
   }
 
@@ -3037,7 +3062,7 @@ export class WorkService {
     const stageOrder = issueStatusSchema.options;
     const statuses = [...statusRows].sort((left, right) => stageOrder.indexOf(left.stage) - stageOrder.indexOf(right.stage)).map(row => ({
       id: row.id, projectId: row.projectId, name: row.name, stage: row.stage, color: row.color, position: row.position,
-      description: row.description, archived: row.archived, rowVersion: row.rowVersion, issueCount: countByStatus.get(row.id) ?? 0,
+      description: row.description, archived: row.archived, rowVersion: row.rowVersion, handlerRole: row.handlerRole, issueCount: countByStatus.get(row.id) ?? 0,
     }));
     return {
       projectId, canEdit,

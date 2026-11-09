@@ -739,6 +739,9 @@ export function TaskDetailSurface({ taskId, initialIntent, embedded = false }: {
           <section className="work-detail-overview" aria-label="需求基本信息">
             <dl className="work-plan-dates work-detail-facts">
               <div><dt>{roleName(workflow.data, "assignee")}</dt><dd>{item.assignee?.name ?? "未分配"}</dd></div>
+              {item.handlerRole ? <div><dt>当前处理人</dt><dd>
+                {item.awaitingClaim ? `待认领（${roleName(workflow.data, item.handlerRole)}）` : `${item.handler?.name ?? "未指定"} · ${roleName(workflow.data, item.handlerRole)}`}
+              </dd></div> : null}
               {item.committedDueAt || itemScenario.visibleFields.includes("targetDate") ? <div><dt>{item.committedDueAt ? "承诺截止" : "目标日期"}</dt><dd>{item.committedDueAt ? formatDateTime(item.committedDueAt) : formatDate(item.targetDate)}</dd></div> : null}
               <div><dt>所属项目</dt><dd>{projectLabel}</dd></div>
               <div><dt>固定流程</dt><dd>{simpleWorkflow ? "简洁协作" : "严格安排"} · 契约 v{item.workflow.contractVersion} · 配置 v{item.workflow.scenarioVersion}</dd></div>

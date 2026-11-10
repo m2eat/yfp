@@ -68,19 +68,90 @@ function numberOrUndefined(value: unknown) {
   return text ? Number(text) : undefined;
 }
 
+const tokenUnits: Record<string, number> = { '': 1, k: 1_000, m: 1_000_000 };
+
+/** A token count typed as `128K`, `1M`, `1.5m`, `1,000,000` or `400000`; undefined when blank, NaN when unreadable. */
+function parseTokens(value: unknown): number | undefined {
+  const text = String(value ?? '').replace(/[,_\s]/g, '').toLowerCase();
+  if (!text) return undefined;
+  const match = /^(\d+(?:\.\d+)?)([km]?)$/.exec(text);
+  return match ? Math.round(Number(match[1]) * tokenUnits[match[2]!]!) : Number.NaN;
+}
+
+/** A token count in the shortest exact form: `1M`, `384K`, or the plain number. */
+function tokenText(value: number | null): string {
+  if (value === null) return '';
+  if (value % 1_000_000 === 0) return `${value / 1_000_000}M`;
+  if (value % 1_000 === 0) return `${value / 1_000}K`;
+  return String(value);
+}
+
+/** Under a token field: the exact count it reads as, then what the field is for. */
+function tokenHint(value: unknown, help?: string): string | undefined {
+  const tokens = parseTokens(value);
+  const exact = tokens !== undefined && Number.isFinite(tokens) && String(value).trim() !== String(tokens) ? `= ${tokens.toLocaleString()} tokens` : '';
+  return [exact, help].filter(Boolean).join('；') || undefined;
+}
+
+const durationUnits: Record<string, number> = { ms: 1, '毫秒': 1, '': 1_000, s: 1_000, '秒': 1_000, m: 60_000, min: 60_000, '分': 60_000, '分钟': 60_000 };
+
+/** A timeout typed as `90s`, `2m`, `1.5分钟`, `500ms` or `120` (seconds), in milliseconds; undefined when blank, NaN when unreadable. */
+function parseDuration(value: unknown): number | undefined {
+  const text = String(value ?? '').replace(/[,_\s]/g, '').toLowerCase();
+  if (!text) return undefined;
+  const match = /^(\d+(?:\.\d+)?)(ms|毫秒|s|秒|min|m|分钟|分)?$/.exec(text);
+  return match ? Math.round(Number(match[1]) * durationUnits[match[2] ?? '']!) : Number.NaN;
+}
+
+/** Milliseconds in the shortest exact form: `2m`, `90s`, or `1500ms`. */
+function durationText(ms: number): string {
+  if (ms % 60_000 === 0) return `${ms / 60_000}m`;
+  if (ms % 1_000 === 0) return `${ms / 1_000}s`;
+  return `${ms}ms`;
+}
+
+/** Milliseconds read aloud: `2 分钟`, `1 分 30 秒`, `45 秒`. */
+function durationWords(ms: number): string {
+  const seconds = ms / 1_000;
+  const minutes = Math.floor(seconds / 60);
+  const rest = Math.round((seconds - minutes * 60) * 1_000) / 1_000;
+  return [minutes ? `${minutes} 分${rest ? '' : '钟'}` : '', rest ? `${rest} 秒` : ''].filter(Boolean).join(' ') || '0 秒';
+}
+
+function durationHint(value: unknown, help: string): string {
+  const ms = parseDuration(value);
+  return [ms !== undefined && Number.isFinite(ms) && ms > 0 ? `= ${durationWords(ms)}` : '', help].filter(Boolean).join('；');
+}
+
+function optionalDurationValidator(min: number, max: number, label: string) {
+  return (value: unknown) => {
+    const ms = parseDuration(value);
+    if (ms === undefined) return '';
+    return Number.isFinite(ms) && ms >= min && ms <= max ? '' : `${label}需在 ${durationWords(min)} 到 ${durationWords(max)} 之间，可写作 90s、2m；不写单位按秒计。`;
+  };
+}
+
+function optionalTokensValidator(min: number, max: number, label: string) {
+  return (value: unknown) => {
+    const tokens = parseTokens(value);
+    if (tokens === undefined) return '';
+    return Number.isFinite(tokens) && tokens >= min && tokens <= max ? '' : `${label}需在 ${tokenText(min)} 到 ${tokenText(max)} 之间，可写作 128K、1M 或 400000。`;
+  };
+}
+
 function apiLabel(api: AssistantModelAdminView['api'] | undefined) {
   return api ? apiOptions.find(option => option.value === api)?.label ?? api : '服务端选择';
 }
 
 function advancedInput(values: ModelFormValues) {
   return {
-    ...(values.contextWindow === undefined || values.contextWindow === '' ? {} : { contextWindow: numberOrUndefined(values.contextWindow) }),
-    ...(values.maxOutputTokens === undefined || values.maxOutputTokens === '' ? {} : { maxOutputTokens: numberOrUndefined(values.maxOutputTokens) }),
-    ...(values.maxInputTokens === undefined ? {} : { maxInputTokens: numberOrUndefined(values.maxInputTokens) ?? null }),
+    ...(values.contextWindow === undefined || values.contextWindow === '' ? {} : { contextWindow: parseTokens(values.contextWindow) }),
+    ...(values.maxOutputTokens === undefined || values.maxOutputTokens === '' ? {} : { maxOutputTokens: parseTokens(values.maxOutputTokens) }),
+    ...(values.maxInputTokens === undefined ? {} : { maxInputTokens: parseTokens(values.maxInputTokens) ?? null }),
     ...(values.mode === undefined ? {} : { mode: values.mode || null }),
     ...(values.reasoning ? { reasoning: values.reasoning } : {}),
     ...(values.maxSteps === undefined || values.maxSteps === '' ? {} : { maxSteps: numberOrUndefined(values.maxSteps) }),
-    ...(values.timeoutMs === undefined || values.timeoutMs === '' ? {} : { timeoutMs: numberOrUndefined(values.timeoutMs) }),
+    ...(values.timeoutMs === undefined || values.timeoutMs === '' ? {} : { timeoutMs: parseDuration(values.timeoutMs) }),
     ...(values.contextStrategy ? { contextStrategy: values.contextStrategy } : {}),
     ...(values.compressionThreshold === undefined || values.compressionThreshold === '' ? {} : { compressionThreshold: numberOrUndefined(values.compressionThreshold) }),
     ...(values.maxCostUsd === undefined || values.maxCostUsd === '' ? {} : { maxCostUsd: numberOrUndefined(values.maxCostUsd) }),
@@ -165,9 +236,9 @@ function price(input: number | null, output: number | null) {
 
 /** Mirrors the server: output keeps at most a quarter of the window, then the threshold applies to the input budget. */
 function compressionAt(values: ModelFormValues) {
-  const contextWindow = Number(values.contextWindow) || 0;
-  const maxOutput = Number(values.maxOutputTokens) || 0;
-  const maxInput = Number(values.maxInputTokens) || Number.POSITIVE_INFINITY;
+  const contextWindow = parseTokens(values.contextWindow) || 0;
+  const maxOutput = parseTokens(values.maxOutputTokens) || 0;
+  const maxInput = parseTokens(values.maxInputTokens) || Number.POSITIVE_INFINITY;
   const threshold = Number(values.compressionThreshold) || 0.75;
   const inputLimit = Math.min(maxInput, contextWindow - Math.min(maxOutput, Math.floor(contextWindow / 4)));
   return Math.max(1, Math.floor(inputLimit * threshold));
@@ -225,12 +296,12 @@ function ModelForm({ error, initialValues, model, pending, onCancel, onSubmit }:
     <section className="administration-models__form-section">
       <div className="administration-models__form-heading">
         <h3>上下文与压缩</h3>
-        <p>当前设置约在 <strong>{compressionAt(live).toLocaleString()}</strong> tokens 时压缩较早的对话。输出最多占用窗口的四分之一用于预留。</p>
+        <p>当前设置约在 <strong>{formatTokens(compressionAt(live))}</strong> tokens 时压缩较早的对话。输出最多占用窗口的四分之一用于预留。token 数可写作 128K、1M 或 400000。</p>
       </div>
       <div className="grid gap-4 sm:grid-cols-2">
-        <Form.Input disabled={pending} field="contextWindow" label="上下文窗口（tokens）" type="number" validator={optionalIntegerValidator(2_048, 2_000_000, '上下文窗口')} />
-        <Form.Input disabled={pending} extraText="供应商限制输入时填写；留空表示不单独限制。" field="maxInputTokens" label="最大输入（tokens）" type="number" validator={optionalIntegerValidator(1_024, 2_000_000, '最大输入')} />
-        <Form.Input disabled={pending} extraText="单次回复的上限，不足时自动按剩余上下文收紧。" field="maxOutputTokens" label="最大输出（tokens）" type="number" validator={optionalIntegerValidator(1, 2_000_000, '最大输出')} />
+        <Form.Input disabled={pending} extraText={tokenHint(live.contextWindow)} field="contextWindow" label="上下文窗口" placeholder="如 128K、1M" suffix="tokens" validator={optionalTokensValidator(2_048, 2_000_000, '上下文窗口')} />
+        <Form.Input disabled={pending} extraText={tokenHint(live.maxInputTokens, '供应商限制输入时填写；留空表示不单独限制。')} field="maxInputTokens" label="最大输入" placeholder="不限制" suffix="tokens" validator={optionalTokensValidator(1_024, 2_000_000, '最大输入')} />
+        <Form.Input disabled={pending} extraText={tokenHint(live.maxOutputTokens, '单次回复的上限，不足时自动按剩余上下文收紧。')} field="maxOutputTokens" label="最大输出" placeholder="如 32K" suffix="tokens" validator={optionalTokensValidator(1, 2_000_000, '最大输出')} />
         <Form.Input disabled={pending} extraText="占输入预算的比例，0.1–0.95。" field="compressionThreshold" label="压缩阈值" type="number" validator={optionalNumberValidator(0.1, 0.95, '压缩阈值')} />
         <Form.Select disabled={pending} extraText={nativeCompaction ? '原生压缩由模型供应商生成加密的上下文，只在同一模型上复用。' : undefined} field="contextStrategy" label="压缩方式" optionList={contextStrategyOptions.filter(option => option.value !== '' && (option.value !== 'native' || nativeCompaction))} style={{ width: '100%' }} />
       </div>
@@ -239,7 +310,7 @@ function ModelForm({ error, initialValues, model, pending, onCancel, onSubmit }:
       <summary>运行限制</summary>
       <div className="grid gap-4 sm:grid-cols-2">
         <Form.Input disabled={pending} extraText="每次运行允许的最大步骤。" field="maxSteps" label="最大步骤" type="number" validator={optionalIntegerValidator(1, 100, '最大步骤')} />
-        <Form.Input disabled={pending} extraText="总请求超时。" field="timeoutMs" label="超时（毫秒）" type="number" validator={optionalIntegerValidator(1_000, 600_000, '超时')} />
+        <Form.Input disabled={pending} extraText={durationHint(live.timeoutMs, '总请求超时，可写作 90s、2m；不写单位按秒计。')} field="timeoutMs" label="超时" placeholder="如 2m" validator={optionalDurationValidator(1_000, 600_000, '超时')} />
         <Form.Input disabled={pending} extraText="留空表示不设上限（USD）；每次请求的输出会限制在剩余预算内。" field="maxCostUsd" label="单次运行费用上限" type="number" validator={optionalNumberValidator(Number.MIN_VALUE, 10_000, '单次成本上限')} />
       </div>
     </details>
@@ -282,7 +353,7 @@ function EditModelDialog({ model }: { model: AssistantModelAdminView }) {
           <span>{model.catalogModelId ? `参数来自 models.dev：${model.catalogModelId}` : '未匹配 models.dev 目录，参数为默认值'}</span>
           <Button icon={<IconRefresh />} loading={sync.isPending} onClick={() => sync.mutate()} size="small" theme="borderless">从目录同步参数</Button>
         </div>
-        <ModelForm model={model} initialValues={{ compressionThreshold: String(model.compressionThreshold), contextStrategy: model.contextStrategy, contextWindow: String(model.contextWindow), enabled: model.enabled, isDefault: model.isDefault, maxCostUsd: model.maxCostUsd === null ? '' : String(model.maxCostUsd), maxInputTokens: model.maxInputTokens === null ? '' : String(model.maxInputTokens), maxOutputTokens: String(model.maxOutputTokens), maxSteps: String(model.maxSteps), mode: model.mode ?? '', modelId: model.modelId, name: model.name, reasoning: model.reasoning, supportsImages: model.supportsImages, timeoutMs: String(model.timeoutMs) }} error={formError} key={`${model.id}:${model.version}:${open}`} onCancel={() => setOpen(false)} onSubmit={values => { setFormError(null); update.mutate(modelInput(values, model.version)); }} pending={update.isPending} />
+        <ModelForm model={model} initialValues={{ compressionThreshold: String(model.compressionThreshold), contextStrategy: model.contextStrategy, contextWindow: tokenText(model.contextWindow), enabled: model.enabled, isDefault: model.isDefault, maxCostUsd: model.maxCostUsd === null ? '' : String(model.maxCostUsd), maxInputTokens: tokenText(model.maxInputTokens), maxOutputTokens: tokenText(model.maxOutputTokens), maxSteps: String(model.maxSteps), mode: model.mode ?? '', modelId: model.modelId, name: model.name, reasoning: model.reasoning, supportsImages: model.supportsImages, timeoutMs: durationText(model.timeoutMs) }} error={formError} key={`${model.id}:${model.version}:${open}`} onCancel={() => setOpen(false)} onSubmit={values => { setFormError(null); update.mutate(modelInput(values, model.version)); }} pending={update.isPending} />
       </div>
     </Modal>
   </>;

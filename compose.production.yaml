@@ -1,3 +1,5 @@
+# Its own project name, so a production stack never takes over a development stack (project "yfp") on the same host.
+name: yfp-production
 services:
   migrate:
     build:

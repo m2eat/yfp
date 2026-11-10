@@ -1526,3 +1526,5 @@
   gap: 12px;
   width: 100%;
 }
+
+.agent-chat__retry { margin-top: 8px; }

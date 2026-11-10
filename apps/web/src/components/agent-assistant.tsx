@@ -49,6 +49,7 @@ import {
   IconSearch,
   IconPlus,
   IconPlusCircle,
+  IconRefresh,
   IconStop,
   IconUser,
   IconUserGroup,
@@ -165,6 +166,7 @@ const contentRenderers: ComponentProps<typeof AIChatDialogue>['renderDialogueCon
   yfp_tools: (item: { steps: AssistantRunStepView[]; live: boolean }) => <ToolActivity live={item.live} steps={item.steps} />,
   yfp_results: (item: { runId: string; csrfToken: string }) => <RunResults csrfToken={item.csrfToken} runId={item.runId} />,
   yfp_files: (item: { runId: string }) => <RunFiles runId={item.runId} />,
+  yfp_retry: (item: { runId: string; csrfToken: string }) => <RetryRun csrfToken={item.csrfToken} runId={item.runId} />,
   yfp_live: (item: { parts: StreamPart[]; queued: boolean }) => <LiveAnswer components={markdownComponents} parts={item.parts} queued={item.queued} />,
   yfp_thinking: (item: AssistantRunThinkingView) => <ThinkingBlock active={false} endedAt={item.durationMs} startedAt={0} text={item.text} />,
 };
@@ -175,6 +177,8 @@ type RunStream = { lastEventId: number; lastEventAt: number | null; parts: Strea
 function applyStreamEvent(stream: RunStream | undefined, event: RunEventView): RunStream {
   const current = stream ?? { lastEventId: 0, lastEventAt: null, parts: [] };
   if (event.id <= current.lastEventId) return current;
+  // A retry starts a new attempt: what the failed one streamed is dropped.
+  if (event.type === 'queued') return { lastEventId: event.id, lastEventAt: Date.parse(event.createdAt), parts: [] };
   const payload = event.payload;
   const at = Date.parse(event.createdAt);
   const parts = current.parts.slice();
@@ -1745,6 +1749,20 @@ function runThinking(run: RunView, stream: RunStream | undefined): AssistantRunT
   };
 }
 
+/** Runs a failed or stopped answer again in place; the session refresh then picks up the new attempt. */
+function RetryRun({ runId, csrfToken }: { runId: string; csrfToken: string }) {
+  const queryClient = useQueryClient();
+  const retry = useMutation({
+    mutationFn: () => assistantApi.retryRun(runId, csrfToken),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['assistant', 'session'] });
+      void queryClient.invalidateQueries({ queryKey: ['assistant', 'runs'] });
+    },
+    onError: error => Toast.error({ content: errorMessage(error, '无法重试，请重新发送消息'), stack: true }),
+  });
+  return <Button className="agent-chat__retry" icon={<IconRefresh />} loading={retry.isPending} onClick={() => retry.mutate()} size="small" theme="light">重试</Button>;
+}
+
 /** Persisted messages plus, for a run without an answer yet, a live or failed answer built from the run. */
 function buildChats(detail: AssistantSessionDetailView, runStreams: Record<string, RunStream>, streamErrors: Record<string, string>, csrfToken: string): ChatMessage[] {
   const runById = new Map(detail.runs.map(run => [run.id, run]));
@@ -1761,8 +1779,13 @@ function buildChats(detail: AssistantSessionDetailView, runStreams: Record<strin
       if (isPendingRun(run)) {
         chats.push({ id: `run-${run.id}`, role: 'assistant', status: 'in_progress', createdAt: Date.parse(run.createdAt), content: [{ type: 'yfp_live', parts: liveParts(run, stream), queued: run.status === 'queued' }] });
       } else if (run.status === 'failed' || run.status === 'cancelled') {
-        const reason = streamErrors[run.id] ?? run.error ?? (run.status === 'cancelled' ? '已停止本次回答。' : '本次运行失败。');
-        chats.push({ id: `run-${run.id}`, role: 'assistant', status: 'failed', createdAt: Date.parse(run.updatedAt), content: answerContent(run.steps, reason, { runId: run.id, csrfToken }, runThinking(run, stream)) });
+        const reason = run.error ?? streamErrors[run.id] ?? (run.status === 'cancelled' ? '已停止本次回答。' : '本次运行失败。');
+        // Only the latest answer, and only before it called a tool: the server refuses the rest.
+        const retryable = index === detail.messages.length - 1 && run.steps.length === 0;
+        chats.push({
+          id: `run-${run.id}`, role: 'assistant', status: 'failed', createdAt: Date.parse(run.updatedAt),
+          content: [...answerContent(run.steps, reason, { runId: run.id, csrfToken }, runThinking(run, stream)), ...(retryable ? [{ type: 'yfp_retry', runId: run.id, csrfToken }] : [])],
+        });
       }
       continue;
     }

@@ -117,6 +117,11 @@ export class AgentController {
     return this.agent.cancelRun(this.auth.requireActor(request), idSchema.parse(id));
   }
 
+  @Post('assistant/runs/:id/retry')
+  retryRun(@Req() request: Request, @Param('id') id: unknown) {
+    return this.agent.retryRun(this.auth.requireActor(request), idSchema.parse(id));
+  }
+
   @Post('assistant/runs/:id/inputs')
   queueRunInput(@Req() request: Request, @Param('id') id: unknown, @Body() body: unknown) {
     return this.agent.queueRunInput(

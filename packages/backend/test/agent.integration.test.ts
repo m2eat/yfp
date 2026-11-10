@@ -408,6 +408,42 @@ describe('Pi-backed persistent agent runtime', () => {
     expect(events.some(event => event.type === 'failed' && event.payload.endReason === 'length')).toBe(true);
   });
 
+  it('retries a failed answer in place, and refuses once it called a tool', async () => {
+    const f = await fixture();
+    provider.finishReason = 'length';
+    const agent = createBackend(runtime).get('agent');
+    const session = await agent.createSession(f.manager, { scope: workScope(f.projectId), title: '重试' });
+    const submitted = await agent.sendMessage(f.manager, session.id, {
+      content: '请回答。', clientMessageId: randomUUID(), expectedScopeVersion: session.scopeVersion,
+    });
+    await runAgentJob(agent, submitted.run.id);
+    expect((await agent.getRun(f.manager, submitted.run.id)).status).toBe('failed');
+    await expect(agent.retryRun(f.employee, submitted.run.id)).rejects.toMatchObject({ status: 403 });
+
+    provider.finishReason = 'stop';
+    provider.queueText('重试后的回答');
+    expect(await agent.retryRun(f.manager, submitted.run.id)).toMatchObject({ status: 'queued', error: null });
+    await expect(agent.retryRun(f.manager, submitted.run.id)).rejects.toMatchObject({ status: 409 });
+    // Readers see the new attempt only, not the earlier one's terminal event.
+    expect((await agent.events(f.manager, submitted.run.id, 0)).map(event => event.type)).toEqual(['queued']);
+    const [retried] = await runtime.db.select({ jobId: runs.jobId }).from(runs).where(eq(runs.id, submitted.run.id));
+    await runModuleJobForTest(runtime, 'agent-run', { runId: submitted.run.id }, () => agent.processRun(submitted.run.id), undefined, retried!.jobId!);
+    expect(await agent.getRun(f.manager, submitted.run.id)).toMatchObject({ status: 'succeeded', resultText: '重试后的回答' });
+    // The question is not repeated.
+    expect((await agent.getSession(f.manager, session.id)).messages.map(message => [message.role, message.content]))
+      .toEqual([['user', '请回答。'], ['assistant', '重试后的回答']]);
+    await expect(agent.retryRun(f.manager, submitted.run.id)).rejects.toMatchObject({ status: 409 });
+
+    // An answer that failed after calling a tool may have changed something: it is asked again as a new message instead.
+    provider.finishReason = 'length';
+    const second = await agent.sendMessage(f.manager, session.id, {
+      content: '再来一次。', clientMessageId: randomUUID(), expectedScopeVersion: session.scopeVersion,
+    });
+    await runAgentJob(agent, second.run.id);
+    await runtime.db.insert(runEvents).values({ tenantId: f.tenantId, runId: second.run.id, type: 'tool_started', payload: { toolCallId: 'call-1', toolName: 'work_list_issues' } });
+    await expect(agent.retryRun(f.manager, second.run.id)).rejects.toMatchObject({ status: 409, message: expect.stringContaining('调用过工具') });
+  });
+
   it('persists a real manual summary and rejects compaction after access revocation', async () => {
     const f = await fixture();
     const agent = createBackend(runtime).get('agent');

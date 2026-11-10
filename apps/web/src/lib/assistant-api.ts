@@ -109,6 +109,10 @@ export const assistantApi = {
     method: 'POST',
     csrfToken,
   }),
+  retryRun: (runId: string, csrfToken: string) => request<RunView>(`/assistant/runs/${runId}/retry`, {
+    method: 'POST',
+    csrfToken,
+  }),
   settings: () => request<AssistantSettingsView>('/assistant/settings'),
   updateSettings: (csrfToken: string, input: AssistantSettingsInput) => request<AssistantSettingsView>('/assistant/settings', {
     method: 'PATCH',

@@ -600,6 +600,67 @@ export class AgentService {
     return this.runView(actor, cancelled);
   }
 
+  /**
+   * Runs a failed or stopped answer again with the same question, model and capabilities, without repeating the question
+   * in the conversation. Only the conversation's latest answer, and only before it called any tool: a tool call may already
+   * have changed something, so that answer is asked again as a new message instead.
+   */
+  async retryRun(actor: Actor, id: string): Promise<RunView> {
+    const current = await this.authorizedRun(actor, id);
+    const [link] = await moduleReadDatabase(this.runtime).select({ sessionId: agentRunLinks.sessionId }).from(agentRunLinks).where(and(
+      eq(agentRunLinks.tenantId, actor.tenantId),
+      eq(agentRunLinks.runId, current.id),
+    ));
+    if (!link || current.task) throw new DomainError(409, 'assistant_run_not_retryable', '只能重试对话中的回答');
+    const session = await this.ownedSession(actor, link.sessionId);
+    await this.requireAgentAllowed(actor, session.scope, 'web');
+
+    const retried = await tenantTransaction(this.runtime, actor, 'agent', 'retry_run', async tx => {
+      const [run] = await tx.select().from(runs).where(and(
+        eq(runs.id, current.id),
+        eq(runs.tenantId, actor.tenantId),
+        eq(runs.actorId, actor.personId),
+      )).for('update');
+      if (!run || (run.status !== 'failed' && run.status !== 'cancelled')) {
+        throw new DomainError(409, 'assistant_run_not_retryable', '只有失败或已停止的回答可以重试');
+      }
+      const [latest] = await tx.select({ runId: agentMessages.runId, role: agentMessages.role }).from(agentMessages).where(and(
+        eq(agentMessages.tenantId, actor.tenantId),
+        eq(agentMessages.sessionId, session.id),
+      )).orderBy(desc(agentMessages.createdAt), desc(agentMessages.id)).limit(1);
+      if (latest?.runId !== run.id || latest.role !== 'user') {
+        throw new DomainError(409, 'assistant_run_not_retryable', '只能重试对话中最后一次回答');
+      }
+      const events = await tx.select({ type: runEvents.type }).from(runEvents).where(and(
+        eq(runEvents.tenantId, actor.tenantId),
+        eq(runEvents.runId, run.id),
+        inArray(runEvents.type, ['queued', 'tool_started']),
+      ));
+      if (events.some(event => event.type === 'tool_started')) {
+        throw new DomainError(409, 'assistant_run_not_retryable', '这次回答已经调用过工具，重试可能重复操作，请重新发送消息');
+      }
+      const job = await enqueueModuleJob(this.runtime, tx, {
+        key: 'agent-run',
+        source: { owner: 'agent', key: `run:${run.id}` },
+        payload: { runId: run.id },
+        dedupeKey: `run:${run.id}:retry:${events.length}`,
+        participants: this.runParticipants(run),
+      });
+      const [queued] = await tx.update(runs)
+        .set({ status: 'queued', jobId: job.id, error: null, resultText: null, updatedAt: new Date().toISOString() })
+        .where(and(eq(runs.id, run.id), eq(runs.tenantId, actor.tenantId)))
+        .returning();
+      await tx.update(agentRunLinks).set({ endReason: null }).where(and(
+        eq(agentRunLinks.tenantId, actor.tenantId),
+        eq(agentRunLinks.runId, run.id),
+      ));
+      // A new `queued` event starts the attempt: what the earlier attempt streamed is left behind.
+      await tx.insert(runEvents).values({ tenantId: actor.tenantId, runId: run.id, type: 'queued', payload: { status: 'queued', retry: true } });
+      return queued!;
+    });
+    return this.runView(actor, retried);
+  }
+
   async queueRunInput(actor: Actor, runId: string, input: AssistantRunInput): Promise<AssistantRunInputView> {
     const parsed = assistantRunInputSchema.parse(input);
     const run = await this.authorizedRun(actor, runId);
@@ -651,9 +712,15 @@ export class AgentService {
     });
   }
 
+  /** A run's events after `afterId`, from its latest attempt only: a retried run's earlier attempt ended in a terminal event. */
   async events(actor: Actor, id: string, afterId: number): Promise<RunEventView[]> {
     await this.authorizedRun(actor, id);
-    const safeAfterId = Number.isSafeInteger(afterId) && afterId >= 0 ? afterId : 0;
+    const [attempt] = await this.runtime.db.select({ startId: sql<number | null>`max(${runEvents.id})` }).from(runEvents).where(and(
+      eq(runEvents.tenantId, actor.tenantId),
+      eq(runEvents.runId, id),
+      eq(runEvents.type, 'queued'),
+    ));
+    const safeAfterId = Math.max(Number.isSafeInteger(afterId) && afterId >= 0 ? afterId : 0, Number(attempt?.startId ?? 1) - 1);
     return this.runtime.db
       .select({
         id: runEvents.id,
@@ -1936,6 +2003,7 @@ export class AgentService {
         from run_events e
         where e.tenant_id = ${tenantId}
           and e.run_id = any(${sql.param(runIds)}::uuid[])
+          and e.id >= coalesce((select max(q.id) from run_events q where q.tenant_id = e.tenant_id and q.run_id = e.run_id and q.type = 'queued'), 0)
         window run as (partition by e.run_id order by e.id)
       ), passes as (
         select run_id, pass, string_agg(delta, '' order by id) as text,
@@ -1963,9 +2031,14 @@ export class AgentService {
     const rows = await this.runtime.db.select().from(runEvents).where(and(
       eq(runEvents.tenantId, tenantId),
       inArray(runEvents.runId, runIds),
-      inArray(runEvents.type, ['tool_started', 'tool_finished']),
+      inArray(runEvents.type, ['queued', 'tool_started', 'tool_finished']),
     )).orderBy(asc(runEvents.id));
     for (const row of rows) {
+      // Each `queued` event starts an attempt; only the latest attempt's steps count.
+      if (row.type === 'queued') {
+        result.set(row.runId, []);
+        continue;
+      }
       const steps = result.get(row.runId) ?? [];
       result.set(row.runId, steps);
       const toolCallId = typeof row.payload.toolCallId === 'string' ? row.payload.toolCallId : null;

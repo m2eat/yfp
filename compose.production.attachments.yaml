@@ -1,0 +1,71 @@
+# Discussion attachments for the production stack: a private RustFS bucket and a ClamAV scanner, reachable only on the
+# stack's network. Add it as a third file after compose.yaml and compose.production.yaml.
+x-attachment-environment: &attachment_environment
+  S3_ENDPOINT: http://rustfs:9000
+  S3_REGION: ${S3_REGION:-us-east-1}
+  S3_BUCKET: ${S3_BUCKET:-yfp-attachments}
+  S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:?Configure the attachment store access key}
+  S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:?Configure the attachment store secret}
+  S3_FORCE_PATH_STYLE: "true"
+  CLAMAV_HOST: clamav
+  CLAMAV_PORT: "3310"
+
+services:
+  rustfs:
+    image: rustfs/rustfs:1.0.1@sha256:1803faef57627e2d9c2e7d89d655d712ddded5389040054987163043fecb6a3c
+    environment:
+      RUSTFS_ACCESS_KEY: ${S3_ACCESS_KEY_ID}
+      RUSTFS_SECRET_KEY: ${S3_SECRET_ACCESS_KEY}
+      RUSTFS_VOLUMES: /data
+      RUSTFS_CONSOLE_ENABLE: "false"
+      RUSTFS_OBS_LOGGER_LEVEL: warn
+    volumes:
+      - attachment_storage:/data
+    healthcheck:
+      test: [CMD, curl, --fail, --silent, http://127.0.0.1:9000/health/ready]
+      interval: 5s
+      timeout: 3s
+      start_period: 10s
+      retries: 20
+    restart: unless-stopped
+  # Creates the private bucket once the store is up; does nothing when it exists.
+  bucket:
+    image: amazon/aws-cli:2.31.39@sha256:4e6ccae67f5032711fa3b0d2000b6898a95bba01fee66c42e04b7b58b5231035
+    environment:
+      AWS_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID}
+      AWS_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY}
+      AWS_DEFAULT_REGION: ${S3_REGION:-us-east-1}
+      S3_BUCKET: ${S3_BUCKET:-yfp-attachments}
+    entrypoint: [/bin/sh, -c, 'aws --endpoint-url http://rustfs:9000 s3api head-bucket --bucket "$$S3_BUCKET" 2>/dev/null || aws --endpoint-url http://rustfs:9000 s3api create-bucket --bucket "$$S3_BUCKET"']
+    depends_on:
+      rustfs:
+        condition: service_healthy
+  # Uploads are refused while the scanner is still loading signatures, so the API does not wait for it.
+  clamav:
+    image: clamav/clamav-debian:1.4@sha256:aedee9daad6b069b26adad61af7ec50a41efe33fd8eff7f985c1f31e3a6ae9de
+    volumes:
+      - attachment_signatures:/var/lib/clamav
+      - ./deploy/clamd.conf:/etc/clamav/clamd.conf:ro
+    mem_limit: 4g
+    cpus: 2
+    healthcheck:
+      test: [CMD-SHELL, 'test "$$(printf "PING\n" | nc 127.0.0.1 3310)" = PONG']
+      interval: 30s
+      timeout: 5s
+      start_period: 120s
+      retries: 5
+    restart: unless-stopped
+  api:
+    environment: *attachment_environment
+    depends_on:
+      bucket:
+        condition: service_completed_successfully
+  worker:
+    environment: *attachment_environment
+    depends_on:
+      bucket:
+        condition: service_completed_successfully
+
+volumes:
+  attachment_storage:
+  attachment_signatures:

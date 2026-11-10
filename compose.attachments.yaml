@@ -1,24 +1,38 @@
 services:
-  minio:
-    image: quay.io/minio/minio:RELEASE.2025-04-22T22-12-26Z
-    command: [server, /data, --console-address, ':9001']
+  rustfs:
+    image: rustfs/rustfs:1.0.1@sha256:1803faef57627e2d9c2e7d89d655d712ddded5389040054987163043fecb6a3c
     environment:
-      MINIO_ROOT_USER: ${S3_ACCESS_KEY_ID:?Configure a local S3 access key}
-      MINIO_ROOT_PASSWORD: ${S3_SECRET_ACCESS_KEY:?Configure a local S3 secret}
+      RUSTFS_ACCESS_KEY: ${S3_ACCESS_KEY_ID:?Configure a local S3 access key}
+      RUSTFS_SECRET_KEY: ${S3_SECRET_ACCESS_KEY:?Configure a local S3 secret}
+      RUSTFS_VOLUMES: /data
+      RUSTFS_CONSOLE_ENABLE: "true"
+      RUSTFS_OBS_LOGGER_LEVEL: warn
     ports:
       - '127.0.0.1:${S3_PORT:-59400}:9000'
       - '127.0.0.1:${S3_CONSOLE_PORT:-59401}:9001'
     volumes:
-      - attachment_objects:/data
+      - attachment_storage:/data
     healthcheck:
-      test: [CMD, curl, -f, http://localhost:9000/minio/health/live]
+      test: [CMD, curl, --fail, --silent, http://127.0.0.1:9000/health/ready]
       interval: 5s
       timeout: 3s
+      start_period: 10s
       retries: 20
     restart: unless-stopped
+  # Creates the private bucket once the store is up; does nothing when it exists.
+  bucket:
+    image: amazon/aws-cli:2.31.39@sha256:4e6ccae67f5032711fa3b0d2000b6898a95bba01fee66c42e04b7b58b5231035
+    environment:
+      AWS_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID}
+      AWS_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY}
+      AWS_DEFAULT_REGION: ${S3_REGION:-us-east-1}
+      S3_BUCKET: ${S3_BUCKET:-yfp-attachments}
+    entrypoint: [/bin/sh, -c, 'aws --endpoint-url http://rustfs:9000 s3api head-bucket --bucket "$$S3_BUCKET" 2>/dev/null || aws --endpoint-url http://rustfs:9000 s3api create-bucket --bucket "$$S3_BUCKET"']
+    depends_on:
+      rustfs:
+        condition: service_healthy
   clamav:
-    image: clamav/clamav:1.4@sha256:3bba6dd5ac6663d55b80f86a3126e146612d93b593cc2617188d13f637d91260
-    platform: linux/amd64
+    image: clamav/clamav-debian:1.4@sha256:aedee9daad6b069b26adad61af7ec50a41efe33fd8eff7f985c1f31e3a6ae9de
     ports:
       - '127.0.0.1:${CLAMAV_PORT:-53310}:3310'
     volumes:
@@ -34,5 +48,5 @@ services:
       retries: 5
     restart: unless-stopped
 volumes:
-  attachment_objects:
+  attachment_storage:
   attachment_signatures:

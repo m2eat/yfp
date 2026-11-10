@@ -78,6 +78,7 @@ import { DomainError } from './errors.js';
 import { extractDocumentText } from './office-text.js';
 import type { AgentCustomCommandService } from './agent-custom-commands.js';
 import type { AgentPolicyService } from './agent-policy.js';
+import { modelFailure } from './model-failure.js';
 import { ModelRegistryService } from './model-registry.js';
 import { moduleReadDatabase, tenantTransaction, withTenantInvocation, type ModuleTransaction } from './tenant-transaction.js';
 import {
@@ -946,7 +947,12 @@ export class AgentService {
         return;
       }
       if (completedMessage.stopReason === 'error' || completedMessage.stopReason === 'aborted') {
-        await fail('模型执行失败，请稍后重试', usage, completedMessage.stopReason);
+        const failure = modelFailure(completedMessage.errorMessage);
+        console.error(JSON.stringify({
+          event: 'agent_run_model_failed', runId: claimed.id, modelId: config.modelId, stopReason: completedMessage.stopReason,
+          status: failure.status, detail: failure.detail,
+        }));
+        await fail(failure.reason, usage, completedMessage.stopReason);
         return;
       }
       if (turnCount >= config.maxSteps && completedMessage.stopReason !== 'stop') {

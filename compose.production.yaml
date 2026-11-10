@@ -10,6 +10,23 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+  # One-off, after the first start: docker compose ... run --rm bootstrap. Creates the organization, the first team and
+  # the first administrator; running it again changes nothing.
+  bootstrap:
+    image: yfp-runtime:local
+    profiles: [bootstrap]
+    environment:
+      DATABASE_URL: postgresql://yfp:${POSTGRES_PASSWORD}@postgres:5432/yfp
+      FEISHU_APP_ID: ${FEISHU_APP_ID:?Configure the Feishu application}
+      FEISHU_TENANT_KEY: ${FEISHU_TENANT_KEY:?Configure the Feishu tenant key}
+      BOOTSTRAP_ADMIN_OPEN_ID: ${BOOTSTRAP_ADMIN_OPEN_ID:?Configure the first administrator's open_id in this application}
+      BOOTSTRAP_ADMIN_NAME: ${BOOTSTRAP_ADMIN_NAME:?Configure the first administrator's name}
+      BOOTSTRAP_TENANT_NAME: ${BOOTSTRAP_TENANT_NAME:?Configure the organization name}
+      BOOTSTRAP_TEAM_NAME: ${BOOTSTRAP_TEAM_NAME:?Configure the first team name}
+    command: [node, packages/database/dist/bootstrap.js]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
   api:
     image: yfp-runtime:local
     environment: &application_environment
@@ -38,6 +55,11 @@ services:
       COLLABORATION_MAX_TOTAL_ATTACHMENT_BYTES: ${COLLABORATION_MAX_TOTAL_ATTACHMENT_BYTES:-104857600}
       COLLABORATION_UPLOAD_TTL_HOURS: ${COLLABORATION_UPLOAD_TTL_HOURS:-24}
       ASSISTANT_MODEL_ENCRYPTION_KEY: ${ASSISTANT_MODEL_ENCRYPTION_KEY:-}
+      # public-https unless the models are served from the intranet; loopback model and webhook addresses stay off.
+      ASSISTANT_MODEL_URL_POLICY: ${ASSISTANT_MODEL_URL_POLICY:-public-https}
+      ASSISTANT_ALLOW_LOOPBACK_MODEL_URLS: "false"
+      OUTBOUND_WEBHOOK_ALLOW_LOOPBACK: "false"
+      MODEL_CATALOG_URL: ${MODEL_CATALOG_URL:-}
       CODE_PLATFORM_ENCRYPTION_KEY: ${CODE_PLATFORM_ENCRYPTION_KEY:-}
       CODE_PLATFORM_ALLOWED_ORIGINS: ${CODE_PLATFORM_ALLOWED_ORIGINS:-}
       CODE_PLATFORM_ALLOW_LOOPBACK: "false"

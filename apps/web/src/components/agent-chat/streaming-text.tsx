@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import type { ComponentProps } from 'react';
-import { MarkdownRender } from '@douyinfe/semi-ui';
+import { Markdown, type MarkdownComponents } from '../markdown';
 
 /**
  * Reveals `text` a few characters per tick so streamed deltas read as typing rather than jumps.
@@ -30,9 +29,9 @@ function useRevealedText(text: string): string {
   return text.slice(0, shown);
 }
 
-export function StreamingText({ text, markdownProps }: { text: string; markdownProps?: Partial<ComponentProps<typeof MarkdownRender>> }) {
+export function StreamingText({ text, components }: { text: string; components?: MarkdownComponents }) {
   const revealed = useRevealedText(text);
   return <div className="semi-ai-chat-dialogue-content semi-ai-chat-dialogue-content-no-bubble agent-chat__streaming">
-    <MarkdownRender format="md" raw={revealed} {...markdownProps} />
+    <Markdown components={components} text={revealed} />
   </div>;
 }

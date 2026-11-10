@@ -4,6 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { parseMarkdownResourceUrl, sameResource, type DocumentReferencePreview, type ResourceRef } from "@yfp/contracts";
 
 import { collaborationApi } from "@/lib/collaboration-api";
+import { Markdown, type MarkdownComponents } from "./markdown";
 
 import "./markdown-view.css";
 
@@ -115,13 +116,13 @@ function MarkdownImage({ src, onPreviewAttachment }: MarkdownImageProps & Pick<M
 }
 
 export function MarkdownView({ markdown, source, onPreviewAttachment }: MarkdownViewProps) {
-  const components = useMemo(() => ({
-    a: (props: MarkdownAnchorProps) => <MarkdownLink {...props} source={source} onPreviewAttachment={onPreviewAttachment} />,
-    img: (props: MarkdownImageProps) => <MarkdownImage {...props} onPreviewAttachment={onPreviewAttachment} />,
-    table: (props: ComponentProps<typeof MarkdownTable>) => <MarkdownTable {...props} pagination={false} size="small" />,
+  const components = useMemo<MarkdownComponents>(() => ({
+    a: ({ node: _node, ...props }) => <MarkdownLink {...props} source={source} onPreviewAttachment={onPreviewAttachment} />,
+    img: ({ node: _node, ...props }) => <MarkdownImage {...props} onPreviewAttachment={onPreviewAttachment} />,
+    table: ({ node: _node, ...props }) => <MarkdownTable {...(props as ComponentProps<typeof MarkdownTable>)} pagination={false} size="small" />,
   }), [source, onPreviewAttachment]);
 
-  return <MarkdownRender className="markdown-view" components={components} format="md" raw={markdown} />;
+  return <Markdown className="markdown-view" components={components} text={markdown} />;
 }
 
 type MarkdownSourceFieldProps = {

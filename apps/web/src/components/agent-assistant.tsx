@@ -86,6 +86,7 @@ import { invalidateWorkData } from '@/components/work-view';
 import { AgentWorkContext } from '@/components/agent-work-context';
 import { AgentManagement } from '@/components/agent-management';
 import { RunFiles } from '@/components/agent-chat/run-files';
+import { Markdown, type MarkdownComponents } from '@/components/markdown';
 import { LiveAnswer, ThinkingBlock, type StreamPart } from '@/components/agent-chat/live-answer';
 import { isFileTool, isWriteTool, ToolActivity } from '@/components/agent-chat/tool-activity';
 import { useMentionExtension, useMentionSearch } from '@/components/agent-chat/mentions';
@@ -140,21 +141,31 @@ const dialogueRenderConfig: ComponentProps<typeof AIChatDialogue>['dialogueRende
 };
 
 /** `@` references and `/` commands travel as Markdown links; they render as chips in both directions. */
-const markdownRenderProps: ComponentProps<typeof AIChatDialogue>['markdownRenderProps'] = {
-  components: {
-    a: ({ href, children }: { href?: string; children?: ReactNode }) => {
-      if (href?.startsWith('mention:')) return <span className="agent-chat__chip is-mention" title={href.slice('mention:'.length)}>{children}</span>;
-      if (href?.startsWith('command:')) return <span className="agent-chat__chip is-command">{children}</span>;
-      return <a href={href} rel="noreferrer" target="_blank">{children}</a>;
-    },
+const markdownComponents: MarkdownComponents = {
+  a: ({ href, children }: { href?: string; children?: ReactNode }) => {
+    if (href?.startsWith('mention:')) return <span className="agent-chat__chip is-mention" title={href.slice('mention:'.length)}>{children}</span>;
+    if (href?.startsWith('command:')) return <span className="agent-chat__chip is-command">{children}</span>;
+    return <a href={href} rel="noreferrer" target="_blank">{children}</a>;
   },
 };
 
+/** Message text in the bubble or plain layout the dialogue gives it, rendered without Semi's code-evaluating Markdown. */
+function ChatText({ text, message }: { text: string; message?: { role?: string } }) {
+  const base = 'semi-ai-chat-dialogue-content';
+  const layout = message?.role === 'user' ? `${base}-userBubble ${base}-user` : `${base}-no-bubble`;
+  return text ? <div className={`${base} ${layout}`}><Markdown components={markdownComponents} text={text} /></div> : null;
+}
+const textItem = (item: { text?: string; refusal?: string }, message?: { role?: string }) => <ChatText message={message} text={item.text ?? item.refusal ?? ''} />;
+
 const contentRenderers: ComponentProps<typeof AIChatDialogue>['renderDialogueContentItem'] = {
+  default: (text: string, message?: { role?: string }) => <ChatText message={message} text={text} />,
+  input_text: textItem,
+  output_text: textItem,
+  refusal: textItem,
   yfp_tools: (item: { steps: AssistantRunStepView[]; live: boolean }) => <ToolActivity live={item.live} steps={item.steps} />,
   yfp_results: (item: { runId: string; csrfToken: string }) => <RunResults csrfToken={item.csrfToken} runId={item.runId} />,
   yfp_files: (item: { runId: string }) => <RunFiles runId={item.runId} />,
-  yfp_live: (item: { parts: StreamPart[]; queued: boolean }) => <LiveAnswer markdownProps={markdownRenderProps} parts={item.parts} queued={item.queued} />,
+  yfp_live: (item: { parts: StreamPart[]; queued: boolean }) => <LiveAnswer components={markdownComponents} parts={item.parts} queued={item.queued} />,
   yfp_thinking: (item: AssistantRunThinkingView) => <ThinkingBlock active={false} endedAt={item.durationMs} startedAt={0} text={item.text} />,
 };
 
@@ -1798,8 +1809,6 @@ function Conversation({
       chats={chats}
       className="agent-chat__dialogue"
       dialogueRenderConfig={dialogueRenderConfig}
-      escapeHtml
-      markdownRenderProps={markdownRenderProps}
       mode="userBubble"
       renderDialogueContentItem={contentRenderers}
       roleConfig={dialogueRoleConfig}

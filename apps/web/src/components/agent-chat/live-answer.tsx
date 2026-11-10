@@ -1,8 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import type { ComponentProps } from 'react';
-import { MarkdownRender } from '@douyinfe/semi-ui';
 import { IconBulb, IconChevronDown } from '@douyinfe/semi-icons';
 import type { AssistantRunStepView } from '@yfp/contracts';
+import { Markdown, type MarkdownComponents } from '../markdown';
 import { StreamingText } from './streaming-text';
 import { toolLabel, ToolActivity } from './tool-activity';
 import './live-answer.css';
@@ -12,8 +11,6 @@ export type StreamPart =
   | { kind: 'thinking'; text: string; startedAt: number; endedAt: number | null }
   | { kind: 'text'; text: string }
   | { kind: 'tool'; step: AssistantRunStepView };
-
-type MarkdownProps = Partial<ComponentProps<typeof MarkdownRender>>;
 
 /** Seconds since `since`, ticking once a second while `active`. */
 function useElapsed(since: number, until: number | null, active: boolean): number {
@@ -42,7 +39,7 @@ export function ThinkingBlock({ text, startedAt, endedAt, active }: { text: stri
       <span className="agent-thinking__time">{seconds > 0 ? `${seconds} 秒` : active ? '' : '不到 1 秒'}</span>
       <IconChevronDown className="agent-thinking__chevron" />
     </button>
-    {open && text ? <div className="agent-thinking__body" ref={body}><MarkdownRender format="md" raw={text} /></div> : null}
+    {open && text ? <div className="agent-thinking__body" ref={body}><Markdown text={text} /></div> : null}
   </section>;
 }
 
@@ -81,7 +78,7 @@ function groupParts(parts: StreamPart[]): Group[] {
 }
 
 /** A running answer: thinking, tool calls and text interleaved as they stream, with a status line beneath. */
-export function LiveAnswer({ parts, queued, markdownProps }: { parts: StreamPart[]; queued: boolean; markdownProps?: MarkdownProps }) {
+export function LiveAnswer({ parts, queued, components }: { parts: StreamPart[]; queued: boolean; components?: MarkdownComponents }) {
   const groups = groupParts(parts);
   return <div className="agent-live">
     {groups.map((group, position) => {
@@ -89,7 +86,7 @@ export function LiveAnswer({ parts, queued, markdownProps }: { parts: StreamPart
       if (group.kind === 'tools') return <ToolActivity key={group.index} live steps={group.steps} />;
       const part = group.part;
       if (part.kind === 'thinking') return <ThinkingBlock active={latest} endedAt={part.endedAt} key={group.index} startedAt={part.startedAt} text={part.text} />;
-      if (part.kind === 'text') return <StreamingText key={group.index} markdownProps={markdownProps} text={part.text} />;
+      if (part.kind === 'text') return <StreamingText components={components} key={group.index} text={part.text} />;
       return null;
     })}
     <GeneratingIndicator label={phaseLabel(parts, queued)} />

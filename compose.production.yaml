@@ -84,6 +84,25 @@ services:
         condition: service_completed_successfully
     restart: unless-stopped
     stop_grace_period: 30s
+  # Daily custom-format dumps into BACKUP_DIR; copy them off this host, and keep the encryption keys with them.
+  # One more on demand: docker compose ... run --rm backup once
+  backup:
+    image: postgres:17.11-alpine
+    environment:
+      PGHOST: postgres
+      PGUSER: yfp
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      PGDATABASE: yfp
+      BACKUP_INTERVAL_HOURS: ${BACKUP_INTERVAL_HOURS:-24}
+      BACKUP_KEEP_DAYS: ${BACKUP_KEEP_DAYS:-14}
+    entrypoint: [/bin/sh, /usr/local/bin/backup.sh]
+    volumes:
+      - ./deploy/backup.sh:/usr/local/bin/backup.sh:ro
+      - ${BACKUP_DIR:-./backups}:/backups
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
   web:
     build:
       context: .

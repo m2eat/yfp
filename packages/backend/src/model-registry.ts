@@ -174,7 +174,7 @@ export class ModelRegistryService {
       const [entry, similar] = await Promise.all([this.catalog.match(query, provider.catalogId), this.catalog.search(query, provider.catalogId)]);
       return {
         model: discovered(query, null, 'manual', entry, existing.has(query)),
-        suggestions: similar.filter(model => model.id !== query).map(model => discovered(model.id, model.name, 'catalog', model, existing.has(model.id))),
+        suggestions: similar.filter(model => model.id.toLowerCase() !== query.toLowerCase()).map(model => discovered(model.id, model.name, 'catalog', model, existing.has(model.id))),
         catalogAvailable: true,
       };
     } catch {

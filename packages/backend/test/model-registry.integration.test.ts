@@ -215,6 +215,8 @@ describe('tenant assistant model registry', () => {
       modelId: typed, name: 'Fixture Reasoner', source: 'manual', catalogModelId: 'fixture-reasoner',
       contextWindow: 400_000, maxOutputTokens: 128_000, supportsImages: true, reasoning: true, added: false,
     });
+    // The typed id itself is not offered again as a suggestion, whatever its case.
+    expect((await models.lookup(actors.admin, provider.id, { query: 'DeepSeek-Chat' })).suggestions).toEqual([]);
     expect((await models.lookup(actors.admin, provider.id, { query: 'Deep' })).suggestions.map(model => [model.modelId, model.catalogModelId]))
       .toEqual([['deepseek-chat', 'deepseek-chat']]);
     expect((await models.lookup(actors.admin, provider.id, { query: 'house-model' })).model)

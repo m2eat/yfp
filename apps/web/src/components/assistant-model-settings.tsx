@@ -590,7 +590,7 @@ function SyncModelsDialog({ provider, open, onClose }: { provider: AssistantProv
             getCheckboxProps: (model: DiscoveredModelView) => ({ disabled: model.added }),
             onChange: keys => setSelected((keys ?? []).map(String)),
           }}
-          scroll={{ y: 'min(46svh, 440px)' }}
+          scroll={{ y: 'min(36svh, 340px)' }}
           size="small"
         />
         {add.isError ? <Banner bordered description={errorText(add.error, '添加模型失败')} fullMode={false} title="未能添加" type="danger" /> : null}

@@ -1,7 +1,7 @@
 import { createServer, type RequestListener, type Server } from 'node:http';
 import { once } from 'node:events';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createCodeHttp, normalizeCodeInstanceUrl } from '../src/code-platform-http.js';
+import { codePlatformAllowedOrigins, codePlatformAllowsAnyOrigin, createCodeHttp, normalizeCodeInstanceUrl } from '../src/code-platform-http.js';
 
 const servers: Server[] = [];
 async function listen(handler: RequestListener) {
@@ -27,6 +27,19 @@ describe('code platform transport security boundaries', () => {
     vi.stubEnv('CODE_PLATFORM_ALLOW_LOOPBACK', 'false');
     expect(normalizeCodeInstanceUrl('https://code.example.test/team/')).toBe('https://code.example.test/team');
     for (const url of ['https://other.example.test', 'http://code.example.test', 'http://127.0.0.1:3000', 'https://user:secret@code.example.test', 'https://code.example.test?token=secret']) {
+      expect(() => normalizeCodeInstanceUrl(url)).toThrow();
+    }
+  });
+
+  it('allows any HTTPS instance when the deployment allows `*`, and nothing else besides', () => {
+    vi.stubEnv('CODE_PLATFORM_ALLOWED_ORIGINS', '*');
+    vi.stubEnv('CODE_PLATFORM_ALLOW_LOOPBACK', 'false');
+    expect(codePlatformAllowsAnyOrigin()).toBe(true);
+    expect(codePlatformAllowedOrigins()).toEqual(['https://github.com', 'https://gitlab.com']);
+    expect(normalizeCodeInstanceUrl('https://code.ylzjxjsf.com/')).toBe('https://code.ylzjxjsf.com');
+    expect(normalizeCodeInstanceUrl('https://gitlab.intranet:8443')).toBe('https://gitlab.intranet:8443');
+    // Still HTTPS only, no credentials in the address, and loopback only with its own switch.
+    for (const url of ['http://code.example.test', 'https://user:secret@code.example.test', 'https://code.example.test?token=secret', 'https://127.0.0.1', 'https://127.0.0.2', 'https://localhost', 'https://git.localhost', 'https://[::1]', 'https://169.254.169.254', 'https://0.0.0.0']) {
       expect(() => normalizeCodeInstanceUrl(url)).toThrow();
     }
   });

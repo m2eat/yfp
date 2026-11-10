@@ -30,7 +30,7 @@ import { and, asc, count, desc, eq, inArray, sql } from 'drizzle-orm';
 import { DomainError } from './errors.js';
 import { hasOrganizationAdmin } from './grants.js';
 import { getCodePlatform, listCodePlatforms } from './code-platform.js';
-import { codePlatformAllowedOrigins, codePlatformLoopbackAllowed, createCodeHttp, normalizeCodeInstanceUrl } from './code-platform-http.js';
+import { codePlatformAllowedOrigins, codePlatformAllowsAnyOrigin, codePlatformLoopbackAllowed, createCodeHttp, normalizeCodeInstanceUrl } from './code-platform-http.js';
 import { existingRepositoryNamed, repositoryNamed } from './code-repositories.js';
 import { moduleReadDatabase, tenantTransaction, type ModuleTransaction } from './tenant-transaction.js';
 
@@ -82,6 +82,7 @@ export class CodePlatformInstanceService {
       providers: listCodePlatforms(),
       credentialsReady: codePlatformEncryptionAvailable(),
       allowedOrigins: codePlatformAllowedOrigins(),
+      anyOrigin: codePlatformAllowsAnyOrigin(),
       loopbackAllowed: codePlatformLoopbackAllowed(),
       instances: instances.map(instance => instanceView(instance, counts.get(instance.id) ?? 0)),
       connections: connections.map(({ connection, projectName, repository }) => ({

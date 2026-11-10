@@ -7,10 +7,21 @@ const MAX_TOTAL_BYTES = 32 * 1024 * 1024;
 const READ_DEADLINE_MS = 30_000;
 const defaultOrigins = ['https://github.com', 'https://gitlab.com'];
 
-/** Instance origins the deployment allows: GitHub.com, GitLab.com and `CODE_PLATFORM_ALLOWED_ORIGINS`. */
+function configuredOrigins(): string[] {
+  return (process.env.CODE_PLATFORM_ALLOWED_ORIGINS ?? '').split(',').map(origin => origin.trim()).filter(Boolean);
+}
+
+/** Instance origins the deployment allows by name: GitHub.com, GitLab.com and `CODE_PLATFORM_ALLOWED_ORIGINS`. */
 export function codePlatformAllowedOrigins(): string[] {
-  const configured = (process.env.CODE_PLATFORM_ALLOWED_ORIGINS ?? '').split(',').map(origin => origin.trim()).filter(Boolean);
-  return [...new Set([...defaultOrigins, ...configured])];
+  return [...new Set([...defaultOrigins, ...configuredOrigins().filter(origin => origin !== '*')])];
+}
+
+/**
+ * `CODE_PLATFORM_ALLOWED_ORIGINS=*`: any HTTPS instance, intranet ones included, for a deployment whose administrators
+ * may point the server at any code platform. Loopback still needs `CODE_PLATFORM_ALLOW_LOOPBACK`.
+ */
+export function codePlatformAllowsAnyOrigin(): boolean {
+  return configuredOrigins().includes('*');
 }
 
 export function codePlatformLoopbackAllowed(): boolean {
@@ -20,12 +31,18 @@ export function codePlatformLoopbackAllowed(): boolean {
 export function normalizeCodeInstanceUrl(value: string): string {
   let url: URL;
   try { url = new URL(value); } catch { throw new DomainError(400, 'CODE_INSTANCE_URL_INVALID', '代码平台实例地址无效'); }
-  const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+  const host = url.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  const loopback = host === 'localhost' || host.endsWith('.localhost') || host === '::1' || /^127\.\d+\.\d+\.\d+$/.test(host);
+  // Link-local (cloud metadata services among them) and unspecified addresses are never an instance.
+  if (/^169\.254\./.test(host) || /^fe[89ab][0-9a-f]:/.test(host) || host === '0.0.0.0' || host === '::') {
+    throw new DomainError(400, 'CODE_INSTANCE_URL_INVALID', '实例地址不能使用链路本地或未指定地址');
+  }
   const localAllowed = codePlatformLoopbackAllowed() && loopback;
   if (url.username || url.password || url.search || url.hash || (url.protocol !== 'https:' && !(localAllowed && url.protocol === 'http:'))) {
     throw new DomainError(400, 'CODE_INSTANCE_URL_INVALID', '实例地址须使用 HTTPS，且不能包含凭据、查询或片段');
   }
-  if (!codePlatformAllowedOrigins().includes(url.origin) && !localAllowed) {
+  if (loopback && !localAllowed) throw new DomainError(403, 'CODE_INSTANCE_NOT_ALLOWED', '本机地址需由部署管理员开启 CODE_PLATFORM_ALLOW_LOOPBACK 后才能使用');
+  if (!codePlatformAllowedOrigins().includes(url.origin) && !codePlatformAllowsAnyOrigin() && !localAllowed) {
     throw new DomainError(403, 'CODE_INSTANCE_NOT_ALLOWED', '该实例未加入部署管理员的代码平台允许名单');
   }
   return url.href.replace(/\/+$/, '');

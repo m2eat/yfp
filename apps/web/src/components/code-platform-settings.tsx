@@ -76,7 +76,7 @@ function InstanceDialog({ instance, settings }: { instance?: CodePlatformInstanc
         {({ values }) => <>
           {instance ? <Banner bordered closeIcon={null} description={`${instance.instanceUrl} · 平台和地址保存后固定；更换地址请添加新实例。`} fullMode={false} type="info" /> : <>
             <Form.Select field="provider" label="代码平台" optionList={settings.providers.map(provider => ({ label: provider.name, value: provider.id }))} rules={[{ required: true, message: "请选择代码平台。" }]} style={{ width: "100%" }} />
-            <Form.AutoComplete data={settings.allowedOrigins} extraText="只能使用部署允许名单中的地址；新增自建实例需部署管理员配置 CODE_PLATFORM_ALLOWED_ORIGINS。" field="instanceUrl" label="实例地址" placeholder="https://code.example.com" rules={[{ required: true, message: "请输入实例地址。" }]} style={{ width: "100%" }} />
+            <Form.AutoComplete data={settings.allowedOrigins} extraText={settings.anyOrigin ? "当前部署允许任意 HTTPS 实例地址。" : "只能使用部署允许名单中的地址；新增自建实例需部署管理员在 CODE_PLATFORM_ALLOWED_ORIGINS 中加入该地址，或设为 * 允许任意 HTTPS 实例。"} field="instanceUrl" label="实例地址" placeholder="https://code.example.com" rules={[{ required: true, message: "请输入实例地址。" }]} style={{ width: "100%" }} />
           </>}
           <Form.Input field="name" label="显示名称" maxLength={200} placeholder="例如：公司 GitLab" rules={[{ required: true, message: "请输入显示名称。" }]} />
           <Form.Input autoComplete="off" extraText={instance?.credentialConfigured ? "留空保留已保存的令牌；从不回显。" : "可选。用于测试连接，开启共享后也供项目读取仓库。只提交给服务端。"} field="token" label={instance?.credentialConfigured ? "轮换组织令牌（可选）" : "组织令牌（可选）"} maxLength={12000} mode="password" placeholder="仅服务端可见" />
@@ -277,7 +277,9 @@ export function CodePlatformSettings() {
       </header>
       <div className="grid gap-3 p-4">
         {!data.credentialsReady ? <Banner bordered description="服务器尚未配置 CODE_PLATFORM_ENCRYPTION_KEY，不能安全保存令牌和 Webhook 密钥。请由部署管理员配置后再添加实例。" fullMode={false} title="缺少加密密钥" type="danger" /> : null}
-        <Banner bordered closeIcon={null} description={<>部署允许的实例来源：{data.allowedOrigins.map(origin => <code className="mx-1 text-xs" key={origin}>{origin}</code>)}{data.loopbackAllowed ? "，以及本机地址" : ""}。新增来源需部署管理员配置 CODE_PLATFORM_ALLOWED_ORIGINS。</>} fullMode={false} type="info" />
+        <Banner bordered closeIcon={null} description={data.anyOrigin
+          ? <>部署允许任意 HTTPS 实例来源（含内网地址）{data.loopbackAllowed ? "，以及本机地址" : ""}。</>
+          : <>部署允许的实例来源：{data.allowedOrigins.map(origin => <code className="mx-1 text-xs" key={origin}>{origin}</code>)}{data.loopbackAllowed ? "，以及本机地址" : ""}。新增来源需部署管理员在 CODE_PLATFORM_ALLOWED_ORIGINS 中加入，或设为 * 允许任意 HTTPS 实例。</>} fullMode={false} type="info" />
         {data.instances.length === 0
           ? <div className="administration-surface__empty"><strong>还没有代码平台实例</strong><p>添加实例后，项目管理员即可在项目的「集成」中连接仓库。</p></div>
           : data.instances.map(instance => <InstanceCard instance={instance} key={instance.id} settings={data} />)}

@@ -107,6 +107,8 @@ export type CodePlatformSettingsView = {
   providers: CodePlatformDescriptor[];
   credentialsReady: boolean;
   allowedOrigins: string[];
+  /** The deployment allows any HTTPS instance (`CODE_PLATFORM_ALLOWED_ORIGINS=*`), not only `allowedOrigins`. */
+  anyOrigin: boolean;
   loopbackAllowed: boolean;
   instances: CodePlatformInstanceView[];
   connections: CodePlatformConnectionSummary[];

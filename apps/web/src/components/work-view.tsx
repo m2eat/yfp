@@ -597,10 +597,21 @@ function LaneBoard({ statuses, columns, swimlane, laneOf, stageOf, countOf, rend
   }
   const ordered = [...lanes.values()].sort((left, right) => left.order - right.order || left.label.localeCompare(right.label));
   return <div className="workbench-lanes" role="region" aria-label={`需求看板，按${swimlaneLabels[swimlane]}分组`} style={{ gridTemplateColumns: `repeat(${statuses.length}, minmax(220px, 1fr))` }}>
-    {statuses.map(status => <header className="workbench-column__header workbench-lanes__header" key={status.id}>
-      <span className="workbench-column__title"><span className="workbench-column__stage">{stageOf(status)}</span><Tag color={status.color} size="small" type="light">{status.name}</Tag></span>
-      <span>{countOf(status) ?? "—"} 项</span>
-    </header>)}
+    {statuses.map((status, index) => {
+      const total = countOf(status);
+      const firstOfStage = index === 0 || statuses[index - 1]!.stage !== status.stage;
+      const stageAlone = firstOfStage && statuses[index + 1]?.stage !== status.stage && stageOf(status) === status.name;
+      const overLimit = status.wipLimit !== null && total !== null && total > status.wipLimit;
+      return <header className="workbench-column__header workbench-lanes__header" data-over-limit={overLimit || undefined} key={status.id}>
+        <span className="workbench-column__title">
+          {firstOfStage && !stageAlone ? <span className="workbench-column__stage">{stageOf(status)}</span> : null}
+          <Tag color={status.color} size="small" type="light">{status.name}</Tag>
+        </span>
+        <span title={status.wipLimit ? `在制品上限 ${status.wipLimit}${overLimit ? "，已超出" : ""}` : undefined}>
+          {total === null ? "—" : status.wipLimit ? `${total} / ${status.wipLimit}` : `${total} 项`}
+        </span>
+      </header>;
+    })}
     {ordered.length === 0 ? <p className="workbench-lanes__label text-sm text-muted-foreground">暂无需求。</p> : null}
     {ordered.map(lane => <Fragment key={lane.key}>
       <div className="workbench-lanes__label">{lane.label}<span className="text-xs text-muted-foreground">{lane.count} 项</span></div>

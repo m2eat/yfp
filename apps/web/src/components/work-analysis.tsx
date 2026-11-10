@@ -282,7 +282,8 @@ function FlowFacts({ projectId }: { projectId: string }) {
           <td><Tag color={status.color} size="small" type="light">{status.name}</Tag></td>
           <td>{flowValue(status.stay)}</td>
           <td>{status.current}</td>
-          <td>{status.oldestCurrentSeconds === null ? "—" : secondsValue(status.oldestCurrentSeconds)}</td>
+          <td>{status.oldestCurrentSeconds === null ? status.currentUnknown ? "未知" : "—" : secondsValue(status.oldestCurrentSeconds)}
+            {status.currentUnknown && status.oldestCurrentSeconds !== null ? <small className="text-muted-foreground">（另有 {status.currentUnknown} 项未知）</small> : null}</td>
           <td>{status.entries} / {status.sentBack}{status.sendBackRate !== null && status.sentBack > 0 ? `（${Math.round(status.sendBackRate * 100)}%）` : ""}</td>
           <td>{flowValue(status.handoffWait)}</td>
         </tr>)}</tbody>

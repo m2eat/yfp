@@ -2341,8 +2341,10 @@ export class WorkService {
     const parsed = flowMetricsQuerySchema.parse(input);
     await this.requireProject(actor, projectId);
     const db = moduleReadDatabase(this.runtime);
-    const [statuses, changes] = await Promise.all([
+    const [statuses, placements, changes] = await Promise.all([
       this.listStatuses(actor, projectId),
+      db.select({ issueId: issues.id, statusId: issues.statusId }).from(issues)
+        .where(and(eq(issues.tenantId, actor.tenantId), eq(issues.projectId, projectId))),
       db.select({
         issueId: issueStatusChanges.issueId, fromStatusId: issueStatusChanges.fromStatusId, toStatusId: issueStatusChanges.toStatusId,
         fromStage: issueStatusChanges.fromStage, toStage: issueStatusChanges.toStage, fromHandlerId: issueStatusChanges.fromHandlerId,
@@ -2351,7 +2353,7 @@ export class WorkService {
         .innerJoin(issues, and(eq(issues.tenantId, issueStatusChanges.tenantId), eq(issues.id, issueStatusChanges.issueId)))
         .where(and(eq(issueStatusChanges.tenantId, actor.tenantId), eq(issues.projectId, projectId))),
     ]);
-    return computeFlowMetrics(projectId, statuses, changes.map(change => ({ ...change, at: new Date(change.at).toISOString() })), new Date(), parsed.weeks);
+    return computeFlowMetrics(projectId, statuses, changes.map(change => ({ ...change, at: new Date(change.at).toISOString() })), placements, new Date(), parsed.weeks);
   }
 
   /** A project's statuses, archived ones included, in stage order and then position. */

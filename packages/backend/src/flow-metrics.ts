@@ -7,6 +7,8 @@ export type FlowChange = {
   fromHandlerId: string | null; toHandlerId: string | null; sentBack: boolean; at: string;
 };
 export type FlowStatus = { id: string; name: string; stage: IssueStatus; color: ProjectStatusColor; archived: boolean };
+/** Where a work item is now, whether or not its history records how it got there. */
+export type FlowPlacement = { issueId: string; statusId: string };
 
 /** The value below which `share` of the sorted values fall, by nearest rank. */
 function percentile(sorted: number[], share: number): number | null {
@@ -28,9 +30,12 @@ function weekStartOf(time: number): number {
 
 /**
  * Flow over the `weeks` weeks ending at `now`, from the full status history of a project's work. Each change opens a
- * stay in its target status that the issue's next change closes; a stay still open is current work.
+ * stay in its target status that the issue's next change closes. Current work comes from `placements`: its age is
+ * known only when the issue's last change put it where it is now.
  */
-export function computeFlowMetrics(projectId: string, statuses: FlowStatus[], changes: FlowChange[], now: Date, weeks: number): FlowMetricsView {
+export function computeFlowMetrics(
+  projectId: string, statuses: FlowStatus[], changes: FlowChange[], placements: FlowPlacement[], now: Date, weeks: number,
+): FlowMetricsView {
   const to = now.getTime();
   const from = weekStartOf(to) - (weeks - 1) * WEEK_MS;
   const inWindow = (time: number) => time >= from && time <= to;
@@ -39,8 +44,8 @@ export function computeFlowMetrics(projectId: string, statuses: FlowStatus[], ch
   for (const change of [...changes].sort((left, right) => Date.parse(left.at) - Date.parse(right.at))) {
     byIssue.set(change.issueId, [...byIssue.get(change.issueId) ?? [], change]);
   }
-  type Tally = { stays: number[]; current: number; oldest: number | null; entries: number; sentBack: number; waits: number[] };
-  const tally = new Map<string, Tally>(statuses.map(status => [status.id, { stays: [], current: 0, oldest: null, entries: 0, sentBack: 0, waits: [] }]));
+  type Tally = { stays: number[]; current: number; unknown: number; oldest: number | null; entries: number; sentBack: number; waits: number[] };
+  const tally = new Map<string, Tally>(statuses.map(status => [status.id, { stays: [], current: 0, unknown: 0, oldest: null, entries: 0, sentBack: 0, waits: [] }]));
   const allWaits: number[] = [];
   const cycles: number[] = [];
   let unknownCycles = 0;
@@ -56,12 +61,7 @@ export function computeFlowMetrics(projectId: string, statuses: FlowStatus[], ch
       const status = tally.get(change.toStatusId);
       if (change.toStage === 'active' && firstActive === null) firstActive = start;
       if (status) {
-        if (end === null) {
-          status.current += 1;
-          status.oldest = Math.max(status.oldest ?? 0, seconds(start, to));
-        } else if (inWindow(end)) {
-          status.stays.push(seconds(start, end));
-        }
+        if (end !== null && inWindow(end)) status.stays.push(seconds(start, end));
         if (inWindow(start)) {
           status.entries += 1;
           if (next?.sentBack) status.sentBack += 1;
@@ -80,12 +80,20 @@ export function computeFlowMetrics(projectId: string, statuses: FlowStatus[], ch
       }
     });
   }
+  for (const { issueId, statusId } of placements) {
+    const status = tally.get(statusId);
+    if (!status) continue;
+    status.current += 1;
+    const last = byIssue.get(issueId)?.at(-1);
+    if (last?.toStatusId === statusId) status.oldest = Math.max(status.oldest ?? 0, seconds(Date.parse(last.at), to));
+    else status.unknown += 1;
+  }
 
   const metrics: FlowStatusMetrics[] = statuses.filter(status => !status.archived || (tally.get(status.id)?.current ?? 0) > 0).map(status => {
     const entry = tally.get(status.id)!;
     return {
       statusId: status.id, name: status.name, stage: status.stage, color: status.color,
-      stay: durations(entry.stays), current: entry.current, oldestCurrentSeconds: entry.oldest,
+      stay: durations(entry.stays), current: entry.current, currentUnknown: entry.unknown, oldestCurrentSeconds: entry.oldest,
       entries: entry.entries, sentBack: entry.sentBack, sendBackRate: entry.entries > 0 ? entry.sentBack / entry.entries : null,
       handoffWait: durations(entry.waits),
     };

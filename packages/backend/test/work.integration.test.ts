@@ -1106,7 +1106,7 @@ describe('项目状态与状态历史', () => {
     await expect(work.flowMetrics(f.outsider, f.projectId)).rejects.toMatchObject({ status: 403 });
     const metrics = await work.flowMetrics(f.employee, f.projectId, { weeks: 2 });
     expect(metrics.weeks).toBe(2);
-    expect(metrics.statuses.find(status => status.statusId === testing.id)).toMatchObject({ current: 1, entries: 1 });
+    expect(metrics.statuses.find(status => status.statusId === testing.id)).toMatchObject({ current: 1, currentUnknown: 0, entries: 1 });
     expect(metrics.statuses.find(status => status.name === '进行中')).toMatchObject({ current: 0, entries: 1, stay: { count: 1 } });
     expect(metrics.throughput).toHaveLength(2);
   });

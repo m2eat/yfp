@@ -12,8 +12,11 @@ export type FlowStatusMetrics = {
   statusId: string; name: string; stage: IssueStatus; color: ProjectStatusColor;
   /** Stays that ended inside the window. */
   stay: FlowDurations;
-  /** Work in the status now, and how long the longest of it has been there. */
-  current: number; oldestCurrentSeconds: number | null;
+  /**
+   * Work in the status now; how much of it has no recorded entry (it arrived before history began), and how long the
+   * longest of the rest has been there.
+   */
+  current: number; currentUnknown: number; oldestCurrentSeconds: number | null;
   /** Entries inside the window, and how many of them ended in a send-back. */
   entries: number; sentBack: number; sendBackRate: number | null;
   /** From a handoff into the status to the next change, for handoffs inside the window. */

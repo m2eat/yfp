@@ -201,6 +201,33 @@ describe('tenant assistant model registry', () => {
     expect(renamed).toMatchObject({ name: 'Renamed', hasApiKey: true, version: provider.version + 1 });
   });
 
+  it('adds a model id typed by hand, with parameters matched from the catalog, when the provider lists nothing', async () => {
+    const actors = await fixture();
+    const models = registry();
+    const provider = await models.createProvider(actors.admin, {
+      name: 'Relay', kind: 'openai-compatible', catalogId: null, baseUrl: `${baseUrl}/v1`, apiKey: 'wrong-key',
+    });
+    expect((await models.discover(actors.admin, provider.id)).models).toEqual([]);
+
+    // A relay's own spelling: a vendor prefix, capitals and a date suffix.
+    const typed = 'vendor/Fixture-Reasoner-2026-01-15';
+    expect((await models.lookup(actors.admin, provider.id, { query: typed })).model).toMatchObject({
+      modelId: typed, name: 'Fixture Reasoner', source: 'manual', catalogModelId: 'fixture-reasoner',
+      contextWindow: 400_000, maxOutputTokens: 128_000, supportsImages: true, reasoning: true, added: false,
+    });
+    expect((await models.lookup(actors.admin, provider.id, { query: 'Deep' })).suggestions.map(model => [model.modelId, model.catalogModelId]))
+      .toEqual([['deepseek-chat', 'deepseek-chat']]);
+    expect((await models.lookup(actors.admin, provider.id, { query: 'house-model' })).model)
+      .toMatchObject({ modelId: 'house-model', catalogModelId: null, contextWindow: 128_000, maxOutputTokens: 4_096 });
+
+    const added = await models.addModels(actors.admin, provider.id, { models: [{ modelId: typed }] });
+    expect(added.models.map(model => [model.name, model.modelId, model.catalogModelId, model.contextWindow])).toEqual([
+      ['Fixture Reasoner', typed, 'fixture-reasoner', 400_000],
+    ]);
+    expect((await models.lookup(actors.admin, provider.id, { query: typed })).model.added).toBe(true);
+    await expect(models.lookup(actors.member, provider.id, { query: typed })).rejects.toMatchObject({ status: 403 });
+  });
+
   it('edits per-model parameters and keeps one default', async () => {
     const actors = await fixture();
     const models = registry();

@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { IconChevronDown, IconDeleteStroked, IconEditStroked, IconPlus, IconRefresh, IconSearch } from '@douyinfe/semi-icons';
 import { Banner, Button, Form, Input, Modal, Popconfirm, Table, Tag, Toast, Tooltip } from '@douyinfe/semi-ui';
@@ -469,10 +469,58 @@ function formatTokens(value: number) {
   return value >= 1_000_000 ? `${(value / 1_000_000).toFixed(value % 1_000_000 ? 1 : 0)}M` : value >= 1_000 ? `${Math.round(value / 1_000)}K` : String(value);
 }
 
+/** What models.dev knows about a model, in one line. */
+function catalogSummary(model: DiscoveredModelView): string {
+  if (!model.catalogModelId) return `未匹配 models.dev，将使用默认参数（上下文 ${formatTokens(model.contextWindow)} / 输出 ${formatTokens(model.maxOutputTokens)}），添加后可调整`;
+  return [
+    `已匹配 models.dev：${model.catalogModelId}`, `上下文 ${formatTokens(model.contextWindow)} / 输出 ${formatTokens(model.maxOutputTokens)}`,
+    ...(model.supportsImages ? ['图片'] : []), ...(model.reasoning ? ['推理'] : []), ...(model.toolCall === false ? ['不支持工具调用'] : []),
+  ].join(' · ');
+}
+
+/**
+ * A model id typed by hand, for providers that cannot list their models: parameters are matched from models.dev as you
+ * type, and similar catalog models can be picked instead.
+ */
+function ManualModelInput({ providerId, onAdd }: { providerId: string; onAdd: (model: DiscoveredModelView) => void }) {
+  const { session } = useWorkspace();
+  const [draft, setDraft] = useState('');
+  const [query, setQuery] = useState('');
+  useEffect(() => {
+    const timer = window.setTimeout(() => setQuery(draft.trim()), 300);
+    return () => window.clearTimeout(timer);
+  }, [draft]);
+  const lookup = useQuery({
+    queryKey: ['assistant', 'model-lookup', providerId, query],
+    queryFn: () => assistantApi.lookupModel(providerId, session.csrfToken, query),
+    enabled: query.length > 0,
+    staleTime: 60_000,
+  });
+  const current = lookup.data && query === draft.trim() ? lookup.data : null;
+  const add = () => {
+    if (!current || current.model.added) return;
+    onAdd(current.model);
+    setDraft('');
+  };
+  return <section aria-label="手动添加模型" className="administration-models__manual">
+    <div className="administration-models__manual-row">
+      <Input onChange={setDraft} onEnterPress={add} placeholder="手动输入供应商使用的模型 ID，如 gpt-5.5" showClear value={draft} />
+      <Button disabled={!current || current.model.added} icon={<IconPlus />} loading={lookup.isFetching} onClick={add} theme="light">加入</Button>
+    </div>
+    {current ? <p className="administration-models__manual-match">{current.model.added ? '这个模型已添加。' : current.catalogAvailable ? catalogSummary(current.model) : 'models.dev 目录暂不可用，将使用默认参数，添加后可调整'}</p> : null}
+    {current && current.suggestions.length > 0 ? <div className="administration-models__manual-suggestions">
+      <span>models.dev 中相近的模型：</span>
+      {current.suggestions.map(model => <Tag className="administration-models__suggestion" color={model.added ? 'green' : 'white'} key={model.modelId} onClick={() => setDraft(model.modelId)} size="small" type="light">{model.modelId}</Tag>)}
+    </div> : null}
+    {lookup.isError ? <p className="administration-models__manual-match">{errorText(lookup.error, '无法查询 models.dev')}</p> : null}
+  </section>;
+}
+
 function SyncModelsDialog({ provider, open, onClose }: { provider: AssistantProviderView; open: boolean; onClose: () => void }) {
   const { session } = useWorkspace();
   const invalidate = useInvalidateModels();
   const [selected, setSelected] = useState<string[]>([]);
+  const [manual, setManual] = useState<DiscoveredModelView[]>([]);
   const [search, setSearch] = useState('');
   const discover = useQuery({
     queryKey: ['assistant', 'provider-discovery', provider.id],
@@ -482,25 +530,35 @@ function SyncModelsDialog({ provider, open, onClose }: { provider: AssistantProv
   });
   const add = useMutation({
     mutationFn: () => assistantApi.addProviderModels(provider.id, session.csrfToken, {
-      models: selected.map(modelId => ({ modelId, name: discover.data?.models.find(model => model.modelId === modelId)?.name })),
+      models: selected.map(modelId => ({ modelId, name: candidates.find(model => model.modelId === modelId)?.name })),
     }),
     onSuccess: () => {
       invalidate();
       Toast.success({ content: `已添加 ${selected.length} 个模型。`, stack: true });
       setSelected([]);
+      setManual([]);
       onClose();
     },
   });
+  // Models typed by hand come first and start selected.
+  const candidates = useMemo(() => [
+    ...manual, ...(discover.data?.models ?? []).filter(model => !manual.some(entry => entry.modelId === model.modelId)),
+  ], [discover.data, manual]);
+  const addManual = (model: DiscoveredModelView) => {
+    setManual(current => current.some(entry => entry.modelId === model.modelId) ? current : [model, ...current]);
+    setSelected(current => current.includes(model.modelId) ? current : [...current, model.modelId]);
+  };
   const rows = useMemo(() => {
     const query = search.trim().toLowerCase();
-    return (discover.data?.models ?? []).filter(model => !query || model.modelId.toLowerCase().includes(query) || model.name.toLowerCase().includes(query));
-  }, [discover.data, search]);
+    return candidates.filter(model => !query || model.modelId.toLowerCase().includes(query) || model.name.toLowerCase().includes(query));
+  }, [candidates, search]);
   const columns = useMemo<ColumnProps<DiscoveredModelView>[]>(() => [
     { title: '模型', dataIndex: 'modelId', render: (_value: unknown, model: DiscoveredModelView) => <div className="flex flex-col"><span className="font-medium">{model.name}</span><span className="text-xs text-muted-foreground break-all">{model.modelId}</span></div> },
     { title: '上下文 / 输出', dataIndex: 'contextWindow', width: 120, render: (_value: unknown, model: DiscoveredModelView) => `${formatTokens(model.contextWindow)} / ${formatTokens(model.maxOutputTokens)}` },
     {
       title: '能力', dataIndex: 'reasoning', width: 210, render: (_value: unknown, model: DiscoveredModelView) => <div className="flex flex-wrap gap-1">
         {model.added ? <Tag color="green" size="small">已添加</Tag> : null}
+        {model.source === 'manual' ? <Tag color="cyan" size="small">手动添加</Tag> : null}
         {model.catalogModelId ? null : <Tag color="orange" size="small">未匹配目录，使用默认参数</Tag>}
         {model.supportsImages ? <Tag color="violet" size="small">图片</Tag> : null}
         {model.reasoning ? <Tag color="blue" size="small">推理</Tag> : null}
@@ -510,14 +568,17 @@ function SyncModelsDialog({ provider, open, onClose }: { provider: AssistantProv
     },
     { title: '价格（$/百万 tokens）', dataIndex: 'costInputPerMtok', width: 130, render: (_value: unknown, model: DiscoveredModelView) => model.costInputPerMtok === null ? '—' : `${model.costInputPerMtok} / ${model.costOutputPerMtok ?? '—'}` },
   ], []);
-  return <Modal bodyStyle={{ ...modalBodyStyle, maxHeight: 'min(72svh, 720px)' }} centered footer={null} onCancel={() => { if (!add.isPending) onClose(); }} title={`${provider.name} · 同步模型`} visible={open} width="min(860px, calc(100vw - 32px))">
+  return <Modal bodyStyle={{ ...modalBodyStyle, maxHeight: 'min(72svh, 720px)' }} centered footer={null} onCancel={() => { if (!add.isPending) onClose(); }} title={`${provider.name} · 添加模型`} visible={open} width="min(860px, calc(100vw - 32px))">
     <div className="administration-dialog administration-models__sync">
-      {discover.isPending ? <LoadingPanel rows={4} /> : discover.isError ? <ErrorPanel error={discover.error} onRetry={() => void discover.refetch()} title="无法同步模型" /> : <>
-        {discover.data.providerError ? <Banner bordered description={`${discover.data.providerError}。下方为 models.dev 目录中该供应商的模型，实际可用性以供应商为准。`} fullMode={false} title="未能读取供应商的模型列表" type="warning" /> : null}
+      {discover.isPending ? <LoadingPanel rows={4} /> : discover.isError ? <ErrorPanel error={discover.error} onRetry={() => void discover.refetch()} title="无法读取模型列表" /> : <>
+        <ManualModelInput onAdd={addManual} providerId={provider.id} />
+        {discover.data.providerError ? <Banner bordered description={discover.data.models.length > 0
+          ? `${discover.data.providerError}。下方为 models.dev 目录中该供应商的模型，实际可用性以供应商为准；也可以在上方手动输入模型 ID。`
+          : `${discover.data.providerError}。请在上方手动输入供应商使用的模型 ID。`} fullMode={false} title="未能读取供应商的模型列表" type="warning" /> : null}
         {!discover.data.catalogAvailable ? <Banner bordered description="models.dev 目录暂不可用，参数将使用默认值，可在添加后调整。" fullMode={false} type="warning" /> : null}
         <div className="administration-models__sync-toolbar">
           <Input onChange={setSearch} placeholder="搜索模型" prefix={<IconSearch />} showClear value={search} />
-          <span>共 {discover.data.models.length} 个，已选 {selected.length} 个</span>
+          <span>共 {candidates.length} 个，已选 {selected.length} 个</span>
         </div>
         <Table
           columns={columns}
@@ -611,14 +672,14 @@ function ProviderCard({ collapsed, provider, syncOpen, onSync, onSyncClose, onTo
         </span>
       </button>
       <div className="administration-models__provider-actions">
-        <Button icon={<IconRefresh />} onClick={onSync} size="small" theme="light" type="primary">同步模型</Button>
+        <Button icon={<IconRefresh />} onClick={onSync} size="small" theme="light" type="primary">添加模型</Button>
         <EditProviderDialog provider={provider} />
         <DeleteProviderButton provider={provider} />
       </div>
     </header>
     {collapsed ? null : <div id={bodyId}>
       {provider.models.length === 0
-        ? <p className="administration-models__provider-empty">还没有模型。点击「同步模型」从供应商读取可用模型并选择添加。</p>
+        ? <p className="administration-models__provider-empty">还没有模型。点击「添加模型」，从供应商的模型列表中选择，或手动输入模型 ID。</p>
         : <ul className="administration-models__model-list">{provider.models.map(model => <ModelRow key={model.id} model={model} />)}</ul>}
     </div>}
     <SyncModelsDialog onClose={onSyncClose} open={syncOpen} provider={provider} />
@@ -660,7 +721,7 @@ export function AssistantModelSettings() {
       </div>
     </div>
     {providers.length === 0
-      ? <div className="administration-surface__empty"><strong>尚未添加供应商</strong><p>点击「添加供应商」，从 models.dev 目录选择（如 OpenAI、Anthropic、DeepSeek、通义、Kimi），填入 API 密钥后同步模型。</p></div>
+      ? <div className="administration-surface__empty"><strong>尚未添加供应商</strong><p>点击「添加供应商」，从 models.dev 目录选择（如 OpenAI、Anthropic、DeepSeek、通义、Kimi），填入 API 密钥后添加模型。</p></div>
       : <>
         {usable.length === 0 ? <Banner bordered description="当前没有可用模型，成员无法发起助手会话。请同步并添加模型。" fullMode={false} title="助手暂无可用模型" type="warning" /> : null}
         <div className="administration-models__providers">{providers.map(provider => <ProviderCard

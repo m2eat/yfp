@@ -2,11 +2,13 @@ import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import {
   assistantModelInputSchema,
   assistantProviderInputSchema,
+  assistantModelLookupInputSchema,
   assistantProviderModelsInputSchema,
   type Actor,
   type AssistantModelAdminView,
   type AssistantModelCheckView,
   type AssistantModelInput,
+  type AssistantModelLookupInput,
   type AssistantModelProvider,
   type AssistantReasoning,
   type AssistantModelView,
@@ -16,6 +18,7 @@ import {
   type DiscoveredModelView,
   type ModelCatalogProviderView,
   type ModelDiscoveryView,
+  type ModelLookupView,
 } from '@yfp/contracts';
 import {
   agentMessages,
@@ -155,6 +158,28 @@ export class ModelRegistryService {
     }
     models.sort((left, right) => Number(left.added) - Number(right.added) || left.modelId.localeCompare(right.modelId));
     return { models, providerError, catalogAvailable };
+  }
+
+  /**
+   * For a model id typed by hand, which a provider that cannot list its models still serves: the parameters models.dev
+   * has for it, and catalog models whose id or name contains it to pick from instead.
+   */
+  async lookup(actor: Actor, providerId: string, input: AssistantModelLookupInput): Promise<ModelLookupView> {
+    const { query } = assistantModelLookupInputSchema.parse(input);
+    await this.requireAdmin(actor);
+    const provider = await this.provider(actor.tenantId, providerId);
+    const existing = new Set((await moduleReadDatabase(this.runtime).select({ modelId: assistantModels.modelId }).from(assistantModels)
+      .where(and(eq(assistantModels.tenantId, actor.tenantId), eq(assistantModels.providerId, providerId)))).map(row => row.modelId));
+    try {
+      const [entry, similar] = await Promise.all([this.catalog.match(query, provider.catalogId), this.catalog.search(query, provider.catalogId)]);
+      return {
+        model: discovered(query, null, 'manual', entry, existing.has(query)),
+        suggestions: similar.filter(model => model.id !== query).map(model => discovered(model.id, model.name, 'catalog', model, existing.has(model.id))),
+        catalogAvailable: true,
+      };
+    } catch {
+      return { model: discovered(query, null, 'manual', null, existing.has(query)), suggestions: [], catalogAvailable: false };
+    }
   }
 
   /** Adds the chosen models with parameters matched from the catalog; the first model becomes the default. */
@@ -470,7 +495,7 @@ function listOf(value: unknown): Array<Record<string, unknown>> {
   return Array.isArray(value) ? value.filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object') : [];
 }
 
-function discovered(modelId: string, name: string | null, source: 'provider' | 'catalog', entry: CatalogModel | null, added: boolean): DiscoveredModelView {
+function discovered(modelId: string, name: string | null, source: DiscoveredModelView['source'], entry: CatalogModel | null, added: boolean): DiscoveredModelView {
   return {
     modelId, name: name ?? entry?.name ?? modelId, source, catalogModelId: entry?.id ?? null, added,
     supportsImages: entry?.supportsImages ?? false,

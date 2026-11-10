@@ -76,6 +76,31 @@ export class ModelCatalogService {
     return null;
   }
 
+  /**
+   * Catalog models whose id or name contains `query`, ignoring case: exact ids first, then ids starting with it, the
+   * provider's own section ahead of the rest; one entry per model id.
+   */
+  async search(query: string, catalogId: string | null, limit = 10): Promise<CatalogModel[]> {
+    const catalog = await this.load();
+    const needle = query.trim().toLowerCase();
+    if (!needle) return [];
+    const own = catalogId ? catalog.providers.get(catalogId) : undefined;
+    const sections = [...(own ? [own] : []), ...[...catalog.providers.values()].filter(provider => provider !== own)];
+    const found = new Map<string, { model: CatalogModel; rank: number }>();
+    sections.forEach((provider, section) => {
+      for (const model of provider.models.values()) {
+        const id = model.id.toLowerCase();
+        if (found.has(model.id) || (!id.includes(needle) && !model.name.toLowerCase().includes(needle))) continue;
+        const closeness = id === needle ? 0 : id.startsWith(needle) ? 1 : 2;
+        found.set(model.id, { model, rank: closeness * 2 + (section === 0 && own ? 0 : 1) });
+      }
+    });
+    return [...found.values()]
+      .sort((left, right) => left.rank - right.rank || left.model.id.localeCompare(right.model.id))
+      .slice(0, limit)
+      .map(entry => entry.model);
+  }
+
   private async load(): Promise<Catalog> {
     if (this.cache && Date.now() - this.cache.fetchedAt < CACHE_TTL_MS) return this.cache;
     this.pending ??= this.fetchCatalog().then(catalog => {
@@ -205,6 +230,8 @@ function matchKeys(modelId: string): string[] {
   const lastSegment = trimmed.split('/').at(-1) ?? trimmed;
   add(lastSegment);
   add(lastSegment.replace(/-\d{4}-\d{2}-\d{2}$/, '').replace(/-\d{8}$/, ''));
+  // Relays often spell catalog ids with capitals.
+  for (const key of [...keys]) add(key.toLowerCase());
   return [...keys];
 }
 

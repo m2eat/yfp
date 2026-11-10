@@ -16,6 +16,7 @@ import type {
   AssistantProviderView,
   ModelCatalogProviderView,
   ModelDiscoveryView,
+  ModelLookupView,
   AssistantRunInput,
   AssistantRunInputView,
   AssistantSettingsInput,
@@ -54,6 +55,11 @@ export const assistantApi = {
   discoverModels: (providerId: string, csrfToken: string) => request<ModelDiscoveryView>(`/admin/assistant-providers/${providerId}/discover`, {
     method: 'POST',
     csrfToken,
+  }),
+  lookupModel: (providerId: string, csrfToken: string, query: string) => request<ModelLookupView>(`/admin/assistant-providers/${providerId}/lookup`, {
+    method: 'POST',
+    csrfToken,
+    body: { query },
   }),
   addProviderModels: (providerId: string, csrfToken: string, input: AssistantProviderModelsInput) => request<AssistantProviderView>(`/admin/assistant-providers/${providerId}/models`, {
     method: 'POST',

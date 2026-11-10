@@ -326,6 +326,42 @@
   width: min(320px, 100%);
 }
 
+.administration-models__manual {
+  display: grid;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--semi-color-border);
+  border-radius: 8px;
+}
+
+.administration-models__manual-row {
+  display: flex;
+  gap: 8px;
+}
+
+.administration-models__manual-row .semi-input-wrapper {
+  flex: 1;
+}
+
+.administration-models__manual-match {
+  margin: 0;
+  color: var(--semi-color-text-2);
+  font-size: 12px;
+}
+
+.administration-models__manual-suggestions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  color: var(--semi-color-text-2);
+  font-size: 12px;
+}
+
+.administration-models__suggestion {
+  cursor: pointer;
+}
+
 .administration-models__catalog-sync {
   display: flex;
   flex-wrap: wrap;

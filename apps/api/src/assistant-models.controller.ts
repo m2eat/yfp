@@ -1,5 +1,5 @@
 import { Body, Controller, Delete, Get, HttpCode, Param, Patch, Post, Req } from '@nestjs/common';
-import { assistantModelInputSchema, assistantProviderInputSchema, assistantProviderModelsInputSchema, idSchema } from '@yfp/contracts';
+import { assistantModelInputSchema, assistantModelLookupInputSchema, assistantProviderInputSchema, assistantProviderModelsInputSchema, idSchema } from '@yfp/contracts';
 import { AuthService } from '@yfp/backend/auth';
 import { ModelRegistryService } from '@yfp/backend/model-registry';
 import type { Request } from 'express';
@@ -45,6 +45,11 @@ export class AssistantModelsController {
   @Post('admin/assistant-providers/:id/discover')
   discover(@Req() request: Request, @Param('id') id: unknown) {
     return this.models.discover(this.auth.requireActor(request), idSchema.parse(id));
+  }
+
+  @Post('admin/assistant-providers/:id/lookup')
+  lookup(@Req() request: Request, @Param('id') id: unknown, @Body() body: unknown) {
+    return this.models.lookup(this.auth.requireActor(request), idSchema.parse(id), assistantModelLookupInputSchema.parse(body));
   }
 
   @Post('admin/assistant-providers/:id/models')

@@ -136,6 +136,7 @@ export const assistantProviderModelsInputSchema = z.object({
     name: z.string().trim().min(1).max(120).optional(),
   }).strict()).min(1).max(100).refine(models => new Set(models.map(model => model.modelId)).size === models.length, '模型不能重复'),
 }).strict();
+export const assistantModelLookupInputSchema = z.object({ query: z.string().trim().min(1).max(200) }).strict();
 export const assistantModelInputSchema = z.object({
   name: z.string().trim().min(1).max(120),
   modelId: z.string().trim().min(1).max(200),
@@ -210,6 +211,7 @@ export type AssistantDocumentRecord = AssistantDocumentView & { text: string };
 export type AssistantModelInput = z.input<typeof assistantModelInputSchema>;
 export type AssistantProviderInput = z.input<typeof assistantProviderInputSchema>;
 export type AssistantProviderModelsInput = z.input<typeof assistantProviderModelsInputSchema>;
+export type AssistantModelLookupInput = z.input<typeof assistantModelLookupInputSchema>;
 export type AssistantSettingsInput = z.input<typeof assistantSettingsInputSchema>;
 export type AssistantRunInput = z.input<typeof assistantRunInputSchema>;
 export type WorkAssistantScopeData = z.infer<typeof workAssistantScopeDataSchema>;
@@ -279,8 +281,11 @@ export type ModelCatalogProviderView = {
 export type DiscoveredModelView = {
   modelId: string;
   name: string;
-  /** `provider` when listed by the provider's own API, `catalog` when only known from models.dev. */
-  source: 'provider' | 'catalog';
+  /**
+   * `provider` when listed by the provider's own API, `catalog` when only known from models.dev, `manual` when typed by
+   * an administrator.
+   */
+  source: 'provider' | 'catalog' | 'manual';
   catalogModelId: string | null;
   added: boolean;
   supportsImages: boolean;
@@ -298,6 +303,12 @@ export type ModelDiscoveryView = {
   models: DiscoveredModelView[];
   /** Set when the provider's model list could not be read and the catalog was used instead. */
   providerError: string | null;
+  catalogAvailable: boolean;
+};
+/** A model id typed by hand, with what models.dev knows about it, and catalog models whose id or name contains it. */
+export type ModelLookupView = {
+  model: DiscoveredModelView;
+  suggestions: DiscoveredModelView[];
   catalogAvailable: boolean;
 };
 export type AssistantModelCheckView = {

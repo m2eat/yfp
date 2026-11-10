@@ -2,9 +2,9 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import type { ReactNode } from "react";
 import { Link, NavLink, Navigate, Outlet, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { Avatar, Badge, Banner, Button, Dropdown, Select, Tag, Toast, Typography } from "@douyinfe/semi-ui";
-import { IconArrowLeft, IconArticle, IconBell, IconCheckList, IconExit, IconFolder, IconGridView, IconHome, IconMenu, IconPlus, IconSetting, IconShield, IconUserGroup } from "@douyinfe/semi-icons";
+import { IconArrowLeft, IconArticle, IconBell, IconCheckList, IconChevronDown, IconExit, IconFolder, IconGridView, IconHome, IconMenu, IconPlus, IconSetting, IconShield, IconUserGroup } from "@douyinfe/semi-icons";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import type { ProjectAncestorView, ProjectView, SessionView, WorkContextView } from "@yfp/contracts";
+import type { ProjectAncestorView, ProjectTreeNode, ProjectView, SessionView, WorkContextView } from "@yfp/contracts";
 
 import { api } from "@/lib/api";
 import { EmptyPanel, ErrorPanel, LoadingPanel } from "@/components/states";
@@ -328,6 +328,48 @@ function AccountMenu() {
   </Dropdown>;
 }
 
+type ScopeOption = { id: string; name: string; archived: boolean };
+
+function treeChildren(nodes: ProjectTreeNode[], parentId: string): ProjectTreeNode[] | null {
+  for (const node of nodes) {
+    if (node.id === parentId) return node.children;
+    const found = treeChildren(node.children, parentId);
+    if (found) return found;
+  }
+  return null;
+}
+
+// The directory tree also lists projects you can only browse; until it loads, the projects in your work context stand in.
+function childProjectsOf(parentId: string, tree: ProjectTreeNode[] | undefined, context: WorkContextView): ScopeOption[] {
+  const fromTree = tree ? treeChildren(tree, parentId) : null;
+  const children: ScopeOption[] = fromTree ?? [...new Map([...context.projectAncestors, ...context.projects]
+    .filter(item => item.parentId === parentId)
+    .map(item => [item.id, item])).values()];
+  return children
+    .map(({ id, name, archived }) => ({ id, name, archived }))
+    .sort((left, right) => Number(left.archived) - Number(right.archived) || left.name.localeCompare(right.name) || left.id.localeCompare(right.id));
+}
+
+function ScopeStep({ current, options, onPick, placeholder, value }: {
+  current?: boolean; options: ScopeOption[]; onPick: (id: string) => void; placeholder?: string; value?: ScopeOption;
+}) {
+  const triggerClass = ["workspace-scope__trigger", current ? "workspace-scope__trigger--current" : "", value ? "" : "workspace-scope__trigger--empty"].filter(Boolean).join(" ");
+  return <span className={current ? "workspace-scope__step workspace-scope__step--current" : "workspace-scope__step"}>
+    <span className="workspace-scope__separator" aria-hidden="true">/</span>
+    <Dropdown clickToHide trigger="click" position="bottomLeft" render={<Dropdown.Menu className="workspace-scope__menu">
+      {options.map(option => <Dropdown.Item key={option.id} active={option.id === value?.id} onClick={() => onPick(option.id)}>
+        <span className="workspace-scope__option">{option.name}</span>
+        {option.archived ? <Tag size="small" color="grey">已归档</Tag> : null}
+      </Dropdown.Item>)}
+    </Dropdown.Menu>}>
+      <button type="button" className={triggerClass} aria-label={value ? `切换项目：${value.name}` : placeholder} aria-current={current ? "location" : undefined} title={value?.name}>
+        <span className="workspace-scope__name">{value?.name ?? placeholder}</span>
+        <IconChevronDown className="workspace-scope__chevron" size="small" />
+      </button>
+    </Dropdown>
+  </span>;
+}
+
 function WorkspaceHeader() {
   const { project, projectLineage, rootProject, session, setRootProjectId, workAvailable, workContext } = useWorkspace();
   const { returnToCollection } = useWorkspacePanel();
@@ -346,6 +388,22 @@ function WorkspaceHeader() {
   const contextProjectId = project?.id ?? projectLineage.at(-1)?.id ?? rootProject?.id ?? null;
   const taskSection = pathname.startsWith("/tasks") || pathname === "/review" || pathname === "/proposals";
   const memberSection = pathname.endsWith("/manage");
+  // A breadcrumb step keeps the section you are in, so climbing to a parent project shows the same kind of page for it.
+  const scopeHref = (id: string) => {
+    if (!workContext?.projects.some(item => item.id === id)) return `/projects/${encodeURIComponent(id)}`;
+    if (taskSection) return projectHref("/tasks", id);
+    if (memberSection) return `/projects/${encodeURIComponent(id)}/manage${location.search}`;
+    return `/projects/${encodeURIComponent(id)}`;
+  };
+  const projectTree = useQuery({
+    queryKey: ["project-tree", session.tenant.id, session.person.id],
+    queryFn: workApi.projectTree,
+    enabled: Boolean(isProjectSpace && workContext && rootProject),
+  });
+  const currentChildren = workContext && contextProjectId ? childProjectsOf(contextProjectId, projectTree.data, workContext) : [];
+  const overviewHref = descendants.length && contextProjectId
+    ? `/projects/${encodeURIComponent(contextProjectId)}`
+    : projectHref("/projects", rootProject?.id ?? contextProjectId);
   const unread = useUnreadNotifications();
   if (pathname === "/agent") return null;
   if (workAvailable && /^\/tasks\/[^/]+$/.test(pathname)) return <header className="workspace-header workspace-header--focused">
@@ -370,29 +428,30 @@ function WorkspaceHeader() {
       </div>
     </div>
     {isProjectSpace && workContext ? <div className="workspace-contextbar">
-      <Select ref={selector} aria-label="选择顶级项目" placeholder="选择顶级项目" className="workspace-project-select"
-        filter searchPosition="dropdown" searchPlaceholder="搜索项目名称" value={rootProject?.id}
-        onChange={value => typeof value === "string" && setRootProjectId(value)}
-        outerBottomSlot={session.isAdmin ? <div className="workspace-root-create"><Button block theme="borderless" icon={<IconPlus />} onClick={() => { selector.current?.close(); navigate("/projects?create=1"); }}>创建顶级项目</Button></div> : undefined}>
-        <Select.OptGroup label="项目" key={`active:${activeRoots.map(item => `${item.id}:${item.name}`).join(",")}`}>
-          {activeRoots.map(candidate => <Select.Option value={candidate.id} label={label(candidate)} key={candidate.id} />)}
-        </Select.OptGroup>
-        {archivedRoots.length ? <Select.OptGroup label="已归档" key={`archived:${archivedRoots.map(item => `${item.id}:${item.name}`).join(",")}`}>
-          {archivedRoots.map(candidate => <Select.Option value={candidate.id} label={label(candidate)} key={candidate.id} />)}
-        </Select.OptGroup> : null}
-      </Select>
+      <nav className="workspace-scope" aria-label="项目路径">
+        {/* onSelect rather than onChange: picking the root you are already under, from inside a sub-project, climbs back to it. */}
+        <Select ref={selector} aria-label="选择顶级项目" placeholder="选择顶级项目" className="workspace-project-select"
+          filter searchPosition="dropdown" searchPlaceholder="搜索项目名称" value={rootProject?.id}
+          onSelect={value => typeof value === "string" && setRootProjectId(value)}
+          outerBottomSlot={session.isAdmin ? <div className="workspace-root-create"><Button block theme="borderless" icon={<IconPlus />} onClick={() => { selector.current?.close(); navigate("/projects?create=1"); }}>创建顶级项目</Button></div> : undefined}>
+          <Select.OptGroup label="项目" key={`active:${activeRoots.map(item => `${item.id}:${item.name}`).join(",")}`}>
+            {activeRoots.map(candidate => <Select.Option value={candidate.id} label={label(candidate)} key={candidate.id} />)}
+          </Select.OptGroup>
+          {archivedRoots.length ? <Select.OptGroup label="已归档" key={`archived:${archivedRoots.map(item => `${item.id}:${item.name}`).join(",")}`}>
+            {archivedRoots.map(candidate => <Select.Option value={candidate.id} label={label(candidate)} key={candidate.id} />)}
+          </Select.OptGroup> : null}
+        </Select>
+        {descendants.map((ancestor, index) => <ScopeStep key={ancestor.id} current={index === descendants.length - 1}
+          value={ancestor} options={ancestor.parentId ? childProjectsOf(ancestor.parentId, projectTree.data, workContext) : [ancestor]}
+          onPick={id => navigate(scopeHref(id))} />)}
+        {currentChildren.length ? <ScopeStep placeholder="子项目" options={currentChildren} onPick={id => navigate(scopeHref(id))} /> : null}
+        {project?.archived ? <Tag size="small" color="grey">已归档 · 只读</Tag> : null}
+      </nav>
       {contextProjectId ? <nav className="workspace-context-tabs" aria-label="项目工作区">
-        <Link aria-current={!taskSection && !memberSection && pathname !== "/people" ? "page" : undefined} to={projectHref("/projects", rootProject?.id ?? contextProjectId)}>概览</Link>
+        <Link aria-current={!taskSection && !memberSection && pathname !== "/people" ? "page" : undefined} to={overviewHref}>概览</Link>
         {project ? <Link aria-current={taskSection ? "page" : undefined} to={projectHref("/tasks", project.id)}>任务</Link> : null}
         <Link aria-current={memberSection ? "page" : undefined} to={`/projects/${encodeURIComponent(contextProjectId)}/manage?tab=members`}>成员与设置</Link>
       </nav> : null}
-      {descendants.length ? <div className="workspace-breadcrumb" aria-label="项目路径">
-        {descendants.map((ancestor, index) => <span key={ancestor.id}>
-          {index > 0 ? <span aria-hidden="true"> / </span> : null}
-          <Link className="workspace-breadcrumb-name" to={taskSection && workContext.projects.some(item => item.id === ancestor.id) ? projectHref("/tasks", ancestor.id) : `/projects/${ancestor.id}`}>{ancestor.name}</Link>
-        </span>)}
-      </div> : null}
-      {project?.archived ? <Tag size="small" color="grey">已归档 · 只读</Tag> : null}
     </div> : null}
   </header>;
 }

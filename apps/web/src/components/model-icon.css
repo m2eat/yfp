@@ -1,0 +1,17 @@
+.brand-icon {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  color: var(--semi-color-text-0);
+  line-height: 1;
+}
+
+.brand-icon > svg {
+  display: block;
+}
+
+.brand-icon__fallback {
+  color: var(--semi-color-ai-purple, rgb(var(--semi-violet-5)));
+  font-size: inherit;
+}

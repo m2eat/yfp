@@ -78,6 +78,7 @@ import { assistantCommandToken, assistantMentionToken, assistantPlainText } from
 import { api, isApiClientError } from '@/lib/api';
 import { assistantApi } from '@/lib/assistant-api';
 import { formatDateTime, runStatusLabel } from '@/lib/format';
+import { ModelIcon, ProviderIcon } from '@/components/model-icon';
 import { modalBodyStyle } from '@/lib/form';
 import { AgentActivityList, LatestAgentAction, RunResults } from '@/components/agent-activity';
 import { activityQueryKey } from '@/lib/activity-api';
@@ -271,12 +272,16 @@ function ComposerChip({ active = false, arrow = true, disabled = false, icon, la
 }
 
 /** Models grouped by provider, providers and models in name order. */
-function modelGroups(models: AssistantModelView[]): Array<[string, AssistantModelView[]]> {
+function modelGroups(models: AssistantModelView[]): AssistantModelView[][] {
   const groups = new Map<string, AssistantModelView[]>();
   for (const model of [...models].sort((left, right) => left.providerName.localeCompare(right.providerName) || left.name.localeCompare(right.name))) {
-    groups.set(model.providerName, [...groups.get(model.providerName) ?? [], model]);
+    groups.set(model.providerId, [...groups.get(model.providerId) ?? [], model]);
   }
-  return [...groups];
+  return [...groups.values()];
+}
+
+function modelProvider(model: AssistantModelView) {
+  return { catalogId: model.providerCatalogId, name: model.providerName, kind: model.provider };
 }
 
 /** Icons for the built-in `/` commands; commands added later (MCP, custom skills) use the generic one. */
@@ -1367,15 +1372,16 @@ function AssistantPanel({
               filter={models.length > 8}
               maxHeight={360}
               position="topLeft"
-              triggerRender={() => <ComposerChip disabled={running} icon={<IconAIStrokedLevel3 />} label={selectedModel?.name ?? (modelsLoading ? '正在加载模型' : '选择模型')} tone="ai" />}
+              triggerRender={() => <ComposerChip disabled={running} icon={selectedModel ? <ModelIcon modelId={selectedModel.modelId} provider={modelProvider(selectedModel)} size={14} /> : <IconAIStrokedLevel3 />} label={selectedModel?.name ?? (modelsLoading ? '正在加载模型' : '选择模型')} tone="ai" />}
               value={selectedModelId ?? undefined}
               onChange={value => onModelChange(typeof value === 'string' ? value : null)}
             >
-              {modelGroups(models).map(([providerName, providerModels]) => <Select.OptGroup key={providerName} label={providerName}>
+              {modelGroups(models).map(providerModels => <Select.OptGroup key={providerModels[0]!.providerId} label={<span className="agent-chat__model-group"><ProviderIcon provider={modelProvider(providerModels[0]!)} size={14} />{providerModels[0]!.providerName}</span>}>
                 {providerModels.map(model => <Select.Option
                   disabled={hasImageHistory && !model.supportsImages}
                   key={model.id}
                   label={<span className="agent-chat__model-option">
+                    <ModelIcon className="agent-chat__model-icon" modelId={model.modelId} provider={modelProvider(model)} size={18} />
                     <span className="agent-chat__model-name">{model.name}{model.isDefault ? <em>默认</em> : null}</span>
                     <small>{model.modelId}{hasImageHistory && !model.supportsImages ? ' · 不支持此会话的图片' : model.supportsImages ? '' : ' · 仅文字'}</small>
                   </span>}

@@ -10,6 +10,7 @@ import type {
 import { assistantApi } from '@/lib/assistant-api';
 import { focusFirstInvalidField, modalBodyStyle } from '@/lib/form';
 import { useWorkspace } from '@/components/workspace';
+import { ModelIcon, ProviderIcon } from '@/components/model-icon';
 import { ErrorPanel, LoadingPanel } from '@/components/states';
 import "@/components/assistant-model-settings.css";
 
@@ -553,7 +554,7 @@ function SyncModelsDialog({ provider, open, onClose }: { provider: AssistantProv
     return candidates.filter(model => !query || model.modelId.toLowerCase().includes(query) || model.name.toLowerCase().includes(query));
   }, [candidates, search]);
   const columns = useMemo<ColumnProps<DiscoveredModelView>[]>(() => [
-    { title: '模型', dataIndex: 'modelId', render: (_value: unknown, model: DiscoveredModelView) => <div className="flex flex-col"><span className="font-medium">{model.name}</span><span className="text-xs text-muted-foreground break-all">{model.modelId}</span></div> },
+    { title: '模型', dataIndex: 'modelId', render: (_value: unknown, model: DiscoveredModelView) => <div className="flex items-center gap-2"><ModelIcon modelId={model.modelId} provider={provider} size={20} /><div className="flex min-w-0 flex-col"><span className="font-medium">{model.name}</span><span className="text-xs text-muted-foreground break-all">{model.modelId}</span></div></div> },
     { title: '上下文 / 输出', dataIndex: 'contextWindow', width: 120, render: (_value: unknown, model: DiscoveredModelView) => `${formatTokens(model.contextWindow)} / ${formatTokens(model.maxOutputTokens)}` },
     {
       title: '能力', dataIndex: 'reasoning', width: 210, render: (_value: unknown, model: DiscoveredModelView) => <div className="flex flex-wrap gap-1">
@@ -567,7 +568,7 @@ function SyncModelsDialog({ provider, open, onClose }: { provider: AssistantProv
       </div>,
     },
     { title: '价格（$/百万 tokens）', dataIndex: 'costInputPerMtok', width: 130, render: (_value: unknown, model: DiscoveredModelView) => model.costInputPerMtok === null ? '—' : `${model.costInputPerMtok} / ${model.costOutputPerMtok ?? '—'}` },
-  ], []);
+  ], [provider]);
   return <Modal bodyStyle={{ ...modalBodyStyle, maxHeight: 'min(72svh, 720px)' }} centered footer={null} onCancel={() => { if (!add.isPending) onClose(); }} title={`${provider.name} · 添加模型`} visible={open} width="min(860px, calc(100vw - 32px))">
     <div className="administration-dialog administration-models__sync">
       {discover.isPending ? <LoadingPanel rows={4} /> : discover.isError ? <ErrorPanel error={discover.error} onRetry={() => void discover.refetch()} title="无法读取模型列表" /> : <>
@@ -622,10 +623,11 @@ function writeCollapsed(ids: Set<string>) {
   }
 }
 
-function ModelRow({ model }: { model: AssistantModelAdminView }) {
+function ModelRow({ model, provider }: { model: AssistantModelAdminView; provider: AssistantProviderView }) {
   const reasoning = model.reasoning === 'off' ? null : model.reasoning === 'default' ? '思考' : `思考 · ${reasoningOptions.find(option => option.value === model.reasoning)?.label ?? model.reasoning}`;
   return <li className={`administration-models__model${model.enabled ? '' : ' is-disabled'}`}>
     <div className="administration-models__model-name">
+      <ModelIcon className="administration-models__model-icon" modelId={model.modelId} provider={provider} size={20} />
       <span title={model.name}>{model.name}</span>
       <small title={model.modelId}>{model.modelId}</small>
     </div>
@@ -661,6 +663,7 @@ function ProviderCard({ collapsed, provider, syncOpen, onSync, onSyncClose, onTo
     <header className="administration-models__provider-header">
       <button aria-controls={bodyId} aria-expanded={!collapsed} className="administration-models__provider-toggle" onClick={onToggle} type="button">
         <IconChevronDown className="administration-models__provider-chevron" />
+        <span className="administration-models__provider-icon"><ProviderIcon provider={provider} size={20} /></span>
         <span className="administration-models__provider-title">
           <span className="administration-models__provider-name">{provider.name}</span>
           <span className="administration-models__provider-meta">{kindLabel(provider.kind)} · {provider.baseUrl ?? '默认端点'}</span>
@@ -680,7 +683,7 @@ function ProviderCard({ collapsed, provider, syncOpen, onSync, onSyncClose, onTo
     {collapsed ? null : <div id={bodyId}>
       {provider.models.length === 0
         ? <p className="administration-models__provider-empty">还没有模型。点击「添加模型」，从供应商的模型列表中选择，或手动输入模型 ID。</p>
-        : <ul className="administration-models__model-list">{provider.models.map(model => <ModelRow key={model.id} model={model} />)}</ul>}
+        : <ul className="administration-models__model-list">{provider.models.map(model => <ModelRow key={model.id} model={model} provider={provider} />)}</ul>}
     </div>}
     <SyncModelsDialog onClose={onSyncClose} open={syncOpen} provider={provider} />
   </article>;

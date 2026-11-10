@@ -124,6 +124,18 @@
   transform: rotate(-90deg);
 }
 
+.administration-models__provider-icon {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border: 1px solid var(--semi-color-border);
+  border-radius: 8px;
+  background: var(--semi-color-bg-0);
+}
+
 .administration-models__provider-title {
   display: flex;
   flex-direction: column;
@@ -200,9 +212,15 @@
 }
 
 .administration-models__model-name {
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  column-gap: 10px;
+  align-items: center;
   min-width: 0;
+}
+
+.administration-models__model-icon {
+  grid-row: span 2;
 }
 
 .administration-models__model-name span,

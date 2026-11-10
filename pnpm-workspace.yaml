@@ -15,3 +15,13 @@ minimumReleaseAgeExclude:
   - '@tanstack/query-core@5.104.5'
   - '@tanstack/react-query@5.104.5'
   - '@aws-sdk/client-s3@3.1154.0'
+
+# @lobehub/icons lists @lobehub/ui (antd) and lucide-react as peers, but the plain icons and
+# name mappings the web app uses never reach them (see lobeIconsPlainOnly in apps/web/vite.config.ts).
+packageExtensions:
+  '@lobehub/icons':
+    peerDependenciesMeta:
+      '@lobehub/ui':
+        optional: true
+      lucide-react:
+        optional: true

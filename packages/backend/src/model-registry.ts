@@ -617,6 +617,7 @@ function toPublicView({ model, provider }: ModelWithProvider): AssistantModelVie
     provider: provider.kind,
     providerId: provider.id,
     providerName: provider.name,
+    providerCatalogId: provider.catalogId,
     reasoningLevels: model.reasoningLevels,
     modes: Object.entries(model.modes).map(([name, mode]) => ({ name, costInputPerMtok: mode.cost?.input ?? null, costOutputPerMtok: mode.cost?.output ?? null })),
     modelId: model.modelId,

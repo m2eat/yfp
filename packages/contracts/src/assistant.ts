@@ -230,6 +230,8 @@ export type AssistantModelView = {
   provider: AssistantModelProvider;
   providerId: string;
   providerName: string;
+  /** The provider's models.dev id, when it was added from the catalog. */
+  providerCatalogId: string | null;
   /** Reasoning levels the catalog lists for the model; null when unknown. */
   reasoningLevels: AssistantReasoning[] | null;
   modes: AssistantModelModeView[];

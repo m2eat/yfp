@@ -25,6 +25,20 @@ export const automationTriggerSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('event'), types: z.array(z.string().trim().regex(/^[a-z][a-z0-9_.]*\*?$/)).min(1).max(10) }).strict(),
 ]);
 
+/** Events offered when choosing a trigger, in the form and to the Agent; other event types are accepted too. */
+export const automationEventOptions = [
+  { value: 'work.issue_blocked', label: '工作项被阻塞' },
+  { value: 'work.issue_review_pending', label: '工作项提交审核' },
+  { value: 'work.issue_returned', label: '工作项被退回' },
+  { value: 'work.assignment_pending', label: '有待确认的安排' },
+  { value: 'work.create_issue', label: '创建工作项' },
+  { value: 'work.update_issue', label: '修改工作项' },
+  { value: 'work.transition_issue', label: '工作项状态变化' },
+  { value: 'work.move_issue_status', label: '工作项在阶段内换状态' },
+  { value: 'code.checks_failed', label: '代码检查失败' },
+  { value: 'reports.submitted', label: '报告提交' },
+] as const;
+
 /** Filters for event triggers on work items; empty means any. */
 export const automationConditionsSchema = z.object({
   labels: z.array(z.string().trim().min(1).max(30)).max(10).default([]),

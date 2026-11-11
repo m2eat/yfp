@@ -14,6 +14,7 @@ import {
   AgentContributionRegistry,
   createIdentityAgentContribution,
   type AgentContribution,
+  type AgentToolDefinition,
 } from './agent-contributions.js';
 import { MentionSearchService } from './mention-search.js';
 import { AgentService } from './agent.js';
@@ -62,10 +63,17 @@ import { createCollaborationResourceContribution } from './collaboration-resourc
 import { createWorkNotificationSourceOwner, createCollaborationNotificationSourceOwner } from './notification-source-owners.js';
 import { createReportNotificationSourceOwner } from './report-notifications.js';
 import { createAutomationNotificationSourceOwner } from './automation-notifications.js';
+import { automationAgentTools, createAutomationCommands } from './agent-automations.js';
 import { AgentFileService, createAgentFileContribution } from './agent-files.js';
 import { createFeishuAgentContribution, createFeishuCommands } from './feishu-agent.js';
 import { FeishuDocumentArchiver, type FeishuDocumentArchive } from './feishu-document-archive.js';
 import { FeishuDocumentMetadataResolver } from './feishu-document-metadata.js';
+
+
+/** Adds tools to a contribution, for an owner whose tools come from more than one service. */
+function withAgentTools(contribution: AgentContribution, tools: readonly AgentToolDefinition[]): AgentContribution {
+  return { ...contribution, tools: [...contribution.tools, ...tools] };
+}
 
 export type BackendServices = {
   auth: AuthService;
@@ -347,6 +355,7 @@ export function createBackend(runtime: Runtime, options: BackendOptions = {}): B
   commands.register(createWorkCommands(runtime, work, collaboration));
   commands.register(createReportCommands(reports, reportNotifications));
   commands.register(createFeishuCommands(options.feishuDocumentArchive ?? new FeishuDocumentArchiver(new FeishuDocumentMetadataResolver(runtime))));
+  commands.register(createAutomationCommands(automations));
   const auth = new AuthService(runtime);
   auth.setAccess(access, agentPolicy);
   Object.assign(services, {
@@ -395,7 +404,8 @@ export function createBackend(runtime: Runtime, options: BackendOptions = {}): B
     createReportsAgentContribution(reports, commands),
     createManagementAgentContribution(management),
     createFeishuAgentContribution(commands),
-    createAgentFileContribution(get('agentFiles')),
+    // The Agent module's own tools: generated files, and the person's automations.
+    withAgentTools(createAgentFileContribution(get('agentFiles')), automationAgentTools(automations, commands)),
   ];
   for (const contribution of options.extendAgent?.(agentContributions, get) ?? agentContributions) agentRegistry.register(contribution);
   agentRegistry.seal();

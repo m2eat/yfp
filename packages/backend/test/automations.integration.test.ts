@@ -330,6 +330,30 @@ describe('automations', () => {
     expect(ran.runs[0]).toMatchObject({ trigger: 'manual', status: 'failed', detail: '尚未配置可用的默认模型' });
   });
 
+  it('lets the Agent prepare an automation that is created only once the person confirms it', async () => {
+    const f = await fixture();
+    const commands = backend.get('commands');
+    const agent = () => ({ kind: 'agent' as const, run: { id: randomUUID(), token: randomUUID() } });
+    const personal = { owner: 'identity', type: 'personal', contractVersion: 1, data: {} };
+    const toolNames = async (actor: Actor) => (await backend.agentRegistry.snapshot(actor, personal)).tools.map(tool => tool.name);
+    // Only people whose role may create automations are offered the tools.
+    expect(await toolNames(f.manager)).toEqual(expect.arrayContaining(['agent_list_automations', 'agent_prepare_automation']));
+    expect(await toolNames(f.member)).not.toContain('agent_prepare_automation');
+
+    const input = { name: '周一计划', trigger: { kind: 'schedule', time: '09:30', weekdays: [1] }, action: { kind: 'agent', prompt: '梳理本周计划', budgetUsd: 1 } };
+    const pending = await commands.prepare(f.manager, 'agent.create_automation', input, agent());
+    expect(pending).toMatchObject({ status: 'pending', summary: '创建自动化「周一计划」：每周一 09:30，让 Agent 执行：梳理本周计划（近 30 天费用上限 $1）' });
+    expect(await backend.get('automations').list(f.manager)).toEqual([]);
+    // The same checks as the form, before anything is saved.
+    await expect(commands.prepare(f.member, 'agent.create_automation', input, agent())).rejects.toMatchObject({ code: 'CAPABILITY_REQUIRED' });
+    await expect(commands.prepare(f.manager, 'agent.create_automation', { ...input, trigger: { kind: 'cron', expression: '*/5 * * * *' } }, agent()))
+      .rejects.toMatchObject({ code: 'AUTOMATION_CRON_TOO_FREQUENT' });
+
+    const { activity } = await commands.confirm(f.manager, pending.id);
+    expect(activity).toMatchObject({ status: 'executed', summary: '已创建自动化「周一计划」' });
+    expect(await backend.get('automations').list(f.manager)).toMatchObject([{ name: '周一计划', enabled: true, action: { kind: 'agent', budgetUsd: 1 } }]);
+  });
+
   it('pages through runs with their Agent cost, for the owner and administrators only', async () => {
     const f = await fixture();
     const service = backend.get('automations');

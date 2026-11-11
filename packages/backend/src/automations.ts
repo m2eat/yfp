@@ -77,17 +77,34 @@ export class AutomationService {
   }
 
   async create(actor: Actor, input: AutomationInput): Promise<AutomationView> {
+    const { parsed, nextRunAt } = await this.check(actor, input);
+    const [row] = await this.runtime.db.insert(automations).values({
+      tenantId: actor.tenantId, ownerId: actor.personId, name: parsed.name, projectId: parsed.projectId,
+      trigger: parsed.trigger, conditions: parsed.conditions, action: parsed.action, enabled: parsed.enabled,
+      nextRunAt,
+    }).returning();
+    return this.view(row!);
+  }
+
+  /** Everything `create` checks, without saving: for previews the person confirms, such as one the Agent prepared. */
+  async check(actor: Actor, input: AutomationInput): Promise<{ parsed: ReturnType<typeof automationInputSchema.parse>; nextRunAt: string | null; timeZone: string }> {
     const parsed = automationInputSchema.parse(input);
     await this.assertAllowed(actor, parsed);
     const [{ count }] = await this.runtime.db.select({ count: sql<number>`count(*)` }).from(automations)
       .where(and(eq(automations.tenantId, actor.tenantId), eq(automations.ownerId, actor.personId))) as [{ count: number }];
     if (Number(count) >= MAX_PER_OWNER) throw new DomainError(409, 'AUTOMATION_LIMIT', `每人最多 ${MAX_PER_OWNER} 条自动化`);
-    const [row] = await this.runtime.db.insert(automations).values({
-      tenantId: actor.tenantId, ownerId: actor.personId, name: parsed.name, projectId: parsed.projectId,
-      trigger: parsed.trigger, conditions: parsed.conditions, action: parsed.action, enabled: parsed.enabled,
-      nextRunAt: await this.nextRun(actor.tenantId, parsed.trigger, parsed.enabled),
-    }).returning();
-    return this.view(row!);
+    return { parsed, nextRunAt: await this.nextRun(actor.tenantId, parsed.trigger, parsed.enabled), timeZone: await this.timeZone(actor.tenantId) };
+  }
+
+  /** Whether the person may create automations at all (role capability and an active account). */
+  async canCreate(actor: Actor): Promise<boolean> {
+    const [person] = await this.runtime.db.select({ active: people.active }).from(people).where(and(eq(people.tenantId, actor.tenantId), eq(people.id, actor.personId)));
+    return Boolean(person?.active) && await this.deps.access.hasCapability(actor, 'automation.create');
+  }
+
+  async timeZone(tenantId: string): Promise<string> {
+    const [tenant] = await this.runtime.db.select({ timezone: tenants.timezone }).from(tenants).where(eq(tenants.id, tenantId));
+    return tenant?.timezone ?? 'Asia/Shanghai';
   }
 
   async update(actor: Actor, id: string, input: unknown): Promise<AutomationView> {

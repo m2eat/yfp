@@ -5,6 +5,8 @@ import './tool-activity.css';
 
 /** Display names for the built-in tools; tools added later (MCP, custom skills) fall back to their own name. */
 const toolLabels: Record<string, string> = {
+  agent_list_automations: '查看我的自动化',
+  agent_prepare_automation: '准备创建自动化',
   identity_get_person_profile: '读取人员资料',
   identity_get_reporting_chain: '查看汇报链',
   identity_list_people: '查找人员',

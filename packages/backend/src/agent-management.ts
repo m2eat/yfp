@@ -27,6 +27,7 @@ import {
   type ManagementNotificationPreviewer,
   type ManagementOverviewView,
   type ManagementPolicyView,
+  type AdminManagementPolicyView,
   type ManagementProjectFacts,
   type ReportDetailView,
   type ReportToActionView,
@@ -38,11 +39,14 @@ import {
   decisionItems,
   agentManagementPolicies,
   moduleJobs,
+  people,
+  projects,
   type Runtime,
 } from '@yfp/database';
 import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { DomainError } from './errors.js';
+import { hasOrganizationAdmin } from './grants.js';
 import { currentModuleJob, tenantTransaction, withTenantInvocation } from './tenant-transaction.js';
 import { enqueueModuleJob, moduleJobOutcomeTransaction, requireModuleJob } from './module-jobs.js';
 export type ManagementTransaction = Parameters<Parameters<Runtime['db']['transaction']>[0]>[0];
@@ -535,6 +539,46 @@ export class AgentManagementService implements ManagementAnalysisSink, Managemen
       });
       return this.policyView(updated);
     });
+  }
+
+  /** Every project's management checks in the organization, for administrators. */
+  async adminListPolicies(actor: Actor): Promise<AdminManagementPolicyView[]> {
+    await this.requireOrganizationAdmin(actor);
+    const rows = await this.runtime.db.select({
+      policy: agentManagementPolicies,
+      project: { id: projects.id, name: projects.name, status: projects.status, archived: projects.archived },
+      owner: { id: people.id, name: people.name, active: people.active },
+    }).from(agentManagementPolicies)
+      .innerJoin(projects, and(eq(projects.tenantId, agentManagementPolicies.tenantId), eq(projects.id, agentManagementPolicies.projectId)))
+      .innerJoin(people, and(eq(people.tenantId, agentManagementPolicies.tenantId), eq(people.id, agentManagementPolicies.actorId)))
+      .where(eq(agentManagementPolicies.tenantId, actor.tenantId))
+      .orderBy(desc(agentManagementPolicies.enabled), asc(projects.name), asc(people.name));
+    return rows.map(row => ({ ...this.policyView(row.policy), project: row.project, owner: row.owner, updatedAt: row.policy.updatedAt }));
+  }
+
+  /** Switches someone's management checks off as an administrator; the owner may turn them on again. Audited. */
+  async adminStopPolicy(actor: Actor, policyId: string, reason: string): Promise<AdminManagementPolicyView> {
+    await this.requireOrganizationAdmin(actor);
+    const trimmed = reason.trim();
+    if (!trimmed || trimmed.length > 200) throw new DomainError(400, 'MANAGEMENT_STOP_REASON_REQUIRED', '请填写停用原因（200 字以内）');
+    await tenantTransaction(this.runtime, actor, 'management', 'admin_stop_policy', async tx => {
+      const [updated] = await tx.update(agentManagementPolicies).set({
+        enabled: false, analysisGranted: false, nextScanAt: null, lastAnalysisStatus: 'disabled',
+        lastAnalysisRunId: null, lastAnalysisFingerprint: null,
+        version: sql`${agentManagementPolicies.version} + 1`, updatedAt: new Date().toISOString(),
+      }).where(and(eq(agentManagementPolicies.tenantId, actor.tenantId), eq(agentManagementPolicies.id, policyId), eq(agentManagementPolicies.enabled, true)))
+        .returning();
+      if (!updated) throw new DomainError(409, 'MANAGEMENT_POLICY_NOT_ENABLED', '该管理检查不存在或已关闭');
+      await tx.insert(auditEvents).values({
+        tenantId: actor.tenantId, actorId: actor.personId, action: 'management.policy_admin_stopped', entityId: updated.id,
+        details: { projectId: updated.projectId, ownerId: updated.actorId, reason: trimmed },
+      });
+    });
+    return (await this.adminListPolicies(actor)).find(view => view.id === policyId)!;
+  }
+
+  private async requireOrganizationAdmin(actor: Actor): Promise<void> {
+    if (!await hasOrganizationAdmin(this.runtime.db, actor)) throw new DomainError(403, 'ORG_ADMIN_REQUIRED', '该操作需要组织管理员权限');
   }
 
   /** Queues a scan for each project whose policy is due; the summary is the number queued. */

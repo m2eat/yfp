@@ -180,6 +180,31 @@ describe('项目管理风险工作流', () => {
     expect(() => unconfigured.setWorkCheckingContribution(checking)).toThrow('already registered');
   });
 
+  it('lists every project\'s management checks for administrators and lets them switch one off, audited', async () => {
+    const f = await fixture();
+    const existing = await management.getPolicy(f.manager, f.projectId);
+    await management.updatePolicy(f.manager, f.projectId, {
+      version: existing.version, enabled: true, analysisGranted: true, intervalMinutes: 120, cooldownMinutes: 30, analysisBudgetUsd: 3,
+    });
+    await expect(management.adminListPolicies(f.member)).rejects.toMatchObject({ code: 'ORG_ADMIN_REQUIRED' });
+    const [listed] = await management.adminListPolicies(f.manager);
+    expect(listed).toMatchObject({
+      enabled: true, analysisGranted: true, intervalMinutes: 120, analysisBudgetUsd: 3,
+      project: { id: f.projectId, name: '全量事实项目', archived: false }, owner: { id: f.manager.personId, name: '项目负责人', active: true },
+    });
+
+    await expect(management.adminStopPolicy(f.member, listed!.id, '费用过高')).rejects.toMatchObject({ code: 'ORG_ADMIN_REQUIRED' });
+    await expect(management.adminStopPolicy(f.manager, listed!.id, ' ')).rejects.toMatchObject({ code: 'MANAGEMENT_STOP_REASON_REQUIRED' });
+    const stopped = await management.adminStopPolicy(f.manager, listed!.id, '费用过高');
+    expect(stopped).toMatchObject({ enabled: false, analysisGranted: false, nextScanAt: null, lastAnalysisStatus: 'disabled', version: listed!.version + 1 });
+    await expect(management.adminStopPolicy(f.manager, listed!.id, '再次')).rejects.toMatchObject({ code: 'MANAGEMENT_POLICY_NOT_ENABLED' });
+    const audited = await runtime.db.select({ action: auditEvents.action, details: auditEvents.details }).from(auditEvents)
+      .where(and(eq(auditEvents.tenantId, f.tenantId), eq(auditEvents.action, 'management.policy_admin_stopped')));
+    expect(audited).toEqual([{ action: 'management.policy_admin_stopped', details: { projectId: f.projectId, ownerId: f.manager.personId, reason: '费用过高' } }]);
+    // The owner sees it off, and may turn it on again.
+    expect(await management.getPolicy(f.manager, f.projectId)).toMatchObject({ enabled: false, analysisGranted: false });
+  });
+
   it('状态中未结束的工作超过在制品上限时提示一次，列出所有超限的状态', async () => {
     const f = await fixture();
     const [testing] = await runtime.db.insert(projectStatuses).values({

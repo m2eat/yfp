@@ -44,7 +44,7 @@ import type {
   AgentCustomCommandView,
   AutomationInput,
   AutomationView,
-  AdminAutomationView,
+  AdminAutomationView, AdminManagementPolicyView,
   AutomationAdminAction,
   AutomationRunPage,
   ScheduledJobSettingsInput,
@@ -239,6 +239,9 @@ export const api = {
     return request<AutomationRunPage>(`/automations/${id}/runs${params.size > 0 ? `?${params}` : ""}`);
   },
   adminAutomations: () => request<AdminAutomationView[]>("/admin/automations"),
+  adminManagementPolicies: () => request<AdminManagementPolicyView[]>("/admin/management-policies"),
+  stopManagementPolicy: (id: string, csrfToken: string, reason: string) =>
+    write<AdminManagementPolicyView>("POST", `/admin/management-policies/${id}/stop`, csrfToken, { reason }),
   actOnAutomation: (id: string, csrfToken: string, action: AutomationAdminAction) =>
     write<AdminAutomationView>("POST", `/admin/automations/${id}/actions`, csrfToken, action),
   removeAnyAutomation: (id: string, csrfToken: string) => request<void>(`/admin/automations/${id}`, { method: "DELETE", csrfToken }),

@@ -12,8 +12,11 @@ import {
 import { AgentManagementService } from '@yfp/backend/agent-management';
 import { AuthService } from '@yfp/backend/auth';
 import type { Request } from 'express';
+import { z } from 'zod';
 import { RuntimeToken, type Runtime } from '@yfp/database';
 import { withTenantInvocation } from '@yfp/backend/tenant-transaction';
+
+const adminStopInputSchema = z.object({ reason: z.string().trim().min(1).max(200) }).strict();
 
 function projectIdFromQuery(query: Record<string, unknown>): string {
   const keys = Object.keys(query);
@@ -77,6 +80,17 @@ export class AgentManagementController {
   updatePolicy(@Req() request: Request, @Param('projectId') projectId: unknown, @Body() body: unknown) {
     return this.command(request, 'management.updatePolicy', actor => this.management.updatePolicy(actor, idSchema.parse(projectId),
     managementPolicyUpdateInputSchema.parse(body),));
+  }
+
+  @Get('admin/management-policies')
+  adminListPolicies(@Req() request: Request) {
+    return this.management.adminListPolicies(this.auth.requireActor(request));
+  }
+
+  @Post('admin/management-policies/:id/stop')
+  adminStopPolicy(@Req() request: Request, @Param('id') id: unknown, @Body() body: unknown) {
+    const { reason } = adminStopInputSchema.parse(body);
+    return this.command(request, 'management.adminStopPolicy', actor => this.management.adminStopPolicy(actor, idSchema.parse(id), reason));
   }
 
   @Get('assistant/management/:projectId/intakes/:intakeId/preparation')

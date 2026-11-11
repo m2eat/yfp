@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { IconDelete } from "@douyinfe/semi-icons";
-import { Banner, Button, Input, Modal, Popconfirm, Select, Tag, TextArea, Toast } from "@douyinfe/semi-ui";
+import { Banner, Button, Input, Modal, Popconfirm, Select, Tabs, Tag, TextArea, Toast } from "@douyinfe/semi-ui";
 import type { AdminAutomationView, AutomationAdminAction } from "@yfp/contracts";
 
 import { useWorkspace } from "@/components/workspace";
@@ -11,6 +11,7 @@ import { AutomationRunsDialog } from "@/components/automation-runs-dialog";
 import { actionText, runStatus, triggerText, usageText } from "@/lib/automation-format";
 import { formatDateTime } from "@/lib/format";
 import { modalBodyStyle } from "@/lib/form";
+import { ManagementPolicyAdmin } from "@/components/management-policy-admin";
 
 type StatusFilter = "all" | "enabled" | "paused" | "locked" | "owner-inactive";
 const statusFilters: Array<{ value: StatusFilter; label: string }> = [
@@ -147,16 +148,24 @@ export function AutomationAdminSettings() {
   return <section aria-labelledby="automation-admin-title" className="administration-surface">
     <header className="administration-surface__header">
       <div className="administration-surface__heading">
-        <h2 id="automation-admin-title">全部自动化（{automations.data.length}）</h2>
-        <p>成员创建的定时与事件自动化都以所有者本人的身份运行。每次运行前都会检查所有者是否在职、仍有“创建自动化”能力、Agent 策略允许自动化并能访问所属项目，不满足时自动暂停。</p>
+        <h2 id="automation-admin-title">自动化</h2>
+        <p>成员自动化与项目管理检查都以创建者本人的身份和权限运行。谁能创建成员自动化，由「访问授权」中的“创建自动化”能力决定（默认团队负责人与项目负责人）。</p>
       </div>
     </header>
-    <div className="flex flex-wrap gap-2 px-4 pt-4">
-      <Select onChange={(value) => setStatus(value as StatusFilter)} optionList={statusFilters} style={{ width: 150 }} value={status} />
-      <Input onChange={setKeyword} placeholder="名称或所有者" showClear style={{ width: 220, maxWidth: "100%" }} value={keyword} />
-    </div>
-    {items.length === 0
-      ? <div className="administration-surface__empty"><strong>{automations.data.length === 0 ? "还没有自动化" : "没有匹配的自动化"}</strong><p>{automations.data.length === 0 ? "成员在 Agent 工作台的「自动化」中创建后会出现在这里。" : "换个筛选条件试试。"}</p></div>
-      : <div className="grid gap-3 p-4">{items.map((automation) => <AutomationRow automation={automation} key={automation.id} />)}</div>}
+    <Tabs className="px-4" type="line">
+      <Tabs.TabPane itemKey="rules" tab={`成员自动化（${automations.data.length}）`}>
+        <p className="pt-3 text-sm text-muted-foreground">每次运行前都会检查所有者是否在职、仍有“创建自动化”能力、Agent 策略允许自动化并能访问所属项目，不满足时自动暂停。</p>
+        <div className="flex flex-wrap gap-2 pt-3">
+          <Select onChange={(value) => setStatus(value as StatusFilter)} optionList={statusFilters} style={{ width: 150 }} value={status} />
+          <Input onChange={setKeyword} placeholder="名称或所有者" showClear style={{ width: 220, maxWidth: "100%" }} value={keyword} />
+        </div>
+        {items.length === 0
+          ? <div className="administration-surface__empty"><strong>{automations.data.length === 0 ? "还没有自动化" : "没有匹配的自动化"}</strong><p>{automations.data.length === 0 ? "成员在「自动化」页面或让 Agent 创建后会出现在这里。" : "换个筛选条件试试。"}</p></div>
+          : <div className="grid gap-3 py-4">{items.map((automation) => <AutomationRow automation={automation} key={automation.id} />)}</div>}
+      </Tabs.TabPane>
+      <Tabs.TabPane itemKey="management" tab="项目管理检查">
+        <div className="py-3"><ManagementPolicyAdmin /></div>
+      </Tabs.TabPane>
+    </Tabs>
   </section>;
 }

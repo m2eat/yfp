@@ -199,6 +199,13 @@ export type ManagementPolicyView = {
   lastAnalysisRunId: string | null;
 };
 
+/** One project's management check, as organization administrators see it across all projects. */
+export type AdminManagementPolicyView = ManagementPolicyView & {
+  project: { id: string; name: string; status: string; archived: boolean };
+  owner: { id: string; name: string; active: boolean };
+  updatedAt: string;
+};
+
 export type ManagementFactCoverage = {
   issues: { total: number; loaded: number; complete: boolean };
   intakes: { total: number; loaded: number; complete: boolean };

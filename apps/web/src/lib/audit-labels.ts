@@ -53,6 +53,7 @@ const auditActionLabels: Record<string, string> = {
   "management.decision_created": "生成管理决策",
   "management.decision_disposed": "处理管理决策",
   "management.policy_updated": "更新管理策略",
+  "management.policy_admin_stopped": "管理员关闭项目管理检查",
   "milestone.created": "新建里程碑",
   "milestone.updated": "更新里程碑",
   "module.created": "新建模块",

@@ -149,6 +149,8 @@ const navigation = [
   { id: "work.projects-nav", owner: "work", order: 20, to: "/projects", label: "项目", projectScoped: true, activePaths: ["/projects", "/tasks", "/proposals", "/review"], available: session => isModuleAvailable(session, "work") },
   { id: "reports.home-nav", owner: "reports", order: 30, to: "/reports", label: "工作报告", activePaths: ["/reports"], available: session => isModuleAvailable(session, "reports") },
   { id: "work.people-nav", owner: "work", order: 40, to: "/people", label: "团队", activePaths: ["/people"], available: session => isModuleAvailable(session, "work") },
+  // Only for people whose role may create automations; others reach their existing rules from the Agent page.
+  { id: "agent.automations-nav", owner: "agent", order: 50, to: "/automations", label: "自动化", activePaths: ["/automations"], available: session => session.agent.enabled && session.capabilities.includes("automation.create") },
 ] as const satisfies readonly WorkspaceNavigationContribution[];
 
 const adminSettings = [
@@ -162,7 +164,7 @@ const adminSettings = [
   { id: "outbound-webhooks", owner: "notifications", order: 65, title: "出站 Webhook", description: "把工作项、报告与代码事件推送给外部系统。", group: "applications", href: "/admin?tab=outbound-webhooks", render: () => <OutboundWebhookSettings /> },
   { id: "models", owner: "models", order: 60, title: "AI 模型", description: "按供应商添加密钥，从模型列表选择或手动输入模型 ID，参数按 models.dev 自动填入。", group: "applications", href: "/admin?tab=models", render: () => <AssistantModelSettings /> },
   { id: "scheduled-jobs", owner: "identity", order: 71, title: "定时任务", description: "查看内置定时任务是否按时运行，调整晨间摘要的发送时间。", group: "operations", href: "/admin?tab=scheduled-jobs", render: () => <ScheduledJobSettings /> },
-  { id: "automations", owner: "agent", order: 72, title: "自动化", description: "查看成员创建的定时与事件自动化，停用、转交或删除。", group: "operations", href: "/admin?tab=automations", render: () => <AutomationAdminSettings /> },
+  { id: "automations", owner: "agent", order: 72, title: "自动化", description: "查看成员自动化与各项目的管理检查，停用、转交或删除。", group: "operations", href: "/admin?tab=automations", render: () => <AutomationAdminSettings /> },
   { id: "audit", owner: "identity", order: 75, title: "审计记录", description: "检索管理操作与业务命令，包括 Agent 执行的操作。", group: "operations", href: "/admin?tab=audit", render: () => <AuditSettings /> },
   { id: "operations", owner: "identity", order: 70, title: "后台任务", description: "查看后台任务和外部请求结果。", group: "operations", href: "/admin?tab=operations", render: () => <BackgroundOperationsPanel /> },
 ] as const satisfies readonly AdminSettingsContribution[];

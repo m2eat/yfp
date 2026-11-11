@@ -262,6 +262,34 @@ describe('automations', () => {
     expect(after?.runs).toHaveLength(1);
   });
 
+  it('keeps running due rules past one that breaks, pauses it, and runs each rule once when wakes overlap', async () => {
+    const f = await fixture();
+    const service = backend.get('automations');
+    const action = { kind: 'agent' as const, prompt: '梳理' };
+    const broken = await service.create(f.manager, { name: '坏规则', trigger: { kind: 'cron', expression: '0 9 * * 1-5' }, action });
+    const healthy = await service.create(f.manager, { name: '好规则', trigger: { kind: 'schedule', time: '09:00', weekdays: [1, 2, 3, 4, 5, 6, 7] }, action });
+    const past = new Date(Date.now() - 60_000).toISOString();
+    // Stored before validation existed, say: it can no longer be computed. It is due first, so it is handled first.
+    await runtime.db.update(automations).set({ trigger: { kind: 'cron', expression: '0 25 * * *' }, nextRunAt: new Date(Date.now() - 120_000).toISOString() })
+      .where(eq(automations.id, broken.id));
+    await runtime.db.update(automations).set({ nextRunAt: past }).where(eq(automations.id, healthy.id));
+
+    const wakes = await Promise.allSettled([service.runDue(), service.runDue()]);
+    // Each wake fails over the broken rule only if it got to it first; at least one did, and said which rule it was.
+    const failures = wakes.filter(wake => wake.status === 'rejected').map(wake => String((wake as PromiseRejectedResult).reason));
+    expect(failures.length).toBeGreaterThan(0);
+    expect(failures.every(message => message.includes('「坏规则」'))).toBe(true);
+    const views = new Map((await service.list(f.manager)).map(view => [view.id, view]));
+    expect(views.get(broken.id)).toMatchObject({ enabled: false, nextRunAt: null, pausedReason: expect.stringContaining('无法计算下次运行时间，已暂停') });
+    expect(views.get(healthy.id)).toMatchObject({ enabled: true });
+    expect(new Date(views.get(healthy.id)!.nextRunAt!).getTime()).toBeGreaterThan(Date.now());
+    // Both wakes saw it due; only one of them ran it.
+    const ran = await runtime.db.select({ id: automationRuns.id }).from(automationRuns).where(eq(automationRuns.automationId, healthy.id));
+    expect(ran).toHaveLength(1);
+    // Paused, it no longer comes due, so the next wake is clean.
+    await expect(service.runDue()).resolves.toBeGreaterThanOrEqual(0);
+  });
+
   it('pages through runs with their Agent cost, for the owner and administrators only', async () => {
     const f = await fixture();
     const service = backend.get('automations');

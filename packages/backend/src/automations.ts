@@ -35,6 +35,8 @@ const MAX_PER_OWNER = 20;
 const MAX_RUNS_PER_DAY = 50;
 const MAX_FAILURES = 5;
 const RUN_PAGE_SIZE = 20;
+/** Due rules handled per minute; any left over run on the next wake. */
+const DUE_BATCH = 100;
 const USAGE_DAYS = 30;
 /** Notices sent by automations; never a trigger themselves, so rules cannot feed each other in a loop. */
 const AUTOMATION_NOTICE = 'work.automation_notice';
@@ -155,19 +157,48 @@ export class AutomationService {
   /** Runs scheduled automations whose time has come and moves each to its next time. */
   async runDue(now = new Date()): Promise<number> {
     await this.reconcileAgentRuns();
+    // Oldest first, so rules left over from a busy minute are not starved by newer ones.
     const due = await this.runtime.db.select().from(automations).where(and(
       eq(automations.enabled, true), lte(automations.nextRunAt, now.toISOString()),
-    )).limit(100);
+    )).orderBy(automations.nextRunAt, automations.id).limit(DUE_BATCH);
+    let ran = 0;
+    const errors: string[] = [];
+    // One rule's unexpected error must not keep the rest of the minute's rules from running.
     for (const row of due) {
-      if (!isTimedTrigger(row.trigger)) continue;
-      const [tenant] = await this.runtime.db.select({ timezone: tenants.timezone }).from(tenants).where(eq(tenants.id, row.tenantId));
-      // Move on first, so a crash during the run does not repeat it every minute; a one-off turns itself off.
-      const next = row.trigger.kind === 'once' ? null : nextTriggerRun(row.trigger, tenant?.timezone ?? 'Asia/Shanghai', now);
-      await this.runtime.db.update(automations).set({ nextRunAt: next?.toISOString() ?? null, ...(next ? {} : { enabled: false }) })
-        .where(eq(automations.id, row.id));
-      await this.execute(row, 'schedule', null);
+      try {
+        if (await this.runScheduled(row, now)) ran += 1;
+      } catch (error) {
+        errors.push(`「${row.name}」${error instanceof Error ? error.message : String(error)}`);
+      }
     }
-    return due.length;
+    // The wake still fails, so the scheduled-jobs page shows it, but only after every rule has had its turn.
+    if (errors.length > 0) throw new Error(`${errors.length} 条到期规则出错：${errors.slice(0, 3).join('；')}`.slice(0, 1000));
+    return ran;
+  }
+
+  /** Moves a due rule to its next time and runs it; false when another wake already took it. */
+  private async runScheduled(row: Row, now: Date): Promise<boolean> {
+    if (!isTimedTrigger(row.trigger)) return false;
+    let next: Date | null;
+    try {
+      const [tenant] = await this.runtime.db.select({ timezone: tenants.timezone }).from(tenants).where(eq(tenants.id, row.tenantId));
+      next = row.trigger.kind === 'once' ? null : nextTriggerRun(row.trigger, tenant?.timezone ?? 'Asia/Shanghai', now);
+    } catch (error) {
+      // A schedule that cannot be computed would come due again every minute; pause it until the owner fixes it.
+      const message = error instanceof Error ? error.message : String(error);
+      await this.runtime.db.update(automations).set({
+        enabled: false, nextRunAt: null, pausedReason: `无法计算下次运行时间，已暂停：${message}`.slice(0, 500),
+      }).where(eq(automations.id, row.id));
+      throw error;
+    }
+    // Move on first, so a crash during the run does not repeat it every minute; a one-off turns itself off.
+    // Claimed against the time it was due, so two overlapping wakes cannot both run it.
+    const [claimed] = await this.runtime.db.update(automations).set({ nextRunAt: next?.toISOString() ?? null, ...(next ? {} : { enabled: false }) })
+      .where(and(eq(automations.id, row.id), eq(automations.enabled, true), eq(automations.nextRunAt, row.nextRunAt!)))
+      .returning({ id: automations.id });
+    if (!claimed) return false;
+    await this.execute(row, 'schedule', null);
+    return true;
   }
 
   private async onEvent(event: DomainEvent): Promise<void> {

@@ -12,41 +12,8 @@ import { EmptyPanel, ErrorPanel, LoadingPanel, PageHeader } from "@/components/s
 import { api } from "@/lib/api";
 import { formatDateTime } from "@/lib/format";
 import { focusFirstInvalidField, modalBodyStyle } from "@/lib/form";
+import { actionText, eventOptions, roleLabels, runStatus, triggerText, weekdayNames } from "@/lib/automation-format";
 import "@/pages/automations-page.css";
-
-const runStatus: Record<AutomationView["runs"][number]["status"], { label: string; color: "green" | "red" | "blue" | "grey" }> = {
-  running: { label: "运行中", color: "blue" }, succeeded: { label: "成功", color: "green" }, failed: { label: "失败", color: "red" },
-  cancelled: { label: "已取消", color: "grey" }, skipped: { label: "跳过", color: "grey" },
-};
-const weekdayNames = ["", "一", "二", "三", "四", "五", "六", "日"];
-const roleLabels: Record<string, string> = {
-  assignee: "执行人", reviewer: "评审人", tester: "测试人", acceptor: "验收人", releaser: "发布人", creator: "创建人", project_lead: "项目负责人",
-  project_managers: "项目管理员", module_owner: "模块负责人", assignee_manager: "执行人的直属上级", actor_manager: "操作人的直属上级",
-};
-const eventOptions = [
-  { value: "work.issue_blocked", label: "工作项被阻塞" },
-  { value: "work.issue_review_pending", label: "工作项提交审核" },
-  { value: "work.issue_returned", label: "工作项被退回" },
-  { value: "work.assignment_pending", label: "有待确认的安排" },
-  { value: "work.create_issue", label: "创建工作项" },
-  { value: "work.update_issue", label: "修改工作项" },
-  { value: "work.transition_issue", label: "工作项状态变化" },
-  { value: "work.move_issue_status", label: "工作项在阶段内换状态" },
-  { value: "code.checks_failed", label: "代码检查失败" },
-  { value: "reports.submitted", label: "报告提交" },
-];
-
-function triggerText(trigger: AutomationTrigger) {
-  if (trigger.kind === "schedule") {
-    const days = trigger.weekdays.length === 7 ? "每天" : `每周${trigger.weekdays.map((day) => weekdayNames[day]).join("、")}`;
-    return `${days} ${trigger.time}`;
-  }
-  return `事件：${trigger.types.map((type) => eventOptions.find((option) => option.value === type)?.label ?? type).join("、")}`;
-}
-
-function actionText(action: AutomationAction) {
-  return action.kind === "agent" ? `Agent：${action.prompt}` : `通知${action.roles.map((role) => roleLabels[role] ?? role).join("、")}：${action.message}`;
-}
 
 type FormValues = {
   name?: string; projectId?: string; triggerKind?: "schedule" | "event"; time?: string; weekdays?: number[]; eventTypes?: string[];
@@ -179,12 +146,12 @@ function AutomationCard({ automation }: { automation: AutomationView }) {
         </div>
       </div>
       <div className="automation-card__actions">
-        {automation.action.kind === "agent" ? <Button aria-label="立即运行" icon={<IconPlay />} loading={run.isPending} onClick={() => run.mutate()} size="small" theme="borderless" /> : null}
+        {automation.action.kind === "agent" ? <Button aria-label="立即运行" disabled={automation.locked} icon={<IconPlay />} loading={run.isPending} onClick={() => run.mutate()} size="small" theme="borderless" /> : null}
         <AutomationDialog automation={automation} />
         <Popconfirm content="删除后不再运行，运行记录一并删除。" onConfirm={() => remove.mutate()} title="删除该自动化？">
           <Button aria-label="删除" icon={<IconDelete />} size="small" theme="borderless" type="danger" />
         </Popconfirm>
-        <Switch checked={automation.enabled} loading={toggle.isPending} onChange={() => toggle.mutate()} size="small" />
+        <Switch checked={automation.enabled} disabled={automation.locked && !automation.enabled} loading={toggle.isPending} onChange={() => toggle.mutate()} size="small" />
       </div>
     </header>
     <p className="automation-card__action">{actionText(automation.action)}</p>

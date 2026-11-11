@@ -15,6 +15,8 @@ export const automations = pgTable('automations', {
   action: jsonb().$type<AutomationAction>().notNull(),
   enabled: boolean().notNull().default(true),
   pausedReason: text('paused_reason'),
+  /** The administrator who stopped this automation; while set, its owner cannot turn it back on. */
+  lockedBy: uuid('locked_by'),
   nextRunAt: timestamp('next_run_at', { withTimezone: true, mode: 'string' }),
   lastRunAt: timestamp('last_run_at', { withTimezone: true, mode: 'string' }),
   failures: integer().notNull().default(0),
@@ -25,6 +27,7 @@ export const automations = pgTable('automations', {
 }, table => [
   foreignKey({ columns: [table.tenantId, table.ownerId], foreignColumns: [people.tenantId, people.id] }),
   foreignKey({ columns: [table.tenantId, table.projectId], foreignColumns: [projects.tenantId, projects.id] }),
+  foreignKey({ columns: [table.tenantId, table.lockedBy], foreignColumns: [people.tenantId, people.id] }),
   index('automations_due_idx').on(table.enabled, table.nextRunAt),
   index('automations_owner_idx').on(table.tenantId, table.ownerId),
 ]);

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import {
   agentRunLinks, agentSessions, auditEvents, automationRuns, automations, runs, closeRuntime, createRuntime, issues, memberships, notificationDeliveries, notifications,
   people, projects, roleGrants, teams, tenants, type Runtime,
@@ -9,7 +9,7 @@ import type { Actor } from '@yfp/contracts';
 import { createBackend, type BackendAssembly } from '../src/modules.js';
 import { nextScheduledRun } from '../src/automations.js';
 import type { DomainEvent } from '../src/domain-events.js';
-import { projectGrant } from '../../../test/authorization-fixtures.js';
+import { organizationAdminGrant, projectGrant } from '../../../test/authorization-fixtures.js';
 import { clearTestModuleState } from './module-fixtures.js';
 
 let runtime: Runtime;
@@ -164,5 +164,69 @@ describe('automations', () => {
     expect(view).toMatchObject({ enabled: false, failures: 5 });
     expect(view?.pausedReason).toContain('模型超时');
     expect(view?.runs.filter(run => run.status === 'cancelled')).toHaveLength(1);
+  });
+
+  it('pauses a rule, without counting a failure, once its owner may no longer run it', async () => {
+    const f = await fixture();
+    const service = backend.get('automations');
+    const schedule = { kind: 'schedule' as const, time: '09:30', weekdays: [1, 2, 3, 4, 5, 6, 7] };
+    const personal = await service.create(f.manager, { name: '个人', trigger: schedule, action: { kind: 'agent', prompt: '梳理' } });
+    const inProject = await service.create(f.manager, { name: '项目', projectId: f.projectId, trigger: schedule, action: { kind: 'agent', prompt: '梳理' } });
+    const due = () => runtime.db.update(automations).set({ nextRunAt: new Date(Date.now() - 60_000).toISOString() }).where(eq(automations.tenantId, f.tenantId));
+
+    // Losing the project-manager grant takes away both the capability and the project.
+    await runtime.db.delete(roleGrants).where(and(eq(roleGrants.tenantId, f.tenantId), eq(roleGrants.personId, f.manager.personId)));
+    await due();
+    await service.runDue();
+    for (const view of await service.list(f.manager)) {
+      expect(view).toMatchObject({ enabled: false, failures: 0, pausedReason: '所有者已没有“创建自动化”能力，已自动暂停' });
+      expect(view.runs[0]).toMatchObject({ status: 'skipped' });
+    }
+    expect([personal.id, inProject.id]).toHaveLength(2);
+
+    await runtime.db.update(people).set({ active: false }).where(eq(people.id, f.manager.personId));
+    await runtime.db.update(automations).set({ enabled: true }).where(eq(automations.id, personal.id));
+    await due();
+    await service.runDue();
+    const [view] = (await service.list(f.manager)).filter(item => item.id === personal.id);
+    expect(view).toMatchObject({ enabled: false, pausedReason: '所有者已停用，已自动暂停' });
+  });
+
+  it('lets organization administrators see, stop, unlock, transfer and delete anyone\'s automation', async () => {
+    const f = await fixture();
+    const service = backend.get('automations');
+    const admin = f.outsider;
+    const heir: Actor = { tenantId: f.tenantId, personId: randomUUID() };
+    await runtime.db.insert(people).values({ id: heir.personId, tenantId: f.tenantId, name: '接手人' });
+    await runtime.db.insert(memberships).values({ tenantId: f.tenantId, projectId: f.projectId, personId: heir.personId });
+    await runtime.db.insert(roleGrants).values([organizationAdminGrant(f.tenantId, admin.personId), projectGrant(f.tenantId, heir.personId, f.projectId, 'manager')]);
+    const rule = await service.create(f.manager, { name: '周报', projectId: f.projectId, trigger: { kind: 'schedule', time: '17:00', weekdays: [5] }, action: { kind: 'agent', prompt: '起草周报' } });
+    const input = { name: rule.name, projectId: rule.projectId, trigger: rule.trigger, conditions: rule.conditions, action: rule.action };
+
+    await expect(service.adminList(f.manager)).rejects.toMatchObject({ code: 'ORG_ADMIN_REQUIRED' });
+    expect(await service.adminList(admin)).toMatchObject([{ id: rule.id, owner: { id: f.manager.personId, name: '经理', active: true }, lockedBy: null, lastRun: null }]);
+
+    const stopped = await service.adminAct(admin, rule.id, { kind: 'stop', reason: '调用过多' });
+    expect(stopped).toMatchObject({ enabled: false, locked: true, lockedBy: { id: admin.personId, name: '项目外上级' }, pausedReason: '管理员项目外上级已停用：调用过多' });
+    // The owner can still edit it, but cannot turn it on or run it.
+    await expect(service.update(f.manager, rule.id, { version: stopped.version, automation: { ...input, enabled: true } })).rejects.toMatchObject({ code: 'AUTOMATION_LOCKED' });
+    await expect(service.runNow(f.manager, rule.id)).rejects.toMatchObject({ code: 'AUTOMATION_LOCKED' });
+    const edited = await service.update(f.manager, rule.id, { version: stopped.version, automation: { ...input, name: '周报草稿', enabled: false } });
+    expect(edited).toMatchObject({ name: '周报草稿', locked: true, pausedReason: '管理员项目外上级已停用：调用过多' });
+
+    const unlocked = await service.adminAct(admin, rule.id, { kind: 'unlock' });
+    expect(unlocked).toMatchObject({ enabled: false, locked: false });
+    expect(await service.update(f.manager, rule.id, { version: unlocked.version, automation: { ...input, enabled: true } })).toMatchObject({ enabled: true, pausedReason: null });
+
+    await expect(service.adminAct(admin, rule.id, { kind: 'transfer', ownerId: f.member.personId })).rejects.toMatchObject({ code: 'AUTOMATION_OWNER_INELIGIBLE' });
+    const moved = await service.adminAct(admin, rule.id, { kind: 'transfer', ownerId: heir.personId });
+    expect(moved).toMatchObject({ owner: { id: heir.personId }, enabled: false });
+    expect(await service.list(f.manager)).toEqual([]);
+    expect(await service.list(heir)).toMatchObject([{ id: rule.id, enabled: false, sessionId: null, pausedReason: '管理员项目外上级已从经理转交给你，请检查后启用' }]);
+
+    await service.adminRemove(admin, rule.id);
+    expect(await service.adminList(admin)).toEqual([]);
+    const audited = await runtime.db.select({ action: auditEvents.action }).from(auditEvents).where(eq(auditEvents.entityId, rule.id));
+    expect(audited.map(row => row.action).sort()).toEqual(['automation.admin_remove', 'automation.admin_stop', 'automation.admin_transfer', 'automation.admin_unlock']);
   });
 });

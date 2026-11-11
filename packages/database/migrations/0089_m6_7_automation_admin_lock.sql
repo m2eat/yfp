@@ -1,0 +1,2 @@
+ALTER TABLE "automations" ADD COLUMN "locked_by" uuid;--> statement-breakpoint
+ALTER TABLE "automations" ADD CONSTRAINT "automations_tenant_id_locked_by_people_tenant_id_id_fk" FOREIGN KEY ("tenant_id","locked_by") REFERENCES "public"."people"("tenant_id","id") ON DELETE no action ON UPDATE no action;

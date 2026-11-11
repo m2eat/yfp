@@ -38,6 +38,17 @@ export const automationInputSchema = z.object({
 }).strict().refine(input => input.action.kind !== 'notify' || input.trigger.kind === 'event', '按角色通知只能由工作项事件触发');
 export const automationUpdateInputSchema = z.object({ version: z.number().int().positive(), automation: automationInputSchema }).strict();
 
+/** What an organization administrator can do to someone else's automation. */
+export const automationAdminActionSchema = z.discriminatedUnion('kind', [
+  /** Turn it off and lock it, so its owner cannot turn it back on. */
+  z.object({ kind: z.literal('stop'), reason: z.string().trim().min(1).max(200) }).strict(),
+  /** Lift the lock; it stays off until its owner turns it on. */
+  z.object({ kind: z.literal('unlock') }).strict(),
+  /** Hand it to another person; it arrives off, for them to check and turn on. */
+  z.object({ kind: z.literal('transfer'), ownerId: z.uuid() }).strict(),
+]);
+export type AutomationAdminAction = z.infer<typeof automationAdminActionSchema>;
+
 export type AutomationTrigger = z.infer<typeof automationTriggerSchema>;
 export type AutomationConditions = z.infer<typeof automationConditionsSchema>;
 export type AutomationAction = z.infer<typeof automationActionSchema>;
@@ -52,6 +63,16 @@ export type AutomationView = {
   trigger: AutomationTrigger; conditions: AutomationConditions; action: AutomationAction;
   enabled: boolean; pausedReason: string | null; nextRunAt: string | null; lastRunAt: string | null;
   failures: number; version: number; sessionId: string | null; runs: AutomationRunView[];
+  /** Stopped by an administrator; the owner cannot turn it back on until the lock is lifted. */
+  locked: boolean;
+};
+
+/** One automation in the organization-wide overview administrators see. */
+export type AdminAutomationView = Omit<AutomationView, 'runs' | 'sessionId'> & {
+  owner: { id: string; name: string; active: boolean };
+  lockedBy: { id: string; name: string } | null;
+  lastRun: AutomationRunView | null;
+  createdAt: string;
 };
 
 /** Starting points offered in the UI; fields are filled in before saving. */

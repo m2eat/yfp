@@ -1,0 +1,35 @@
+import type { AutomationAction, AutomationTrigger, AutomationView } from "@yfp/contracts";
+
+export const runStatus: Record<AutomationView["runs"][number]["status"], { label: string; color: "green" | "red" | "blue" | "grey" }> = {
+  running: { label: "运行中", color: "blue" }, succeeded: { label: "成功", color: "green" }, failed: { label: "失败", color: "red" },
+  cancelled: { label: "已取消", color: "grey" }, skipped: { label: "跳过", color: "grey" },
+};
+export const weekdayNames = ["", "一", "二", "三", "四", "五", "六", "日"];
+export const roleLabels: Record<string, string> = {
+  assignee: "执行人", reviewer: "评审人", tester: "测试人", acceptor: "验收人", releaser: "发布人", creator: "创建人", project_lead: "项目负责人",
+  project_managers: "项目管理员", module_owner: "模块负责人", assignee_manager: "执行人的直属上级", actor_manager: "操作人的直属上级",
+};
+export const eventOptions = [
+  { value: "work.issue_blocked", label: "工作项被阻塞" },
+  { value: "work.issue_review_pending", label: "工作项提交审核" },
+  { value: "work.issue_returned", label: "工作项被退回" },
+  { value: "work.assignment_pending", label: "有待确认的安排" },
+  { value: "work.create_issue", label: "创建工作项" },
+  { value: "work.update_issue", label: "修改工作项" },
+  { value: "work.transition_issue", label: "工作项状态变化" },
+  { value: "work.move_issue_status", label: "工作项在阶段内换状态" },
+  { value: "code.checks_failed", label: "代码检查失败" },
+  { value: "reports.submitted", label: "报告提交" },
+];
+
+export function triggerText(trigger: AutomationTrigger) {
+  if (trigger.kind === "schedule") {
+    const days = trigger.weekdays.length === 7 ? "每天" : `每周${trigger.weekdays.map((day) => weekdayNames[day]).join("、")}`;
+    return `${days} ${trigger.time}`;
+  }
+  return `事件：${trigger.types.map((type) => eventOptions.find((option) => option.value === type)?.label ?? type).join("、")}`;
+}
+
+export function actionText(action: AutomationAction) {
+  return action.kind === "agent" ? `Agent：${action.prompt}` : `通知${action.roles.map((role) => roleLabels[role] ?? role).join("、")}：${action.message}`;
+}

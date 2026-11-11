@@ -240,6 +240,23 @@ export class AdministrationController {
     return this.automations.runNow(this.auth.requireActor(request), idSchema.parse(id));
   }
 
+  @Get('admin/automations')
+  listAllAutomations(@Req() request: Request) {
+    return this.automations.adminList(this.auth.requireActor(request));
+  }
+
+  @Post('admin/automations/:id/actions')
+  @HttpCode(200)
+  actOnAutomation(@Req() request: Request, @Param('id') id: unknown, @Body() body: unknown) {
+    return this.automations.adminAct(this.auth.requireActor(request), idSchema.parse(id), body);
+  }
+
+  @Delete('admin/automations/:id')
+  @HttpCode(204)
+  async removeAnyAutomation(@Req() request: Request, @Param('id') id: unknown): Promise<void> {
+    await this.automations.adminRemove(this.auth.requireActor(request), idSchema.parse(id));
+  }
+
   @Get('admin/outbound-webhooks')
   listOutboundWebhooks(@Req() request: Request) {
     return this.outboundWebhooks.list(this.auth.requireActor(request));

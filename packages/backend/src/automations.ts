@@ -1,21 +1,26 @@
 import { randomUUID } from 'node:crypto';
 import {
+  automationAdminActionSchema,
   automationInputSchema,
   automationUpdateInputSchema,
   type Actor,
+  type AdminAutomationView,
+  type AutomationRunView,
   type AssistantScopeInput,
   type AutomationInput,
   type AutomationTrigger,
   type AutomationView,
 } from '@yfp/contracts';
-import { agentSessions, automationRuns, automations, issues, people, projects, runs, tenants, type Runtime } from '@yfp/database';
+import { agentSessions, auditEvents, automationRuns, automations, issues, people, projects, runs, tenants, type Runtime } from '@yfp/database';
 import { and, desc, eq, gte, inArray, lte, sql } from 'drizzle-orm';
 import type { AccessService } from './access.js';
 import type { AgentPolicyService } from './agent-policy.js';
 import type { AgentService, SettledRun } from './agent.js';
 import type { DomainEvent, DomainEventSubscriber } from './domain-events.js';
 import { DomainError } from './errors.js';
+import { hasOrganizationAdmin } from './grants.js';
 import { resolveRecipients } from './recipients.js';
+import { tenantTransaction } from './tenant-transaction.js';
 import type { WorkService } from './work.js';
 
 /** Per-person and per-automation limits that keep rules from flooding people or budgets. */
@@ -98,9 +103,12 @@ export class AutomationService {
   async update(actor: Actor, id: string, input: unknown): Promise<AutomationView> {
     const { version, automation } = automationUpdateInputSchema.parse(input);
     await this.assertAllowed(actor, automation);
+    const [current] = await this.runtime.db.select({ lockedBy: automations.lockedBy, pausedReason: automations.pausedReason }).from(automations)
+      .where(and(eq(automations.tenantId, actor.tenantId), eq(automations.id, id), eq(automations.ownerId, actor.personId)));
+    if (current?.lockedBy && automation.enabled) throw new DomainError(409, 'AUTOMATION_LOCKED', '该自动化已被管理员停用，需管理员解除后才能启用');
     const [row] = await this.runtime.db.update(automations).set({
       name: automation.name, projectId: automation.projectId, trigger: automation.trigger, conditions: automation.conditions,
-      action: automation.action, enabled: automation.enabled, pausedReason: null, failures: 0,
+      action: automation.action, enabled: automation.enabled, pausedReason: current?.lockedBy ? current.pausedReason : null, failures: 0,
       nextRunAt: await this.nextRun(actor.tenantId, automation.trigger, automation.enabled),
       rowVersion: sql`${automations.rowVersion} + 1`,
     }).where(and(
@@ -121,6 +129,9 @@ export class AutomationService {
       .where(and(eq(automations.tenantId, actor.tenantId), eq(automations.id, id), eq(automations.ownerId, actor.personId)));
     if (!row) throw new DomainError(404, 'AUTOMATION_NOT_FOUND', '自动化不存在');
     if (row.action.kind !== 'agent') throw new DomainError(409, 'AUTOMATION_NEEDS_EVENT', '按角色通知需由工作项事件触发，不能手动运行');
+    if (row.lockedBy) throw new DomainError(409, 'AUTOMATION_LOCKED', '该自动化已被管理员停用，不能运行');
+    const reason = await this.ineligibility(actor, row);
+    if (reason) throw new DomainError(403, 'AUTOMATION_OWNER_INELIGIBLE', reason);
     await this.execute(row, 'manual', null);
     return this.view((await this.runtime.db.select().from(automations).where(eq(automations.id, id)))[0]!);
   }
@@ -207,6 +218,14 @@ export class AutomationService {
     const record = (status: 'running' | 'succeeded' | 'failed' | 'skipped', detail: string, runId: string | null = null) => this.runtime.db.insert(automationRuns).values({
       tenantId: row.tenantId, automationId: row.id, trigger, eventId: event?.id ?? null, runId, status, detail: detail.slice(0, 2000),
     });
+    // The owner's standing is checked on every run, not only when the rule was saved.
+    const ineligible = await this.ineligibility(owner, row);
+    if (ineligible) {
+      await record('skipped', `${ineligible}，已暂停`);
+      await this.runtime.db.update(automations).set({ enabled: false, pausedReason: `${ineligible}，已自动暂停`.slice(0, 500) })
+        .where(eq(automations.id, row.id));
+      return;
+    }
     const dayStart = new Date(Date.now() - 24 * 60 * 60_000).toISOString();
     const [{ count }] = await this.runtime.db.select({ count: sql<number>`count(*)` }).from(automationRuns)
       .where(and(eq(automationRuns.automationId, row.id), gte(automationRuns.startedAt, dayStart), sql`${automationRuns.status} <> 'skipped'`)) as [{ count: number }];
@@ -292,6 +311,111 @@ export class AutomationService {
     return session.id;
   }
 
+  /**
+   * Why `owner` may not run an automation like `rule` any more, or null when they may: they must still be active,
+   * hold the automation capability, be allowed Agent automations (for Agent tasks) and see the rule's project.
+   */
+  private async ineligibility(owner: Actor, rule: Pick<Row, 'action' | 'projectId'>): Promise<string | null> {
+    const [person] = await this.runtime.db.select({ active: people.active }).from(people).where(and(eq(people.tenantId, owner.tenantId), eq(people.id, owner.personId)));
+    if (!person?.active) return '所有者已停用';
+    if (!await this.deps.access.hasCapability(owner, 'automation.create')) return '所有者已没有“创建自动化”能力';
+    if (rule.action.kind === 'agent' && !(await this.deps.agentPolicy.effective(owner)).allowAutomation) return '所有者的 Agent 策略已不允许自动化';
+    if (rule.projectId) {
+      try {
+        await this.deps.work.requireProject(owner, rule.projectId);
+      } catch (error) {
+        if (error instanceof DomainError && error.status < 500) return '所有者已无权访问该项目';
+        throw error;
+      }
+    }
+    return null;
+  }
+
+  /** Every automation in the organization, for administrators. */
+  async adminList(actor: Actor): Promise<AdminAutomationView[]> {
+    await this.requireAdmin(actor);
+    const rows = await this.runtime.db.select({ automation: automations, ownerName: people.name, ownerActive: people.active, projectName: projects.name })
+      .from(automations)
+      .innerJoin(people, and(eq(people.tenantId, automations.tenantId), eq(people.id, automations.ownerId)))
+      .leftJoin(projects, and(eq(projects.tenantId, automations.tenantId), eq(projects.id, automations.projectId)))
+      .where(eq(automations.tenantId, actor.tenantId))
+      .orderBy(desc(automations.createdAt))
+      .limit(1000);
+    const ids = rows.map(row => row.automation.id);
+    const lastRuns = ids.length === 0 ? [] : await this.runtime.db.selectDistinctOn([automationRuns.automationId]).from(automationRuns)
+      .where(inArray(automationRuns.automationId, ids)).orderBy(automationRuns.automationId, desc(automationRuns.startedAt));
+    const lastRunOf = new Map(lastRuns.map(run => [run.automationId, run]));
+    const lockerIds = [...new Set(rows.map(row => row.automation.lockedBy).filter((id): id is string => id !== null))];
+    const lockers = lockerIds.length === 0 ? [] : await this.runtime.db.select({ id: people.id, name: people.name }).from(people)
+      .where(and(eq(people.tenantId, actor.tenantId), inArray(people.id, lockerIds)));
+    const lockerOf = new Map(lockers.map(person => [person.id, person]));
+    return rows.map(({ automation: row, ownerName, ownerActive, projectName }) => {
+      const run = lastRunOf.get(row.id);
+      const { runs: _runs, sessionId: _sessionId, ...base } = this.baseView(row, projectName, []);
+      return {
+        ...base,
+        owner: { id: row.ownerId, name: ownerName, active: ownerActive },
+        lockedBy: row.lockedBy ? lockerOf.get(row.lockedBy) ?? { id: row.lockedBy, name: '管理员' } : null,
+        lastRun: run ? { id: run.id, trigger: run.trigger, status: run.status, detail: run.detail, sessionId: row.sessionId, startedAt: run.startedAt } : null,
+        createdAt: row.createdAt,
+      };
+    });
+  }
+
+  /** Stops, unlocks or transfers someone's automation as an administrator; every action is audited. */
+  async adminAct(actor: Actor, id: string, input: unknown): Promise<AdminAutomationView> {
+    const action = automationAdminActionSchema.parse(input);
+    await this.requireAdmin(actor);
+    const [row] = await this.runtime.db.select().from(automations).where(and(eq(automations.tenantId, actor.tenantId), eq(automations.id, id)));
+    if (!row) throw new DomainError(404, 'AUTOMATION_NOT_FOUND', '自动化不存在');
+    const [admin] = await this.runtime.db.select({ name: people.name }).from(people).where(and(eq(people.tenantId, actor.tenantId), eq(people.id, actor.personId)));
+    const adminName = admin?.name ?? '管理员';
+    let details: Record<string, unknown> = { name: row.name, ownerId: row.ownerId };
+    let values: Partial<typeof automations.$inferInsert>;
+    if (action.kind === 'stop') {
+      values = { enabled: false, lockedBy: actor.personId, pausedReason: `管理员${adminName}已停用：${action.reason}`.slice(0, 500) };
+      details = { ...details, reason: action.reason };
+    } else if (action.kind === 'unlock') {
+      if (!row.lockedBy) throw new DomainError(409, 'AUTOMATION_NOT_LOCKED', '该自动化没有被管理员停用');
+      values = { lockedBy: null, pausedReason: `管理员${adminName}已解除停用，可由所有者重新启用` };
+    } else {
+      if (action.ownerId === row.ownerId) throw new DomainError(409, 'AUTOMATION_SAME_OWNER', '新所有者与当前所有者相同');
+      const next: Actor = { tenantId: actor.tenantId, personId: action.ownerId };
+      const reason = await this.ineligibility(next, row);
+      if (reason) throw new DomainError(409, 'AUTOMATION_OWNER_INELIGIBLE', `不能转交：${reason.replace('所有者', '对方')}`);
+      const [{ count }] = await this.runtime.db.select({ count: sql<number>`count(*)` }).from(automations)
+        .where(and(eq(automations.tenantId, actor.tenantId), eq(automations.ownerId, action.ownerId))) as [{ count: number }];
+      if (Number(count) >= MAX_PER_OWNER) throw new DomainError(409, 'AUTOMATION_LIMIT', `对方已有 ${MAX_PER_OWNER} 条自动化`);
+      const [previous] = await this.runtime.db.select({ name: people.name }).from(people).where(and(eq(people.tenantId, actor.tenantId), eq(people.id, row.ownerId)));
+      // It arrives off and in a fresh conversation: it must not start running as someone who has not looked at it.
+      values = {
+        ownerId: action.ownerId, sessionId: null, enabled: false, failures: 0,
+        pausedReason: `管理员${adminName}已从${previous?.name ?? '原所有者'}转交给你，请检查后启用`.slice(0, 500),
+      };
+      details = { ...details, toOwnerId: action.ownerId };
+    }
+    await tenantTransaction(this.runtime, actor, 'agent', `automation.admin_${action.kind}`, async tx => {
+      await tx.update(automations).set({ ...values, rowVersion: sql`${automations.rowVersion} + 1` }).where(eq(automations.id, row.id));
+      await tx.insert(auditEvents).values({ tenantId: actor.tenantId, actorId: actor.personId, action: `automation.admin_${action.kind}`, entityId: row.id, details });
+    });
+    return (await this.adminList(actor)).find(view => view.id === row.id)!;
+  }
+
+  /** Deletes someone's automation as an administrator. */
+  async adminRemove(actor: Actor, id: string): Promise<void> {
+    await this.requireAdmin(actor);
+    await tenantTransaction(this.runtime, actor, 'agent', 'automation.admin_remove', async tx => {
+      const [removed] = await tx.delete(automations).where(and(eq(automations.tenantId, actor.tenantId), eq(automations.id, id)))
+        .returning({ name: automations.name, ownerId: automations.ownerId });
+      if (!removed) throw new DomainError(404, 'AUTOMATION_NOT_FOUND', '自动化不存在');
+      await tx.insert(auditEvents).values({ tenantId: actor.tenantId, actorId: actor.personId, action: 'automation.admin_remove', entityId: id, details: removed });
+    });
+  }
+
+  private async requireAdmin(actor: Actor): Promise<void> {
+    if (!await hasOrganizationAdmin(this.runtime.db, actor)) throw new DomainError(403, 'ORG_ADMIN_REQUIRED', '该操作需要组织管理员权限');
+  }
+
   private async assertAllowed(actor: Actor, input: ReturnType<typeof automationInputSchema.parse>): Promise<void> {
     const [person] = await this.runtime.db.select({ active: people.active }).from(people).where(and(eq(people.tenantId, actor.tenantId), eq(people.id, actor.personId)));
     if (!person?.active) throw new DomainError(403, 'ACTOR_INACTIVE', '当前身份无效或已停用');
@@ -312,13 +436,18 @@ export class AutomationService {
 
   private async view(row: Row): Promise<AutomationView> {
     const [project] = row.projectId ? await this.runtime.db.select({ name: projects.name }).from(projects).where(eq(projects.id, row.projectId)) : [];
-    const runs = await this.runtime.db.select().from(automationRuns).where(eq(automationRuns.automationId, row.id))
+    const recent = await this.runtime.db.select().from(automationRuns).where(eq(automationRuns.automationId, row.id))
       .orderBy(desc(automationRuns.startedAt)).limit(10);
+    return this.baseView(row, project?.name ?? null,
+      recent.map(run => ({ id: run.id, trigger: run.trigger, status: run.status, detail: run.detail, sessionId: row.sessionId, startedAt: run.startedAt })));
+  }
+
+  private baseView(row: Row, projectName: string | null, recent: AutomationRunView[]): AutomationView {
     return {
-      id: row.id, name: row.name, projectId: row.projectId, projectName: project?.name ?? null,
+      id: row.id, name: row.name, projectId: row.projectId, projectName,
       trigger: row.trigger, conditions: row.conditions, action: row.action, enabled: row.enabled, pausedReason: row.pausedReason,
       nextRunAt: row.nextRunAt, lastRunAt: row.lastRunAt, failures: row.failures, version: row.rowVersion, sessionId: row.sessionId,
-      runs: runs.map(run => ({ id: run.id, trigger: run.trigger, status: run.status, detail: run.detail, sessionId: row.sessionId, startedAt: run.startedAt })),
+      runs: recent, locked: row.lockedBy !== null,
     };
   }
 }

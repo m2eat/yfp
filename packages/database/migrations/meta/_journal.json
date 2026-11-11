@@ -624,6 +624,13 @@
       "when": 1794388139078,
       "tag": "0088_m6_2_automation_agent_outcome",
       "breakpoints": true
+    },
+    {
+      "idx": 89,
+      "version": "7",
+      "when": 1794390334756,
+      "tag": "0089_m6_7_automation_admin_lock",
+      "breakpoints": true
     }
   ]
 }

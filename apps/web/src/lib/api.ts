@@ -44,6 +44,8 @@ import type {
   AgentCustomCommandView,
   AutomationInput,
   AutomationView,
+  AdminAutomationView,
+  AutomationAdminAction,
   AgentPolicyInput,
   AgentPolicyView,
   AgentUsageRowView,
@@ -229,6 +231,10 @@ export const api = {
     write<AutomationView>("PUT", `/automations/${id}`, csrfToken, input),
   removeAutomation: (id: string, csrfToken: string) => request<void>(`/automations/${id}`, { method: "DELETE", csrfToken }),
   runAutomation: (id: string, csrfToken: string) => write<AutomationView>("POST", `/automations/${id}/run`, csrfToken),
+  adminAutomations: () => request<AdminAutomationView[]>("/admin/automations"),
+  actOnAutomation: (id: string, csrfToken: string, action: AutomationAdminAction) =>
+    write<AdminAutomationView>("POST", `/admin/automations/${id}/actions`, csrfToken, action),
+  removeAnyAutomation: (id: string, csrfToken: string) => request<void>(`/admin/automations/${id}`, { method: "DELETE", csrfToken }),
   outboundWebhooks: () => request<OutboundWebhookView[]>("/admin/outbound-webhooks"),
   createOutboundWebhook: (csrfToken: string, input: OutboundWebhookInput) =>
     write<{ secret: string; webhook: OutboundWebhookView }>("POST", "/admin/outbound-webhooks", csrfToken, input),

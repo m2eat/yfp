@@ -44,7 +44,7 @@ export type AutomationAction = z.infer<typeof automationActionSchema>;
 export type AutomationInput = z.input<typeof automationInputSchema>;
 
 export type AutomationRunView = {
-  id: string; trigger: 'schedule' | 'event' | 'manual'; status: 'succeeded' | 'failed' | 'skipped';
+  id: string; trigger: 'schedule' | 'event' | 'manual'; status: 'running' | 'succeeded' | 'failed' | 'cancelled' | 'skipped';
   detail: string; sessionId: string | null; startedAt: string;
 };
 export type AutomationView = {

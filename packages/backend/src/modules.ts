@@ -302,6 +302,7 @@ export function createBackend(runtime: Runtime, options: BackendOptions = {}): B
   const agentPolicy = new AgentPolicyService(runtime, access);
   const automations = new AutomationService(runtime, { work, agent, access, agentPolicy });
   domainEvents.register(automations.subscriber());
+  agent.onRunSettled(automations.onRunSettled);
   agentRegistry.setToolGate(async actor => {
     const policy = await agentPolicy.effective(actor);
     const maxRisk = agentRiskLevelSchema.options.indexOf(policy.maxRisk);

@@ -617,6 +617,13 @@
       "when": 1794244684654,
       "tag": "0087_m11_5_wip_limits",
       "breakpoints": true
+    },
+    {
+      "idx": 88,
+      "version": "7",
+      "when": 1794388139078,
+      "tag": "0088_m6_2_automation_agent_outcome",
+      "breakpoints": true
     }
   ]
 }

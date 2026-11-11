@@ -35,10 +35,13 @@ export const automationRuns = pgTable('automation_runs', {
   automationId: uuid('automation_id').notNull().references(() => automations.id, { onDelete: 'cascade' }),
   trigger: text().$type<'schedule' | 'event' | 'manual'>().notNull(),
   eventId: bigint('event_id', { mode: 'number' }),
-  status: text().$type<'succeeded' | 'failed' | 'skipped'>().notNull(),
+  /** The Agent run this started; the row stays `running` until that run settles. */
+  runId: uuid('run_id'),
+  status: text().$type<'running' | 'succeeded' | 'failed' | 'cancelled' | 'skipped'>().notNull(),
   detail: text().notNull().default(''),
   startedAt: timestamp('started_at', { withTimezone: true, mode: 'string' }).notNull().defaultNow(),
 }, table => [
-  check('automation_runs_status', sql`${table.status} in ('succeeded','failed','skipped')`),
+  check('automation_runs_status', sql`${table.status} in ('running','succeeded','failed','cancelled','skipped')`),
   index('automation_runs_recent_idx').on(table.automationId, table.startedAt),
+  index('automation_runs_agent_run_idx').on(table.runId).where(sql`${table.runId} is not null`),
 ]);

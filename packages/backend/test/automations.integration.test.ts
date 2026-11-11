@@ -135,4 +135,34 @@ describe('automations', () => {
     expect(Date.parse(after!.nextRunAt!)).toBeGreaterThan(Date.now());
     expect(after?.runs.every(run => run.status === 'failed')).toBe(true);
   });
+
+  it('settles an Agent task when its run ends, counting only real failures', async () => {
+    const f = await fixture();
+    const service = backend.get('automations');
+    const rule = await service.create(f.manager, { name: '每日梳理', trigger: { kind: 'schedule', time: '09:30', weekdays: [1, 2, 3, 4, 5, 6, 7] }, action: { kind: 'agent', prompt: '梳理' } });
+    const started = async () => {
+      const runId = randomUUID();
+      await runtime.db.insert(automationRuns).values({ tenantId: f.tenantId, automationId: rule.id, trigger: 'schedule', runId, status: 'running', detail: '' });
+      return runId;
+    };
+    const settle = (id: string, status: 'succeeded' | 'failed' | 'cancelled') =>
+      service.onRunSettled({ id, tenantId: f.tenantId, actorId: f.manager.personId, status, resultText: status === 'succeeded' ? '本周三件事' : null, error: status === 'failed' ? '模型超时' : null });
+
+    const ok = await started();
+    await settle(ok, 'succeeded');
+    await settle(ok, 'failed'); // A retried job notifying again changes nothing.
+    let [view] = await service.list(f.manager);
+    expect(view?.runs[0]).toMatchObject({ status: 'succeeded', detail: 'Agent 已完成：本周三件事' });
+    expect(view?.failures).toBe(0);
+
+    await settle(await started(), 'cancelled');
+    for (let attempt = 0; attempt < 4; attempt += 1) await settle(await started(), 'failed');
+    [view] = await service.list(f.manager);
+    expect(view).toMatchObject({ enabled: true, failures: 4 });
+    await settle(await started(), 'failed');
+    [view] = await service.list(f.manager);
+    expect(view).toMatchObject({ enabled: false, failures: 5 });
+    expect(view?.pausedReason).toContain('模型超时');
+    expect(view?.runs.filter(run => run.status === 'cancelled')).toHaveLength(1);
+  });
 });

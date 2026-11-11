@@ -8,11 +8,11 @@ import {
   type AutomationTrigger,
   type AutomationView,
 } from '@yfp/contracts';
-import { agentSessions, automationRuns, automations, issues, people, projects, tenants, type Runtime } from '@yfp/database';
-import { and, desc, eq, gte, lte, sql } from 'drizzle-orm';
+import { agentSessions, automationRuns, automations, issues, people, projects, runs, tenants, type Runtime } from '@yfp/database';
+import { and, desc, eq, gte, inArray, lte, sql } from 'drizzle-orm';
 import type { AccessService } from './access.js';
 import type { AgentPolicyService } from './agent-policy.js';
-import type { AgentService } from './agent.js';
+import type { AgentService, SettledRun } from './agent.js';
 import type { DomainEvent, DomainEventSubscriber } from './domain-events.js';
 import { DomainError } from './errors.js';
 import { resolveRecipients } from './recipients.js';
@@ -125,8 +125,37 @@ export class AutomationService {
     return this.view((await this.runtime.db.select().from(automations).where(eq(automations.id, id)))[0]!);
   }
 
+  /**
+   * Agent run listener: an automation's Agent task only succeeds or fails once its run settles, and only then counts
+   * toward the failure limit. Idempotent, because a retried run job notifies again.
+   */
+  readonly onRunSettled = async (run: SettledRun): Promise<void> => {
+    const detail = run.status === 'succeeded'
+      ? `Agent 已完成${run.resultText?.trim() ? `：${run.resultText.trim()}` : ''}`
+      : run.status === 'failed' ? `Agent 运行失败：${run.error ?? '未知原因'}` : 'Agent 运行已取消';
+    const [settled] = await this.runtime.db.update(automationRuns).set({ status: run.status, detail: detail.slice(0, 2000) })
+      .where(and(eq(automationRuns.tenantId, run.tenantId), eq(automationRuns.runId, run.id), eq(automationRuns.status, 'running')))
+      .returning({ automationId: automationRuns.automationId });
+    if (!settled) return;
+    if (run.status === 'succeeded') {
+      await this.runtime.db.update(automations).set({ failures: 0 }).where(eq(automations.id, settled.automationId));
+    } else if (run.status === 'failed') {
+      await this.recordFailure(settled.automationId, run.error ?? '未知原因');
+    }
+  };
+
+  /** Settles automation runs whose Agent run ended without notifying listeners, e.g. when its job was given up. */
+  private async reconcileAgentRuns(): Promise<void> {
+    const ended = await this.runtime.db.select({
+      id: runs.id, tenantId: runs.tenantId, actorId: runs.actorId, status: runs.status, resultText: runs.resultText, error: runs.error,
+    }).from(automationRuns).innerJoin(runs, and(eq(runs.tenantId, automationRuns.tenantId), eq(runs.id, automationRuns.runId)))
+      .where(and(eq(automationRuns.status, 'running'), inArray(runs.status, ['succeeded', 'failed', 'cancelled']))).limit(100);
+    for (const run of ended) await this.onRunSettled({ ...run, status: run.status as SettledRun['status'] });
+  }
+
   /** Runs scheduled automations whose time has come and moves each to its next time. */
   async runDue(now = new Date()): Promise<number> {
+    await this.reconcileAgentRuns();
     const due = await this.runtime.db.select().from(automations).where(and(
       eq(automations.enabled, true), lte(automations.nextRunAt, now.toISOString()),
     )).limit(100);
@@ -175,8 +204,8 @@ export class AutomationService {
 
   private async execute(row: Row, trigger: 'schedule' | 'event' | 'manual', event: DomainEvent | null): Promise<void> {
     const owner: Actor = { tenantId: row.tenantId, personId: row.ownerId };
-    const record = (status: 'succeeded' | 'failed' | 'skipped', detail: string) => this.runtime.db.insert(automationRuns).values({
-      tenantId: row.tenantId, automationId: row.id, trigger, eventId: event?.id ?? null, status, detail: detail.slice(0, 2000),
+    const record = (status: 'running' | 'succeeded' | 'failed' | 'skipped', detail: string, runId: string | null = null) => this.runtime.db.insert(automationRuns).values({
+      tenantId: row.tenantId, automationId: row.id, trigger, eventId: event?.id ?? null, runId, status, detail: detail.slice(0, 2000),
     });
     const dayStart = new Date(Date.now() - 24 * 60 * 60_000).toISOString();
     const [{ count }] = await this.runtime.db.select({ count: sql<number>`count(*)` }).from(automationRuns)
@@ -186,19 +215,32 @@ export class AutomationService {
       return;
     }
     try {
-      const detail = row.action.kind === 'notify' ? await this.notify(owner, row, event) : await this.runAgent(owner, row, event);
-      await record('succeeded', detail);
-      await this.runtime.db.update(automations).set({ lastRunAt: new Date().toISOString(), failures: 0 }).where(eq(automations.id, row.id));
+      if (row.action.kind === 'notify') {
+        await record('succeeded', await this.notify(owner, row, event));
+        await this.runtime.db.update(automations).set({ lastRunAt: new Date().toISOString(), failures: 0 }).where(eq(automations.id, row.id));
+      } else {
+        // The outcome is known only when the run settles; see onRunSettled.
+        const runId = await this.runAgent(owner, row, event);
+        await record('running', `已启动 Agent 运行 ${runId}`, runId);
+        await this.runtime.db.update(automations).set({ lastRunAt: new Date().toISOString() }).where(eq(automations.id, row.id));
+      }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       await record('failed', message);
-      const failures = row.failures + 1;
-      await this.runtime.db.update(automations).set({
-        lastRunAt: new Date().toISOString(), failures,
-        ...(failures >= MAX_FAILURES ? { enabled: false, pausedReason: `连续失败 ${failures} 次已暂停：${message}`.slice(0, 500) } : {}),
-      }).where(eq(automations.id, row.id));
+      await this.runtime.db.update(automations).set({ lastRunAt: new Date().toISOString() }).where(eq(automations.id, row.id));
+      await this.recordFailure(row.id, message);
       if (!(error instanceof DomainError)) throw error;
     }
+  }
+
+  /** Counts one more consecutive failure and pauses the automation when it reaches the limit. */
+  private async recordFailure(automationId: string, message: string): Promise<void> {
+    const [updated] = await this.runtime.db.update(automations).set({ failures: sql`${automations.failures} + 1` })
+      .where(eq(automations.id, automationId)).returning({ failures: automations.failures });
+    if (!updated || updated.failures < MAX_FAILURES) return;
+    await this.runtime.db.update(automations).set({
+      enabled: false, pausedReason: `连续失败 ${updated.failures} 次已暂停：${message}`.slice(0, 500),
+    }).where(and(eq(automations.id, automationId), eq(automations.enabled, true)));
   }
 
   private async notify(owner: Actor, row: Row, event: DomainEvent | null): Promise<string> {
@@ -224,7 +266,7 @@ export class AutomationService {
   }
 
   private async runAgent(owner: Actor, row: Row, event: DomainEvent | null): Promise<string> {
-    if (row.action.kind !== 'agent') return '';
+    if (row.action.kind !== 'agent') throw new Error('Not an Agent automation');
     const policy = await this.deps.agentPolicy.effective(owner);
     if (!policy.allowAutomation) throw new DomainError(403, 'AUTOMATION_NOT_ALLOWED', '你的 Agent 策略不允许自动化运行 Agent 任务');
     const sessionId = await this.ensureSession(owner, row);
@@ -233,7 +275,7 @@ export class AutomationService {
     const submitted = await this.deps.agent.sendMessage(owner, sessionId, {
       content: `${row.action.prompt}${context}`, clientMessageId: randomUUID(), expectedScopeVersion: session?.scopeVersion ?? 1,
     }, { channel: 'web' });
-    return `已启动 Agent 运行 ${submitted.run.id}`;
+    return submitted.run.id;
   }
 
   private async ensureSession(owner: Actor, row: Row): Promise<string> {

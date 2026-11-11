@@ -14,6 +14,10 @@ import { formatDateTime } from "@/lib/format";
 import { focusFirstInvalidField, modalBodyStyle } from "@/lib/form";
 import "@/pages/automations-page.css";
 
+const runStatus: Record<AutomationView["runs"][number]["status"], { label: string; color: "green" | "red" | "blue" | "grey" }> = {
+  running: { label: "运行中", color: "blue" }, succeeded: { label: "成功", color: "green" }, failed: { label: "失败", color: "red" },
+  cancelled: { label: "已取消", color: "grey" }, skipped: { label: "跳过", color: "grey" },
+};
 const weekdayNames = ["", "一", "二", "三", "四", "五", "六", "日"];
 const roleLabels: Record<string, string> = {
   assignee: "执行人", reviewer: "评审人", tester: "测试人", acceptor: "验收人", releaser: "发布人", creator: "创建人", project_lead: "项目负责人",
@@ -187,7 +191,7 @@ function AutomationCard({ automation }: { automation: AutomationView }) {
     {automation.pausedReason ? <Banner bordered closeIcon={null} description={automation.pausedReason} fullMode={false} type="warning" /> : null}
     {automation.runs.length > 0 ? <ul className="automation-card__runs">
       {automation.runs.slice(0, 5).map((runRow) => <li key={runRow.id}>
-        <Tag color={runRow.status === "succeeded" ? "green" : runRow.status === "failed" ? "red" : "grey"} size="small">{runRow.status === "succeeded" ? "成功" : runRow.status === "failed" ? "失败" : "跳过"}</Tag>
+        <Tag color={runStatus[runRow.status].color} size="small">{runStatus[runRow.status].label}</Tag>
         <span>{formatDateTime(runRow.startedAt)}</span>
         <span className="automation-card__detail">{runRow.detail}</span>
       </li>)}

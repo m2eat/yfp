@@ -166,7 +166,7 @@ describe('项目管理风险工作流', () => {
       .rejects.toMatchObject({ status: 503, code: 'MANAGEMENT_WORK_UNAVAILABLE' });
     await expect(unconfigured.createNotificationPreview(f.manager, {}))
       .rejects.toMatchObject({ status: 503, code: 'MANAGEMENT_WORK_UNAVAILABLE' });
-    await unconfigured.enqueueScheduled();
+    expect(await unconfigured.enqueueScheduled()).toBe('未接入工作检查，跳过');
     await unconfigured.requestEventScan({
       tenantId: f.tenantId,
       projectId: f.projectId,
@@ -555,7 +555,8 @@ describe('项目管理风险工作流', () => {
     });
 
     const firstTick = new Date('2031-01-02T03:04:00.000Z');
-    await management.enqueueScheduled(firstTick);
+    // The wake's summary, shown on the scheduled-jobs page, counts projects across the deployment.
+    expect(await management.enqueueScheduled(firstTick)).toMatch(/^排入 \d+ 个项目的风险扫描$/);
     await management.enqueueScheduled(new Date(firstTick.getTime() + 60_000));
     let scheduled = (await runtime.db.select().from(moduleJobs).where(eq(moduleJobs.tenantId, f.tenantId))).filter(job => (
       job.key === 'agent-management'

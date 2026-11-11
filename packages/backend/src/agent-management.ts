@@ -537,8 +537,9 @@ export class AgentManagementService implements ManagementAnalysisSink, Managemen
     });
   }
 
-  async enqueueScheduled(now = new Date()): Promise<void> {
-    if (!this.workChecking) return;
+  /** Queues a scan for each project whose policy is due; the summary is the number queued. */
+  async enqueueScheduled(now = new Date()): Promise<string> {
+    if (!this.workChecking) return '未接入工作检查，跳过';
     const scheduledFor = new Date(Math.floor(now.getTime() / 60_000) * 60_000).toISOString();
     // Only projects in progress are scanned; planning, paused and closed projects wait until they are active again.
     const due = await this.runtime.db.select().from(agentManagementPolicies).where(and(
@@ -550,6 +551,7 @@ export class AgentManagementService implements ManagementAnalysisSink, Managemen
     for (const policy of due) {
       await this.enqueuePolicyScan(policy, 'management', `policy:${policy.id}:schedule:${scheduledFor}`, null, scheduledFor);
     }
+    return due.length > 0 ? `排入 ${due.length} 个项目的风险扫描` : '没有到期的项目';
   }
 
   async requestEventScan(input: ManagementEventScanInput): Promise<void> {

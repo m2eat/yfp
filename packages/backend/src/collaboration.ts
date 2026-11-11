@@ -732,11 +732,13 @@ export class CollaborationService {
     return reference.reference;
   }
 
-  async enqueueAttachmentCleanupScheduled(now = new Date()): Promise<void> {
+  /** Queues one expiry pass per organization; the summary is the number queued. */
+  async enqueueAttachmentCleanupScheduled(now = new Date()): Promise<string> {
     const policy = attachmentPolicy();
     const before = new Date(Math.floor(now.getTime() / 3_600_000) * 3_600_000
       - policy.uploadExpiresAfterHours * 60 * 60 * 1000).toISOString();
     const tenantRows = await this.runtime.db.select({ tenantId: tenants.id }).from(tenants);
+    let queued = 0;
     for (const tenant of tenantRows) {
       try {
         await tenantTransaction(
@@ -755,11 +757,13 @@ export class CollaborationService {
             });
           },
         );
+        queued += 1;
       } catch (error) {
         if (error instanceof DomainError && ['MODULE_NOT_ENABLED', 'MODULE_NOT_PROVISIONED', 'TENANT_NOT_FOUND'].includes(error.code)) continue;
         throw error;
       }
     }
+    return `为 ${queued} 个组织排入未发布附件清理`;
   }
 
   async expireUnpublishedAttachments(): Promise<number> {

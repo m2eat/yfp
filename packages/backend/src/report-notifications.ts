@@ -81,13 +81,15 @@ export class ReportNotificationService {
     private readonly feishuSelfTester?: FeishuCapabilityService,
   ) {}
 
-  async enqueueScheduled(now = new Date()): Promise<void> {
+  /** Queues this minute's reminder check for every team; the summary is the number queued. */
+  async enqueueScheduled(now = new Date()): Promise<string> {
     const scheduledFor = new Date(Math.floor(now.getTime() / 60_000) * 60_000).toISOString();
     const reportTeams = await this.runtime.db.select({
       tenantId: teams.tenantId,
       teamId: teams.id,
     }).from(teams);
 
+    let queued = 0;
     for (const team of reportTeams) {
       const authority = { tenantId: team.tenantId, system: 'report-reminder' } as const;
       try {
@@ -102,11 +104,13 @@ export class ReportNotificationService {
             purpose: 'schedule',
           });
         });
+        queued += 1;
       } catch (error) {
         if (error instanceof DomainError && ['MODULE_NOT_ENABLED', 'MODULE_NOT_PROVISIONED', 'TENANT_NOT_FOUND'].includes(error.code)) continue;
         throw error;
       }
     }
+    return `检查 ${queued} 个团队的报告提醒`;
   }
 
   async tickTeam(): Promise<void> {

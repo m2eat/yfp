@@ -44,3 +44,12 @@ export function formatCost(value: number | null): string {
   if (value === null) return "—";
   return value > 0 && value < 0.01 ? `$${value.toFixed(4)}` : `$${value.toFixed(2)}`;
 }
+
+/** Runs and cost over the last 30 days, against the rule's cost cap when it has one. */
+export function usageText(automation: Pick<AutomationView, "usage30d" | "action">): { text: string; reached: boolean } {
+  const { runs, costUsd } = automation.usage30d;
+  const budget = automation.action.kind === "agent" ? automation.action.budgetUsd ?? null : null;
+  if (budget === null) return { text: `近 30 天 ${runs} 次${costUsd > 0 ? ` · ${formatCost(costUsd)}` : ""}`, reached: false };
+  const reached = costUsd >= budget;
+  return { text: `近 30 天 ${runs} 次 · ${formatCost(costUsd)} / 上限 ${formatCost(budget)}${reached ? "（已达上限，暂停运行）" : ""}`, reached };
+}

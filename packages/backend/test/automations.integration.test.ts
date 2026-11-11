@@ -290,6 +290,46 @@ describe('automations', () => {
     await expect(service.runDue()).resolves.toBeGreaterThanOrEqual(0);
   });
 
+  it('skips an Agent automation once its 30-day cost reaches its cap, and runs it again when the cap is raised', async () => {
+    const f = await fixture();
+    const service = backend.get('automations');
+    const trigger = { kind: 'schedule' as const, time: '09:00', weekdays: [1, 2, 3, 4, 5, 6, 7] };
+    await expect(service.create(f.manager, { name: '太贵', trigger, action: { kind: 'agent', prompt: '梳理', budgetUsd: 5000 } }))
+      .rejects.toThrow();
+    const rule = await service.create(f.manager, { name: '有上限', trigger, action: { kind: 'agent', prompt: '梳理', budgetUsd: 0.5 } });
+    expect(rule.action).toEqual({ kind: 'agent', prompt: '梳理', budgetUsd: 0.5 });
+
+    // An earlier run, within the 30 days, that cost more than the cap.
+    const [session] = await runtime.db.insert(agentSessions).values({
+      tenantId: f.tenantId, ownerId: f.manager.personId, title: '自动化', scope: { owner: 'identity', type: 'personal', contractVersion: 1, data: {} } as never,
+    }).returning();
+    const [agentRun] = await runtime.db.insert(runs).values({ tenantId: f.tenantId, actorId: f.manager.personId, prompt: '梳理', status: 'succeeded' }).returning();
+    await runtime.db.insert(agentRunLinks).values({
+      tenantId: f.tenantId, runId: agentRun!.id, sessionId: session!.id,
+      usage: { input: 1000, output: 200, cacheRead: 0, cacheWrite: 0, totalTokens: 1200, costUsd: 0.75 },
+    });
+    await runtime.db.insert(automationRuns).values({
+      tenantId: f.tenantId, automationId: rule.id, trigger: 'schedule', status: 'succeeded', detail: '上次', runId: agentRun!.id,
+      startedAt: new Date(Date.now() - 2 * 86_400_000).toISOString(),
+    });
+
+    await expect(service.runNow(f.manager, rule.id)).rejects.toMatchObject({ code: 'AUTOMATION_BUDGET_REACHED' });
+    await runtime.db.update(automations).set({ nextRunAt: new Date(Date.now() - 60_000).toISOString() }).where(eq(automations.id, rule.id));
+    await service.runDue();
+    let [view] = (await service.list(f.manager)).filter(item => item.id === rule.id);
+    // Skipped, not failed or paused: it is still on and moved to its next time.
+    expect(view).toMatchObject({ enabled: true, failures: 0, usage30d: { runs: 1, costUsd: 0.75 } });
+    expect(view!.runs[0]).toMatchObject({ status: 'skipped', detail: '近 30 天费用 $0.75 已达上限 $0.50，暂不运行' });
+    expect(new Date(view!.nextRunAt!).getTime()).toBeGreaterThan(Date.now());
+
+    view = await service.update(f.manager, rule.id, { version: view!.version, automation: {
+      name: view!.name, projectId: null, trigger, conditions: view!.conditions, action: { kind: 'agent', prompt: '梳理', budgetUsd: 2 }, enabled: true,
+    } });
+    const ran = await service.runNow(f.manager, rule.id);
+    // Past the cap check, it reaches the Agent; this test deployment has no model, so the run itself fails there.
+    expect(ran.runs[0]).toMatchObject({ trigger: 'manual', status: 'failed', detail: '尚未配置可用的默认模型' });
+  });
+
   it('pages through runs with their Agent cost, for the owner and administrators only', async () => {
     const f = await fixture();
     const service = backend.get('automations');

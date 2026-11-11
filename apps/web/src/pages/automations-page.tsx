@@ -4,7 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { IconDelete, IconEditStroked, IconPlay, IconPlus } from "@douyinfe/semi-icons";
 import { Banner, Button, Form, Modal, Popconfirm, Switch, Tag, Toast } from "@douyinfe/semi-ui";
 import {
-  AUTOMATION_CRON_MIN_INTERVAL_MINUTES, automationTemplates, issueKindLabels, issueKinds, issuePriorities, issuePriorityLabels, issueSeverities, issueSeverityLabels, type IssueKind, type IssueSeverity, type IssuePriority, type AutomationAction, type AutomationInput, type AutomationTrigger, type AutomationView,
+  AUTOMATION_BUDGET_MAX_USD, AUTOMATION_CRON_MIN_INTERVAL_MINUTES, automationTemplates, issueKindLabels, issueKinds, issuePriorities, issuePriorityLabels, issueSeverities, issueSeverityLabels, type IssueKind, type IssueSeverity, type IssuePriority, type AutomationAction, type AutomationInput, type AutomationTrigger, type AutomationView,
 } from "@yfp/contracts";
 
 import { useWorkspace } from "@/components/workspace";
@@ -13,7 +13,7 @@ import { api } from "@/lib/api";
 import { formatDateTime } from "@/lib/format";
 import { focusFirstInvalidField, modalBodyStyle } from "@/lib/form";
 import { AutomationRunsDialog } from "@/components/automation-runs-dialog";
-import { actionText, eventOptions, formatCost, roleLabels, runStatus, triggerText, weekdayNames } from "@/lib/automation-format";
+import { actionText, eventOptions, roleLabels, runStatus, triggerText, usageText, weekdayNames } from "@/lib/automation-format";
 import "@/pages/automations-page.css";
 
 const triggerKindOptions: Array<{ value: AutomationTrigger["kind"]; label: string }> = [
@@ -22,7 +22,7 @@ const triggerKindOptions: Array<{ value: AutomationTrigger["kind"]; label: strin
 
 type FormValues = {
   name?: string; projectId?: string; triggerKind?: AutomationTrigger["kind"]; time?: string; weekdays?: number[]; monthDays?: number[]; onceAt?: Date; cronExpression?: string; eventTypes?: string[];
-  labels?: string[]; priorities?: IssuePriority[]; kinds?: IssueKind[]; severities?: IssueSeverity[]; actionKind?: "agent" | "notify"; prompt?: string; roles?: string[]; message?: string;
+  labels?: string[]; priorities?: IssuePriority[]; kinds?: IssueKind[]; severities?: IssueSeverity[]; actionKind?: "agent" | "notify"; prompt?: string; budgetUsd?: number | null; roles?: string[]; message?: string;
 };
 
 function toValues(input: AutomationInput | AutomationView): FormValues {
@@ -44,6 +44,7 @@ function toValues(input: AutomationInput | AutomationView): FormValues {
     severities: input.conditions?.severities ?? [],
     actionKind: action.kind,
     prompt: action.kind === "agent" ? action.prompt : "",
+    budgetUsd: action.kind === "agent" ? action.budgetUsd ?? null : null,
     roles: action.kind === "notify" ? action.roles : [],
     message: action.kind === "notify" ? action.message : "",
   };
@@ -58,7 +59,7 @@ function toInput(values: FormValues): AutomationInput {
           : { kind: "schedule", time, weekdays: values.weekdays ?? [] };
   const action: AutomationAction = values.actionKind === "notify"
     ? { kind: "notify", roles: (values.roles ?? []) as Extract<AutomationAction, { kind: "notify" }>["roles"], message: String(values.message ?? "").trim() }
-    : { kind: "agent", prompt: String(values.prompt ?? "").trim() };
+    : { kind: "agent", prompt: String(values.prompt ?? "").trim(), budgetUsd: typeof values.budgetUsd === "number" && values.budgetUsd > 0 ? values.budgetUsd : null };
   return {
     name: String(values.name ?? "").trim(),
     projectId: values.projectId ? values.projectId : null,
@@ -124,7 +125,10 @@ function AutomationDialog({ automation }: { automation?: AutomationView }) {
           {formState.values?.actionKind === "notify" ? <>
             <Form.Select field="roles" label="通知谁" multiple optionList={Object.entries(roleLabels).map(([value, label]) => ({ value, label }))} rules={[{ required: true, message: "至少选择一个角色。" }]} style={{ width: "100%" }} />
             <Form.Input field="message" label="通知内容" maxLength={500} rules={[{ required: true, message: "请输入通知内容。" }]} />
-          </> : <Form.TextArea extraText="以你的身份、按你的 Agent 策略运行；需要确认的操作仍会等你确认。结果保存在该自动化的 Agent 对话中。" field="prompt" label="Agent 指令" maxLength={4000} rows={4} rules={[{ required: true, message: "请输入指令。" }]} />}
+          </> : <>
+            <Form.TextArea extraText="以你的身份、按你的 Agent 策略运行；需要确认的操作仍会等你确认。结果保存在该自动化的 Agent 对话中。" field="prompt" label="Agent 指令" maxLength={4000} rows={4} rules={[{ required: true, message: "请输入指令。" }]} />
+            <Form.InputNumber extraText="近 30 天的 Agent 费用达到上限后跳过运行，较早的运行移出 30 天后自动恢复。留空则只受你的 Agent 策略限制。" field="budgetUsd" label="费用上限（美元，可选）" max={AUTOMATION_BUDGET_MAX_USD} min={0.01} placeholder="不限" precision={2} step={1} style={{ width: 200 }} />
+          </>}
           {error ? <Banner bordered description={error} fullMode={false} type="danger" /> : null}
           <div className="flex justify-end gap-2">
             <Button onClick={() => setOpen(false)} theme="borderless">取消</Button>
@@ -150,6 +154,7 @@ function AutomationCard({ automation }: { automation: AutomationView }) {
   });
   const run = useMutation({ mutationFn: () => api.runAutomation(automation.id, session.csrfToken), onSuccess: () => { void refresh(); Toast.success("已开始运行"); }, onError });
   const remove = useMutation({ mutationFn: () => api.removeAutomation(automation.id, session.csrfToken), onSuccess: refresh, onError });
+  const usage = usageText(automation);
   return <article className="automation-card">
     <header className="automation-card__header">
       <div>
@@ -159,11 +164,11 @@ function AutomationCard({ automation }: { automation: AutomationView }) {
           {automation.projectName ? <Tag color="blue" size="small" type="ghost">{automation.projectName}</Tag> : null}
           {automation.nextRunAt && automation.enabled ? <span>下次 {formatDateTime(automation.nextRunAt)}</span> : null}
           {!automation.enabled && automation.trigger.kind === "once" && automation.lastRunAt ? <span>已运行</span> : null}
-          <span>近 30 天 {automation.usage30d.runs} 次{automation.usage30d.costUsd > 0 ? ` · ${formatCost(automation.usage30d.costUsd)}` : ""}</span>
+          <span style={usage.reached ? { color: "var(--semi-color-warning)" } : undefined}>{usage.text}</span>
         </div>
       </div>
       <div className="automation-card__actions">
-        {automation.action.kind === "agent" ? <Button aria-label="立即运行" disabled={automation.locked} icon={<IconPlay />} loading={run.isPending} onClick={() => run.mutate()} size="small" theme="borderless" /> : null}
+        {automation.action.kind === "agent" ? <Button aria-label="立即运行" disabled={automation.locked || usage.reached} icon={<IconPlay />} loading={run.isPending} onClick={() => run.mutate()} size="small" theme="borderless" /> : null}
         <AutomationDialog automation={automation} />
         <Popconfirm content="删除后不再运行，运行记录一并删除。" onConfirm={() => remove.mutate()} title="删除该自动化？">
           <Button aria-label="删除" icon={<IconDelete />} size="small" theme="borderless" type="danger" />

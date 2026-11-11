@@ -9,6 +9,8 @@ const hhmm = z.string().regex(/^([01][0-9]|2[0-3]):[0-5][0-9]$/, '时间格式�
 
 /** Shortest gap a cron automation may run at, so a rule cannot run the Agent every minute. */
 export const AUTOMATION_CRON_MIN_INTERVAL_MINUTES = 60;
+/** Highest 30-day cost cap one Agent automation may be given, in US dollars. */
+export const AUTOMATION_BUDGET_MAX_USD = 1000;
 
 /**
  * When an automation runs, in the organization's time zone: weekly at a local time on chosen weekdays (1 = Monday);
@@ -34,8 +36,14 @@ export const automationConditionsSchema = z.object({
 export const automationActionSchema = z.discriminatedUnion('kind', [
   /** Notify people by role about the work item the event is about. */
   z.object({ kind: z.literal('notify'), roles: z.array(automationRecipientRoleSchema).min(1).max(9), message: z.string().trim().min(1).max(500) }).strict(),
-  /** Run the Agent as the owner with this instruction; the result stays in the automation's Agent conversation. */
-  z.object({ kind: z.literal('agent'), prompt: z.string().trim().min(1).max(4000) }).strict(),
+  /**
+   * Run the Agent as the owner with this instruction; the result stays in the automation's Agent conversation.
+   * `budgetUsd` caps what its runs may cost over the last 30 days; once reached, runs are skipped until older ones age out.
+   */
+  z.object({
+    kind: z.literal('agent'), prompt: z.string().trim().min(1).max(4000),
+    budgetUsd: z.number().finite().positive().max(AUTOMATION_BUDGET_MAX_USD).nullable().optional(),
+  }).strict(),
 ]);
 
 export const automationInputSchema = z.object({

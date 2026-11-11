@@ -122,6 +122,8 @@ export class AutomationService {
     if (row.lockedBy) throw new DomainError(409, 'AUTOMATION_LOCKED', '该自动化已被管理员停用，不能运行');
     const reason = await this.ineligibility(actor, row);
     if (reason) throw new DomainError(403, 'AUTOMATION_OWNER_INELIGIBLE', reason);
+    const overBudget = await this.budgetReached(row);
+    if (overBudget) throw new DomainError(409, 'AUTOMATION_BUDGET_REACHED', `${overBudget}，调高上限或等较早的运行移出 30 天后再试`);
     await this.execute(row, 'manual', null);
     return this.view((await this.runtime.db.select().from(automations).where(eq(automations.id, id)))[0]!);
   }
@@ -253,6 +255,12 @@ export class AutomationService {
       await record('skipped', `24 小时内已运行 ${MAX_RUNS_PER_DAY} 次，暂不再运行`);
       return;
     }
+    // Skipped, not paused: it runs again by itself once older runs leave the 30-day window.
+    const overBudget = await this.budgetReached(row);
+    if (overBudget) {
+      await record('skipped', `${overBudget}，暂不运行`);
+      return;
+    }
     try {
       if (row.action.kind === 'notify') {
         await record('succeeded', await this.notify(owner, row, event));
@@ -270,6 +278,16 @@ export class AutomationService {
       await this.recordFailure(row.id, message);
       if (!(error instanceof DomainError)) throw error;
     }
+  }
+
+  /**
+   * Why an Agent automation's 30-day cost cap stops it now, or null. A run's cost counts once it settles, so a run
+   * already in progress can take it past the cap.
+   */
+  private async budgetReached(row: Row): Promise<string | null> {
+    if (row.action.kind !== 'agent' || row.action.budgetUsd == null) return null;
+    const spent = (await this.usage([row.id])).get(row.id)?.costUsd ?? 0;
+    return spent >= row.action.budgetUsd ? `近 30 天费用 $${spent.toFixed(2)} 已达上限 $${row.action.budgetUsd.toFixed(2)}` : null;
   }
 
   /** Counts one more consecutive failure and pauses the automation when it reaches the limit. */

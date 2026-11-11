@@ -537,6 +537,7 @@ export * from './deployment.js';
 export * from './commands.js';
 export * from './access.js';
 export * from './automations.js';
+export * from './scheduled-jobs.js';
 export * from './priorities.js';
 export * from './project-statuses.js';
 export * from './board-preferences.js';

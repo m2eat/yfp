@@ -46,6 +46,7 @@ import { AgentPolicyService } from '@yfp/backend/agent-policy';
 import { OutboundWebhookService, outboundWebhookInputSchema } from '@yfp/backend/outbound-webhooks';
 import { CodePlatformInstanceService } from '@yfp/backend/code-platform-instances';
 import { AutomationService } from '@yfp/backend/automations';
+import { ScheduledJobsService } from '@yfp/backend/scheduled-jobs';
 import { DataExportService, IssueImportService, issueImportInputSchema } from '@yfp/backend/data-export';
 import { AuditSearchService, auditQuerySchema } from '@yfp/backend/audit-search';
 import { AgentCustomCommandService } from '@yfp/backend/agent-custom-commands';
@@ -71,6 +72,7 @@ export class AdministrationController {
     private readonly outboundWebhooks: OutboundWebhookService,
     private readonly codePlatformInstances: CodePlatformInstanceService,
     private readonly automations: AutomationService,
+    private readonly scheduledJobs: ScheduledJobsService,
     private readonly auditSearch: AuditSearchService,
     private readonly agentCustomCommands: AgentCustomCommandService,
     private readonly issueImport: IssueImportService,
@@ -255,6 +257,16 @@ export class AdministrationController {
   @HttpCode(204)
   async removeAnyAutomation(@Req() request: Request, @Param('id') id: unknown): Promise<void> {
     await this.automations.adminRemove(this.auth.requireActor(request), idSchema.parse(id));
+  }
+
+  @Get('admin/scheduled-jobs')
+  listScheduledJobs(@Req() request: Request) {
+    return this.scheduledJobs.overview(this.auth.requireActor(request));
+  }
+
+  @Put('admin/scheduled-jobs/:key/settings')
+  updateScheduledJobSettings(@Req() request: Request, @Param('key') key: unknown, @Body() body: unknown) {
+    return this.scheduledJobs.updateSettings(this.auth.requireActor(request), String(key), body);
   }
 
   @Get('admin/outbound-webhooks')

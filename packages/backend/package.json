@@ -92,6 +92,10 @@
       "types": "./dist/automations.d.ts",
       "default": "./dist/automations.js"
     },
+    "./scheduled-jobs": {
+      "types": "./dist/scheduled-jobs.d.ts",
+      "default": "./dist/scheduled-jobs.js"
+    },
     "./outbound-webhooks": {
       "types": "./dist/outbound-webhooks.d.ts",
       "default": "./dist/outbound-webhooks.js"
@@ -180,6 +184,7 @@
     "@larksuiteoapi/node-sdk": "1.76.0",
     "@yfp/contracts": "workspace:*",
     "@yfp/database": "workspace:*",
+    "cron-parser": "5.10.2",
     "drizzle-orm": "0.45.4",
     "pdfjs-dist": "6.4.299",
     "pg-boss": "12.38.0",

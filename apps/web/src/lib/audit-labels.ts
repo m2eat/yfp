@@ -19,6 +19,7 @@ const auditActionLabels: Record<string, string> = {
   "automation.admin_transfer": "管理员转交自动化",
   "automation.admin_unlock": "管理员解除自动化停用",
   "authorization.organization_admin_changed": "变更组织管理员",
+  "scheduled_job.settings_updated": "修改定时任务设置",
   "baseline.approved": "批准计划基线",
   "capacity.updated": "更新容量",
   "code_connection.checked": "检查代码连接",

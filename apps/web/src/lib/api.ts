@@ -46,6 +46,8 @@ import type {
   AutomationView,
   AdminAutomationView,
   AutomationAdminAction,
+  ScheduledJobSettingsInput,
+  ScheduledJobView,
   AgentPolicyInput,
   AgentPolicyView,
   AgentUsageRowView,
@@ -235,6 +237,9 @@ export const api = {
   actOnAutomation: (id: string, csrfToken: string, action: AutomationAdminAction) =>
     write<AdminAutomationView>("POST", `/admin/automations/${id}/actions`, csrfToken, action),
   removeAnyAutomation: (id: string, csrfToken: string) => request<void>(`/admin/automations/${id}`, { method: "DELETE", csrfToken }),
+  scheduledJobs: () => request<ScheduledJobView[]>("/admin/scheduled-jobs"),
+  updateScheduledJobSettings: (key: string, csrfToken: string, input: ScheduledJobSettingsInput) =>
+    write<ScheduledJobView>("PUT", `/admin/scheduled-jobs/${key}/settings`, csrfToken, input),
   outboundWebhooks: () => request<OutboundWebhookView[]>("/admin/outbound-webhooks"),
   createOutboundWebhook: (csrfToken: string, input: OutboundWebhookInput) =>
     write<{ secret: string; webhook: OutboundWebhookView }>("POST", "/admin/outbound-webhooks", csrfToken, input),

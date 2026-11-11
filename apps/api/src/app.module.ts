@@ -17,6 +17,7 @@ import { CodeWebhookService } from '@yfp/backend/code-webhooks';
 import { CodePlatformInstanceService } from '@yfp/backend/code-platform-instances';
 import { OutboundWebhookService } from '@yfp/backend/outbound-webhooks';
 import { AutomationService } from '@yfp/backend/automations';
+import { ScheduledJobsService } from '@yfp/backend/scheduled-jobs';
 import { AuditSearchService } from '@yfp/backend/audit-search';
 import { AgentCustomCommandService } from '@yfp/backend/agent-custom-commands';
 import { IssueImportService } from '@yfp/backend/data-export';
@@ -88,6 +89,7 @@ const serviceTokens: { [K in BackendServiceKey]: Type<BackendServices[K]> } = {
   codePlatformInstances: CodePlatformInstanceService,
   outboundWebhooks: OutboundWebhookService,
   automations: AutomationService,
+  scheduledJobs: ScheduledJobsService,
   auditSearch: AuditSearchService,
   agentCustomCommands: AgentCustomCommandService,
   issueImport: IssueImportService,

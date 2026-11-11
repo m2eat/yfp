@@ -1,5 +1,5 @@
 import type { Actor, PersonalWorkItemView } from '@yfp/contracts';
-import { externalIdentities, feishuDailyDigests, people, tenants, type Runtime } from '@yfp/database';
+import { externalIdentities, feishuDailyDigests, people, scheduledJobSettings, tenants, type Runtime } from '@yfp/database';
 import { and, eq } from 'drizzle-orm';
 import type { CommandBus } from './commands.js';
 import { authorizeExternalOperation, dispatchExternalOperation, type ExternalOperationProjection } from './external-operations.js';
@@ -10,9 +10,10 @@ import { tenantTransaction } from './tenant-transaction.js';
 import type { WorkService } from './work.js';
 import type { AgentPolicyService } from './agent-policy.js';
 
-/** Local window for the morning digest; two hours tolerate a short worker outage without retrying all day. */
-const DIGEST_HOUR = 9;
-const DIGEST_WINDOW_HOURS = 2;
+/** Default local start of the morning digest; organizations can move it or switch it off (scheduled_job_settings). */
+export const DIGEST_HOUR = 9;
+/** Two hours tolerate a short worker outage without retrying all day. */
+export const DIGEST_WINDOW_HOURS = 2;
 const TITLES_PER_LINE = 3;
 
 type Digest = { text: string | null; date: string };
@@ -31,21 +32,26 @@ export class DailyDigestService {
     private readonly agentPolicy: AgentPolicyService | null = null,
   ) {}
 
-  async enqueueScheduled(now = new Date()): Promise<void> {
+  async enqueueScheduled(now = new Date()): Promise<string> {
     const app = feishuApp();
-    if (!app) return;
+    if (!app) return '未配置飞书应用';
     const recipients = await this.runtime.db.select({
-      tenantId: people.tenantId, personId: people.id, timezone: tenants.timezone,
+      tenantId: people.tenantId, personId: people.id, timezone: tenants.timezone, enabled: scheduledJobSettings.enabled, hour: scheduledJobSettings.hour,
     }).from(people)
       .innerJoin(tenants, and(eq(tenants.id, people.tenantId), eq(tenants.feishuTenantKey, app.tenantKey)))
+      .leftJoin(scheduledJobSettings, and(eq(scheduledJobSettings.tenantId, people.tenantId), eq(scheduledJobSettings.key, 'daily-digest')))
       .innerJoin(externalIdentities, and(
         eq(externalIdentities.tenantId, people.tenantId), eq(externalIdentities.personId, people.id),
         eq(externalIdentities.providerTenantKey, app.tenantKey), eq(externalIdentities.appId, app.appId),
       ))
       .where(eq(people.active, true));
+    let queued = 0;
     for (const recipient of recipients) {
+      if (recipient.enabled === false) continue;
+      const start = recipient.hour ?? DIGEST_HOUR;
       const local = localClock(now, recipient.timezone);
-      if (local.hour < DIGEST_HOUR || local.hour >= DIGEST_HOUR + DIGEST_WINDOW_HOURS) continue;
+      if (local.hour < start || local.hour >= start + DIGEST_WINDOW_HOURS) continue;
+      queued += 1;
       await tenantTransaction(this.runtime, { tenantId: recipient.tenantId, system: 'daily-digest' }, 'feishu', 'feishu.digest.schedule', tx => enqueueModuleJob(this.runtime, tx, {
         key: 'daily-digest',
         // Reading someone's work requires their own qualification, so the job runs as that person.
@@ -56,6 +62,7 @@ export class DailyDigestService {
         purpose: 'schedule',
       }));
     }
+    return queued > 0 ? `发送时段内，为 ${queued} 人排队（每人每天最多一条）` : '不在任何组织的发送时段';
   }
 
   async processDigest(): Promise<void> {
@@ -156,7 +163,7 @@ function line(label: string, count: number, items: readonly PersonalWorkItemView
   return `· ${label} ${count} 项${titles ? `：${titles}${count > TITLES_PER_LINE ? ' 等' : ''}` : ''}`;
 }
 
-function feishuApp(): FeishuApp | null {
+export function feishuApp(): FeishuApp | null {
   const appId = process.env.FEISHU_APP_ID?.trim(), tenantKey = process.env.FEISHU_TENANT_KEY?.trim();
   return appId && tenantKey ? { appId, tenantKey } : null;
 }

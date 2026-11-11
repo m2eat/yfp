@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { and, eq } from 'drizzle-orm';
 import {
-  closeRuntime, createRuntime, externalIdentities, feishuDailyDigests, issues, memberships, moduleJobs, people, projects, roleGrants, teams, tenants,
+  closeRuntime, createRuntime, externalIdentities, scheduledJobSettings, feishuDailyDigests, issues, memberships, moduleJobs, people, projects, roleGrants, teams, tenants,
   type Runtime,
 } from '@yfp/database';
 import { createBackend, type BackendAssembly } from '../src/modules.js';
@@ -40,7 +40,7 @@ beforeAll(async () => {
 afterEach(async () => {
   for (const tenantId of fixtureTenants) {
     await clearTestModuleState(runtime.db, tenantId);
-    for (const table of ['external_operation_receipts', 'feishu_daily_digests', 'notification_deliveries', 'notifications', 'issues', 'role_grants', 'memberships', 'projects', 'external_identities', 'people', 'teams']) {
+    for (const table of ['scheduled_job_settings', 'external_operation_receipts', 'feishu_daily_digests', 'notification_deliveries', 'notifications', 'issues', 'role_grants', 'memberships', 'projects', 'external_identities', 'people', 'teams']) {
       await runtime.pool.query(`delete from ${table} where tenant_id=$1`, [tenantId]);
     }
     await runtime.pool.query('delete from tenants where id=$1', [tenantId]);
@@ -108,6 +108,19 @@ describe('daily digest', () => {
     const jobs = await digestJobs(f.tenantId);
     expect(jobs.map(job => job.actorId).sort()).toEqual([f.manager, f.idle].sort());
     expect(jobs.every(job => job.payload.date === '2026-11-06')).toBe(true);
+  });
+
+  it('follows the organization\'s own hour, and sends nothing once it is switched off', async () => {
+    const f = await fixture();
+    await runtime.db.insert(scheduledJobSettings).values({ tenantId: f.tenantId, key: 'daily-digest', enabled: true, hour: 7 });
+    expect(await digest.enqueueScheduled(morning)).toBe('不在任何组织的发送时段'); // 09:30 is past 07:00–09:00
+    expect(await digestJobs(f.tenantId)).toEqual([]);
+    await digest.enqueueScheduled(new Date('2026-11-05T23:15:00Z')); // 07:15 local
+    expect(await digestJobs(f.tenantId)).toHaveLength(2);
+
+    await runtime.db.update(scheduledJobSettings).set({ enabled: false, hour: 9 }).where(eq(scheduledJobSettings.tenantId, f.tenantId));
+    await digest.enqueueScheduled(new Date('2026-11-07T01:30:00Z'));
+    expect((await digestJobs(f.tenantId)).filter(job => job.payload.date === '2026-11-07')).toEqual([]);
   });
 
   it('sends what needs the person and stays silent for someone with nothing to do', async () => {

@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import { check, index, integer, jsonb, pgTable, text, timestamp, unique, uuid } from 'drizzle-orm/pg-core';
+import { boolean, check, index, integer, jsonb, pgTable, primaryKey, text, timestamp, unique, uuid } from 'drizzle-orm/pg-core';
 import type { ModuleInvocationStamp, ModuleJobKey, ModuleJobPurpose, ModuleJobStatus } from '@yfp/contracts';
 import { tenants } from './schema.js';
 
@@ -76,4 +76,33 @@ export const moduleJobQuarantines = pgTable('module_job_quarantines', {
   unique().on(table.queueName, table.transportId),
   check('module_job_quarantine_reason', sql`length(${table.reason}) > 0 and length(${table.queueName}) > 0 and ${table.payloadHash} ~ '^[a-f0-9]{64}$'`),
   index('module_job_quarantine_tenant_idx').on(table.tenantId, table.createdAt),
+]);
+
+/**
+ * The last wake of each scheduled job, shared by every tenant of the deployment: when it started and finished,
+ * how it went and a one-line summary. A worker that stops waking a job shows up as a stale `startedAt`.
+ */
+export const scheduledJobTicks = pgTable('scheduled_job_ticks', {
+  key: text().$type<ModuleJobKey>().primaryKey(),
+  startedAt: timestamp('started_at', { withTimezone: true, mode: 'string' }).notNull(),
+  finishedAt: timestamp('finished_at', { withTimezone: true, mode: 'string' }),
+  status: text().$type<'running' | 'succeeded' | 'failed'>().notNull(),
+  detail: text().notNull().default(''),
+  error: text(),
+  consecutiveFailures: integer('consecutive_failures').notNull().default(0),
+  lastSucceededAt: timestamp('last_succeeded_at', { withTimezone: true, mode: 'string' }),
+}, table => [check('scheduled_job_ticks_status', sql`${table.status} in ('running','succeeded','failed')`)]);
+
+/** Per-organization settings of built-in scheduled jobs; a job without a row uses its defaults. */
+export const scheduledJobSettings = pgTable('scheduled_job_settings', {
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  key: text().$type<ModuleJobKey>().notNull(),
+  enabled: boolean().notNull().default(true),
+  /** Local hour the job starts at, for jobs that run once a day. */
+  hour: integer(),
+  rowVersion: integer('row_version').notNull().default(1),
+  updatedAt: timestamp('updated_at', { withTimezone: true, mode: 'string' }).notNull().defaultNow(),
+}, table => [
+  primaryKey({ columns: [table.tenantId, table.key] }),
+  check('scheduled_job_settings_hour', sql`${table.hour} is null or ${table.hour} between 0 and 23`),
 ]);

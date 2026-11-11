@@ -104,6 +104,7 @@ const AuthorizationSettings = lazy(() => import("@/components/authorization-sett
 const AssistantModelSettings = lazy(() => import("@/components/assistant-model-settings").then(module => ({ default: module.AssistantModelSettings })));
 const FeishuCapabilitySettings = lazy(() => import("@/components/feishu-capability-settings").then(module => ({ default: module.FeishuCapabilitySettings })));
 const AutomationAdminSettings = lazy(() => import("@/components/automation-admin-settings").then(module => ({ default: module.AutomationAdminSettings })));
+const ScheduledJobSettings = lazy(() => import("@/components/scheduled-job-settings").then(module => ({ default: module.ScheduledJobSettings })));
 const BackgroundOperationsPanel = lazy(() => import("@/components/module-control").then(module => ({ default: module.BackgroundOperationsPanel })));
 
 const CodeReviewSurface = lazy(() => import("@/components/code-review").then(module => ({ default: module.CodeReviewSurface })));
@@ -160,6 +161,7 @@ const adminSettings = [
   { id: "code-platforms", owner: "work", order: 55, title: "代码平台", description: "登记 Git 实例与组织令牌，统一配置 Webhook，查看各项目的仓库连接。", group: "applications", href: "/admin?tab=code-platforms", render: () => <CodePlatformSettings /> },
   { id: "outbound-webhooks", owner: "notifications", order: 65, title: "出站 Webhook", description: "把工作项、报告与代码事件推送给外部系统。", group: "applications", href: "/admin?tab=outbound-webhooks", render: () => <OutboundWebhookSettings /> },
   { id: "models", owner: "models", order: 60, title: "AI 模型", description: "按供应商添加密钥，从模型列表选择或手动输入模型 ID，参数按 models.dev 自动填入。", group: "applications", href: "/admin?tab=models", render: () => <AssistantModelSettings /> },
+  { id: "scheduled-jobs", owner: "identity", order: 71, title: "定时任务", description: "查看内置定时任务是否按时运行，调整晨间摘要的发送时间。", group: "operations", href: "/admin?tab=scheduled-jobs", render: () => <ScheduledJobSettings /> },
   { id: "automations", owner: "agent", order: 72, title: "自动化", description: "查看成员创建的定时与事件自动化，停用、转交或删除。", group: "operations", href: "/admin?tab=automations", render: () => <AutomationAdminSettings /> },
   { id: "audit", owner: "identity", order: 75, title: "审计记录", description: "检索管理操作与业务命令，包括 Agent 执行的操作。", group: "operations", href: "/admin?tab=audit", render: () => <AuditSettings /> },
   { id: "operations", owner: "identity", order: 70, title: "后台任务", description: "查看后台任务和外部请求结果。", group: "operations", href: "/admin?tab=operations", render: () => <BackgroundOperationsPanel /> },

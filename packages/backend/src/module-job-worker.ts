@@ -9,6 +9,7 @@ import {
 import { and, eq, inArray, or, sql } from 'drizzle-orm';
 import type { JobWithMetadata } from 'pg-boss';
 import { DomainError } from './errors.js';
+import { recordScheduledTick } from './scheduled-job-ticks.js';
 import {
   claimModuleJobInvocation, moduleJobOutcomeTransaction, runClaimedModuleJob, withResultSettlementDatabase,
   type ModuleJobExecution, type ModuleTransaction,
@@ -23,7 +24,8 @@ export type ModuleJobWorkerDefinition = {
   localConcurrency: number; contract: ModuleJobContract;
   execute: (payload: unknown, signal: AbortSignal) => Promise<void>;
   settle?: ModuleJobFinalizer;
-  enqueueScheduled?: (now: Date) => Promise<void>;
+  /** A scheduled wake; what it returns becomes its one-line summary (a count, or text naming no tenant's data). */
+  enqueueScheduled?: (now: Date) => Promise<void | string | number>;
 };
 type ExecutionHooks = {
   signal?: AbortSignal;
@@ -297,7 +299,7 @@ export class ModuleJobWorkerHost {
             return;
           }
           // A global wake is not a tenant intent and never replays a missed historical period.
-          await worker.enqueueScheduled!(new Date());
+          await recordScheduledTick(this.runtime, worker.name, () => worker.enqueueScheduled!(new Date()));
         });
         this.registrations.push({ name: descriptor.scheduleQueueName, id: scheduleId });
         await this.runtime.boss.schedule(descriptor.scheduleQueueName, worker.contract.schedule.cron, {}, { tz: worker.contract.schedule.tz });

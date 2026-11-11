@@ -43,6 +43,7 @@ import { CodePlatformInstanceService } from './code-platform-instances.js';
 import { createReportCommands } from './report-commands.js';
 import { OutboundWebhookService } from './outbound-webhooks.js';
 import { AutomationService } from './automations.js';
+import { ScheduledJobsService } from './scheduled-jobs.js';
 import { AuditSearchService } from './audit-search.js';
 import { RetentionService } from './retention.js';
 import { IssueImportService } from './data-export.js';
@@ -81,6 +82,7 @@ export type BackendServices = {
   codePlatformInstances: CodePlatformInstanceService;
   outboundWebhooks: OutboundWebhookService;
   automations: AutomationService;
+  scheduledJobs: ScheduledJobsService;
   auditSearch: AuditSearchService;
   agentCustomCommands: AgentCustomCommandService;
   issueImport: IssueImportService;
@@ -168,7 +170,7 @@ function createAuthorizationRegistry(get: BackendServiceResolver): Authorization
 function jobWorker(
   name: ModuleJobKey,
   execute: (data: unknown, signal: AbortSignal) => Promise<void>,
-  extensions: { settle?: (tx: ModuleTransaction, job: ModuleJobRecord, reason: string) => Promise<void>; enqueueScheduled?: (now: Date) => Promise<void> } = {},
+  extensions: { settle?: (tx: ModuleTransaction, job: ModuleJobRecord, reason: string) => Promise<void>; enqueueScheduled?: (now: Date) => Promise<void | string | number> } = {},
 ): Omit<BackendWorker, 'contractHash' | 'queueName'> & { contract: ModuleJobContract } {
   const contract = builtinModuleJobContracts[name];
   return {
@@ -359,6 +361,7 @@ export function createBackend(runtime: Runtime, options: BackendOptions = {}): B
     codePlatformInstances: new CodePlatformInstanceService(runtime),
     outboundWebhooks,
     automations,
+    scheduledJobs: new ScheduledJobsService(runtime),
     auditSearch: new AuditSearchService(runtime, access),
     agentCustomCommands,
     issueImport: new IssueImportService(runtime, work),
@@ -400,16 +403,19 @@ export function createBackend(runtime: Runtime, options: BackendOptions = {}): B
       settle: (tx, job, reason) => notifications.settleJob(tx, job, reason),
     }),
     jobWorker('automations', async () => {}, {
-      enqueueScheduled: async () => { await automations.runDue(); },
+      enqueueScheduled: async () => `运行 ${await automations.runDue()} 条到期规则`,
     }),
     jobWorker('code-poll', async () => {}, {
-      enqueueScheduled: async () => { await codeWebhooks.poll(); await codeRepositorySync.sync(); },
+      enqueueScheduled: async () => `刷新 ${await codeWebhooks.poll()} 个 PR，同步 ${await codeRepositorySync.sync()} 个仓库`,
     }),
     jobWorker('retention', async () => {}, {
-      enqueueScheduled: async () => { await new RetentionService(runtime, domainEvents).purge(); },
+      enqueueScheduled: async () => {
+        const purged = await new RetentionService(runtime, domainEvents).purge();
+        return `清理 ${Object.values(purged).reduce((sum, count) => sum + count, 0)} 条过期记录`;
+      },
     }),
     jobWorker('domain-events', async () => {}, {
-      enqueueScheduled: async () => { await domainEvents.dispatch(); },
+      enqueueScheduled: async () => `投递 ${await domainEvents.dispatch()} 个事件`,
     }),
     jobWorker('collaboration-attachment-cleanup', async () => { await collaboration.expireUnpublishedAttachments(); }, {
       enqueueScheduled: now => collaboration.enqueueAttachmentCleanupScheduled(now),

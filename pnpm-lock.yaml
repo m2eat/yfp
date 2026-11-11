@@ -189,6 +189,9 @@ importers:
       '@yfp/database':
         specifier: workspace:*
         version: link:../database
+      cron-parser:
+        specifier: 5.10.2
+        version: 5.10.2
       drizzle-orm:
         specifier: 0.45.4
         version: 0.45.4(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(pg@8.23.1)

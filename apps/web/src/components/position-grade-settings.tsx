@@ -1,9 +1,9 @@
 import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { IconEditStroked, IconPlus } from "@douyinfe/semi-icons";
-import { Banner, Button, Form, Modal, Table, Tag, Toast } from "@douyinfe/semi-ui";
+import { Banner, Button, Checkbox, Form, Modal, Table, Tag, Toast } from "@douyinfe/semi-ui";
 import type { ColumnProps } from "@douyinfe/semi-ui/lib/es/table/interface";
-import { dutyLabels, type Duty } from "@yfp/contracts";
+import { dutyLabels, softwarePositionPresets, type Duty } from "@yfp/contracts";
 import type { GradeView, PositionView } from "@yfp/contracts";
 
 import { api } from "@/lib/api";
@@ -98,6 +98,65 @@ function PositionDialog({ position }: { position?: PositionView }) {
             <Button disabled={save.isPending} htmlType="submit" loading={save.isPending} theme="solid">保存</Button>
           </div>
         </Form>
+      </div>
+    </Modal>
+  </>;
+}
+
+function PositionPresetDialog({ existing }: { existing: PositionView[] }) {
+  const { session } = useWorkspace();
+  const keys = useCatalogKeys();
+  const queryClient = useQueryClient();
+  const [open, setOpen] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
+  const taken = useMemo(() => new Set(existing.map((position) => position.name)), [existing]);
+  const available = softwarePositionPresets.filter((preset) => !taken.has(preset.name));
+  const [selected, setSelected] = useState<string[]>([]);
+  const save = useMutation({
+    mutationFn: async (names: string[]) => {
+      let created = 0;
+      for (const preset of softwarePositionPresets) {
+        if (!names.includes(preset.name)) continue;
+        await api.createPosition(session.csrfToken, preset);
+        created += 1;
+      }
+      return created;
+    },
+    onSettled: () => {
+      queryClient.invalidateQueries({ queryKey: keys.positions });
+    },
+    onSuccess: (created) => {
+      setOpen(false);
+      Toast.success(`已添加 ${created} 个岗位`);
+    },
+    onError: (error) => setFormError(errorMessage(error, "添加预设岗位失败")),
+  });
+  const openDialog = () => { setFormError(null); setSelected(available.map((preset) => preset.name)); setOpen(true); };
+
+  return <>
+    <Button onClick={openDialog} theme="outline">从预设添加</Button>
+    <Modal bodyStyle={modalBodyStyle} centered closable={!save.isPending} footer={null} maskClosable={!save.isPending} onCancel={() => { if (!save.isPending) setOpen(false); }} title="从预设添加岗位" visible={open} width={dialogWidth}>
+      <div className="administration-dialog">
+        <p className="administration-dialog__intro">常见的软件研发岗位，已带默认职责与典型技能，添加后仍可逐个编辑或停用。已存在的同名岗位不会重复添加。</p>
+        {available.length === 0 ? <div className="administration-surface__empty"><strong>预设岗位都已添加</strong></div> : <>
+          <div className="flex items-center justify-between text-sm">
+            <span className="text-muted-foreground">已选 {selected.length} / {available.length}</span>
+            <Button onClick={() => setSelected(selected.length === available.length ? [] : available.map((preset) => preset.name))} size="small" theme="borderless">{selected.length === available.length ? "全不选" : "全选"}</Button>
+          </div>
+          <Checkbox.Group className="grid gap-2" onChange={(values) => setSelected(values as string[])} value={selected}>
+            {available.map((preset) => <Checkbox key={preset.name} value={preset.name}>
+              <span className="flex flex-col">
+                <span className="font-medium">{preset.name} <span className="text-xs font-normal text-muted-foreground">{preset.defaultDuties.map((duty) => dutyLabels[duty]).join("、")}</span></span>
+                <span className="text-xs text-muted-foreground">{preset.skills.join("、")}</span>
+              </span>
+            </Checkbox>)}
+          </Checkbox.Group>
+        </>}
+        {formError ? <Banner bordered description={formError} fullMode={false} title="未能全部添加" type="danger" /> : null}
+        <div className="administration-dialog__actions">
+          <Button disabled={save.isPending} onClick={() => setOpen(false)} theme="borderless">取消</Button>
+          <Button disabled={save.isPending || selected.length === 0} loading={save.isPending} onClick={() => { setFormError(null); save.mutate(selected); }} theme="solid">添加 {selected.length} 个岗位</Button>
+        </div>
       </div>
     </Modal>
   </>;
@@ -199,10 +258,11 @@ function PositionsSection() {
       </div>
       <div className="administration-surface__header-actions">
         <Tag color="grey" type="light">{items.length} 个岗位</Tag>
+        <PositionPresetDialog existing={items} />
         <PositionDialog />
       </div>
     </header>
-    {items.length === 0 ? <div className="administration-surface__empty"><strong>还没有岗位</strong><p>添加前端、后端、测试、产品等岗位后，可在「成员」中为每个人设置。</p></div> : <>
+    {items.length === 0 ? <div className="administration-surface__empty"><strong>还没有岗位</strong><p>可「从预设添加」常见的软件研发岗位，或手动添加；之后在「成员」中为每个人设置。</p></div> : <>
       <div className="administration-teams__table hidden md:block"><Table columns={columns} dataSource={items} pagination={false} rowKey="id" scroll={{ x: 760, y: "var(--yfp-table-body-max-height)" }} /></div>
       <div className="administration-teams__mobile-list grid gap-3 md:hidden">
         {items.map((position) => <article className="administration-teams__mobile-item" key={position.id}>

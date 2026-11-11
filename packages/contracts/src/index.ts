@@ -523,6 +523,7 @@ export * from './reports.js';
 export * from './agent-management.js';
 export * from './authorization.js';
 export * from './module-catalog.js';
+export * from './position-presets.js';
 export * from './tenant-modules.js';
 export * from './module-jobs.js';
 export * from './stable-json.js';

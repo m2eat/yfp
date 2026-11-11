@@ -272,6 +272,7 @@ export const notificationKindLabels = {
   issue_returned: '工作项被退回',
   code_checks_failed: '关联代码检查失败',
   automation_notice: '自动化提醒',
+  automation_admin: '管理员停用、恢复或转交我的自动化',
   issue_message: '同事就工作项发来的消息',
   issue_urgent: '工作项被标为紧急',
   issue_handed_off: '移交给我的工作项',

@@ -217,15 +217,26 @@ describe('automations', () => {
     const unlocked = await service.adminAct(admin, rule.id, { kind: 'unlock' });
     expect(unlocked).toMatchObject({ enabled: false, locked: false });
     expect(await service.update(f.manager, rule.id, { version: unlocked.version, automation: { ...input, enabled: true } })).toMatchObject({ enabled: true, pausedReason: null });
+    // The owner hears about each step, linked to their automations page.
+    const inbox = backend.get('notifications');
+    const notices = async (actor: Actor) => (await inbox.listNotifications(actor)).filter(item => item.kind === 'automation_admin');
+    expect((await notices(f.manager)).map(item => [item.message, item.objectPath])).toEqual([
+      ['管理员项目外上级解除了对你的自动化「周报草稿」的停用，你可以重新启用它。', '/automations'],
+      ['管理员项目外上级停用了你的自动化「周报」：调用过多。解除前你不能重新启用。', '/automations'],
+    ]);
 
     await expect(service.adminAct(admin, rule.id, { kind: 'transfer', ownerId: f.member.personId })).rejects.toMatchObject({ code: 'AUTOMATION_OWNER_INELIGIBLE' });
     const moved = await service.adminAct(admin, rule.id, { kind: 'transfer', ownerId: heir.personId });
     expect(moved).toMatchObject({ owner: { id: heir.personId }, enabled: false });
     expect(await service.list(f.manager)).toEqual([]);
     expect(await service.list(heir)).toMatchObject([{ id: rule.id, enabled: false, sessionId: null, pausedReason: '管理员项目外上级已从经理转交给你，请检查后启用' }]);
+    // Notices follow the rule: the new owner is told, and the old owner's earlier ones leave their inbox.
+    expect((await notices(heir)).map(item => item.message)).toEqual(['管理员项目外上级把自动化「周报」从经理转交给你。它目前处于暂停状态，请检查内容后再启用。']);
+    expect(await notices(f.manager)).toEqual([]);
 
     await service.adminRemove(admin, rule.id);
     expect(await service.adminList(admin)).toEqual([]);
+    expect(await notices(heir)).toEqual([]);
     const audited = await runtime.db.select({ action: auditEvents.action }).from(auditEvents).where(eq(auditEvents.entityId, rule.id));
     expect(audited.map(row => row.action).sort()).toEqual(['automation.admin_remove', 'automation.admin_stop', 'automation.admin_transfer', 'automation.admin_unlock']);
   });

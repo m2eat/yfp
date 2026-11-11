@@ -61,6 +61,7 @@ import { WorkResourceOwnerAdapter, createWorkResourceContribution } from './work
 import { createCollaborationResourceContribution } from './collaboration-resources.js';
 import { createWorkNotificationSourceOwner, createCollaborationNotificationSourceOwner } from './notification-source-owners.js';
 import { createReportNotificationSourceOwner } from './report-notifications.js';
+import { createAutomationNotificationSourceOwner } from './automation-notifications.js';
 import { AgentFileService, createAgentFileContribution } from './agent-files.js';
 import { createFeishuAgentContribution, createFeishuCommands } from './feishu-agent.js';
 import { FeishuDocumentArchiver, type FeishuDocumentArchive } from './feishu-document-archive.js';
@@ -302,7 +303,7 @@ export function createBackend(runtime: Runtime, options: BackendOptions = {}): B
   const outboundWebhooks = new OutboundWebhookService(runtime);
   domainEvents.register(outboundWebhooks.subscriber());
   const agentPolicy = new AgentPolicyService(runtime, access);
-  const automations = new AutomationService(runtime, { work, agent, access, agentPolicy });
+  const automations = new AutomationService(runtime, { work, agent, access, agentPolicy, notifications });
   domainEvents.register(automations.subscriber());
   agent.onRunSettled(automations.onRunSettled);
   agentRegistry.setToolGate(async actor => {
@@ -385,6 +386,7 @@ export function createBackend(runtime: Runtime, options: BackendOptions = {}): B
   notifications.registerSourceOwner(createWorkNotificationSourceOwner(work));
   notifications.registerSourceOwner(createCollaborationNotificationSourceOwner(collaboration));
   notifications.registerSourceOwner(createReportNotificationSourceOwner(reportNotifications));
+  notifications.registerSourceOwner(createAutomationNotificationSourceOwner(runtime));
   notifications.sealSourceOwners();
 
   const agentContributions = [

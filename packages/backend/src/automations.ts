@@ -21,6 +21,8 @@ import type { AccessService } from './access.js';
 import type { AgentPolicyService } from './agent-policy.js';
 import type { AgentService, SettledRun } from './agent.js';
 import type { DomainEvent, DomainEventSubscriber } from './domain-events.js';
+import { automationNotificationSource } from './automation-notifications.js';
+import type { NotificationService } from './notifications.js';
 import { assertTimedTrigger, nextTriggerRun } from './automation-schedule.js';
 import { DomainError } from './errors.js';
 import { hasOrganizationAdmin } from './grants.js';
@@ -50,6 +52,7 @@ export type AutomationDependencies = {
   agent: AgentService;
   access: AccessService;
   agentPolicy: AgentPolicyService;
+  notifications: Pick<NotificationService, 'enqueueEvent'>;
 };
 
 /**
@@ -359,12 +362,16 @@ export class AutomationService {
     const adminName = admin?.name ?? '管理员';
     let details: Record<string, unknown> = { name: row.name, ownerId: row.ownerId };
     let values: Partial<typeof automations.$inferInsert>;
+    // Whoever owns the rule afterwards hears what was done to it, in the inbox and, by their settings, on Feishu.
+    let notice: { personId: string; message: string };
     if (action.kind === 'stop') {
       values = { enabled: false, lockedBy: actor.personId, pausedReason: `管理员${adminName}已停用：${action.reason}`.slice(0, 500) };
       details = { ...details, reason: action.reason };
+      notice = { personId: row.ownerId, message: `管理员${adminName}停用了你的自动化「${row.name}」：${action.reason}。解除前你不能重新启用。` };
     } else if (action.kind === 'unlock') {
       if (!row.lockedBy) throw new DomainError(409, 'AUTOMATION_NOT_LOCKED', '该自动化没有被管理员停用');
       values = { lockedBy: null, pausedReason: `管理员${adminName}已解除停用，可由所有者重新启用` };
+      notice = { personId: row.ownerId, message: `管理员${adminName}解除了对你的自动化「${row.name}」的停用，你可以重新启用它。` };
     } else {
       if (action.ownerId === row.ownerId) throw new DomainError(409, 'AUTOMATION_SAME_OWNER', '新所有者与当前所有者相同');
       const next: Actor = { tenantId: actor.tenantId, personId: action.ownerId };
@@ -380,10 +387,23 @@ export class AutomationService {
         pausedReason: `管理员${adminName}已从${previous?.name ?? '原所有者'}转交给你，请检查后启用`.slice(0, 500),
       };
       details = { ...details, toOwnerId: action.ownerId };
+      notice = {
+        personId: action.ownerId,
+        message: `管理员${adminName}把自动化「${row.name}」从${previous?.name ?? '原所有者'}转交给你。它目前处于暂停状态，请检查内容后再启用。`,
+      };
     }
     await tenantTransaction(this.runtime, actor, 'agent', `automation.admin_${action.kind}`, async tx => {
-      await tx.update(automations).set({ ...values, rowVersion: sql`${automations.rowVersion} + 1` }).where(eq(automations.id, row.id));
+      const [updated] = await tx.update(automations).set({ ...values, rowVersion: sql`${automations.rowVersion} + 1` }).where(eq(automations.id, row.id))
+        .returning({ rowVersion: automations.rowVersion });
       await tx.insert(auditEvents).values({ tenantId: actor.tenantId, actorId: actor.personId, action: `automation.admin_${action.kind}`, entityId: row.id, details });
+      await this.deps.notifications.enqueueEvent(tx, {
+        actor,
+        source: automationNotificationSource(row.id, updated!.rowVersion),
+        eventKey: `automation:admin_${action.kind}:${row.id}:${updated!.rowVersion}`,
+        kind: 'automation_admin',
+        message: notice.message.slice(0, 2000),
+        personIds: [notice.personId],
+      });
     });
     return (await this.adminList(actor)).find(view => view.id === row.id)!;
   }

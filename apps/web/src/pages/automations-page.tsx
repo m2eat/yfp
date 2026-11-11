@@ -4,7 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { IconDelete, IconEditStroked, IconPlay, IconPlus } from "@douyinfe/semi-icons";
 import { Banner, Button, Form, Modal, Popconfirm, Switch, Tag, Toast } from "@douyinfe/semi-ui";
 import {
-  automationTemplates, issueKindLabels, issueKinds, issuePriorities, issuePriorityLabels, issueSeverities, issueSeverityLabels, type IssueKind, type IssueSeverity, type IssuePriority, type AutomationAction, type AutomationInput, type AutomationTrigger, type AutomationView,
+  AUTOMATION_CRON_MIN_INTERVAL_MINUTES, automationTemplates, issueKindLabels, issueKinds, issuePriorities, issuePriorityLabels, issueSeverities, issueSeverityLabels, type IssueKind, type IssueSeverity, type IssuePriority, type AutomationAction, type AutomationInput, type AutomationTrigger, type AutomationView,
 } from "@yfp/contracts";
 
 import { useWorkspace } from "@/components/workspace";
@@ -12,11 +12,16 @@ import { EmptyPanel, ErrorPanel, LoadingPanel, PageHeader } from "@/components/s
 import { api } from "@/lib/api";
 import { formatDateTime } from "@/lib/format";
 import { focusFirstInvalidField, modalBodyStyle } from "@/lib/form";
-import { actionText, eventOptions, roleLabels, runStatus, triggerText, weekdayNames } from "@/lib/automation-format";
+import { AutomationRunsDialog } from "@/components/automation-runs-dialog";
+import { actionText, eventOptions, formatCost, roleLabels, runStatus, triggerText, weekdayNames } from "@/lib/automation-format";
 import "@/pages/automations-page.css";
 
+const triggerKindOptions: Array<{ value: AutomationTrigger["kind"]; label: string }> = [
+  { value: "schedule", label: "每周" }, { value: "monthly", label: "每月" }, { value: "once", label: "单次" }, { value: "cron", label: "Cron" }, { value: "event", label: "事件" },
+];
+
 type FormValues = {
-  name?: string; projectId?: string; triggerKind?: "schedule" | "event"; time?: string; weekdays?: number[]; eventTypes?: string[];
+  name?: string; projectId?: string; triggerKind?: AutomationTrigger["kind"]; time?: string; weekdays?: number[]; monthDays?: number[]; onceAt?: Date; cronExpression?: string; eventTypes?: string[];
   labels?: string[]; priorities?: IssuePriority[]; kinds?: IssueKind[]; severities?: IssueSeverity[]; actionKind?: "agent" | "notify"; prompt?: string; roles?: string[]; message?: string;
 };
 
@@ -27,8 +32,11 @@ function toValues(input: AutomationInput | AutomationView): FormValues {
     name: input.name,
     projectId: input.projectId ?? "",
     triggerKind: trigger.kind,
-    time: trigger.kind === "schedule" ? trigger.time : "09:00",
+    time: trigger.kind === "schedule" || trigger.kind === "monthly" ? trigger.time : "09:00",
     weekdays: trigger.kind === "schedule" ? trigger.weekdays : [1, 2, 3, 4, 5],
+    monthDays: trigger.kind === "monthly" ? trigger.days : [1],
+    onceAt: trigger.kind === "once" ? new Date(trigger.at) : undefined,
+    cronExpression: trigger.kind === "cron" ? trigger.expression : "0 9 * * 1-5",
     eventTypes: trigger.kind === "event" ? trigger.types : [],
     labels: input.conditions?.labels ?? [],
     priorities: input.conditions?.priorities ?? [],
@@ -42,9 +50,12 @@ function toValues(input: AutomationInput | AutomationView): FormValues {
 }
 
 function toInput(values: FormValues): AutomationInput {
-  const trigger: AutomationTrigger = values.triggerKind === "event"
-    ? { kind: "event", types: values.eventTypes ?? [] }
-    : { kind: "schedule", time: String(values.time ?? "09:00").slice(0, 5), weekdays: values.weekdays ?? [] };
+  const time = String(values.time ?? "09:00").slice(0, 5);
+  const trigger: AutomationTrigger = values.triggerKind === "event" ? { kind: "event", types: values.eventTypes ?? [] }
+    : values.triggerKind === "monthly" ? { kind: "monthly", time, days: values.monthDays ?? [] }
+      : values.triggerKind === "once" ? { kind: "once", at: values.onceAt ? new Date(values.onceAt).toISOString() : "" }
+        : values.triggerKind === "cron" ? { kind: "cron", expression: String(values.cronExpression ?? "").trim().replace(/\s+/g, " ") }
+          : { kind: "schedule", time, weekdays: values.weekdays ?? [] };
   const action: AutomationAction = values.actionKind === "notify"
     ? { kind: "notify", roles: (values.roles ?? []) as Extract<AutomationAction, { kind: "notify" }>["roles"], message: String(values.message ?? "").trim() }
     : { kind: "agent", prompt: String(values.prompt ?? "").trim() };
@@ -92,7 +103,7 @@ function AutomationDialog({ automation }: { automation?: AutomationView }) {
         {({ formState }) => <>
           <Form.Input field="name" label="名称" maxLength={80} rules={[{ required: true, message: "请输入名称。" }]} />
           <Form.Select field="projectId" label="项目范围" optionList={projectOptions} style={{ width: "100%" }} />
-          <Form.RadioGroup field="triggerKind" label="触发方式" options={[{ value: "schedule", label: "定时" }, { value: "event", label: "事件" }]} type="button" />
+          <Form.RadioGroup field="triggerKind" label="触发方式" options={triggerKindOptions} type="button" />
           {formState.values?.triggerKind === "event" ? <>
             <Form.Select allowCreate field="eventTypes" filter label="事件" multiple optionList={eventOptions} rules={[{ required: true, message: "至少选择一个事件。" }]} style={{ width: "100%" }} />
             <div className="grid gap-4 sm:grid-cols-2">
@@ -101,10 +112,14 @@ function AutomationDialog({ automation }: { automation?: AutomationView }) {
               <Form.Select field="kinds" label="限定类型" multiple optionList={issueKinds.map(value => ({ value, label: issueKindLabels[value] }))} style={{ width: "100%" }} />
               <Form.Select field="severities" label="限定严重程度" multiple optionList={issueSeverities.map(value => ({ value, label: issueSeverityLabels[value] }))} style={{ width: "100%" }} />
             </div>
-          </> : <div className="grid gap-4 sm:grid-cols-[160px_1fr]">
-            <Form.Input field="time" label="时间" placeholder="09:30" rules={[{ pattern: /^([01][0-9]|2[0-3]):[0-5][0-9]$/, message: "格式为 HH:MM。" }]} />
-            <Form.CheckboxGroup direction="horizontal" field="weekdays" label="星期" options={[1, 2, 3, 4, 5, 6, 7].map((day) => ({ value: day, label: weekdayNames[day] }))} rules={[{ required: true, message: "至少选择一天。" }]} />
-          </div>}
+          </> : formState.values?.triggerKind === "once" ? <Form.DatePicker extraText="到点运行一次，之后自动关闭。" field="onceAt" label="运行时间" rules={[{ required: true, message: "请选择运行时间。" }]} style={{ width: "100%" }} type="dateTime" />
+            : formState.values?.triggerKind === "cron" ? <Form.Input extraText={`5 段：分 时 日 月 周，按组织时区；两次运行至少间隔 ${AUTOMATION_CRON_MIN_INTERVAL_MINUTES} 分钟。如 0 9 * * 1-5 表示工作日 9:00。`} field="cronExpression" label="Cron 表达式" placeholder="0 9 * * 1-5" rules={[{ required: true, message: "请输入 Cron 表达式。" }]} />
+              : <div className="grid gap-4 sm:grid-cols-[160px_1fr]">
+                <Form.Input field="time" label="时间" placeholder="09:30" rules={[{ pattern: /^([01][0-9]|2[0-3]):[0-5][0-9]$/, message: "格式为 HH:MM。" }]} />
+                {formState.values?.triggerKind === "monthly"
+                  ? <Form.Select extraText="月份没有该日时（如 31 日），在当月最后一天运行。" field="monthDays" label="每月几号" multiple optionList={Array.from({ length: 31 }, (_, index) => ({ value: index + 1, label: `${index + 1} 日` }))} rules={[{ required: true, message: "至少选择一天。" }]} style={{ width: "100%" }} />
+                  : <Form.CheckboxGroup direction="horizontal" field="weekdays" label="星期" options={[1, 2, 3, 4, 5, 6, 7].map((day) => ({ value: day, label: weekdayNames[day] }))} rules={[{ required: true, message: "至少选择一天。" }]} />}
+              </div>}
           <Form.RadioGroup field="actionKind" label="动作" options={[{ value: "agent", label: "让 Agent 执行" }, { value: "notify", label: "按角色通知", disabled: formState.values?.triggerKind !== "event" }]} type="button" />
           {formState.values?.actionKind === "notify" ? <>
             <Form.Select field="roles" label="通知谁" multiple optionList={Object.entries(roleLabels).map(([value, label]) => ({ value, label }))} rules={[{ required: true, message: "至少选择一个角色。" }]} style={{ width: "100%" }} />
@@ -143,6 +158,8 @@ function AutomationCard({ automation }: { automation: AutomationView }) {
           <Tag size="small">{triggerText(automation.trigger)}</Tag>
           {automation.projectName ? <Tag color="blue" size="small" type="ghost">{automation.projectName}</Tag> : null}
           {automation.nextRunAt && automation.enabled ? <span>下次 {formatDateTime(automation.nextRunAt)}</span> : null}
+          {!automation.enabled && automation.trigger.kind === "once" && automation.lastRunAt ? <span>已运行</span> : null}
+          <span>近 30 天 {automation.usage30d.runs} 次{automation.usage30d.costUsd > 0 ? ` · ${formatCost(automation.usage30d.costUsd)}` : ""}</span>
         </div>
       </div>
       <div className="automation-card__actions">
@@ -163,6 +180,7 @@ function AutomationCard({ automation }: { automation: AutomationView }) {
         <span className="automation-card__detail">{runRow.detail}</span>
       </li>)}
     </ul> : <p className="automation-card__empty">还没有运行。</p>}
+    {automation.runs.length > 0 ? <div><AutomationRunsDialog automationId={automation.id} name={automation.name} /></div> : null}
     {automation.sessionId ? <Link className="automation-card__session" to={`/agent?session=${automation.sessionId}`}>查看 Agent 对话</Link> : null}
   </article>;
 }

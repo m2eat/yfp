@@ -2,21 +2,26 @@ import { randomUUID } from 'node:crypto';
 import {
   automationAdminActionSchema,
   automationInputSchema,
+  automationRunQuerySchema,
   automationUpdateInputSchema,
+  isTimedTrigger,
   type Actor,
   type AdminAutomationView,
+  type AutomationRunPage,
   type AutomationRunView,
+  type AutomationUsageView,
   type AssistantScopeInput,
   type AutomationInput,
   type AutomationTrigger,
   type AutomationView,
 } from '@yfp/contracts';
-import { agentSessions, auditEvents, automationRuns, automations, issues, people, projects, runs, tenants, type Runtime } from '@yfp/database';
-import { and, desc, eq, gte, inArray, lte, sql } from 'drizzle-orm';
+import { agentRunLinks, agentSessions, auditEvents, automationRuns, automations, issues, people, projects, runs, tenants, type Runtime } from '@yfp/database';
+import { and, desc, eq, gte, inArray, lt, lte, or, sql } from 'drizzle-orm';
 import type { AccessService } from './access.js';
 import type { AgentPolicyService } from './agent-policy.js';
 import type { AgentService, SettledRun } from './agent.js';
 import type { DomainEvent, DomainEventSubscriber } from './domain-events.js';
+import { assertTimedTrigger, nextTriggerRun } from './automation-schedule.js';
 import { DomainError } from './errors.js';
 import { hasOrganizationAdmin } from './grants.js';
 import { resolveRecipients } from './recipients.js';
@@ -27,35 +32,14 @@ import type { WorkService } from './work.js';
 const MAX_PER_OWNER = 20;
 const MAX_RUNS_PER_DAY = 50;
 const MAX_FAILURES = 5;
+const RUN_PAGE_SIZE = 20;
+const USAGE_DAYS = 30;
 /** Notices sent by automations; never a trigger themselves, so rules cannot feed each other in a loop. */
 const AUTOMATION_NOTICE = 'work.automation_notice';
 
 type Row = typeof automations.$inferSelect;
 
-/** Minutes east of UTC of `timeZone` at `at`. */
-function zoneOffsetMinutes(at: Date, timeZone: string): number {
-  const parts = Object.fromEntries(new Intl.DateTimeFormat('en-US', {
-    timeZone, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit',
-  }).formatToParts(at).map(part => [part.type, part.value]));
-  const local = Date.UTC(Number(parts.year), Number(parts.month) - 1, Number(parts.day), Number(parts.hour), Number(parts.minute), Number(parts.second));
-  return Math.round((local - at.getTime()) / 60_000);
-}
-
-/** The next moment after `after` that is `time` local on one of `weekdays` (1 = Monday … 7 = Sunday). */
-export function nextScheduledRun(trigger: Extract<AutomationTrigger, { kind: 'schedule' }>, timeZone: string, after: Date): Date {
-  const [hours, minutes] = trigger.time.split(':').map(Number);
-  const offset = zoneOffsetMinutes(after, timeZone);
-  const localNow = new Date(after.getTime() + offset * 60_000);
-  for (let day = 0; day <= 7; day += 1) {
-    const local = new Date(Date.UTC(localNow.getUTCFullYear(), localNow.getUTCMonth(), localNow.getUTCDate() + day, hours!, minutes!));
-    const weekday = local.getUTCDay() === 0 ? 7 : local.getUTCDay();
-    if (!trigger.weekdays.includes(weekday)) continue;
-    const guess = new Date(local.getTime() - offset * 60_000);
-    const exact = new Date(local.getTime() - zoneOffsetMinutes(guess, timeZone) * 60_000);
-    if (exact.getTime() > after.getTime()) return exact;
-  }
-  throw new Error('Schedule has no matching weekday');
-}
+export { nextScheduledRun } from './automation-schedule.js';
 
 function eventMatches(types: string[], type: string): boolean {
   return types.some(pattern => pattern.endsWith('*') ? type.startsWith(pattern.slice(0, -1)) : pattern === type);
@@ -83,7 +67,8 @@ export class AutomationService {
     const rows = await this.runtime.db.select().from(automations)
       .where(and(eq(automations.tenantId, actor.tenantId), eq(automations.ownerId, actor.personId)))
       .orderBy(automations.createdAt);
-    return Promise.all(rows.map(row => this.view(row)));
+    const usage = await this.usage(rows.map(row => row.id));
+    return Promise.all(rows.map(row => this.view(row, usage)));
   }
 
   async create(actor: Actor, input: AutomationInput): Promise<AutomationView> {
@@ -171,10 +156,11 @@ export class AutomationService {
       eq(automations.enabled, true), lte(automations.nextRunAt, now.toISOString()),
     )).limit(100);
     for (const row of due) {
-      if (row.trigger.kind !== 'schedule') continue;
+      if (!isTimedTrigger(row.trigger)) continue;
       const [tenant] = await this.runtime.db.select({ timezone: tenants.timezone }).from(tenants).where(eq(tenants.id, row.tenantId));
-      // Move on first, so a crash during the run does not repeat it every minute.
-      await this.runtime.db.update(automations).set({ nextRunAt: nextScheduledRun(row.trigger, tenant?.timezone ?? 'Asia/Shanghai', now).toISOString() })
+      // Move on first, so a crash during the run does not repeat it every minute; a one-off turns itself off.
+      const next = row.trigger.kind === 'once' ? null : nextTriggerRun(row.trigger, tenant?.timezone ?? 'Asia/Shanghai', now);
+      await this.runtime.db.update(automations).set({ nextRunAt: next?.toISOString() ?? null, ...(next ? {} : { enabled: false }) })
         .where(eq(automations.id, row.id));
       await this.execute(row, 'schedule', null);
     }
@@ -345,18 +331,19 @@ export class AutomationService {
     const lastRuns = ids.length === 0 ? [] : await this.runtime.db.selectDistinctOn([automationRuns.automationId]).from(automationRuns)
       .where(inArray(automationRuns.automationId, ids)).orderBy(automationRuns.automationId, desc(automationRuns.startedAt));
     const lastRunOf = new Map(lastRuns.map(run => [run.automationId, run]));
+    const usage = await this.usage(ids);
     const lockerIds = [...new Set(rows.map(row => row.automation.lockedBy).filter((id): id is string => id !== null))];
     const lockers = lockerIds.length === 0 ? [] : await this.runtime.db.select({ id: people.id, name: people.name }).from(people)
       .where(and(eq(people.tenantId, actor.tenantId), inArray(people.id, lockerIds)));
     const lockerOf = new Map(lockers.map(person => [person.id, person]));
     return rows.map(({ automation: row, ownerName, ownerActive, projectName }) => {
       const run = lastRunOf.get(row.id);
-      const { runs: _runs, sessionId: _sessionId, ...base } = this.baseView(row, projectName, []);
+      const { runs: _runs, sessionId: _sessionId, ...base } = this.baseView(row, projectName, [], usage.get(row.id));
       return {
         ...base,
         owner: { id: row.ownerId, name: ownerName, active: ownerActive },
         lockedBy: row.lockedBy ? lockerOf.get(row.lockedBy) ?? { id: row.lockedBy, name: '管理员' } : null,
-        lastRun: run ? { id: run.id, trigger: run.trigger, status: run.status, detail: run.detail, sessionId: row.sessionId, startedAt: run.startedAt } : null,
+        lastRun: run ? runView(run, row.sessionId, null) : null,
         createdAt: row.createdAt,
       };
     });
@@ -428,26 +415,79 @@ export class AutomationService {
     if (input.projectId) await this.deps.work.requireProject(actor, input.projectId);
   }
 
+  /** Checks a timed trigger and returns when it next runs; null for event rules and rules that are off. */
   private async nextRun(tenantId: string, trigger: AutomationTrigger, enabled: boolean): Promise<string | null> {
-    if (!enabled || trigger.kind !== 'schedule') return null;
+    if (!isTimedTrigger(trigger)) return null;
     const [tenant] = await this.runtime.db.select({ timezone: tenants.timezone }).from(tenants).where(eq(tenants.id, tenantId));
-    return nextScheduledRun(trigger, tenant?.timezone ?? 'Asia/Shanghai', new Date()).toISOString();
+    const timezone = tenant?.timezone ?? 'Asia/Shanghai', now = new Date();
+    assertTimedTrigger(trigger, timezone, now, enabled);
+    return enabled ? nextTriggerRun(trigger, timezone, now)?.toISOString() ?? null : null;
   }
 
-  private async view(row: Row): Promise<AutomationView> {
+  /** A page of an automation's runs, newest first, for its owner or an organization administrator. */
+  async runs(actor: Actor, id: string, query: unknown): Promise<AutomationRunPage> {
+    const { status, cursor } = automationRunQuerySchema.parse(query);
+    const [row] = await this.runtime.db.select({ ownerId: automations.ownerId, sessionId: automations.sessionId }).from(automations)
+      .where(and(eq(automations.tenantId, actor.tenantId), eq(automations.id, id)));
+    if (!row || (row.ownerId !== actor.personId && !await hasOrganizationAdmin(this.runtime.db, actor))) {
+      throw new DomainError(404, 'AUTOMATION_NOT_FOUND', '自动化不存在');
+    }
+    const [cursorAt, cursorId] = cursor?.split('|') ?? [];
+    if (cursor && (!cursorAt || !cursorId || Number.isNaN(Date.parse(cursorAt)))) throw new DomainError(400, 'AUTOMATION_RUN_CURSOR_INVALID', '分页位置无效');
+    const rows = await this.runtime.db.select({ run: automationRuns, usage: agentRunLinks.usage }).from(automationRuns)
+      .leftJoin(agentRunLinks, and(eq(agentRunLinks.tenantId, automationRuns.tenantId), eq(agentRunLinks.runId, automationRuns.runId)))
+      .where(and(
+        eq(automationRuns.automationId, id),
+        status ? eq(automationRuns.status, status) : undefined,
+        cursor ? or(lt(automationRuns.startedAt, cursorAt!), and(eq(automationRuns.startedAt, cursorAt!), lt(automationRuns.id, cursorId!))) : undefined,
+      ))
+      .orderBy(desc(automationRuns.startedAt), desc(automationRuns.id))
+      .limit(RUN_PAGE_SIZE + 1);
+    const page = rows.slice(0, RUN_PAGE_SIZE);
+    const last = page.at(-1);
+    return {
+      items: page.map(({ run, usage }) => runView(run, row.sessionId, usage?.costUsd ?? null)),
+      nextCursor: rows.length > RUN_PAGE_SIZE && last ? `${last.run.startedAt}|${last.run.id}` : null,
+    };
+  }
+
+  /** Runs and Agent cost per automation over the last 30 days. */
+  private async usage(ids: string[]): Promise<Map<string, AutomationUsageView>> {
+    if (ids.length === 0) return new Map();
+    const rows = await this.runtime.db.select({
+      automationId: automationRuns.automationId,
+      runs: sql<number>`count(*) filter (where ${automationRuns.status} <> 'skipped')`,
+      costUsd: sql<number>`coalesce(sum((${agentRunLinks.usage}->>'costUsd')::double precision), 0)`,
+    }).from(automationRuns)
+      .leftJoin(agentRunLinks, and(eq(agentRunLinks.tenantId, automationRuns.tenantId), eq(agentRunLinks.runId, automationRuns.runId)))
+      .where(and(inArray(automationRuns.automationId, ids), gte(automationRuns.startedAt, new Date(Date.now() - USAGE_DAYS * 86_400_000).toISOString())))
+      .groupBy(automationRuns.automationId);
+    return new Map(rows.map(row => [row.automationId, { runs: Number(row.runs), costUsd: Number(row.costUsd) }]));
+  }
+
+  private async view(row: Row, usage?: Map<string, AutomationUsageView>): Promise<AutomationView> {
     const [project] = row.projectId ? await this.runtime.db.select({ name: projects.name }).from(projects).where(eq(projects.id, row.projectId)) : [];
-    const recent = await this.runtime.db.select().from(automationRuns).where(eq(automationRuns.automationId, row.id))
+    const recent = await this.runtime.db.select({ run: automationRuns, usage: agentRunLinks.usage }).from(automationRuns)
+      .leftJoin(agentRunLinks, and(eq(agentRunLinks.tenantId, automationRuns.tenantId), eq(agentRunLinks.runId, automationRuns.runId)))
+      .where(eq(automationRuns.automationId, row.id))
       .orderBy(desc(automationRuns.startedAt)).limit(10);
     return this.baseView(row, project?.name ?? null,
-      recent.map(run => ({ id: run.id, trigger: run.trigger, status: run.status, detail: run.detail, sessionId: row.sessionId, startedAt: run.startedAt })));
+      recent.map(item => runView(item.run, row.sessionId, item.usage?.costUsd ?? null)), (usage ?? await this.usage([row.id])).get(row.id));
   }
 
-  private baseView(row: Row, projectName: string | null, recent: AutomationRunView[]): AutomationView {
+  private baseView(row: Row, projectName: string | null, recent: AutomationRunView[], usage?: AutomationUsageView): AutomationView {
     return {
       id: row.id, name: row.name, projectId: row.projectId, projectName,
       trigger: row.trigger, conditions: row.conditions, action: row.action, enabled: row.enabled, pausedReason: row.pausedReason,
       nextRunAt: row.nextRunAt, lastRunAt: row.lastRunAt, failures: row.failures, version: row.rowVersion, sessionId: row.sessionId,
-      runs: recent, locked: row.lockedBy !== null,
+      runs: recent, locked: row.lockedBy !== null, usage30d: usage ?? { runs: 0, costUsd: 0 },
     };
   }
+}
+
+function runView(run: typeof automationRuns.$inferSelect, sessionId: string | null, costUsd: number | null): AutomationRunView {
+  return {
+    id: run.id, trigger: run.trigger, status: run.status, detail: run.detail, sessionId, startedAt: run.startedAt,
+    runId: run.runId, costUsd,
+  };
 }

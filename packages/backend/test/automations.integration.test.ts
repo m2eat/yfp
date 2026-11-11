@@ -229,4 +229,61 @@ describe('automations', () => {
     const audited = await runtime.db.select({ action: auditEvents.action }).from(auditEvents).where(eq(auditEvents.entityId, rule.id));
     expect(audited.map(row => row.action).sort()).toEqual(['automation.admin_remove', 'automation.admin_stop', 'automation.admin_transfer', 'automation.admin_unlock']);
   });
+
+  it('checks monthly, one-off and cron schedules, and turns a one-off off once it has run', async () => {
+    const f = await fixture();
+    const service = backend.get('automations');
+    const action = { kind: 'agent' as const, prompt: '梳理' };
+    await expect(service.create(f.manager, { name: '太频繁', trigger: { kind: 'cron', expression: '*/10 * * * *' }, action }))
+      .rejects.toMatchObject({ code: 'AUTOMATION_CRON_TOO_FREQUENT' });
+    await expect(service.create(f.manager, { name: '已过去', trigger: { kind: 'once', at: '2020-01-01T00:00:00Z' }, action }))
+      .rejects.toMatchObject({ code: 'AUTOMATION_ONCE_PAST' });
+    const monthly = await service.create(f.manager, { name: '月报', trigger: { kind: 'monthly', time: '09:00', days: [1] }, action });
+    expect(new Date(monthly.nextRunAt!).getTime()).toBeGreaterThan(Date.now());
+    const cron = await service.create(f.manager, { name: '工作日', trigger: { kind: 'cron', expression: '0 9 * * 1-5' }, action });
+    expect(cron.nextRunAt).not.toBeNull();
+
+    const once = await service.create(f.manager, { name: '一次', trigger: { kind: 'once', at: new Date(Date.now() + 3_600_000).toISOString() }, action });
+    await runtime.db.update(automations).set({ nextRunAt: new Date(Date.now() - 60_000).toISOString() }).where(eq(automations.id, once.id));
+    await service.runDue();
+    const [after] = (await service.list(f.manager)).filter(item => item.id === once.id);
+    expect(after).toMatchObject({ enabled: false, nextRunAt: null });
+    expect(after?.runs).toHaveLength(1);
+  });
+
+  it('pages through runs with their Agent cost, for the owner and administrators only', async () => {
+    const f = await fixture();
+    const service = backend.get('automations');
+    await runtime.db.insert(roleGrants).values(organizationAdminGrant(f.tenantId, f.outsider.personId));
+    const rule = await service.create(f.manager, { name: '日报', trigger: { kind: 'schedule', time: '09:30', weekdays: [1] }, action: { kind: 'agent', prompt: '起草' } });
+    const [session] = await runtime.db.insert(agentSessions).values({
+      tenantId: f.tenantId, ownerId: f.manager.personId, title: '自动化', scope: { owner: 'identity', type: 'personal', contractVersion: 1, data: {} } as never,
+    }).returning();
+    const [agentRun] = await runtime.db.insert(runs).values({ tenantId: f.tenantId, actorId: f.manager.personId, prompt: '起草', status: 'succeeded' }).returning();
+    await runtime.db.insert(agentRunLinks).values({
+      tenantId: f.tenantId, runId: agentRun!.id, sessionId: session!.id,
+      usage: { input: 1000, output: 200, cacheRead: 0, cacheWrite: 0, totalTokens: 1200, costUsd: 0.0125 },
+    });
+    const base = Date.now() - 60 * 60_000;
+    await runtime.db.insert(automationRuns).values(Array.from({ length: 25 }, (_, index) => ({
+      tenantId: f.tenantId, automationId: rule.id, trigger: 'schedule' as const,
+      status: index % 5 === 0 ? 'failed' as const : 'succeeded' as const, detail: `第 ${index} 次`,
+      runId: index === 24 ? agentRun!.id : null, startedAt: new Date(base + index * 60_000).toISOString(),
+    })));
+
+    const first = await service.runs(f.manager, rule.id, {});
+    expect(first.items).toHaveLength(20);
+    expect(first.items[0]).toMatchObject({ detail: '第 24 次', runId: agentRun!.id, costUsd: 0.0125 });
+    expect(first.items[1]).toMatchObject({ detail: '第 23 次', costUsd: null });
+    const second = await service.runs(f.manager, rule.id, { cursor: first.nextCursor! });
+    expect(second.items.map(run => run.detail)).toEqual(['第 4 次', '第 3 次', '第 2 次', '第 1 次', '第 0 次']);
+    expect(second.nextCursor).toBeNull();
+    expect((await service.runs(f.manager, rule.id, { status: 'failed' })).items).toHaveLength(5);
+
+    expect((await service.runs(f.outsider, rule.id, {})).items).toHaveLength(20);
+    await expect(service.runs(f.member, rule.id, {})).rejects.toMatchObject({ code: 'AUTOMATION_NOT_FOUND' });
+    const [view] = await service.list(f.manager);
+    expect(view?.usage30d).toEqual({ runs: 25, costUsd: 0.0125 });
+    expect((await service.adminList(f.outsider))[0]?.usage30d).toEqual({ runs: 25, costUsd: 0.0125 });
+  });
 });

@@ -7,9 +7,19 @@ export const automationRecipientRoleSchema = z.enum([
 ]);
 const hhmm = z.string().regex(/^([01][0-9]|2[0-3]):[0-5][0-9]$/, '时间格式为 HH:MM');
 
-/** When an automation runs: at a local time on chosen weekdays (1 = Monday), or when matching events happen. */
+/** Shortest gap a cron automation may run at, so a rule cannot run the Agent every minute. */
+export const AUTOMATION_CRON_MIN_INTERVAL_MINUTES = 60;
+
+/**
+ * When an automation runs, in the organization's time zone: weekly at a local time on chosen weekdays (1 = Monday);
+ * monthly on chosen days (a day past the month's end means its last day); once at a moment; by a five-field cron
+ * expression no more often than hourly; or when matching events happen.
+ */
 export const automationTriggerSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('schedule'), time: hhmm, weekdays: z.array(z.number().int().min(1).max(7)).min(1).max(7) }).strict(),
+  z.object({ kind: z.literal('monthly'), time: hhmm, days: z.array(z.number().int().min(1).max(31)).min(1).max(31) }).strict(),
+  z.object({ kind: z.literal('once'), at: z.iso.datetime({ offset: true }) }).strict(),
+  z.object({ kind: z.literal('cron'), expression: z.string().trim().min(9).max(100).regex(/^\S+( \S+){4}$/, 'Cron 表达式为 5 段：分 时 日 月 周') }).strict(),
   z.object({ kind: z.literal('event'), types: z.array(z.string().trim().regex(/^[a-z][a-z0-9_.]*\*?$/)).min(1).max(10) }).strict(),
 ]);
 
@@ -50,6 +60,8 @@ export const automationAdminActionSchema = z.discriminatedUnion('kind', [
 export type AutomationAdminAction = z.infer<typeof automationAdminActionSchema>;
 
 export type AutomationTrigger = z.infer<typeof automationTriggerSchema>;
+export type AutomationTimedTrigger = Exclude<AutomationTrigger, { kind: 'event' }>;
+export const isTimedTrigger = (trigger: AutomationTrigger): trigger is AutomationTimedTrigger => trigger.kind !== 'event';
 export type AutomationConditions = z.infer<typeof automationConditionsSchema>;
 export type AutomationAction = z.infer<typeof automationActionSchema>;
 export type AutomationInput = z.input<typeof automationInputSchema>;
@@ -57,7 +69,19 @@ export type AutomationInput = z.input<typeof automationInputSchema>;
 export type AutomationRunView = {
   id: string; trigger: 'schedule' | 'event' | 'manual'; status: 'running' | 'succeeded' | 'failed' | 'cancelled' | 'skipped';
   detail: string; sessionId: string | null; startedAt: string;
+  /** The Agent run it started, and what that run cost (null when unknown or no Agent run). */
+  runId: string | null; costUsd: number | null;
 };
+export type AutomationRunPage = { items: AutomationRunView[]; nextCursor: string | null };
+export const automationRunStatuses = ['running', 'succeeded', 'failed', 'cancelled', 'skipped'] as const;
+export const automationRunQuerySchema = z.object({
+  status: z.enum(automationRunStatuses).optional(),
+  /** The `nextCursor` of the previous page. */
+  cursor: z.string().max(100).optional(),
+}).strict();
+
+/** Runs and Agent cost over the last 30 days. */
+export type AutomationUsageView = { runs: number; costUsd: number };
 export type AutomationView = {
   id: string; name: string; projectId: string | null; projectName: string | null;
   trigger: AutomationTrigger; conditions: AutomationConditions; action: AutomationAction;
@@ -65,6 +89,7 @@ export type AutomationView = {
   failures: number; version: number; sessionId: string | null; runs: AutomationRunView[];
   /** Stopped by an administrator; the owner cannot turn it back on until the lock is lifted. */
   locked: boolean;
+  usage30d: AutomationUsageView;
 };
 
 /** One automation in the organization-wide overview administrators see. */

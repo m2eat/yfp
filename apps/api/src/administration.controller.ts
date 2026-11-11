@@ -237,6 +237,11 @@ export class AdministrationController {
     await this.automations.remove(this.auth.requireActor(request), idSchema.parse(id));
   }
 
+  @Get('automations/:id/runs')
+  automationRuns(@Req() request: Request, @Param('id') id: unknown, @Query() query: Record<string, unknown>) {
+    return this.automations.runs(this.auth.requireActor(request), idSchema.parse(id), query);
+  }
+
   @Post('automations/:id/run')
   runAutomation(@Req() request: Request, @Param('id') id: unknown) {
     return this.automations.runNow(this.auth.requireActor(request), idSchema.parse(id));

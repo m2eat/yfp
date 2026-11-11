@@ -136,7 +136,7 @@ export class ScheduledJobsService {
     const [scan] = await db.select({ enabled: sql<number>`count(distinct ${agentManagementPolicies.projectId}) filter (where ${agentManagementPolicies.enabled})` })
       .from(agentManagementPolicies).where(eq(agentManagementPolicies.tenantId, tenantId));
     const [{ scheduled }] = await db.select({ scheduled: sql<number>`count(*)` }).from(automations).where(and(
-      eq(automations.tenantId, tenantId), eq(automations.enabled, true), sql`${automations.trigger}->>'kind' = 'schedule'`,
+      eq(automations.tenantId, tenantId), eq(automations.enabled, true), sql`${automations.trigger}->>'kind' <> 'event'`,
     )) as [{ scheduled: number }];
     const [{ connections }] = await db.select({ connections: sql<number>`count(*)` }).from(codeConnections)
       .where(eq(codeConnections.tenantId, tenantId)) as [{ connections: number }];

@@ -7,7 +7,8 @@ import type { AdminAutomationView, AutomationAdminAction } from "@yfp/contracts"
 import { useWorkspace } from "@/components/workspace";
 import { ErrorPanel, LoadingPanel } from "@/components/states";
 import { api } from "@/lib/api";
-import { actionText, runStatus, triggerText } from "@/lib/automation-format";
+import { AutomationRunsDialog } from "@/components/automation-runs-dialog";
+import { actionText, formatCost, runStatus, triggerText } from "@/lib/automation-format";
 import { formatDateTime } from "@/lib/format";
 import { modalBodyStyle } from "@/lib/form";
 
@@ -117,6 +118,7 @@ function AutomationRow({ automation }: { automation: AdminAutomationView }) {
       {automation.projectName ? <Tag color="blue" size="small" type="ghost">{automation.projectName}</Tag> : null}
       {automation.enabled && automation.nextRunAt ? <span>下次 {formatDateTime(automation.nextRunAt)}</span> : null}
       {automation.failures > 0 ? <span>连续失败 {automation.failures} 次</span> : null}
+      <span>近 30 天 {automation.usage30d.runs} 次{automation.usage30d.costUsd > 0 ? ` · ${formatCost(automation.usage30d.costUsd)}` : ""}</span>
     </div>
     <p className="text-sm" style={{ overflowWrap: "anywhere" }}>{actionText(automation.action)}</p>
     {automation.pausedReason ? <Banner bordered closeIcon={null} description={automation.pausedReason} fullMode={false} type="warning" /> : null}
@@ -125,6 +127,7 @@ function AutomationRow({ automation }: { automation: AdminAutomationView }) {
       <Tag color={runStatus[lastRun.status].color} size="small">{runStatus[lastRun.status].label}</Tag>
       <span>{formatDateTime(lastRun.startedAt)}</span>
       <span className="text-muted-foreground" style={{ overflowWrap: "anywhere" }}>{lastRun.detail}</span>
+      <AutomationRunsDialog automationId={automation.id} name={automation.name} />
     </div> : <span className="text-xs text-muted-foreground">还没有运行。</span>}
   </article>;
 }

@@ -1,5 +1,7 @@
 import type { AutomationAction, AutomationTrigger, AutomationView } from "@yfp/contracts";
 
+import { formatDateTime } from "@/lib/format";
+
 export const runStatus: Record<AutomationView["runs"][number]["status"], { label: string; color: "green" | "red" | "blue" | "grey" }> = {
   running: { label: "运行中", color: "blue" }, succeeded: { label: "成功", color: "green" }, failed: { label: "失败", color: "red" },
   cancelled: { label: "已取消", color: "grey" }, skipped: { label: "跳过", color: "grey" },
@@ -27,9 +29,18 @@ export function triggerText(trigger: AutomationTrigger) {
     const days = trigger.weekdays.length === 7 ? "每天" : `每周${trigger.weekdays.map((day) => weekdayNames[day]).join("、")}`;
     return `${days} ${trigger.time}`;
   }
+  if (trigger.kind === "monthly") return `每月 ${[...trigger.days].sort((a, b) => a - b).join("、")} 日 ${trigger.time}`;
+  if (trigger.kind === "once") return `单次 ${formatDateTime(trigger.at)}`;
+  if (trigger.kind === "cron") return `Cron ${trigger.expression}`;
   return `事件：${trigger.types.map((type) => eventOptions.find((option) => option.value === type)?.label ?? type).join("、")}`;
 }
 
 export function actionText(action: AutomationAction) {
   return action.kind === "agent" ? `Agent：${action.prompt}` : `通知${action.roles.map((role) => roleLabels[role] ?? role).join("、")}：${action.message}`;
+}
+
+/** Agent cost in US dollars; small amounts keep enough digits to be told apart. */
+export function formatCost(value: number | null): string {
+  if (value === null) return "—";
+  return value > 0 && value < 0.01 ? `$${value.toFixed(4)}` : `$${value.toFixed(2)}`;
 }

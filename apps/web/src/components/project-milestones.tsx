@@ -1,23 +1,19 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { IconEditStroked, IconPlus } from "@douyinfe/semi-icons";
-import { Banner, Button, Form, Modal, Progress, Table, Tag, Toast } from "@douyinfe/semi-ui";
-import type { ColumnProps } from "@douyinfe/semi-ui/lib/es/table/interface";
+import { IconChevronDown, IconChevronUp, IconEditStroked, IconPlus } from "@douyinfe/semi-icons";
+import { Banner, Button, Form, Modal, Progress, Tag, Toast, Tooltip } from "@douyinfe/semi-ui";
 import type { MilestoneView, ProjectRecordView } from "@yfp/contracts";
 
 import { useWorkspace } from "@/components/workspace";
 import { EmptyPanel, ErrorPanel, LoadingPanel } from "@/components/states";
 import { workApi } from "@/lib/work-api";
 import { focusFirstInvalidField, modalBodyStyle } from "@/lib/form";
+import { formatDate } from "@/lib/format";
+
+import "./project-milestones.css";
 
 const dialogWidth = "min(560px, calc(100vw - 32px))";
 const statusLabels: Record<MilestoneView["status"], string> = { open: "进行中", done: "已达成", cancelled: "已取消" };
-const riskTags: Record<MilestoneView["risk"], { label: string; color: "green" | "orange" | "red" | "grey" }> = {
-  on_track: { label: "正常", color: "green" },
-  at_risk: { label: "有风险", color: "orange" },
-  overdue: { label: "已逾期", color: "red" },
-  closed: { label: "已关闭", color: "grey" },
-};
 
 type MilestoneValues = { name?: string; description?: string; dueDate?: Date | string; status?: MilestoneView["status"] };
 
@@ -78,41 +74,173 @@ function MilestoneDialog({ project, milestone }: { project: ProjectRecordView; m
   </>;
 }
 
-/** Milestones of a project with progress and risk; managers of an active project can add and edit them. */
+
+const DAY_MS = 86_400_000;
+
+/** Calendar date at local noon, so day arithmetic is immune to DST shifts. */
+function noon(value: string) {
+  return new Date(`${value.slice(0, 10)}T12:00:00`);
+}
+
+function daysBetween(from: string, to: string) {
+  return Math.round((noon(to).getTime() - noon(from).getTime()) / DAY_MS);
+}
+
+function addDays(value: string, days: number) {
+  const date = noon(value);
+  date.setDate(date.getDate() + days);
+  return dateString(date);
+}
+
+/** Tone shared by tags, diamonds and progress bars: closed milestones read as achieved or cancelled, open ones by risk. */
+function milestoneTone(milestone: MilestoneView): "done" | "cancelled" | MilestoneView["risk"] {
+  return milestone.status === "open" ? milestone.risk : milestone.status;
+}
+
+const toneLabels: Record<ReturnType<typeof milestoneTone>, string> = {
+  on_track: "正常", at_risk: "有风险", overdue: "已逾期", closed: "已关闭", done: "已达成", cancelled: "已取消",
+};
+const toneTagColors: Record<ReturnType<typeof milestoneTone>, "green" | "orange" | "red" | "grey" | "blue"> = {
+  on_track: "blue", at_risk: "orange", overdue: "red", closed: "grey", done: "green", cancelled: "grey",
+};
+
+function percentDone(milestone: Pick<MilestoneView, "doneIssues" | "totalIssues">) {
+  return milestone.totalIssues === 0 ? 0 : Math.round(milestone.doneIssues / milestone.totalIssues * 100);
+}
+
+function countdown(milestone: MilestoneView, today: string) {
+  if (milestone.status === "done") return "已达成";
+  if (milestone.status === "cancelled") return "已取消";
+  const days = daysBetween(today, milestone.dueDate);
+  if (days === 0) return "今天到期";
+  return days > 0 ? `还剩 ${days} 天` : `逾期 ${-days} 天`;
+}
+
+function MilestoneSummary({ milestones, today }: { milestones: MilestoneView[]; today: string }) {
+  const counted = milestones.filter(milestone => milestone.status !== "cancelled");
+  const total = counted.reduce((sum, milestone) => sum + milestone.totalIssues, 0);
+  const done = counted.reduce((sum, milestone) => sum + milestone.doneIssues, 0);
+  const open = milestones.filter(milestone => milestone.status === "open");
+  const achieved = milestones.filter(milestone => milestone.status === "done").length;
+  const overdue = open.filter(milestone => milestone.risk === "overdue").length;
+  const atRisk = open.filter(milestone => milestone.risk === "at_risk").length;
+  const next = open.find(milestone => milestone.dueDate >= today) ?? open[0];
+  return <div className="milestone-summary" role="list" aria-label="里程碑概况">
+    <div className="milestone-summary__item milestone-summary__item--progress" role="listitem">
+      <span>整体完成</span>
+      <strong>{total === 0 ? "—" : `${percentDone({ doneIssues: done, totalIssues: total })}%`}</strong>
+      <small>{total === 0 ? "尚未关联工作项" : `${done} / ${total} 项工作已完成`}</small>
+    </div>
+    <div className="milestone-summary__item" role="listitem">
+      <span>已达成</span>
+      <strong>{achieved}<em> / {counted.length}</em></strong>
+      <small>{open.length} 个进行中</small>
+    </div>
+    <div className={`milestone-summary__item${overdue + atRisk ? " milestone-summary__item--alert" : ""}`} role="listitem">
+      <span>需要关注</span>
+      <strong>{overdue + atRisk}</strong>
+      <small>{overdue + atRisk === 0 ? "暂无逾期或风险" : `逾期 ${overdue} · 有风险 ${atRisk}`}</small>
+    </div>
+    <div className="milestone-summary__item" role="listitem">
+      <span>下一个里程碑</span>
+      {next ? <>
+        <strong className="milestone-summary__name" title={next.name}>{next.name}</strong>
+        <small>{formatDate(next.dueDate)} · {countdown(next, today)}</small>
+      </> : <><strong>—</strong><small>没有进行中的里程碑</small></>}
+    </div>
+  </div>;
+}
+
+/** Horizontal roadmap: one diamond per milestone on a date axis with month ticks and a today line. */
+function MilestoneRoadmap({ milestones, today }: { milestones: MilestoneView[]; today: string }) {
+  const shown = milestones.filter(milestone => milestone.status !== "cancelled");
+  if (shown.length === 0) return null;
+  const dates = [today, ...shown.map(milestone => milestone.dueDate)].sort();
+  const start = addDays(dates[0]!, -10);
+  const end = addDays(dates[dates.length - 1]!, 10);
+  const span = Math.max(1, daysBetween(start, end));
+  const position = (date: string) => `${daysBetween(start, date) / span * 100}%`;
+  const months: { key: string; label: string; at: string }[] = [];
+  const cursor = noon(start);
+  cursor.setDate(1);
+  cursor.setMonth(cursor.getMonth() + 1);
+  while (dateString(cursor) <= end) {
+    months.push({ key: dateString(cursor), label: cursor.getMonth() === 0 ? `${cursor.getFullYear()}年1月` : `${cursor.getMonth() + 1}月`, at: dateString(cursor) });
+    cursor.setMonth(cursor.getMonth() + 1);
+  }
+  return <section className="milestone-roadmap" aria-label="里程碑路线图">
+    <header><h3>路线图</h3><div className="milestone-roadmap__legend" aria-hidden="true">
+      {(["on_track", "at_risk", "overdue", "done"] as const).map(tone => <span key={tone}><i className={`milestone-diamond milestone-diamond--${tone}`} />{toneLabels[tone]}</span>)}
+    </div></header>
+    <div className="milestone-roadmap__scroll" tabIndex={0} aria-label="可横向滚动查看完整时间轴">
+      <div className="milestone-roadmap__canvas" style={{ minWidth: Math.max(640, span * 8) }}>
+        {months.map(month => <span className="milestone-roadmap__month" key={month.key} style={{ left: position(month.at) }}>{month.label}</span>)}
+        <div className="milestone-roadmap__axis" />
+        <span className="milestone-roadmap__today" style={{ left: position(today) }}><b>今天</b></span>
+        {shown.map((milestone, index) => {
+          const tone = milestoneTone(milestone);
+          return <Tooltip content={<div className="milestone-roadmap__tip"><strong>{milestone.name}</strong><span>{formatDate(milestone.dueDate)} · {countdown(milestone, today)}</span><span>{milestone.totalIssues ? `完成 ${percentDone(milestone)}%（${milestone.doneIssues}/${milestone.totalIssues}）` : "未关联工作项"}</span></div>} key={milestone.id}>
+            <div className={`milestone-roadmap__marker milestone-roadmap__marker--${index % 2 ? "below" : "above"}`} style={{ left: position(milestone.dueDate) }} tabIndex={0} aria-label={`${milestone.name}，${formatDate(milestone.dueDate)}，${toneLabels[tone]}`}>
+              <i className={`milestone-diamond milestone-diamond--${tone}`} />
+              <span className="milestone-roadmap__label"><strong>{milestone.name}</strong><small>{milestone.dueDate.slice(5).replace("-", "/")} · {milestone.status === "open" && milestone.totalIssues ? `${percentDone(milestone)}%` : toneLabels[tone]}</small></span>
+            </div>
+          </Tooltip>;
+        })}
+      </div>
+    </div>
+  </section>;
+}
+
+function MilestoneCard({ milestone, project, canManage, today }: { milestone: MilestoneView; project: ProjectRecordView; canManage: boolean; today: string }) {
+  const tone = milestoneTone(milestone);
+  const percent = percentDone(milestone);
+  return <article className={`milestone-card milestone-card--${tone}`}>
+    <header>
+      <div className="milestone-card__title">
+        <i className={`milestone-diamond milestone-diamond--${tone}`} aria-hidden="true" />
+        <h3>{milestone.name}</h3>
+        <Tag color={toneTagColors[tone]} size="small">{toneLabels[tone]}</Tag>
+      </div>
+      {canManage ? <MilestoneDialog milestone={milestone} project={project} /> : null}
+    </header>
+    <p className="milestone-card__date"><span>截止 {formatDate(milestone.dueDate)}</span><strong>{countdown(milestone, today)}</strong></p>
+    {milestone.totalIssues === 0
+      ? <p className="milestone-card__empty">尚未关联工作项，无法计算进度。</p>
+      : <div className="milestone-card__progress">
+        <div><strong>{percent}%</strong><span>已完成 {milestone.doneIssues} / {milestone.totalIssues}{milestone.openIssues ? ` · 剩余 ${milestone.openIssues} 项` : ""}</span></div>
+        <Progress aria-label={`${milestone.name} 完成 ${percent}%`} percent={percent} showInfo={false} stroke="var(--milestone-tone)" />
+      </div>}
+    {milestone.description ? <p className="milestone-card__description" title={milestone.description}>{milestone.description}</p> : null}
+  </article>;
+}
+
+/** Milestones of a project as an overview for leads: summary, roadmap and cards; managers of an active project can add and edit them. */
 export function ProjectMilestonesPanel({ project, canManage }: { project: ProjectRecordView; canManage: boolean }) {
   const milestones = useQuery({ queryKey: ["projectMilestones", project.id], queryFn: () => workApi.milestones(project.id) });
-  const columns: ColumnProps<MilestoneView>[] = [
-    {
-      dataIndex: "name",
-      render: (_value: unknown, milestone) => <div className="flex flex-col">
-        <span className="font-medium">{milestone.name}</span>
-        {milestone.description ? <span className="text-xs text-muted-foreground">{milestone.description}</span> : null}
-      </div>,
-      title: "里程碑",
-    },
-    { dataIndex: "dueDate", title: "截止", width: 120 },
-    {
-      render: (_value: unknown, milestone) => milestone.totalIssues === 0
-        ? <span className="text-muted-foreground">未关联工作项</span>
-        : <div className="flex items-center gap-2"><Progress percent={Math.round(milestone.doneIssues / milestone.totalIssues * 100)} showInfo={false} size="small" style={{ width: 96 }} /><span className="text-xs">{milestone.doneIssues}/{milestone.totalIssues}</span></div>,
-      title: "进度",
-      width: 180,
-    },
-    { dataIndex: "risk", render: (risk: MilestoneView["risk"], milestone) => <Tag color={riskTags[risk].color} size="small">{milestone.status === "open" ? riskTags[risk].label : statusLabels[milestone.status]}</Tag>, title: "状态", width: 100 },
-    ...(canManage ? [{ align: "right" as const, render: (_value: unknown, milestone: MilestoneView) => <MilestoneDialog milestone={milestone} project={project} />, title: "", width: 60 }] : []),
-  ];
+  const [closedOpen, setClosedOpen] = useState(false);
+  const today = dateString(new Date());
   if (milestones.isPending) return <LoadingPanel rows={3} />;
   if (milestones.isError) return <ErrorPanel error={milestones.error} onRetry={() => milestones.refetch()} title="无法加载里程碑" />;
-  return <section aria-labelledby="project-milestones-heading" className="project-manage-section">
+  const open = milestones.data.filter(milestone => milestone.status === "open");
+  const closed = milestones.data.filter(milestone => milestone.status !== "open");
+  return <section aria-labelledby="project-milestones-heading" className="project-manage-section project-milestones">
     <div className="project-manage-section__header">
       <div className="project-manage-section__copy">
         <h2 id="project-milestones-heading">里程碑</h2>
-        <p>按截止日期排列；已逾期仍有未完成项、或七天内到期且完成不足八成时标为风险。</p>
+        <p>进度按关联工作项的完成情况自动计算；已逾期仍有未完成项、或七天内到期且完成不足八成时标为风险。</p>
       </div>
       {canManage ? <MilestoneDialog project={project} /> : null}
     </div>
     {milestones.data.length === 0
       ? <EmptyPanel description={canManage ? "添加里程碑后，可在工作项中选择所属里程碑。" : "项目负责人尚未设置里程碑。"} title="还没有里程碑" />
-      : <Table columns={columns} dataSource={milestones.data} pagination={false} rowKey="id" scroll={{ x: 640 }} />}
+      : <>
+        <MilestoneSummary milestones={milestones.data} today={today} />
+        <MilestoneRoadmap milestones={milestones.data} today={today} />
+        {open.length ? <div className="milestone-cards">{open.map(milestone => <MilestoneCard canManage={canManage} key={milestone.id} milestone={milestone} project={project} today={today} />)}</div> : <p className="milestone-cards__none">没有进行中的里程碑。</p>}
+        {closed.length ? <section className="milestone-closed" aria-label="已关闭的里程碑">
+          <Button aria-expanded={closedOpen} icon={closedOpen ? <IconChevronUp /> : <IconChevronDown />} iconPosition="right" onClick={() => setClosedOpen(value => !value)} size="small" theme="borderless" type="tertiary">已关闭 {closed.length} 个</Button>
+          {closedOpen ? <div className="milestone-cards">{closed.map(milestone => <MilestoneCard canManage={canManage} key={milestone.id} milestone={milestone} project={project} today={today} />)}</div> : null}
+        </section> : null}
+      </>}
   </section>;
 }

@@ -5,6 +5,7 @@ import { IconCalendarClock, IconChevronDown, IconChevronUp, IconLink } from "@do
 import { formatDate } from "@/lib/format";
 import type { WorkItem, WorkQueryResult, WorkStatus } from "@/lib/work-api";
 import type { GanttScale } from "@/lib/work-query";
+import type { MilestoneView } from "@yfp/contracts";
 
 const DAY_MS = 86_400_000;
 const statusLabels: Record<WorkStatus, string> = {
@@ -58,7 +59,30 @@ function ScheduleBar({ item, start, totalDays, onOpenDetail }: {
   return <Button aria-label={`打开 ${item.title}`} title={`${item.title} · ${formatDate(item.plannedStart)} — ${formatDate(item.plannedEnd)}`} className="work-gantt__bar" onClick={() => onOpenDetail(item.id)} style={{ background: barColor(item), left: `${startOffset / totalDays * 100}%`, width: `${duration / totalDays * 100}%` }} theme="borderless">{item.title}</Button>;
 }
 
-export function GanttView({ scheduled, scheduledPage, unscheduled, unscheduledPage, window, scale, earliestPlannedStart, canSchedule, onWindowChange, onToday, onScheduledPageChange, onUnscheduledPageChange, onOpenDetail, onSchedule }: {
+const milestoneToneLabels = { on_track: "正常", at_risk: "有风险", overdue: "已逾期", closed: "已关闭", done: "已达成", cancelled: "已取消" } as const;
+
+/** Today line and milestone due-date lines over the timeline; milestones outside the window are left out. */
+function TimelineMarkers({ start, totalDays, milestones }: { start: Date; totalDays: number; milestones: MilestoneView[] }) {
+  const at = (date: Date) => dayDistance(start, date);
+  const left = (offset: number) => `${(offset + 0.5) / totalDays * 100}%`;
+  const today = at(localDate(dateString(new Date())));
+  const visible = milestones
+    .filter(milestone => milestone.status !== "cancelled")
+    .map(milestone => ({ milestone, offset: at(localDate(milestone.dueDate)) }))
+    .filter(({ offset }) => offset >= 0 && offset < totalDays);
+  return <div className="work-gantt__markers">
+    {today >= 0 && today < totalDays ? <span className="work-gantt__today" style={{ left: left(today) }} title="今天" /> : null}
+    {visible.map(({ milestone, offset }) => {
+      const tone = milestone.status === "open" ? milestone.risk : milestone.status;
+      const progress = milestone.totalIssues ? ` · 完成 ${Math.round(milestone.doneIssues / milestone.totalIssues * 100)}%` : "";
+      return <span className={`work-gantt__milestone work-gantt__milestone--${tone}`} key={milestone.id} style={{ left: left(offset) }}>
+        <span className="work-gantt__milestone-flag" title={`里程碑 ${milestone.name} · ${formatDate(milestone.dueDate)} · ${milestoneToneLabels[tone]}${progress}`}><i aria-hidden="true" />{milestone.name}</span>
+      </span>;
+    })}
+  </div>;
+}
+
+export function GanttView({ milestones = [], scheduled, scheduledPage, unscheduled, unscheduledPage, window, scale, earliestPlannedStart, canSchedule, onWindowChange, onToday, onScheduledPageChange, onUnscheduledPageChange, onOpenDetail, onSchedule }: {
   scheduled: WorkQueryResult;
   scheduledPage: number;
   unscheduled: WorkQueryResult;
@@ -73,6 +97,7 @@ export function GanttView({ scheduled, scheduledPage, unscheduled, unscheduledPa
   onUnscheduledPageChange: (page: number) => void;
   onOpenDetail: (id: string) => void;
   onSchedule: (item: WorkItem) => void;
+  milestones?: MilestoneView[];
 }) {
   const [unplannedOpen, setUnplannedOpen] = useState(true);
   const rangeStart = localDate(window.start);
@@ -113,6 +138,7 @@ export function GanttView({ scheduled, scheduledPage, unscheduled, unscheduledPa
       </div>
       <div className="work-gantt__timeline" style={{ minWidth: totalDays * 44 }}>
         <div className="work-gantt__day-columns" aria-hidden="true" style={{ gridTemplateColumns: `repeat(${totalDays}, minmax(0, 1fr))` }}>{days.map(day => <span className={day.getDay() === 0 || day.getDay() === 6 ? "work-gantt__day--weekend" : undefined} key={dateString(day)} />)}</div>
+        <TimelineMarkers milestones={milestones} start={rangeStart} totalDays={totalDays} />
         <div className="work-gantt__heading work-gantt__dates" style={{ gridTemplateColumns: `repeat(${totalDays}, minmax(0, 1fr))` }}>{days.map(day => <span className={day.getDay() === 0 || day.getDay() === 6 ? "work-gantt__date--weekend" : undefined} key={dateString(day)}><strong>{day.getMonth() + 1}/{day.getDate()}</strong><small>周{"日一二三四五六"[day.getDay()]}</small></span>)}</div>
         {scheduled.items.map(item => <div className="work-gantt__row work-gantt__bar-row" key={item.id}><ScheduleBar item={item} onOpenDetail={onOpenDetail} start={rangeStart} totalDays={totalDays} />{item.dependencySummaries.length ? <span className="work-gantt__dependency" title={`依赖 ${item.dependencySummaries.length} 项`}><IconLink /> {item.dependencySummaries.length}</span> : null}</div>)}
       </div>

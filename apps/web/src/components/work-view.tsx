@@ -794,6 +794,7 @@ export function WorkSurface({ projectId, value, onChange, canUseManager, canIncl
   const summary = useQuery({ queryKey: ["work-summary", projectId, workFiltersKey(filters)], queryFn: () => workApi.workSummary(effectiveQuery(projectId, filters, { schedule: "all" })), enabled: Boolean(projectId) });
   const table = useQuery({ queryKey: queryKey(projectId, filters, { schedule: "all", page: value.page, pageSize: 50 }), queryFn: () => workApi.workItems(effectiveQuery(projectId, filters, { schedule: "all", page: value.page, pageSize: 50 })), enabled: value.view === "table" && Boolean(projectId) });
   const scheduled = useQuery({ queryKey: queryKey(projectId, filters, { schedule: "scheduled", page: value.page, pageSize: 50, windowStart: value.windowStart, windowEnd: value.windowEnd }), queryFn: () => workApi.workItems(effectiveQuery(projectId, filters, { schedule: "scheduled", page: value.page, pageSize: 50, windowStart: value.windowStart, windowEnd: value.windowEnd })), enabled: value.view === "gantt" && Boolean(projectId) });
+  const ganttMilestones = useQuery({ queryKey: ["projectMilestones", projectId], queryFn: () => workApi.milestones(projectId), enabled: value.view === "gantt" && Boolean(projectId), staleTime: 30_000 });
   const [unscheduledPage, setUnscheduledPage] = useState(1);
   const unscheduled = useQuery({ queryKey: queryKey(projectId, filters, { schedule: "unscheduled", page: unscheduledPage, pageSize: 50 }), queryFn: () => workApi.workItems(effectiveQuery(projectId, filters, { schedule: "unscheduled", page: unscheduledPage, pageSize: 50 })), enabled: value.view === "gantt" && Boolean(projectId) });
 
@@ -844,6 +845,7 @@ export function WorkSurface({ projectId, value, onChange, canUseManager, canIncl
         scheduled.isPending || unscheduled.isPending ? <LoadingPanel rows={5} /> : scheduled.isError || unscheduled.isError ? <ErrorPanel error={scheduled.error ?? unscheduled.error} onRetry={() => { void scheduled.refetch(); void unscheduled.refetch(); }} title="无法加载排期" /> : <GanttView
           canSchedule={canSchedule}
           earliestPlannedStart={summary.data?.earliestPlannedStart ?? null}
+          milestones={ganttMilestones.data}
           onOpenDetail={onOpenDetail}
           onSchedule={schedule}
           onScheduledPageChange={page => onChange({ ...value, page })}

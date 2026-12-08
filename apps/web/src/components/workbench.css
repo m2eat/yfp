@@ -88,6 +88,16 @@
 .work-gantt__day-columns { position: absolute; inset: 0; display: grid; pointer-events: none; }
 .work-gantt__day-columns > span { border-left: 1px solid var(--semi-color-border); }
 .work-gantt__day--weekend { background: var(--semi-color-fill-0); }
+.work-gantt__markers { position: absolute; inset: 52px 0 0; z-index: 1; pointer-events: none; }
+.work-gantt__today, .work-gantt__milestone { position: absolute; top: 0; bottom: 0; width: 0; }
+.work-gantt__today { border-left: 2px solid var(--semi-color-primary); opacity: 0.7; }
+.work-gantt__milestone { --gantt-milestone-tone: var(--semi-color-primary); border-left: 2px dashed var(--gantt-milestone-tone); }
+.work-gantt__milestone--at_risk { --gantt-milestone-tone: var(--semi-color-warning); }
+.work-gantt__milestone--overdue { --gantt-milestone-tone: var(--semi-color-danger); }
+.work-gantt__milestone--done { --gantt-milestone-tone: var(--semi-color-success); }
+.work-gantt__milestone--closed { --gantt-milestone-tone: var(--semi-color-text-3); }
+.work-gantt__milestone-flag { position: absolute; top: 2px; left: -1px; display: inline-flex; align-items: center; gap: 4px; max-width: 160px; overflow: hidden; padding: 0 6px; border-radius: 0 9px 9px 0; color: var(--semi-color-white); background: var(--gantt-milestone-tone); font-size: 11px; line-height: 18px; text-overflow: ellipsis; white-space: nowrap; pointer-events: auto; cursor: default; }
+.work-gantt__milestone-flag i { flex: none; width: 6px; height: 6px; transform: rotate(45deg); background: var(--semi-color-white); }
 .work-gantt__heading, .work-gantt__row { box-sizing: border-box; border-bottom: 1px solid var(--semi-color-border); }
 .work-gantt__heading { position: sticky; top: 0; z-index: 1; display: flex; height: 52px; align-items: center; padding: 0 16px; color: var(--semi-color-text-2); font-size: 12px; background: linear-gradient(var(--semi-color-fill-0), var(--semi-color-fill-0)), var(--semi-color-bg-1); }
 .work-gantt__row { height: 76px; }

@@ -8,7 +8,7 @@ const codeReviewBlockerTexts: Record<string, string> = {
   CODE_REQUIRED_CHECKS_UNKNOWN: "必需检查状态未知或证据不完整。",
   CODE_REQUIRED_CHECKS_UNSATISFIED: "必需检查未全部由指定发布者成功完成。",
   CODE_PULL_NOT_MERGED: "PR/MR 尚未合并。",
-  CODE_TARGET_BRANCH_MISMATCH: "PR/MR 目标分支与连接配置不一致。",
+  CODE_TARGET_BRANCH_MISMATCH: "PR/MR 合并进的分支不在连接的「算作交付的分支」中。",
   CODE_REPOSITORY_READER_REQUIRED: "当前人员没有此连接明确的仓库读取资格。",
   CODE_REVIEW_DUTY_REQUIRED: "当前人员不具备该需求的技术评审职责。",
 };

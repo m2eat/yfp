@@ -7,7 +7,7 @@ import type {
   CodeRepository,
 } from '@yfp/contracts';
 import { z } from 'zod';
-import { createCodeHttp, listedRepository, normalizeCodeInstanceUrl, readRepositoryPages } from './code-platform-http.js';
+import { createCodeHttp, listedPullNumbers, listedRepository, normalizeCodeInstanceUrl, readRepositoryPages } from './code-platform-http.js';
 import type { CodePlatformAccess, CodePlatformPlugin } from './code-platform.js';
 import { DomainError } from './errors.js';
 
@@ -78,7 +78,7 @@ function parseGitLabObject(value: unknown, field: string): JsonRecord {
 }
 
 function nonEmptyString(value: unknown, field: string): string {
-  if (typeof value !== 'string' || !value.trim()) invalidResponse(`GitLab response is missing ${field}`);
+  if (typeof value !== 'string' || !value.trim()) invalidResponse(`GitLab 返回的数据缺少字段 ${field}`);
   return value;
 }
 
@@ -241,11 +241,22 @@ async function readPaginated<T>(
   return { items, complete: false, limitations };
 }
 
+/**
+ * GitLab sends `default_branch: null` for an empty repository and leaves the field out when the token's user may not
+ * read the repository itself (a Guest on a private project, or the repository feature turned off); both mean none.
+ */
+function projectDefaultBranch(project: JsonRecord): string | null {
+  const value = project.default_branch;
+  if (value === null || value === undefined || value === '') return null;
+  if (typeof value !== 'string' || !value.trim()) invalidResponse('GitLab 返回的默认分支无效（project.default_branch）');
+  return value;
+}
+
 async function readRepository(http: CodeHttp, projectPath: string): Promise<GitLabRepository> {
   const response = await http.json<unknown>(`projects/${projectPath}`);
   const project = parseGitLabObject(response.data, 'project');
   const projectId = positiveInteger(project.id, 'project.id');
-  const defaultBranch = project.default_branch === null ? null : nonEmptyString(project.default_branch, 'project.default_branch');
+  const defaultBranch = projectDefaultBranch(project);
   if (!/^\d+$/.test(projectPath)) {
     const returnedPath = optionalString(project.path_with_namespace);
     if (returnedPath !== null && returnedPath !== decodeURIComponent(projectPath)) {
@@ -754,6 +765,11 @@ export const gitlabCodePlatform: CodePlatformPlugin = {
     );
   },
 
+  async listRecentPullNumbers(access, limit): Promise<number[]> {
+    const path = `projects/${encodedProjectPath(access.repository)}/merge_requests?state=all&order_by=updated_at&sort=desc&per_page=${Math.min(Math.max(limit, 1), 20)}`;
+    return listedPullNumbers((await createCodeHttp(access, 'gitlab').json<unknown>(path)).data, 'iid', limit);
+  },
+
   async inspectRepository(access): Promise<CodeRepository> {
     const http = createCodeHttp(access, 'gitlab');
     return (await readRepository(http, encodedProjectPath(access.repository))).repository;
@@ -769,7 +785,7 @@ export const gitlabCodePlatform: CodePlatformPlugin = {
       id,
       name: nonEmptyString(project.path_with_namespace, 'project.path_with_namespace'),
       url: requiredHttpUrl(project.web_url, 'project.web_url'),
-      defaultBranch: project.default_branch === null || project.default_branch === undefined ? null : nonEmptyString(project.default_branch, 'project.default_branch'),
+      defaultBranch: projectDefaultBranch(project),
     };
   },
 

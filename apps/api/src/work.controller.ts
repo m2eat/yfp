@@ -81,6 +81,7 @@ import {
   planBaselineApproveInputSchema,
   planBaselineCompareQuerySchema,
   codeVersionSchema,
+  codeCheckCandidatesSchema,
   createCodeConnectionSchema,
   decideCodeReviewSchema,
   linkCodePullSchema,
@@ -636,6 +637,21 @@ export class WorkController {
   @Get('projects/:projectId/code-connections')
   listCodeConnections(@Req() request: Request, @Param('projectId') projectId: unknown) {
     return this.work.listCodeConnections(this.auth.requireActor(request), idSchema.parse(projectId));
+  }
+
+  @Get('projects/:projectId/code-connections/instances/:instanceId/repositories')
+  listProjectCodeRepositories(
+    @Req() request: Request, @Param('projectId') projectId: unknown, @Param('instanceId') instanceId: unknown, @Query('q') search: unknown,
+  ) {
+    return this.work.listProjectCodeRepositories(
+      this.auth.requireActor(request), idSchema.parse(projectId), idSchema.parse(instanceId), typeof search === 'string' ? search : '',
+    );
+  }
+
+  /** A read, sent as POST because it may carry the token a new connection will use. */
+  @Post('projects/:projectId/code-connections/check-candidates')
+  listCodeCheckCandidates(@Req() request: Request, @Param('projectId') projectId: unknown, @Body() body: unknown) {
+    return this.work.listCodeCheckCandidates(this.auth.requireActor(request), idSchema.parse(projectId), codeCheckCandidatesSchema.parse(body));
   }
 
   @Post('projects/:projectId/code-connections')

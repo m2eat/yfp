@@ -15,6 +15,8 @@ export type CodePlatformPlugin = {
   readPullSummary(access: CodePlatformAccess, number: number): Promise<CodePullSummary>;
   /** Repositories the token can read, filtered by name; `access.repository` is ignored. */
   listRepositories(access: CodePlatformAccess, search: string): Promise<CodeRepositoryPage>;
+  /** Numbers of the repository's most recently updated PRs (merge request IIDs on GitLab), in any state. */
+  listRecentPullNumbers(access: CodePlatformAccess, limit: number): Promise<number[]>;
 };
 
 const plugins = new Map<CodePlatformId, CodePlatformPlugin>();

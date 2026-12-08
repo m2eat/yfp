@@ -638,6 +638,27 @@
       "when": 1794391815709,
       "tag": "0090_m6_8_scheduled_jobs",
       "breakpoints": true
+    },
+    {
+      "idx": 91,
+      "version": "7",
+      "when": 1795167004091,
+      "tag": "0091_m12_1_checks_configured_later",
+      "breakpoints": true
+    },
+    {
+      "idx": 92,
+      "version": "7",
+      "when": 1795168556865,
+      "tag": "0092_m12_2_delivery_branches",
+      "breakpoints": true
+    },
+    {
+      "idx": 93,
+      "version": "7",
+      "when": 1795168575915,
+      "tag": "0093_m12_3_drop_target_branch",
+      "breakpoints": true
     }
   ]
 }

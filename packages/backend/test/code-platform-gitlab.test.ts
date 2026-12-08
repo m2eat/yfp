@@ -189,6 +189,26 @@ describe('GitLab code platform protocol', () => {
       else process.env.CODE_PLATFORM_ALLOW_LOOPBACK = priorLoopback;
     }
   });
+  it('reads a project without a default branch, as GitLab omits it when the token cannot read the repository itself', async () => {
+    const { default_branch: _omitted, ...withoutBranch } = project();
+    const fixture = await startFixture(path => {
+      if (path === '/gitlab/api/v4/projects/12') return json(withoutBranch);
+      if (path === '/gitlab/api/v4/projects/13') return json({ ...project(), id: 13, default_branch: null });
+      throw new Error(`Unexpected GitLab fixture request: ${path}`);
+    });
+    const priorLoopback = process.env.CODE_PLATFORM_ALLOW_LOOPBACK;
+    process.env.CODE_PLATFORM_ALLOW_LOOPBACK = 'true';
+    try {
+      const access = { instanceUrl: `${fixture.origin}/gitlab`, token: 'fixture-token' };
+      await expect(gitlabCodePlatform.inspectRepository({ ...access, repository: '12' })).resolves.toMatchObject({ id: '12', defaultBranch: null });
+      await expect(gitlabCodePlatform.inspectRepository({ ...access, repository: '13' })).resolves.toMatchObject({ id: '13', defaultBranch: null });
+      await expect(gitlabCodePlatform.readRepositoryById({ ...access, repository: '' }, '12')).resolves.toMatchObject({ defaultBranch: null });
+    } finally {
+      if (priorLoopback === undefined) delete process.env.CODE_PLATFORM_ALLOW_LOOPBACK;
+      else process.env.CODE_PLATFORM_ALLOW_LOOPBACK = priorLoopback;
+    }
+  });
+
   it('rejects non-object-ID merge request references before collecting evidence', async () => {
     await expect(readFixture(path => {
       if (path === projectPath) return json(project());

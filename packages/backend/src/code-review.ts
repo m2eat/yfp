@@ -1,6 +1,10 @@
 import { Buffer } from 'node:buffer';
 import { createHash, randomUUID } from 'node:crypto';
 import {
+  checkPublisherSource,
+  codeCheckCandidatesSchema,
+  deliveryBranchMatches,
+  normalizeDeliveryBranches,
   codeVersionSchema,
   createCodeConnectionSchema,
   decideCodeReviewSchema,
@@ -11,6 +15,10 @@ import {
   type Actor,
   type CodeConnectionList,
   type CodeCommitRefView,
+  type CodeProjectRepositoryList,
+  type CodeCheckCandidate,
+  type CodeCheckCandidateList,
+  type CodeCheckCandidatesInput,
   type CodeConnectionView,
   type CodeEvidenceSnapshot,
   type CodeObservationView,
@@ -54,7 +62,7 @@ import { recordPlanChange } from './plan-baseline.js';
 import { getCodePlatform, listCodePlatforms } from './code-platform.js';
 import { normalizeCodeInstanceUrl } from './code-platform-http.js';
 import {
-  adoptRepositoryIdentity, pullRequestFor, pullSummaryOf, recordPullRequest, repositoryById, repositoryNamed, type PullEventSource,
+  adoptRepositoryIdentity, existingRepositoryNamed, pullRequestFor, pullSummaryOf, recordPullRequest, repositoryById, repositoryNamed, type PullEventSource,
 } from './code-repositories.js';
 import type { CodePlatformAccess } from './code-platform.js';
 import type { WorkService } from './work.js';
@@ -140,9 +148,7 @@ function assertCheckPolicy(requiredChecks: readonly CodeRequiredCheck[], checksE
     if (duplicates.has(key)) throw new DomainError(400, 'CODE_CHECK_POLICY_DUPLICATE', '必需检查不能重复');
     duplicates.add(key);
   }
-  if (requiredChecks.length === 0 && checksExemptionReason.length === 0) {
-    throw new DomainError(400, 'CODE_CHECK_EXEMPTION_REQUIRED', '未配置必需检查时必须说明豁免原因');
-  }
+  // Neither checks nor a reason: checks are not configured yet, and nothing is required until they are.
   if (requiredChecks.length > 0 && checksExemptionReason.length > 0) {
     throw new DomainError(400, 'CODE_CHECK_EXEMPTION_CONFLICT', '配置必需检查时不能同时声明检查豁免');
   }
@@ -185,12 +191,59 @@ async function assertRepositoryAssigned(db: Database, tenantId: string, projectI
   }
 }
 
-function instanceOption(instance: Instance, assignedRepositories: string[]) {
+/**
+ * Before connecting a repository the organization admin has not assigned to the project with the shared token:
+ * whether the manager may assign it themselves, having confirmed the organization token reads it. False when it is
+ * already assigned, or when the manager may not, so the transaction reports the missing assignment as before.
+ */
+async function organizationRepositoryToSelfAssign(
+  runtime: Runtime, work: WorkService, actor: Actor, projectId: string, instanceId: string, name: string,
+): Promise<boolean> {
+  const db = moduleReadDatabase(runtime);
+  const [instance] = await db.select().from(codePlatformInstances)
+    .where(and(eq(codePlatformInstances.tenantId, actor.tenantId), eq(codePlatformInstances.id, instanceId)));
+  if (!instance?.enabled || !sharesCredential(instance)) return false;
+  const known = await existingRepositoryNamed(db, actor.tenantId, instanceId, name);
+  if (known && await projectAssignment(db, actor.tenantId, projectId, known.id)) return false;
+  if (!await mayConnectOrganizationRepositories(work, actor, db)) return false;
+  try {
+    await getCodePlatform(instance.provider).inspectRepository({
+      instanceUrl: instance.instanceUrl, repository: name, token: decryptCodePlatformCredential(instance.credentialEncrypted!),
+    });
+    return true;
+  } catch (error) {
+    if (error instanceof DomainError && (error.status < 500 || /^CODE_PLATFORM_HTTP_(401|403|404)$/.test(error.code))) {
+      throw new DomainError(409, 'CODE_REPOSITORY_NOT_VISIBLE', `组织令牌无法读取仓库「${name}」，请核对仓库标识，或提供项目自己的访问令牌`);
+    }
+    throw error instanceof DomainError ? error : externalFailure();
+  }
+}
+
+function sharesCredential(instance: Instance): boolean {
+  return instance.shareCredential && Boolean(instance.credentialEncrypted);
+}
+
+function instanceOption(instance: Instance, assignedRepositories: string[], mayConnectAny: boolean) {
+  const sharedCredential = sharesCredential(instance);
   return {
     id: instance.id, provider: instance.provider, name: instance.name, instanceUrl: instance.instanceUrl,
-    sharedCredential: instance.shareCredential && Boolean(instance.credentialEncrypted), webhookConfigured: Boolean(instance.webhookSecretEncrypted),
-    assignedRepositories,
+    sharedCredential, webhookConfigured: Boolean(instance.webhookSecretEncrypted),
+    assignedRepositories, browseRepositories: sharedCredential && mayConnectAny,
   };
+}
+
+/** Project managers with `code.repository.connect` may connect any repository the shared organization token reads. */
+async function mayConnectOrganizationRepositories(work: WorkService, actor: Actor, db?: Database): Promise<boolean> {
+  return work.hasCapability(actor, 'code.repository.connect', db);
+}
+
+async function projectAssignment(db: Database, tenantId: string, projectId: string, repositoryId: string) {
+  const [assignment] = await db.select({ id: codeRepositoryAssignments.id }).from(codeRepositoryAssignments).where(and(
+    eq(codeRepositoryAssignments.tenantId, tenantId),
+    eq(codeRepositoryAssignments.repositoryId, repositoryId),
+    eq(codeRepositoryAssignments.projectId, projectId),
+  ));
+  return assignment ?? null;
 }
 
 function externalFailure(): DomainError {
@@ -210,7 +263,7 @@ function connectionView(connection: Connection, canManage: boolean): CodeConnect
     version: connection.rowVersion,
     enabled: connection.enabled,
     readerIds: [...connection.readerIds],
-    targetBranch: connection.targetBranch,
+    deliveryBranches: [...connection.deliveryBranches],
     requiredChecks: sortedChecks(connection.requiredChecks),
     checksExemptionReason: connection.checksExemptionReason,
     credentialConfigured: connection.credentialEncrypted.length > 0,
@@ -366,6 +419,14 @@ function activeState(state: ReviewState) {
   return state.links.filter(row => row.link.active);
 }
 
+/**
+ * The delivery branches as the review content hash records them. A single branch hashes as the target branch did
+ * before delivery branches, so decisions recorded then stay current.
+ */
+function deliveryBranchesBasis(branches: readonly string[]): { targetBranch: string } | { deliveryBranches: string[] } {
+  return branches.length === 1 ? { targetBranch: branches[0]! } : { deliveryBranches: [...branches] };
+}
+
 function reviewContentHash(state: ReviewState): string | null {
   const active = activeState(state);
   if (active.length === 0 || active.some(row => !row.observation)) return null;
@@ -377,7 +438,7 @@ function reviewContentHash(state: ReviewState): string | null {
       instanceUrl: connection.instanceUrl,
       repository: connection.repository,
       connectionVersion: connection.rowVersion,
-      targetBranch: connection.targetBranch,
+      ...deliveryBranchesBasis(connection.deliveryBranches),
       requiredChecks: sortedChecks(connection.requiredChecks),
       checksExemptionReason: connection.checksExemptionReason,
       evidence: technicalEvidenceBasis(observation!.snapshot),
@@ -395,7 +456,7 @@ function frozenDecisionEvidence(state: ReviewState): CodeDecisionEvidenceReferen
       connectionName: connection.name,
       provider: connection.provider,
       number: link.number,
-      targetBranch: connection.targetBranch,
+      deliveryBranches: [...connection.deliveryBranches],
       requiredChecks: sortedChecks(connection.requiredChecks),
       checksExemptionReason: connection.checksExemptionReason,
     };
@@ -553,7 +614,7 @@ async function reviewBlockers(db: Database, issue: Issue, state: ReviewState, co
     }
     if (observation.connectionVersion !== connection.rowVersion) blockers.push('CODE_CONNECTION_POLICY_CHANGED');
     if (observation.snapshot.state !== 'merged') blockers.push('CODE_PULL_NOT_MERGED');
-    if (observation.snapshot.targetBranch !== connection.targetBranch) blockers.push('CODE_TARGET_BRANCH_MISMATCH');
+    if (!deliveryBranchMatches(connection.deliveryBranches, observation.snapshot.targetBranch)) blockers.push('CODE_TARGET_BRANCH_MISMATCH');
     if (connection.requiredChecks.length > 0 && !observation.snapshot.checksComplete) blockers.push('CODE_REQUIRED_CHECKS_UNKNOWN');
     for (const required of connection.requiredChecks) {
       const matching = observation.snapshot.checks.find(check => check.name === required.name && check.publisher === required.publisher && check.sha === observation.snapshot.headSha);
@@ -603,8 +664,8 @@ function assertCompletionEvidence(state: ReviewState): void {
   for (const { connection, observation } of activeState(state)) {
     const snapshot = observation!.snapshot;
     if (snapshot.state !== 'merged') throw new DomainError(409, 'CODE_PULL_NOT_MERGED', '全部关联拉取请求必须已经合并');
-    if (snapshot.targetBranch !== connection.targetBranch) {
-      throw new DomainError(409, 'CODE_TARGET_BRANCH_MISMATCH', '拉取请求目标分支不符合连接要求');
+    if (!deliveryBranchMatches(connection.deliveryBranches, snapshot.targetBranch)) {
+      throw new DomainError(409, 'CODE_TARGET_BRANCH_MISMATCH', `拉取请求合并进了 ${snapshot.targetBranch}，不在连接的交付分支中`);
     }
   }
 }
@@ -802,6 +863,7 @@ export async function listCodeConnections(runtime: Runtime, work: WorkService, a
       eq(codePlatformInstances.enabled, true),
     )).orderBy(asc(codePlatformInstances.name), asc(codePlatformInstances.id))
     : [];
+  const mayConnectAny = instances.length > 0 && await mayConnectOrganizationRepositories(work, actor, db);
   const assignments = instances.length === 0 ? [] : await db.select({ instanceId: codeRepositoryAssignments.instanceId, repository: codeRepositories.name })
     .from(codeRepositoryAssignments)
     .innerJoin(codeRepositories, and(eq(codeRepositories.tenantId, codeRepositoryAssignments.tenantId), eq(codeRepositories.id, codeRepositoryAssignments.repositoryId)))
@@ -809,9 +871,141 @@ export async function listCodeConnections(runtime: Runtime, work: WorkService, a
     .orderBy(asc(codeRepositories.name));
   return {
     providers: listCodePlatforms(),
-    instances: instances.map(instance => instanceOption(instance, assignments.filter(row => row.instanceId === instance.id).map(row => row.repository))),
+    instances: instances.map(instance => instanceOption(instance, assignments.filter(row => row.instanceId === instance.id).map(row => row.repository), mayConnectAny)),
     connections: visible.map(connection => connectionView(connection, authorization.membership.role === 'manager')),
     credentialsReady: codePlatformEncryptionAvailable(),
+  };
+}
+
+/**
+ * Repositories the instance's shared organization token sees, for a project manager holding `code.repository.connect`
+ * to pick one to connect, each marked with whether it is already assigned to or connected in this project.
+ */
+export async function listProjectCodeRepositories(
+  runtime: Runtime,
+  work: WorkService,
+  actor: Actor,
+  projectId: string,
+  instanceId: string,
+  search: string,
+): Promise<CodeProjectRepositoryList> {
+  const db = moduleReadDatabase(runtime);
+  const authorization = await work.requireProject(actor, projectId);
+  if (authorization.membership.role !== 'manager') throw new DomainError(403, 'PROJECT_MANAGER_REQUIRED', '只有项目管理员可以选择要连接的仓库');
+  if (!await mayConnectOrganizationRepositories(work, actor, db)) {
+    throw new DomainError(403, 'CODE_REPOSITORY_CONNECT_FORBIDDEN', '你的角色没有“连接组织仓库”能力，只能连接组织管理员分配给本项目的仓库');
+  }
+  const [instance] = await db.select().from(codePlatformInstances)
+    .where(and(eq(codePlatformInstances.tenantId, actor.tenantId), eq(codePlatformInstances.id, instanceId)));
+  if (!instance?.enabled) throw new DomainError(409, 'CODE_PLATFORM_INSTANCE_DISABLED', '代码平台实例不存在或已被组织管理员停用');
+  if (!sharesCredential(instance)) throw new DomainError(409, 'CODE_PLATFORM_TOKEN_NOT_SHARED', '该代码平台实例未共享组织令牌，无法列出组织仓库');
+  let page: Awaited<ReturnType<ReturnType<typeof getCodePlatform>['listRepositories']>>;
+  try {
+    page = await getCodePlatform(instance.provider).listRepositories({
+      instanceUrl: instance.instanceUrl, repository: '', token: decryptCodePlatformCredential(instance.credentialEncrypted!),
+    }, search.trim().slice(0, 200));
+  } catch (error) {
+    throw error instanceof DomainError ? error : externalFailure();
+  }
+  const [assigned, connected] = await Promise.all([
+    db.select({ name: codeRepositories.name, externalId: codeRepositories.externalId }).from(codeRepositoryAssignments)
+      .innerJoin(codeRepositories, and(eq(codeRepositories.tenantId, codeRepositoryAssignments.tenantId), eq(codeRepositories.id, codeRepositoryAssignments.repositoryId)))
+      .where(and(eq(codeRepositoryAssignments.tenantId, actor.tenantId), eq(codeRepositoryAssignments.projectId, projectId), eq(codeRepositoryAssignments.instanceId, instanceId))),
+    db.select({ name: codeRepositories.name, externalId: codeRepositories.externalId }).from(codeConnections)
+      .innerJoin(codeRepositories, and(eq(codeRepositories.tenantId, codeConnections.tenantId), eq(codeRepositories.id, codeConnections.repositoryId)))
+      .where(and(eq(codeConnections.tenantId, actor.tenantId), eq(codeConnections.projectId, projectId), eq(codeConnections.instanceId, instanceId))),
+  ]);
+  // A listed repository matches a stored row by platform id once known, otherwise by name.
+  const keys = (rows: Array<{ name: string; externalId: string | null }>) => new Set(rows.flatMap(row => [
+    `name:${row.name.toLowerCase()}`, ...(row.externalId ? [`id:${row.externalId}`] : []),
+  ]));
+  const assignedKeys = keys(assigned);
+  const connectedKeys = keys(connected);
+  const holds = (set: Set<string>, repository: { id: string; name: string }) => set.has(`id:${repository.id}`) || set.has(`name:${repository.name.toLowerCase()}`);
+  return {
+    complete: page.complete,
+    repositories: page.repositories.map(repository => ({
+      ...repository, assigned: holds(assignedKeys, repository), connected: holds(connectedKeys, repository),
+    })),
+  };
+}
+
+const CANDIDATE_PULLS = 3;
+/**
+ * Checks reported on the repository's most recent PRs, for a project manager to pick the ones to require instead of
+ * typing names and publisher identities. Reads with the token the connection uses or will use.
+ */
+export async function listCodeCheckCandidates(
+  runtime: Runtime,
+  work: WorkService,
+  actor: Actor,
+  projectId: string,
+  input: CodeCheckCandidatesInput,
+): Promise<CodeCheckCandidateList> {
+  const parsed = codeCheckCandidatesSchema.parse(input);
+  const db = moduleReadDatabase(runtime);
+  const authorization = await work.requireProject(actor, projectId);
+  if (authorization.membership.role !== 'manager') throw new DomainError(403, 'PROJECT_MANAGER_REQUIRED', '只有项目管理员可以配置检查');
+  let provider: Connection['provider'];
+  let access: CodePlatformAccess;
+  if ('connectionId' in parsed) {
+    const [connection] = await db.select().from(codeConnections).where(and(
+      eq(codeConnections.tenantId, actor.tenantId), eq(codeConnections.id, parsed.connectionId), eq(codeConnections.projectId, projectId),
+    ));
+    if (!connection) throw new DomainError(404, 'CODE_CONNECTION_NOT_FOUND', '代码连接不存在');
+    provider = connection.provider;
+    access = await connectionAccess(db, connection);
+  } else {
+    const [instance] = await db.select().from(codePlatformInstances)
+      .where(and(eq(codePlatformInstances.tenantId, actor.tenantId), eq(codePlatformInstances.id, parsed.instanceId)));
+    if (!instance?.enabled) throw new DomainError(409, 'CODE_PLATFORM_INSTANCE_DISABLED', '代码平台实例不存在或已被组织管理员停用');
+    provider = instance.provider;
+    let token = parsed.token;
+    if (!token) {
+      // The organization token reads what it would read for the connection: an assigned repository, or any with the capability.
+      if (!sharesCredential(instance)) throw new DomainError(400, 'CODE_CONNECTION_TOKEN_REQUIRED', '该代码平台实例未共享组织令牌，请先填写访问令牌');
+      const known = await existingRepositoryNamed(db, actor.tenantId, instance.id, parsed.repository);
+      const assigned = known ? await projectAssignment(db, actor.tenantId, projectId, known.id) : null;
+      if (!assigned && !await mayConnectOrganizationRepositories(work, actor, db)) {
+        throw new DomainError(403, 'CODE_REPOSITORY_NOT_ASSIGNED', '组织管理员未把该仓库分配给本项目，不能使用组织令牌读取；请提供项目自己的访问令牌');
+      }
+      token = decryptCodePlatformCredential(instance.credentialEncrypted!);
+    }
+    access = { instanceUrl: instance.instanceUrl, repository: parsed.repository, token };
+  }
+  const plugin = getCodePlatform(provider);
+  let numbers: number[];
+  try {
+    numbers = await plugin.listRecentPullNumbers(access, CANDIDATE_PULLS);
+  } catch (error) {
+    throw error instanceof DomainError ? error : externalFailure();
+  }
+  const read = await Promise.allSettled(numbers.map(number => plugin.readPullRequest(access, number)));
+  const checks = new Map<string, CodeCheckCandidate>();
+  const unattributed = new Set<string>();
+  read.forEach((result, index) => {
+    if (result.status !== 'fulfilled') return;
+    for (const check of result.value.checks) {
+      if (!check.publisher) { unattributed.add(check.name); continue; }
+      const key = `${check.name}\u0000${check.publisher}`;
+      // Newest PR first: the first sighting is the latest.
+      if (!checks.has(key)) {
+        checks.set(key, {
+          name: check.name, publisher: check.publisher, source: checkPublisherSource(provider, check.publisher),
+          state: check.state, seenAt: check.updatedAt, pullNumber: numbers[index]!,
+        });
+      }
+    }
+  });
+  if (numbers.length > 0 && read.every(result => result.status === 'rejected')) {
+    const failure = (read[0] as PromiseRejectedResult).reason;
+    throw failure instanceof DomainError ? failure : externalFailure();
+  }
+  for (const check of checks.values()) unattributed.delete(check.name);
+  return {
+    checks: [...checks.values()].sort((left, right) => left.name.localeCompare(right.name) || left.publisher.localeCompare(right.publisher)),
+    pullNumbers: numbers,
+    unattributed: [...unattributed].sort(),
   };
 }
 
@@ -827,6 +1021,7 @@ export async function createCodeConnection(
   if (!codePlatformEncryptionAvailable()) {
     throw new DomainError(503, 'CODE_PLATFORM_CREDENTIALS_UNAVAILABLE', '代码平台凭据加密密钥尚未配置');
   }
+  const selfAssigned = parsed.token ? false : await organizationRepositoryToSelfAssign(runtime, work, actor, projectId, parsed.instanceId, parsed.repository);
   return tenantTransaction(runtime, actor, 'work', 'work.code_connection.create', async tx => {
     await work.requireWritableProject(actor, projectId, true, tx);
     const readerIds = await validateReaderIds(tx, actor, projectId, parsed.readerIds, true);
@@ -840,7 +1035,20 @@ export async function createCodeConnection(
     }
     getCodePlatform(instance.provider);
     const repository = await repositoryNamed(tx, actor.tenantId, instance.id, parsed.repository);
-    if (!parsed.token) await assertRepositoryAssigned(tx, actor.tenantId, projectId, repository.id);
+    if (!parsed.token && !await projectAssignment(tx, actor.tenantId, projectId, repository.id)) {
+      // Unassigned: only a manager allowed to connect organization repositories, for a repository the token was just seen to read.
+      if (!selfAssigned || !await mayConnectOrganizationRepositories(work, actor, tx)) {
+        await assertRepositoryAssigned(tx, actor.tenantId, projectId, repository.id);
+      } else {
+        await tx.insert(codeRepositoryAssignments).values({
+          tenantId: actor.tenantId, instanceId: instance.id, repositoryId: repository.id, repository: repository.name, projectId, createdBy: actor.personId,
+        }).onConflictDoNothing();
+        await tx.insert(auditEvents).values({
+          tenantId: actor.tenantId, actorId: actor.personId, action: 'code_repository.assignments_changed', entityId: instance.id,
+          details: { repository: repository.name, repositoryId: repository.id, addedProjectIds: [projectId], removedProjectIds: [], selfService: true },
+        });
+      }
+    }
     const [connection] = await tx.insert(codeConnections).values({
       id: randomUUID(),
       tenantId: actor.tenantId,
@@ -853,7 +1061,7 @@ export async function createCodeConnection(
       repository: parsed.repository,
       credentialEncrypted: parsed.token ? encryptCodePlatformCredential(parsed.token) : '',
       readerIds,
-      targetBranch: parsed.targetBranch,
+      deliveryBranches: normalizeDeliveryBranches(parsed.deliveryBranches),
       requiredChecks: sortedChecks(parsed.requiredChecks),
       checksExemptionReason: parsed.checksExemptionReason,
       enabled: parsed.enabled,
@@ -888,7 +1096,8 @@ export async function updateCodeConnection(
     if (connection.rowVersion !== parsed.version) throw new DomainError(409, 'CODE_CONNECTION_VERSION_CONFLICT', '代码连接已被其他操作更新，请刷新后重试');
     const readerIds = await validateReaderIds(tx, actor, connection.projectId, parsed.readerIds, false);
     const requiredChecks = sortedChecks(parsed.requiredChecks);
-    if (!parsed.token && connection.name === parsed.name && connection.targetBranch === parsed.targetBranch
+    const deliveryBranches = normalizeDeliveryBranches(parsed.deliveryBranches);
+    if (!parsed.token && connection.name === parsed.name && stableJson(connection.deliveryBranches) === stableJson(deliveryBranches)
       && connection.checksExemptionReason === parsed.checksExemptionReason && connection.enabled === parsed.enabled
       && stableJson(connection.readerIds) === stableJson(readerIds)
       && stableJson(connection.requiredChecks) === stableJson(requiredChecks)) {
@@ -897,7 +1106,7 @@ export async function updateCodeConnection(
     const [updated] = await tx.update(codeConnections).set({
       name: parsed.name,
       readerIds,
-      targetBranch: parsed.targetBranch,
+      deliveryBranches,
       requiredChecks,
       checksExemptionReason: parsed.checksExemptionReason,
       enabled: parsed.enabled,
@@ -915,7 +1124,7 @@ export async function updateCodeConnection(
     if (!updated) throw new DomainError(409, 'CODE_CONNECTION_VERSION_CONFLICT', '代码连接已被其他操作更新，请刷新后重试');
     await tx.insert(auditEvents).values({
       tenantId: actor.tenantId, actorId: actor.personId, action: 'code_connection.updated', entityId: updated.id,
-      details: { projectId: updated.projectId, readerIds, enabled: updated.enabled, targetBranch: updated.targetBranch },
+      details: { projectId: updated.projectId, readerIds, enabled: updated.enabled, deliveryBranches: updated.deliveryBranches },
     });
     return connectionView(updated, true);
   });
@@ -1061,7 +1270,7 @@ export async function getCodeDecisionEvidence(
         connectionName: reference.connectionName,
         provider: reference.provider,
         number: reference.number,
-        targetBranch: reference.targetBranch,
+        deliveryBranches: reference.deliveryBranches ?? (reference.targetBranch ? [reference.targetBranch] : []),
         requiredChecks: sortedChecks(reference.requiredChecks),
         checksExemptionReason: reference.checksExemptionReason,
         observation: {

@@ -10,6 +10,7 @@ export const accessCapabilitySchema = z.enum([
   'automation.create',
   'data.export',
   'audit.read',
+  'code.repository.connect',
 ]);
 export type AccessCapability = z.infer<typeof accessCapabilitySchema>;
 
@@ -19,6 +20,10 @@ export const accessCapabilityLabels: Record<AccessCapability, { name: string; de
   'automation.create': { name: '创建自动化', description: '可创建定时或事件触发的自动化与 Agent 任务，以本人身份运行。' },
   'data.export': { name: '导出数据', description: '可按自身权限范围导出工作项、周报与工时。' },
   'audit.read': { name: '查看审计记录', description: '可检索组织内的操作与 Agent 执行记录。' },
+  'code.repository.connect': {
+    name: '连接组织仓库',
+    description: '在自己管理的项目中，可从共享了组织令牌的代码平台实例上直接选择仓库连接，无需组织管理员事先分配；连接时自动记为分配，组织管理员可在「仓库与项目」中查看和收回。',
+  },
 };
 
 /**

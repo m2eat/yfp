@@ -96,7 +96,11 @@ import {
   type PlanBaselinePreviewInput,
   type PlanBaselineApproveInput,
   type PlanBaselineCompareInput,
+  type AccessCapability,
   type CodeConnectionList,
+  type CodeProjectRepositoryList,
+  type CodeCheckCandidateList,
+  type CodeCheckCandidatesInput,
   type CodeConnectionView,
   type CreateCodeConnectionInput,
   type DecideCodeReviewInput,
@@ -253,6 +257,7 @@ import {
   tenantTransaction,
   readModuleAvailability,
   withTenantInvocation,
+  type ModuleTransaction,
 } from './tenant-transaction.js';
 import { computeFlowMetrics } from './flow-metrics.js';
 import type { NotificationEventInput } from './notification-events.js';
@@ -285,6 +290,8 @@ import {
   getCodeDecisionEvidence as getCodeDecisionEvidenceQuery,
   linkCodePull as linkCodePullCommand,
   listCodeConnections as listCodeConnectionsQuery,
+  listProjectCodeRepositories as listProjectCodeRepositoriesQuery,
+  listCodeCheckCandidates as listCodeCheckCandidatesQuery,
   refreshCodeReview as refreshCodeReviewCommand,
   refreshCodeReviewForCompletion,
   unlinkCodePull as unlinkCodePullCommand,
@@ -493,8 +500,12 @@ function assertHandlerRoleFits(stage: IssueStatus, role: IssueRole | null): void
   if (role && (stage === 'done' || stage === 'cancelled')) throw new DomainError(409, 'HANDLER_ROLE_CLOSED_STAGE', '已结束阶段的状态没有处理人');
 }
 
+/** Role capabilities as the access service resolves them; work only asks, it does not own them. */
+export type CapabilityReader = { hasCapability(actor: Actor, capability: AccessCapability, db?: Runtime['db'] | ModuleTransaction): Promise<boolean> };
+
 export class WorkService {
   private managementScanScheduler: ManagementEventScanScheduler | null = null;
+  private capabilities: CapabilityReader | null = null;
 
   constructor(
     private readonly runtime: Runtime,
@@ -503,6 +514,15 @@ export class WorkService {
 
   setManagementScanScheduler(scheduler: ManagementEventScanScheduler): void {
     this.managementScanScheduler = scheduler;
+  }
+
+  setCapabilityReader(reader: CapabilityReader): void {
+    this.capabilities = reader;
+  }
+
+  /** Whether the actor holds the role capability; false until the access service is wired in. */
+  hasCapability(actor: Actor, capability: AccessCapability, db?: Runtime['db'] | ModuleTransaction): Promise<boolean> {
+    return this.capabilities ? this.capabilities.hasCapability(actor, capability, db) : Promise.resolve(false);
   }
 
   withCommand<T>(actor: Actor, action: string, command: () => Promise<T>): Promise<T> {
@@ -531,6 +551,14 @@ export class WorkService {
 
   listCodeConnections(actor: Actor, projectId: string): Promise<CodeConnectionList> {
     return listCodeConnectionsQuery(this.runtime, this, actor, projectId);
+  }
+
+  listProjectCodeRepositories(actor: Actor, projectId: string, instanceId: string, search: string): Promise<CodeProjectRepositoryList> {
+    return listProjectCodeRepositoriesQuery(this.runtime, this, actor, projectId, instanceId, search);
+  }
+
+  listCodeCheckCandidates(actor: Actor, projectId: string, input: CodeCheckCandidatesInput): Promise<CodeCheckCandidateList> {
+    return listCodeCheckCandidatesQuery(this.runtime, this, actor, projectId, input);
   }
 
   createCodeConnection(actor: Actor, projectId: string, input: CreateCodeConnectionInput): Promise<CodeConnectionView> {

@@ -184,7 +184,7 @@ function LinkDialog({
         <p>关联会以当前需求版本 v{issueVersion} 保存。随后请使用“刷新实际证据”读取平台当前状态；保存关联不代表证据读取成功。不会执行平台写入、评论、合并或运行仓库代码。</p>
         {connections.isError ? <Banner bordered description={errorMessage(connections.error, "无法读取可管理代码连接")} fullMode={false} title="连接列表不可用" type="danger" /> : null}
         <Form<LinkValues> autoScrollToError className="code-review-dialog__form" initValues={{ connectionId: undefined, number: "" }} key={`${open ? "open" : "closed"}:${formEpoch}`} onSubmit={submit} onSubmitFail={focusFirstInvalidField}>
-          <Form.Select disabled={connections.isPending || link.isPending || usableConnections.length === 0} field="connectionId" label="已启用的代码连接" optionList={usableConnections.map(connection => ({ label: `${connection.name} · ${connection.repository} → ${connection.targetBranch}`, value: connection.id }))} rules={[{ message: "请选择代码连接。", required: true }]} />
+          <Form.Select disabled={connections.isPending || link.isPending || usableConnections.length === 0} field="connectionId" label="已启用的代码连接" optionList={usableConnections.map(connection => ({ label: `${connection.name} · ${connection.repository} → ${connection.deliveryBranches.length ? connection.deliveryBranches.join("、") : "任意分支"}`, value: connection.id }))} rules={[{ message: "请选择代码连接。", required: true }]} />
           <Form.Input disabled={link.isPending} field="number" label="PR/MR 编号" maxLength={10} placeholder="例如：318" rules={[{ message: "请输入正整数编号。", required: true }]} />
           {connections.isSuccess && usableConnections.length === 0 ? <Banner bordered description="没有已启用且你可管理的代码连接。请由连接管理员先完成实际检查，或核对自身连接管理资格。" fullMode={false} title="没有可关联连接" type="warning" /> : null}
           {formError ? <Banner bordered description={formError} fullMode={false} title="关联未完成" type="danger" /> : null}
@@ -217,8 +217,8 @@ function HistoricalDecisionEvidenceDialog({ decision, issueId, onClose }: {
         {evidence.data.links.length ? evidence.data.links.map(link => <article className="code-review-history-evidence__link" key={`${link.connectionName}:${link.number}:${link.observation.id}`}>
           <header><div><Tag color="blue" size="small" type="light">{link.provider === "github" ? "GitHub" : link.provider === "gitlab" ? "GitLab" : "Gitea"}</Tag><h3>{link.connectionName} · PR/MR #{link.number}</h3></div><span>冻结观察：{formatDateTime(link.observation.observedAt)}</span></header>
           <dl className="code-review-history-evidence__policy">
-            <div><dt>冻结的目标分支</dt><dd>{link.targetBranch}</dd></div>
-            <div><dt>冻结的连接策略</dt><dd>{link.requiredChecks.length ? <ul>{link.requiredChecks.map(check => <li key={`${check.name}:${check.publisher}`}><strong>{check.name}</strong> · 发布者身份 {check.publisher}</li>)}</ul> : <>免检：{link.checksExemptionReason}</>}</dd></div>
+            <div><dt>冻结的交付分支</dt><dd>{link.deliveryBranches.length ? link.deliveryBranches.join("、") : "任意分支"}</dd></div>
+            <div><dt>冻结的连接策略</dt><dd>{link.requiredChecks.length ? <ul>{link.requiredChecks.map(check => <li key={`${check.name}:${check.publisher}`}><strong>{check.name}</strong> · 发布者身份 {check.publisher}</li>)}</ul> : link.checksExemptionReason ? <>免检：{link.checksExemptionReason}</> : <>尚未配置必需检查</>}</dd></div>
             <div><dt>连接配置版本</dt><dd>v{link.observation.connectionVersion}</dd></div>
             <div><dt>冻结观察哈希</dt><dd><code>{link.observation.contentHash}</code></dd></div>
           </dl>

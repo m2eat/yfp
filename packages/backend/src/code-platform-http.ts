@@ -158,6 +158,18 @@ export async function readRepositoryPages(
   return { repositories, complete: false };
 }
 
+/** PR (or merge request IID) numbers from a platform's list response, in its order, at most `limit`. */
+export function listedPullNumbers(data: unknown, numberField: string, limit: number): number[] {
+  if (!Array.isArray(data)) return [];
+  const numbers: number[] = [];
+  for (const item of data) {
+    const value = item && typeof item === 'object' ? (item as Record<string, unknown>)[numberField] : undefined;
+    if (typeof value === 'number' && Number.isSafeInteger(value) && value > 0 && !numbers.includes(value)) numbers.push(value);
+    if (numbers.length >= limit) break;
+  }
+  return numbers;
+}
+
 /** The repository fields the three platforms share in their list responses, under their own names. */
 export function listedRepository(item: Record<string, unknown>, nameField: string, urlField: string): CodeRepository | null {
   const id = typeof item.id === 'number' || typeof item.id === 'string' ? String(item.id) : '';

@@ -24,6 +24,9 @@ import type {
   BlockInput,
   CodeConnectionList,
   CodeConnectionView,
+  CodeProjectRepositoryList,
+  CodeCheckCandidateList,
+  CodeCheckCandidatesInput,
   CodeDecisionEvidenceView,
   CommitmentView,
   CreateCodeConnectionInput,
@@ -237,6 +240,10 @@ export const workApi = {
   scenario: (projectId: string) => request<WorkScenarioView>(`/projects/${projectId}/scenario`),
   updateScenario: (projectId: string, input: WorkScenarioUpdateInput, csrfToken: string) => request<WorkScenarioView>(`/projects/${projectId}/scenario`, { method: "PUT", csrfToken, body: input }),
   listCodeConnections: (projectId: string) => request<CodeConnectionList>(`/projects/${projectId}/code-connections`),
+  projectCodeRepositories: (projectId: string, instanceId: string, search: string) =>
+    request<CodeProjectRepositoryList>(`/projects/${projectId}/code-connections/instances/${instanceId}/repositories?q=${encodeURIComponent(search)}`),
+  codeCheckCandidates: (projectId: string, input: CodeCheckCandidatesInput, csrfToken: string) =>
+    request<CodeCheckCandidateList>(`/projects/${projectId}/code-connections/check-candidates`, { method: "POST", csrfToken, body: input }),
   createCodeConnection: (projectId: string, input: CreateCodeConnectionInput, csrfToken: string) => request<CodeConnectionView>(`/projects/${projectId}/code-connections`, { method: "POST", csrfToken, body: input }),
   updateCodeConnection: (connectionId: string, input: UpdateCodeConnectionInput, csrfToken: string) => request<CodeConnectionView>(`/code-connections/${connectionId}`, { method: "PUT", csrfToken, body: input }),
   checkCodeConnection: (connectionId: string, version: number, csrfToken: string) => request<CodeConnectionView>(`/code-connections/${connectionId}/check`, { method: "POST", csrfToken, body: { version } }),

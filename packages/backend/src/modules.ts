@@ -304,6 +304,7 @@ export function createBackend(runtime: Runtime, options: BackendOptions = {}): B
   const reportNotifications = new ReportNotificationService(runtime, reports, feishuCapabilities);
   const agent = new AgentService(runtime, agentRegistry, modelRegistry);
   const access = new AccessService(runtime, () => reports);
+  work.setCapabilityReader(access);
   const domainEvents = new DomainEventDispatcher(runtime);
   const codeWebhooks = new CodeWebhookService(runtime, work);
   const codeRepositorySync = new CodeRepositorySync(runtime);

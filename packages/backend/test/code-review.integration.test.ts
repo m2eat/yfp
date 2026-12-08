@@ -3,6 +3,7 @@ import { createServer, type Server, type ServerResponse } from 'node:http';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { and, desc, eq, sql } from 'drizzle-orm';
 import {
+  accessRoles,
   auditEvents,
   closeRuntime,
   codeCommitRefs,
@@ -18,6 +19,7 @@ import {
   codeWebhookDeliveries,
   createRuntime,
   domainEvents,
+  encryptCodePlatformCredential,
   issues,
   memberships,
   notificationDeliveries,
@@ -30,11 +32,12 @@ import {
   tenants,
   type Runtime,
 } from '@yfp/database';
-import type { Actor } from '@yfp/contracts';
+import { checkPublisherSource, deliveryBranchMatches, gitLabPipelineCheck, normalizeDeliveryBranches, type Actor } from '@yfp/contracts';
 import { WorkService } from '../src/work.js';
 import { CodeWebhookService, eventRepository, mentionedIssueKeys, normalizeCodeEvent, pushedCommits, verifyCodeWebhook } from '../src/code-webhooks.js';
 import { CodeRepositorySync, pullEvents } from '../src/code-repositories.js';
 import { CodePlatformInstanceService } from '../src/code-platform-instances.js';
+import { AccessService } from '../src/access.js';
 import { NotificationService } from '../src/notifications.js';
 import { DomainEventDispatcher } from '../src/domain-events.js';
 import { RetentionService } from '../src/retention.js';
@@ -63,6 +66,8 @@ class GitHubReviewProtocol {
   repositoryName = 'acme/repo';
   title = 'Provider-backed review fixture';
   reviews: unknown[] = [];
+  /** The repository's PR list, newest first; PRs other than 7 are not served, as if they could not be read. */
+  pullList: unknown[] = [{ number: 7 }, { number: 9 }];
   url = '';
 
   constructor() {
@@ -153,6 +158,7 @@ class GitHubReviewProtocol {
     if (url.pathname === '/api/v3/repos/acme/repo') return this.json(response, {
       id: 1, full_name: this.repositoryName, html_url: `${this.url}/${this.repositoryName}`, default_branch: 'main',
     });
+    if (url.pathname === '/api/v3/repos/acme/repo/pulls') return this.json(response, this.pullList);
     if (url.pathname === '/api/v3/repos/acme/repo/pulls/7') {
       this.pullRequestCount += 1;
       if (this.pullRequestCount >= 2) {
@@ -237,6 +243,7 @@ afterEach(async () => {
   protocol.repositoryName = 'acme/repo';
   protocol.title = 'Provider-backed review fixture';
   protocol.reviews = [];
+  protocol.pullList = [{ number: 7 }, { number: 9 }];
   protocol.merged = false;
   protocol.checkConclusion = 'success';
   protocol.lastAuthorization = null;
@@ -258,6 +265,7 @@ afterEach(async () => {
     await tx.delete(auditEvents).where(eq(auditEvents.tenantId, tenantId));
     await tx.delete(issues).where(eq(issues.tenantId, tenantId));
     await tx.delete(roleGrants).where(eq(roleGrants.tenantId, tenantId));
+    await tx.delete(accessRoles).where(eq(accessRoles.tenantId, tenantId));
     await tx.delete(memberships).where(eq(memberships.tenantId, tenantId));
     await tx.delete(projects).where(eq(projects.tenantId, tenantId));
     await tx.delete(people).where(eq(people.tenantId, tenantId));
@@ -319,7 +327,7 @@ async function fixture(): Promise<Fixture> {
 async function linkedIssue(f: Fixture) {
   const connection = await work.createCodeConnection(f.manager, f.projectId, {
     instanceId: f.instanceId, name: 'Loopback GitHub', repository: 'acme/repo', token: 'private-token',
-    readerIds: [f.manager.personId, f.reviewer.personId, f.acceptor.personId, f.readerWithoutDuty.personId], targetBranch: 'main',
+    readerIds: [f.manager.personId, f.reviewer.personId, f.acceptor.personId, f.readerWithoutDuty.personId], deliveryBranches: ['main'],
     requiredChecks: [{ name: 'verify', publisher: 'app:9' }], checksExemptionReason: '', enabled: true, authorized: true,
   });
   const issue = await work.createIssue(f.manager, f.projectId, {
@@ -337,7 +345,7 @@ describe('Code Review Work seam through the real code-platform HTTP adapter', ()
     const preview = await work.refreshCodeReview(f.reviewer, issue.id, { version: issue.rowVersion });
     const unchanged = await work.updateCodeConnection(f.manager, connection.id, {
       version: connection.version, name: connection.name, readerIds: [...connection.readerIds].reverse(),
-      targetBranch: connection.targetBranch, requiredChecks: connection.requiredChecks,
+      deliveryBranches: connection.deliveryBranches, requiredChecks: connection.requiredChecks,
       checksExemptionReason: connection.checksExemptionReason, enabled: connection.enabled, authorized: true,
     });
     expect(unchanged.version).toBe(connection.version);
@@ -458,21 +466,21 @@ describe('Code Review Work seam through the real code-platform HTTP adapter', ()
     await work.refreshCodeReview(f.acceptor, issue.id, { version: done.rowVersion });
     const frozen = await work.getCodeDecisionEvidence(f.acceptor, issue.id, approved.id);
     expect(frozen.links).toEqual([expect.objectContaining({
-      targetBranch: 'main',
+      deliveryBranches: ['main'],
       observation: expect.objectContaining({ snapshot: expect.objectContaining({ headSha: shaA }) }),
     })]);
     const disabled = await work.updateCodeConnection(f.manager, connection.id, {
       version: connection.version,
       name: connection.name,
       readerIds: connection.readerIds.filter(readerId => readerId !== f.acceptor.personId),
-      targetBranch: 'release',
+      deliveryBranches: ['release'],
       requiredChecks: connection.requiredChecks,
       checksExemptionReason: '',
       enabled: false,
       authorized: true,
     });
     const frozenAfterPolicyChange = await work.getCodeDecisionEvidence(f.manager, issue.id, approved.id);
-    expect(frozenAfterPolicyChange.links[0]?.targetBranch).toBe('main');
+    expect(frozenAfterPolicyChange.links[0]?.deliveryBranches).toEqual(['main']);
     await expect(work.getCodeDecisionEvidence(f.acceptor, issue.id, approved.id))
       .rejects.toMatchObject({ code: 'CODE_REPOSITORY_READER_REQUIRED' });
     await expect(work.refreshCodeReview(f.manager, issue.id, { version: done.rowVersion })).rejects.toMatchObject({ code: 'CODE_CONNECTION_DISABLED' });
@@ -531,7 +539,7 @@ describe('code-platform webhooks', () => {
     const webhooks = new CodeWebhookService(runtime, notifyingWork);
     const connection = await work.createCodeConnection(f.manager, f.projectId, {
       instanceId: f.instanceId, name: 'Loopback GitHub', repository: 'acme/repo', token: 'private-token',
-      readerIds: [f.manager.personId, f.reviewer.personId, f.acceptor.personId], targetBranch: 'main',
+      readerIds: [f.manager.personId, f.reviewer.personId, f.acceptor.personId], deliveryBranches: ['main'],
       requiredChecks: [{ name: 'verify', publisher: 'app:9' }], checksExemptionReason: '', enabled: true, authorized: true,
     });
     const issue = await work.createIssue(f.manager, f.projectId, {
@@ -583,7 +591,7 @@ describe('code-platform webhooks', () => {
     const webhooks = new CodeWebhookService(runtime, work);
     const connection = await work.createCodeConnection(f.manager, f.projectId, {
       instanceId: f.instanceId, name: 'Loopback GitHub', repository: 'acme/repo', token: 'private-token',
-      readerIds: [f.manager.personId], targetBranch: 'main', requiredChecks: [], checksExemptionReason: '无需检查', enabled: true, authorized: true,
+      readerIds: [f.manager.personId], deliveryBranches: ['main'], requiredChecks: [], checksExemptionReason: '无需检查', enabled: true, authorized: true,
     });
     const { secret } = await webhooks.rotateSecret(f.manager, connection.id);
     await webhooks.setAutoAdvance(f.manager, connection.id, true);
@@ -661,7 +669,7 @@ describe('code-platform webhooks', () => {
     const webhooks = new CodeWebhookService(runtime, work);
     const connection = await work.createCodeConnection(f.manager, f.projectId, {
       instanceId: f.instanceId, name: 'Loopback GitHub', repository: 'acme/repo', token: 'private-token',
-      readerIds: [f.manager.personId], targetBranch: 'main', requiredChecks: [], checksExemptionReason: '仅测试路由', enabled: true, authorized: true,
+      readerIds: [f.manager.personId], deliveryBranches: ['main'], requiredChecks: [], checksExemptionReason: '仅测试路由', enabled: true, authorized: true,
     });
     const issue = await work.createIssue(f.manager, f.projectId, {
       title: '统一回调', body: '', acceptance: '自动关联', priority: 'medium', estimateHours: 1, targetDate: null,
@@ -716,7 +724,7 @@ describe('organization code platform instances', () => {
 
     const input = {
       instanceId: f.instanceId, name: '共享令牌连接', repository: 'acme/repo', readerIds: [f.manager.personId, f.reviewer.personId],
-      targetBranch: 'main', requiredChecks: [{ name: 'verify', publisher: 'app:9' }], checksExemptionReason: '', enabled: true, authorized: true as const,
+      deliveryBranches: ['main'], requiredChecks: [{ name: 'verify', publisher: 'app:9' }], checksExemptionReason: '', enabled: true, authorized: true as const,
     };
     await expect(work.createCodeConnection(f.manager, f.projectId, input)).rejects.toMatchObject({ code: 'CODE_CONNECTION_TOKEN_REQUIRED' });
     const shared = await admins.update(f.manager, f.instanceId, { name: 'Loopback GitHub', token: 'org-token', shareCredential: true, enabled: true, version: 1 });
@@ -763,6 +771,124 @@ describe('organization code platform instances', () => {
     const current = await work.getCodeReview(f.reviewer, issue.id);
     await expect(work.refreshCodeReview(f.reviewer, issue.id, { version: current.issueVersion })).rejects.toMatchObject({ code: 'CODE_PLATFORM_INSTANCE_DISABLED' });
     expect((await work.listCodeConnections(f.manager, f.projectId)).instances.map(option => option.name)).toEqual(['自建 Gitea']);
+  });
+});
+
+describe('delivery branches', () => {
+  it('matches exact names and * patterns, and any branch when none are named', () => {
+    expect(deliveryBranchMatches([], 'feature/x')).toBe(true);
+    expect(deliveryBranchMatches(['main', 'develop'], 'develop')).toBe(true);
+    expect(deliveryBranchMatches(['main'], 'main-old')).toBe(false);
+    expect(deliveryBranchMatches(['release/*'], 'release/2026.11')).toBe(true);
+    expect(deliveryBranchMatches(['release/*'], 'hotfix/release')).toBe(false);
+    expect(deliveryBranchMatches(['v1.*'], 'v1x2')).toBe(false);
+    expect(normalizeDeliveryBranches([' main ', 'main', '', 'develop'])).toEqual(['main', 'develop']);
+  });
+
+  it('counts a merged PR as delivered only into the connection\'s delivery branches', async () => {
+    const f = await fixture();
+    const { connection, issue } = await linkedIssue(f);
+    protocol.merged = true;
+    let review = await work.refreshCodeReview(f.reviewer, issue.id, { version: issue.rowVersion });
+    expect(review.blockers).not.toContain('CODE_TARGET_BRANCH_MISMATCH');
+    let version = connection.version;
+    const branchesBlock = async (deliveryBranches: string[]) => {
+      const updated = await work.updateCodeConnection(f.manager, connection.id, {
+        version, name: connection.name, readerIds: connection.readerIds, deliveryBranches,
+        requiredChecks: connection.requiredChecks, checksExemptionReason: '', enabled: true, authorized: true,
+      });
+      version = updated.version;
+      review = await work.refreshCodeReview(f.reviewer, issue.id, { version: review.issueVersion });
+      return { updated, blocked: review.blockers.includes('CODE_TARGET_BRANCH_MISMATCH') };
+    };
+    expect(await branchesBlock(['develop', 'release/*'])).toMatchObject({ blocked: true, updated: { deliveryBranches: ['develop', 'release/*'] } });
+    expect(await branchesBlock(['ma*', 'ma*'])).toMatchObject({ blocked: false, updated: { deliveryBranches: ['ma*'] } });
+    expect(await branchesBlock([])).toMatchObject({ blocked: false, updated: { deliveryBranches: [] } });
+  });
+});
+
+describe('choosing required checks', () => {
+  it('names who reports a check in words', () => {
+    expect(checkPublisherSource('github', 'app:15368')).toBe('GitHub Actions');
+    expect(checkPublisherSource('github', 'app:9')).toBe('GitHub 应用 #9');
+    expect(checkPublisherSource('gitlab', 'project:42:merge_request_event')).toBe('合并请求流水线（项目 #42）');
+    expect(checkPublisherSource('gitea', 'user:3')).toBe('提交状态（账号 #3）');
+    expect(gitLabPipelineCheck('42')).toEqual({ name: 'pipeline', publisher: 'project:42:merge_request_event' });
+  });
+
+  it('lets a connection wait for checks, and offers the checks recent PRs reported to project managers', async () => {
+    const f = await fixture();
+    const later = await work.createCodeConnection(f.manager, f.projectId, {
+      instanceId: f.instanceId, name: '稍后配置', repository: 'acme/repo', token: 'private-token', readerIds: [f.manager.personId],
+      deliveryBranches: ['main'], requiredChecks: [], checksExemptionReason: '', enabled: true, authorized: true,
+    });
+    expect(later).toMatchObject({ requiredChecks: [], checksExemptionReason: '' });
+
+    const expected = { checks: [{ name: 'verify', publisher: 'app:9', source: 'GitHub 应用 #9', state: 'success', seenAt: '2026-11-02T00:01:00.000Z', pullNumber: 7 }], pullNumbers: [7, 9], unattributed: [] };
+    expect(await work.listCodeCheckCandidates(f.manager, f.projectId, { connectionId: later.id })).toEqual(expected);
+    protocol.lastAuthorization = null;
+    expect(await work.listCodeCheckCandidates(f.manager, f.projectId, { instanceId: f.instanceId, repository: 'acme/repo', token: 'new-token' })).toEqual(expected);
+    expect(protocol.lastAuthorization).toBe('Bearer new-token');
+    await expect(work.listCodeCheckCandidates(f.manager, f.projectId, { instanceId: f.instanceId, repository: 'acme/repo' }))
+      .rejects.toMatchObject({ code: 'CODE_CONNECTION_TOKEN_REQUIRED' });
+    await expect(work.listCodeCheckCandidates(f.reviewer, f.projectId, { connectionId: later.id })).rejects.toMatchObject({ code: 'PROJECT_MANAGER_REQUIRED' });
+
+    protocol.pullList = [];
+    expect(await work.listCodeCheckCandidates(f.manager, f.projectId, { connectionId: later.id })).toEqual({ checks: [], pullNumbers: [], unattributed: [] });
+
+    const configured = await work.updateCodeConnection(f.manager, later.id, {
+      version: later.version, name: '稍后配置', readerIds: [f.manager.personId], deliveryBranches: ['main'],
+      requiredChecks: [{ name: 'verify', publisher: 'app:9' }], checksExemptionReason: '', enabled: true, authorized: true,
+    });
+    expect(configured.requiredChecks).toEqual([{ name: 'verify', publisher: 'app:9' }]);
+  });
+});
+
+describe('connecting organization repositories without an assignment', () => {
+  it('lets project managers holding the capability pick and connect what the shared token reads, recording the assignment', async () => {
+    const f = await fixture();
+    const capable = new WorkService(runtime);
+    capable.setCapabilityReader(new AccessService(runtime, () => { throw new Error('No report grants in this fixture'); }));
+    await runtime.db.update(codePlatformInstances).set({ credentialEncrypted: encryptCodePlatformCredential('org-token'), shareCredential: true })
+      .where(eq(codePlatformInstances.id, f.instanceId));
+    const input = {
+      instanceId: f.instanceId, name: '组织仓库', repository: 'acme/repo', readerIds: [f.manager.personId],
+      deliveryBranches: ['main'], requiredChecks: [], checksExemptionReason: '仅试用', enabled: true, authorized: true as const,
+    };
+
+    // Without the capability (no access service wired) only assigned repositories may use the organization token.
+    expect((await work.listCodeConnections(f.manager, f.projectId)).instances[0]).toMatchObject({ sharedCredential: true, browseRepositories: false });
+    await expect(work.listProjectCodeRepositories(f.manager, f.projectId, f.instanceId, '')).rejects.toMatchObject({ code: 'CODE_REPOSITORY_CONNECT_FORBIDDEN' });
+    await expect(work.createCodeConnection(f.manager, f.projectId, input)).rejects.toMatchObject({ code: 'CODE_REPOSITORY_NOT_ASSIGNED' });
+
+    // Project managers hold it by default; members never list repositories.
+    expect((await capable.listCodeConnections(f.manager, f.projectId)).instances[0]).toMatchObject({ browseRepositories: true });
+    await expect(capable.listProjectCodeRepositories(f.reviewer, f.projectId, f.instanceId, '')).rejects.toMatchObject({ code: 'PROJECT_MANAGER_REQUIRED' });
+    expect(await capable.listProjectCodeRepositories(f.manager, f.projectId, f.instanceId, '')).toEqual({ complete: true, repositories: [
+      expect.objectContaining({ name: 'acme/repo', defaultBranch: 'main', assigned: false, connected: false }),
+      expect.objectContaining({ name: 'acme/other', assigned: false, connected: false }),
+    ] });
+    expect(protocol.lastAuthorization).toBe('Bearer org-token');
+
+    await expect(capable.createCodeConnection(f.manager, f.projectId, { ...input, repository: 'acme/missing' }))
+      .rejects.toMatchObject({ code: 'CODE_REPOSITORY_NOT_VISIBLE' });
+    const connection = await capable.createCodeConnection(f.manager, f.projectId, input);
+    expect(connection).toMatchObject({ usesSharedCredential: true, repository: 'acme/repo' });
+    expect(await runtime.db.select({ projectId: codeRepositoryAssignments.projectId, createdBy: codeRepositoryAssignments.createdBy })
+      .from(codeRepositoryAssignments).where(eq(codeRepositoryAssignments.tenantId, f.tenantId)))
+      .toEqual([{ projectId: f.projectId, createdBy: f.manager.personId }]);
+    const [audit] = await runtime.db.select().from(auditEvents).where(and(
+      eq(auditEvents.tenantId, f.tenantId), eq(auditEvents.action, 'code_repository.assignments_changed'),
+    ));
+    expect(audit?.details).toMatchObject({ repository: 'acme/repo', addedProjectIds: [f.projectId], selfService: true });
+    expect((await capable.listProjectCodeRepositories(f.manager, f.projectId, f.instanceId, 'repo')).repositories)
+      .toEqual([expect.objectContaining({ name: 'acme/repo', assigned: true, connected: true })]);
+
+    // The organization can take the capability away from project managers; assignments then come from admins again.
+    await runtime.db.insert(accessRoles).values({ tenantId: f.tenantId, key: 'work.project-manager', capabilities: ['automation.create'] });
+    expect((await capable.listCodeConnections(f.manager, f.projectId)).instances[0]).toMatchObject({ browseRepositories: false });
+    await expect(capable.createCodeConnection(f.manager, f.projectId, { ...input, name: '另一个', repository: 'acme/other' }))
+      .rejects.toMatchObject({ code: 'CODE_REPOSITORY_NOT_ASSIGNED' });
   });
 });
 
@@ -825,7 +951,7 @@ describe('repository identity and PR records', () => {
     const webhooks = new CodeWebhookService(runtime, work);
     await work.createCodeConnection(f.manager, f.projectId, {
       instanceId: f.instanceId, name: 'Loopback GitHub', repository: 'acme/repo', token: 'private-token',
-      readerIds: [f.manager.personId], targetBranch: 'main', requiredChecks: [], checksExemptionReason: '仅测试记录', enabled: true, authorized: true,
+      readerIds: [f.manager.personId], deliveryBranches: ['main'], requiredChecks: [], checksExemptionReason: '仅测试记录', enabled: true, authorized: true,
     });
     await runtime.db.update(codeRepositories).set({ externalId: '1' }).where(eq(codeRepositories.tenantId, f.tenantId));
     const { secret } = await admins.rotateWebhookSecret(f.manager, f.instanceId);

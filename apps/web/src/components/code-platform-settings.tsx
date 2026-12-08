@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { IconBranch, IconEditStroked, IconLink, IconPlus, IconRefresh, IconSearch } from "@douyinfe/semi-icons";
 import { Banner, Button, Form, Input, Modal, Select, Table, Tag, Toast, Typography } from "@douyinfe/semi-ui";
-import type { CodePlatformConnectionSummary, CodePlatformId, CodePlatformInstanceView, CodePlatformSettingsView, CodeWebhookDeliveryView } from "@yfp/contracts";
+import type { CodeInstanceRepositoryList, CodePlatformConnectionSummary, CodePlatformId, CodePlatformInstanceView, CodePlatformSettingsView, CodeWebhookDeliveryView } from "@yfp/contracts";
 
 import { useWorkspace } from "@/components/workspace";
 import { ErrorPanel, LoadingPanel } from "@/components/states";
@@ -11,6 +11,7 @@ import { formatDateTime } from "@/lib/format";
 import { modalBodyStyle } from "@/lib/form";
 
 const queryKey = ["codePlatforms"];
+const repositoryPageSize = 20;
 const modalWidth = "min(600px, calc(100vw - 32px))";
 
 /** Where to add one webhook covering every repository of an organization, group or instance. */
@@ -151,15 +152,22 @@ function RepositoryAssignmentDialog({ instance, settings }: { instance: CodePlat
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState("");
   const [search, setSearch] = useState("");
+  // Controlled, so saving an assignment keeps the page; it changes only by paging or a new filter.
+  const [page, setPage] = useState(1);
   const listKey = ["codePlatformRepositories", instance.id, search];
   const repositories = useQuery({
     queryKey: listKey, queryFn: () => api.codePlatformRepositories(instance.id, search), enabled: open && instance.credentialConfigured, retry: false,
   });
   const assign = useMutation({
     mutationFn: (input: { repository: string; projectIds: string[] }) => api.setCodeRepositoryAssignments(instance.id, session.csrfToken, input),
-    onSuccess: () => {
+    onSuccess: (_assignments, input) => {
+      // Other filters read the platform again when shown; this one is updated in place instead of listing every page again.
+      void queryClient.invalidateQueries({ queryKey: ["codePlatformRepositories", instance.id], refetchType: "none" });
+      queryClient.setQueryData<CodeInstanceRepositoryList>(listKey, current => current && {
+        ...current,
+        repositories: current.repositories.map(repository => repository.name === input.repository ? { ...repository, projectIds: input.projectIds } : repository),
+      });
       void queryClient.invalidateQueries({ queryKey });
-      void queryClient.invalidateQueries({ queryKey: ["codePlatformRepositories", instance.id] });
     },
     onError: (failure) => Toast.error(errorMessage(failure, "保存分配失败")),
   });
@@ -176,14 +184,15 @@ function RepositoryAssignmentDialog({ instance, settings }: { instance: CodePlat
   }
   const projectOptions = settings.projects.map(project => ({ label: `${project.name}${project.key ? ` · ${project.key}` : ""}`, value: project.id }));
   const assignedCount = new Set(assignedHere.map(row => row.repository.toLowerCase())).size;
+  const currentPage = Math.min(page, Math.max(1, Math.ceil(rows.length / repositoryPageSize)));
   return <>
-    <Button icon={<IconBranch />} onClick={() => setOpen(true)} size="small" theme="borderless">仓库与项目{assignedCount > 0 ? ` · ${assignedCount}` : ""}</Button>
+    <Button icon={<IconBranch />} onClick={() => { setPage(1); setOpen(true); }} size="small" theme="borderless">仓库与项目{assignedCount > 0 ? ` · ${assignedCount}` : ""}</Button>
     <Modal bodyStyle={modalBodyStyle} centered footer={null} onCancel={() => setOpen(false)} title={`仓库与项目：${instance.name}`} visible={open} width="min(880px, calc(100vw - 32px))">
       <div className="grid gap-3">
-        <p className="text-sm text-muted-foreground">把仓库分配给项目后，该项目管理员可直接用组织令牌连接它；未分配的仓库只能由项目提供自己的令牌连接。可查看代码评审的成员、目标分支和检查要求仍由项目管理员在项目「集成」中设置。</p>
+        <p className="text-sm text-muted-foreground">把仓库分配给项目后，该项目管理员可直接用组织令牌连接它。角色具有「连接组织仓库」能力的项目管理员（默认项目负责人，在「访问授权」中调整）也可以自己选择仓库连接，连接时自动记为分配，并显示在这里；其余情况下，未分配的仓库只能由项目提供自己的令牌连接。可查看代码评审的成员、目标分支和检查要求仍由项目管理员在项目「集成」中设置。</p>
         {!instance.credentialConfigured ? <Banner bordered closeIcon={null} description="该实例还没有组织令牌，无法读取仓库列表。可先在「编辑」中填写令牌；已分配的仓库仍列在下方。" fullMode={false} type="warning" /> : null}
         {instance.credentialConfigured && !instance.shareCredential ? <Banner bordered closeIcon={null} description="该实例尚未开启「允许项目使用组织令牌」，分配会先保存，开启共享后才生效。" fullMode={false} type="info" /> : null}
-        <form className="flex gap-2" onSubmit={(event) => { event.preventDefault(); setSearch(draft.trim()); }}>
+        <form className="flex gap-2" onSubmit={(event) => { event.preventDefault(); setSearch(draft.trim()); setPage(1); }}>
           <Input onChange={setDraft} placeholder="按仓库名称筛选" prefix={<IconSearch />} showClear value={draft} />
           <Button htmlType="submit" theme="outline">筛选</Button>
         </form>
@@ -217,7 +226,7 @@ function RepositoryAssignmentDialog({ instance, settings }: { instance: CodePlat
           dataSource={rows}
           empty={<span>{repositories.isFetching ? "读取中…" : "没有可显示的仓库。"}</span>}
           loading={repositories.isFetching}
-          pagination={rows.length > 20 ? { pageSize: 20 } : false}
+          pagination={rows.length > repositoryPageSize ? { currentPage, onPageChange: setPage, pageSize: repositoryPageSize } : false}
           rowKey="name"
           size="small"
         />

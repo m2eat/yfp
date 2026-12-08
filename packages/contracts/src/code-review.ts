@@ -13,7 +13,8 @@ export type CodeRequiredCheck = z.infer<typeof requiredCheckSchema>;
 const connectionSettings = {
   name: z.string().trim().min(1).max(200),
   readerIds: z.array(z.uuid()).min(1).max(500),
-  targetBranch: z.string().trim().min(1).max(500),
+  /** Exact branch names or `*` patterns; empty means a PR merged into any branch counts. */
+  deliveryBranches: z.array(z.string().trim().min(1).max(200).regex(/^[^\s~^:?[\\]+$/, '分支名称不能包含空格或 ~ ^ : ? [ \\')).max(20),
   requiredChecks: z.array(requiredCheckSchema).max(100),
   checksExemptionReason: z.string().trim().max(2000),
   enabled: z.boolean(),
@@ -62,6 +63,62 @@ export const codeRepositoryAssignmentSchema = z.object({
 export type CodeRepositoryAssignmentInput = z.infer<typeof codeRepositoryAssignmentSchema>;
 export type CreateCodePlatformInstanceInput = z.infer<typeof createCodePlatformInstanceSchema>;
 export type UpdateCodePlatformInstanceInput = z.infer<typeof updateCodePlatformInstanceSchema>;
+/**
+ * Where to read candidate checks from: an existing connection, or the repository a new connection will read, with
+ * the token it will use (its own, or the shared organization token when none is given).
+ */
+export const codeCheckCandidatesSchema = z.union([
+  z.object({ connectionId: z.uuid() }).strict(),
+  z.object({
+    instanceId: z.uuid(), repository: z.string().trim().min(1).max(500), token: z.string().trim().min(1).max(12000).optional(),
+  }).strict(),
+]);
+export type CodeCheckCandidatesInput = z.infer<typeof codeCheckCandidatesSchema>;
+/** A check seen on one of the repository's recent PRs, as one to require. */
+export type CodeCheckCandidate = {
+  name: string; publisher: string;
+  /** Who reports it, in words: an app, a pipeline, an account. */
+  source: string;
+  state: CodeCheckEvidence['state']; seenAt: string | null; pullNumber: number;
+};
+/** Whether a PR merged into `branch` counts as delivered: no patterns means any branch; `*` matches any characters. */
+export function deliveryBranchMatches(patterns: readonly string[], branch: string): boolean {
+  if (patterns.length === 0) return true;
+  return patterns.some(pattern => pattern.includes('*')
+    ? new RegExp(`^${pattern.split('*').map(part => part.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*')}$`).test(branch)
+    : pattern === branch);
+}
+
+/** Delivery branches as entered: trimmed, without repeats, in order. */
+export function normalizeDeliveryBranches(patterns: readonly string[]): string[] {
+  return [...new Set(patterns.map(pattern => pattern.trim()).filter(Boolean))];
+}
+
+const GITHUB_ACTIONS_APP_ID = '15368';
+
+/** Who reports a check, in words, from the publisher identity the platform adapters derive. */
+export function checkPublisherSource(provider: CodePlatformId, publisher: string): string {
+  const [kind, id, source] = publisher.split(':');
+  if (provider === 'github' && kind === 'app') return id === GITHUB_ACTIONS_APP_ID ? 'GitHub Actions' : `GitHub 应用 #${id}`;
+  if (provider === 'gitlab' && kind === 'project') {
+    return source === 'merge_request_event' ? `合并请求流水线（项目 #${id}）` : `流水线（${source ?? '未知来源'}，项目 #${id}）`;
+  }
+  if (kind === 'user') return `提交状态（账号 #${id}）`;
+  return publisher;
+}
+
+/** The check a GitLab project's merge request pipelines report, known as soon as the project id is. */
+export function gitLabPipelineCheck(projectId: string): CodeRequiredCheck {
+  return { name: 'pipeline', publisher: `project:${projectId}:merge_request_event` };
+}
+
+export type CodeCheckCandidateList = {
+  checks: CodeCheckCandidate[];
+  /** PRs read, newest first; none means the repository has no PR to read checks from yet. */
+  pullNumbers: number[];
+  /** Checks that could not be required because the platform did not say who reported them. */
+  unattributed: string[];
+};
 export type CreateCodeConnectionInput = z.infer<typeof createCodeConnectionSchema>;
 export type UpdateCodeConnectionInput = z.infer<typeof updateCodeConnectionSchema>;
 export type LinkCodePullInput = z.infer<typeof linkCodePullSchema>;
@@ -73,16 +130,21 @@ export type CodeRepositoryPage = { repositories: CodeRepository[]; complete: boo
 export type CodeConnectionView = {
   id: string; projectId: string; instanceId: string; provider: CodePlatformId; name: string; instanceUrl: string;
   repository: string; repositoryInfo: CodeRepository | null; version: number; enabled: boolean;
-  readerIds: string[]; targetBranch: string; requiredChecks: CodeRequiredCheck[];
+  readerIds: string[]; deliveryBranches: string[]; requiredChecks: CodeRequiredCheck[];
   checksExemptionReason: string; credentialConfigured: boolean; usesSharedCredential: boolean; checkedAt: string | null;
   checkError: string | null; canManage: boolean;
 };
 /** What a project manager sees of an instance when connecting a repository. */
 export type CodePlatformInstanceOption = {
   id: string; provider: CodePlatformId; name: string; instanceUrl: string; sharedCredential: boolean; webhookConfigured: boolean;
-  /** Repositories the organization admin assigned to this project; the only ones it may read with the organization token. */
+  /** Repositories the organization admin assigned to this project; without `browseRepositories`, the only ones it may read with the organization token. */
   assignedRepositories: string[];
+  /** Whether the viewer may list the repositories the organization token sees and connect any of them (`code.repository.connect`). */
+  browseRepositories: boolean;
 };
+/** A repository the organization token sees, as a project manager picks one to connect. */
+export type CodeProjectRepositoryView = CodeRepository & { assigned: boolean; connected: boolean };
+export type CodeProjectRepositoryList = { repositories: CodeProjectRepositoryView[]; complete: boolean };
 export type CodeConnectionList = {
   providers: CodePlatformDescriptor[]; instances: CodePlatformInstanceOption[]; connections: CodeConnectionView[]; credentialsReady: boolean;
 };
@@ -173,7 +235,7 @@ export type CodeDecisionEvidenceView = {
   decision: CodeReviewDecisionView;
   links: Array<{
     connectionName: string; provider: CodePlatformId; number: number;
-    targetBranch: string; requiredChecks: CodeRequiredCheck[]; checksExemptionReason: string;
+    deliveryBranches: string[]; requiredChecks: CodeRequiredCheck[]; checksExemptionReason: string;
     observation: CodeObservationView;
   }>;
 };

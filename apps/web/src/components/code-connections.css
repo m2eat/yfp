@@ -31,38 +31,37 @@
   border-top: 1px solid var(--semi-color-border);
 }
 
-.code-connection-dialog__checks > summary {
-  cursor: pointer;
-  color: var(--semi-color-text-1);
-  font-size: 14px;
-  font-weight: 600;
-  line-height: 20px;
-}
-
-.code-connection-dialog__checks > p,
-.code-connection-dialog__check-list > p {
+.code-connection-dialog__checks > header { display: grid; gap: 4px; }
+.code-connection-dialog__checks > header > strong { color: var(--semi-color-text-0); font-size: 14px; line-height: 20px; }
+.code-connection-dialog__checks > header > p,
+.code-connection-dialog__checks-note {
   margin: 0;
   color: var(--semi-color-text-2);
   font-size: 12px;
   line-height: 18px;
 }
+.code-connection-dialog__checks .semi-form-field[x-field-id="checksMode"] { padding: 0; }
 
-.code-connection-dialog__check-list,
-.code-connection-dialog__check-fields {
+.code-connection-dialog__check-list { display: grid; min-width: 0; gap: 10px; }
+.code-connection-dialog__check-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 12px; }
+.code-connection-dialog__check-options {
   display: grid;
-  min-width: 0;
-  gap: 12px;
+  margin: 0;
+  padding: 4px 0;
+  list-style: none;
+  border: 1px solid var(--semi-color-border);
+  border-radius: 8px;
 }
-
-.code-connection-dialog__check-row {
+.code-connection-dialog__check-options > li { padding: 6px 12px; }
+.code-connection-dialog__check-options > li + li { border-top: 1px solid var(--semi-color-border); }
+.code-connection-dialog__check-options .semi-checkbox-addon { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
+.code-connection-dialog__check-list > p { margin: 0; font-size: 12px; line-height: 18px; }
+.code-connection-dialog__manual > summary { cursor: pointer; color: var(--semi-color-text-1); font-size: 13px; line-height: 20px; }
+.code-connection-dialog__manual > p { margin: 6px 0; font-size: 12px; line-height: 18px; }
+.code-connection-dialog__manual-row {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
-  align-items: end;
-  gap: 12px;
-  min-width: 0;
-}
-
-.code-connection-dialog__check-row > .semi-form-field {
+  gap: 8px;
   min-width: 0;
 }
 
@@ -70,7 +69,7 @@
   .code-connections { gap: 14px; padding: 16px; }
   .code-connections__header > .semi-button { width: 100%; }
   .code-connection-dialog__grid { grid-template-columns: 1fr; }
-  .code-connection-dialog__check-row { grid-template-columns: 1fr; align-items: stretch; }
+  .code-connection-dialog__manual-row { grid-template-columns: 1fr; }
   .code-connection-dialog__actions { justify-content: stretch; }
   .code-connection-dialog__actions .semi-button { flex: 1 1 auto; }
 }

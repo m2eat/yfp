@@ -9,6 +9,7 @@ import { TaskItem, TaskList } from '@tiptap/extension-list';
 import { Placeholder } from '@tiptap/extensions';
 import { markdownResourceLink, markdownResourceUrl, parseMarkdownResourceUrl, sameResource, type ResourceRef } from '@yfp/contracts';
 import { MarkdownResourceReference } from '@/components/markdown-view';
+import '@/components/live-markdown-editor.css';
 
 
 export type MentionQuery = { start: number; end: number; query: string };
@@ -28,10 +29,18 @@ type Props = {
   disabled: boolean;
   mentionListId?: string;
   activeMentionId?: string;
+  /** Accessible name of the editing surface. */
+  label?: string;
+  placeholder?: string;
+  /** Extra class on the wrapper, e.g. to size the surface. */
+  className?: string;
   onChange: (markdown: string) => void;
-  onMention: (mention: MentionQuery | null) => void;
-  onKeyDown: (event: KeyboardEvent) => boolean;
-  onFiles: (files: File[]) => void;
+  onMention?: (mention: MentionQuery | null) => void;
+  onKeyDown?: (event: KeyboardEvent) => boolean;
+  /** Pasted or dropped files; without it they are ignored, never inserted. */
+  onFiles?: (files: File[]) => void;
+  onFocus?: () => void;
+  onBlur?: () => void;
 };
 
 
@@ -144,17 +153,17 @@ export function LiveMarkdownEditor(props: Props) {
   const editor = useEditor({
     extensions: [StarterKit.configure({ link: false, underline: false }), SafeLink, Resource, LiteralHtml, SafeImage,
       TableKit.configure({ table: { resizable: false } }), TaskList, TaskItem.configure({ nested: true }),
-      Placeholder.configure({ placeholder: '写下探讨，输入 @ 提及成员…' }), Markdown.configure({ markedOptions: { gfm: true } })],
+      Placeholder.configure({ placeholder: () => latest.current.placeholder ?? '写下探讨，输入 @ 提及成员…' }), Markdown.configure({ markedOptions: { gfm: true } })],
     content: props.markdown,
     contentType: 'markdown',
     editable: !props.disabled,
     shouldRerenderOnTransaction: false,
     editorProps: {
-      attributes: { class: 'live-markdown__surface', role: 'textbox', 'aria-label': '评论编辑器', 'aria-multiline': 'true', 'aria-autocomplete': 'list' },
-      handleKeyDown: (_, event) => !event.isComposing && latest.current.onKeyDown(event),
+      attributes: { class: 'live-markdown__surface', role: 'textbox', 'aria-label': props.label ?? '评论编辑器', 'aria-multiline': 'true', 'aria-autocomplete': 'list' },
+      handleKeyDown: (_, event) => !event.isComposing && (latest.current.onKeyDown?.(event) ?? false),
       handlePaste: (view, event) => {
         const files = [...(event.clipboardData?.files ?? [])];
-        if (files.length) { latest.current.onFiles(files); return true; }
+        if (files.length) { latest.current.onFiles?.(files); return true; }
         const text = event.clipboardData?.getData('text/plain');
         if (!text) return false;
         const current = editorRef.current;
@@ -171,7 +180,7 @@ export function LiveMarkdownEditor(props: Props) {
       handleDrop: (_, event) => {
         const files = [...(event.dataTransfer?.files ?? [])];
         if (!files.length) return false;
-        latest.current.onFiles(files);
+        latest.current.onFiles?.(files);
         return true;
       },
       clipboardTextSerializer: slice => editorRef.current?.markdown?.serialize({ type: 'doc', content: slice.content.toJSON() }) ?? '',
@@ -180,10 +189,11 @@ export function LiveMarkdownEditor(props: Props) {
       const value = current.getMarkdown();
       emitted.current = value;
       latest.current.onChange(value);
-      latest.current.onMention(mentionAtSelection(current));
+      latest.current.onMention?.(mentionAtSelection(current));
     },
-    onSelectionUpdate: ({ editor: current }) => latest.current.onMention(mentionAtSelection(current)),
-    onBlur: () => latest.current.onMention(null),
+    onSelectionUpdate: ({ editor: current }) => latest.current.onMention?.(mentionAtSelection(current)),
+    onFocus: () => latest.current.onFocus?.(),
+    onBlur: () => { latest.current.onMention?.(null); latest.current.onBlur?.(); },
   });
   editorRef.current = editor;
 
@@ -196,12 +206,12 @@ export function LiveMarkdownEditor(props: Props) {
   useEffect(() => {
     if (!editor) return;
     editor.setOptions({ editorProps: { attributes: {
-      class: 'live-markdown__surface', role: 'textbox', 'aria-label': '评论编辑器', 'aria-multiline': 'true', 'aria-autocomplete': 'list',
+      class: 'live-markdown__surface', role: 'textbox', 'aria-label': props.label ?? '评论编辑器', 'aria-multiline': 'true', 'aria-autocomplete': 'list',
       'aria-expanded': String(Boolean(props.mentionListId)),
       ...(props.mentionListId ? { 'aria-controls': props.mentionListId } : {}),
       ...(props.activeMentionId ? { 'aria-activedescendant': props.activeMentionId } : {}),
     } } });
-  }, [editor, props.mentionListId, props.activeMentionId]);
+  }, [editor, props.label, props.mentionListId, props.activeMentionId]);
 
   useImperativeHandle(props.ref, () => ({
     focus: () => { editor?.commands.focus(); },
@@ -251,5 +261,5 @@ export function LiveMarkdownEditor(props: Props) {
     },
   }), [editor]);
 
-  return <EditorContent className="live-markdown" editor={editor} />;
+  return <EditorContent className={props.className ? `live-markdown ${props.className}` : 'live-markdown'} editor={editor} />;
 }

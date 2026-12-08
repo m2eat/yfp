@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState, type AnchorHTMLAttributes, type ComponentProps, type ImgHTMLAttributes } from "react";
-import { Form, MarkdownRender } from "@douyinfe/semi-ui";
+import { useMemo, type AnchorHTMLAttributes, type ComponentProps, type ImgHTMLAttributes } from "react";
+import { MarkdownRender } from "@douyinfe/semi-ui";
 import { useQuery } from "@tanstack/react-query";
 import { parseMarkdownResourceUrl, sameResource, type DocumentReferencePreview, type ResourceRef } from "@yfp/contracts";
 
@@ -123,37 +123,4 @@ export function MarkdownView({ markdown, source, onPreviewAttachment }: Markdown
   }), [source, onPreviewAttachment]);
 
   return <Markdown className="markdown-view" components={components} text={markdown} />;
-}
-
-type MarkdownSourceFieldProps = {
-  disabled?: boolean;
-  field: string;
-  label: string;
-  markdown?: string;
-  placeholder?: string;
-  maxLength: number;
-  rows: number;
-  source?: MarkdownViewSource;
-};
-
-export function MarkdownSourceField({ disabled = false, field, label, markdown, placeholder, maxLength, rows, source }: MarkdownSourceFieldProps) {
-  const [previewMarkdown, setPreviewMarkdown] = useState(markdown ?? "");
-  useEffect(() => setPreviewMarkdown(markdown ?? ""), [markdown]);
-
-  return <div className="markdown-source-field">
-    <Form.TextArea
-      disabled={disabled}
-      extraText="以 Markdown 源码保存；预览不会执行脚本、HTML 或 JSX。"
-      field={field}
-      label={`${label}（Markdown）`}
-      maxLength={maxLength}
-      onChange={value => setPreviewMarkdown(String(value ?? ""))}
-      placeholder={placeholder}
-      rows={rows}
-    />
-    <section aria-label={`${label}预览`} className="markdown-source-field__preview">
-      <header>预览</header>
-      {previewMarkdown.trim() ? <MarkdownView markdown={previewMarkdown} source={source} /> : <p>输入 Markdown 后在这里预览。</p>}
-    </section>
-  </div>;
 }

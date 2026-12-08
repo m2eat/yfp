@@ -98,6 +98,7 @@ import {
   type PlanBaselineCompareInput,
   type AccessCapability,
   type CodeConnectionList,
+  type CodeLinkPreview,
   type CodeProjectRepositoryList,
   type CodeCheckCandidateList,
   type CodeCheckCandidatesInput,
@@ -297,6 +298,7 @@ import {
   unlinkCodePull as unlinkCodePullCommand,
   updateCodeConnection as updateCodeConnectionCommand,
 } from './code-review.js';
+import { previewCodeLinks } from './code-links.js';
 
 
 type Transaction = Parameters<Parameters<Runtime['db']['transaction']>[0]>[0];
@@ -551,6 +553,11 @@ export class WorkService {
 
   listCodeConnections(actor: Actor, projectId: string): Promise<CodeConnectionList> {
     return listCodeConnectionsQuery(this.runtime, this, actor, projectId);
+  }
+
+  /** Cards for code platform addresses, read through connections the person may read. */
+  previewCodeLinks(actor: Actor, input: unknown): Promise<CodeLinkPreview[]> {
+    return previewCodeLinks(this.runtime, this, actor, input);
   }
 
   listProjectCodeRepositories(actor: Actor, projectId: string, instanceId: string, search: string): Promise<CodeProjectRepositoryList> {

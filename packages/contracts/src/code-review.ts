@@ -253,3 +253,42 @@ export type IssueCodeReviewView = {
   decisions: CodeReviewDecisionView[]; blockers: string[]; canManage: boolean; canReview: boolean;
   reviewApproved: boolean; acceptanceRecorded: boolean; asOf: string;
 };
+
+/** Links to resolve into cards, e.g. the code platform addresses in a message; `projectId` is preferred when a repository is connected in several projects. */
+export const codeLinkPreviewInputSchema = z.object({
+  urls: z.array(z.string().trim().min(1).max(2048)).min(1).max(8),
+  projectId: z.uuid().nullable().optional(),
+}).strict();
+export type CodeLinkPreviewInput = z.infer<typeof codeLinkPreviewInputSchema>;
+export type CodeLinkKind = 'repository' | 'pull' | 'commit' | 'issue' | 'file';
+/**
+ * What a code platform address points at, read through a repository connection the viewer may read. Addresses of
+ * repositories the viewer cannot read through any connection get no preview.
+ */
+export type CodeLinkPreview = {
+  url: string; kind: CodeLinkKind; provider: CodePlatformId;
+  connectionId: string; connectionName: string; projectId: string; projectName: string;
+  repository: string; repositoryUrl: string | null; defaultBranch: string | null;
+  /** PR / MR / issue number. */
+  number: number | null;
+  /** Commit sha, or the branch and path of a file or directory. */
+  ref: string | null; path: string | null;
+  pull: Omit<CodePullSummary, 'headSha' | 'mergeCommitSha'> | null;
+  commit: { sha: string; summary: string; author: string | null; committedAt: string | null } | null;
+  /** Work items the PR or commit is linked to, in the connection's project. */
+  issues: Array<{ id: string; key: string; title: string; status: string }>;
+  /** Why the PR could not be read now; the card then shows what is known. */
+  error: string | null;
+};
+/** Matches http(s) addresses in free text; trailing punctuation is trimmed by `extractLinkUrls`. */
+const linkUrlPattern = /https?:\/\/[^\s<>()[\]{}"'`，。；、！？]+/gi;
+/** Distinct http(s) addresses in text, in order of appearance. */
+export function extractLinkUrls(text: string, limit = 8): string[] {
+  const found: string[] = [];
+  for (const match of text.matchAll(linkUrlPattern)) {
+    const url = match[0].replace(/[.,;:!?]+$/, '');
+    if (!found.includes(url)) found.push(url);
+    if (found.length >= limit) break;
+  }
+  return found;
+}

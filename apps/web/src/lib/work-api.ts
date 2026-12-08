@@ -1,4 +1,6 @@
 import type {
+  CodeLinkPreview,
+  CodeLinkPreviewInput,
   ClaimIssueInput,
   FlowMetricsView,
   ProjectHandlerRuleInput,
@@ -239,6 +241,8 @@ export const workApi = {
   },
   scenario: (projectId: string) => request<WorkScenarioView>(`/projects/${projectId}/scenario`),
   updateScenario: (projectId: string, input: WorkScenarioUpdateInput, csrfToken: string) => request<WorkScenarioView>(`/projects/${projectId}/scenario`, { method: "PUT", csrfToken, body: input }),
+  codeLinkPreviews: (input: CodeLinkPreviewInput, csrfToken: string) =>
+    request<CodeLinkPreview[]>("/code-links/previews", { method: "POST", csrfToken, body: input }),
   listCodeConnections: (projectId: string) => request<CodeConnectionList>(`/projects/${projectId}/code-connections`),
   projectCodeRepositories: (projectId: string, instanceId: string, search: string) =>
     request<CodeProjectRepositoryList>(`/projects/${projectId}/code-connections/instances/${instanceId}/repositories?q=${encodeURIComponent(search)}`),

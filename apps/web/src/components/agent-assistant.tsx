@@ -92,6 +92,7 @@ import { Markdown, type MarkdownComponents } from '@/components/markdown';
 import { LiveAnswer, ThinkingBlock, type StreamPart } from '@/components/agent-chat/live-answer';
 import { isFileTool, isWriteTool, ToolActivity } from '@/components/agent-chat/tool-activity';
 import { useMentionExtension, useMentionSearch } from '@/components/agent-chat/mentions';
+import { CodeLinkCardList, CodeLinkCards, CodeLinkContext, useCodeLinkPreviews } from '@/components/agent-chat/code-link-cards';
 import {
   isPersonalScope,
   isReportsRef,
@@ -155,7 +156,10 @@ const markdownComponents: MarkdownComponents = {
 function ChatText({ text, message }: { text: string; message?: { role?: string } }) {
   const base = 'semi-ai-chat-dialogue-content';
   const layout = message?.role === 'user' ? `${base}-userBubble ${base}-user` : `${base}-no-bubble`;
-  return text ? <div className={`${base} ${layout}`}><Markdown components={markdownComponents} text={text} /></div> : null;
+  if (!text) return null;
+  const body = <div className={`${base} ${layout}`}><Markdown components={markdownComponents} text={text} /></div>;
+  // Code platform links the person sent show as cards under their message.
+  return message?.role === 'user' ? <>{body}<CodeLinkCards className="agent-chat__link-cards" text={text} /></> : body;
 }
 const textItem = (item: { text?: string; refusal?: string }, message?: { role?: string }) => <ChatText message={message} text={item.text ?? item.refusal ?? ''} />;
 
@@ -294,6 +298,8 @@ const commandIcons: Record<string, ReactNode> = {
   'report-draft': <IconEdit />,
   'team-digest': <IconArticle />,
 };
+
+const emptyLinkSet: ReadonlySet<string> = new Set();
 
 /** Turns `@` mention nodes and the chosen `/` command into the tokens the server understands. */
 function serializeInput(contents: Array<{ type: string; [key: string]: unknown }>): string {
@@ -1199,6 +1205,11 @@ function AssistantPanel({
   const capabilityUnavailable = Boolean(promptScope) && !reportsExecutionDisabled && !capabilitiesLoading && !capabilitiesError && !executionAvailable;
   const mentionSearch = useMentionSearch(promptScope ?? null, workspaceCsrfToken);
   const mention = useMentionExtension(mentionSearch);
+  const codeLinkContext = useMemo(() => ({ csrfToken: workspaceCsrfToken, projectId: promptWorkScope?.projectId ?? null }), [workspaceCsrfToken, promptWorkScope?.projectId]);
+  const [dismissedLinks, setDismissedLinks] = useState<{ key: number; urls: ReadonlySet<string> }>({ key: draftResetKey, urls: new Set() });
+  const dismissedLinkUrls = dismissedLinks.key === draftResetKey ? dismissedLinks.urls : emptyLinkSet;
+  const dismissLink = (url: string) => setDismissedLinks({ key: draftResetKey, urls: new Set([...dismissedLinkUrls, url]) });
+  const draftLinks = useCodeLinkPreviews(draft, codeLinkContext, { dismissed: dismissedLinkUrls, debounceMs: 400 });
   const skills = useMemo(() => commands.map(command => ({ value: command.key, label: command.label, description: command.owner === 'custom' ? (command.description ? `我的命令 · ${command.description}` : '我的命令') : command.description })), [commands]);
   useEffect(() => {
     if (!managementProjectId && workspaceContextTab === 'management') setWorkspaceContextTab('activity');
@@ -1309,7 +1320,7 @@ function AssistantPanel({
     {compaction ? <CompactionResult compaction={compaction} /> : null}
   </>;
 
-  const conversation = <section className="agent-chat" aria-label="Agent 助手">
+  const conversation = <CodeLinkContext.Provider value={codeLinkContext}><section className="agent-chat" aria-label="Agent 助手">
     <header className="agent-chat__header">
       <div className="agent-chat__heading">
         <h2 className="agent-chat__title">{detail ? assistantPlainText(detail.title) : '新对话'}</h2>
@@ -1440,7 +1451,8 @@ function AssistantPanel({
               onChange={value => { if (value === 'steer' || value === 'follow_up') onSteerKindChange(value); }}
             /> : null}
           </div>}
-          renderTopSlot={() => draftImages.length > 0 || draftDocuments.length > 0 ? <>
+          renderTopSlot={() => draftLinks.length > 0 || draftImages.length > 0 || draftDocuments.length > 0 ? <>
+            <CodeLinkCardList className="code-link-cards--composer" onDismiss={dismissLink} previews={draftLinks} />
             {draftImages.length > 0 ? <DraftImages images={draftImages} onRemove={onRemoveImage} /> : null}
             {draftDocuments.length > 0 ? <DraftDocuments documents={draftDocuments} onRemove={onRemoveDocument} /> : null}
           </> : null}
@@ -1512,7 +1524,7 @@ function AssistantPanel({
     <Modal bodyStyle={{ ...modalBodyStyle, maxHeight: 'min(68svh, 620px)' }} centered footer={null} onCancel={() => setContextOpen(false)} title="会话信息" visible={contextOpen} width="min(620px, calc(100vw - 32px))">
       <TechnicalContext detail={detail} suggestedScope={suggestedScope} />
     </Modal>
-  </section>;
+  </section></CodeLinkContext.Provider>;
 
   if (!workspace) return conversation;
 

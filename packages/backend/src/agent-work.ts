@@ -148,6 +148,7 @@ const messagePeopleToolInputSchema = z.object({
   message: z.string().trim().min(1).max(500),
 }).strict();
 const codeReviewToolInputSchema = z.object({ issueId: idSchema }).strict();
+const codeLinkToolInputSchema = z.object({ urls: z.array(z.url().max(2048)).min(1).max(8) }).strict();
 const listAttachmentsToolInputSchema = z.object({ issueId: idSchema }).strict();
 const readAttachmentToolInputSchema = z.object({
   issueId: idSchema,
@@ -958,6 +959,30 @@ export function createWorkAgentContribution(runtime: Runtime, work: WorkService,
             })),
             restrictedCommits: review.restrictedCommits,
             decisions: review.decisions.filter(decision => decision.current).map(decision => ({ kind: decision.kind, by: decision.actor.name, reason: decision.reason })),
+          };
+        },
+      },
+      {
+        name: 'work_read_code_link',
+        contractVersion: CONTRACT_VERSION,
+        action: 'read_code_link',
+        scopes: [PROJECT_SCOPE, PERSONAL_SCOPE],
+        description: '解析用户消息中的 GitHub / GitLab / Gitea 地址：识别其指向的仓库、PR（合并请求）、提交、Issue 或文件，经用户可读的代码连接读取 PR 的标题、状态、分支、作者及关联工作项。只能读取已连接且用户有权读取的仓库；不含代码正文。项目范围只解析当前项目连接的仓库。',
+        inputSchema: codeLinkToolInputSchema,
+        available: async (actor, scope) => isScope(scope, 'work', 'project') ? projectAvailable(work, actor, scope, false) : isScope(scope, 'identity', 'personal'),
+        execute: async (context, input) => {
+          const { urls } = codeLinkToolInputSchema.parse(input);
+          const projectId = isScope(context.scope, 'work', 'project') ? (await requireToolProject(work, context, false)).data.projectId : null;
+          await context.checkpoint();
+          const previews = (await work.previewCodeLinks(context.actor, { urls, projectId }))
+            .filter(preview => !projectId || preview.projectId === projectId);
+          const projects = (await work.listProjects(context.actor)).filter(project => previews.some(preview => preview.projectId === project.id));
+          await context.recordSources(projects.map(project => projectSource(project)));
+          await context.checkpoint();
+          return {
+            links: previews.map(({ connectionId: _connectionId, ...preview }) => preview),
+            unresolved: urls.filter(url => !previews.some(preview => preview.url === url)),
+            note: '未解析的地址不属于用户可读取的已连接仓库（或不在当前项目范围内），不能读取其内容。',
           };
         },
       },

@@ -1104,3 +1104,22 @@ describe('commit references', () => {
     expect(await work.getCodeReview(f.nonReader, issue.id)).toMatchObject({ commits: [], restrictedCommits: 1 });
   });
 });
+
+describe('code link previews', () => {
+  it('turns addresses of connected repositories into cards only for people who read the connection', async () => {
+    const f = await fixture();
+    const { issue } = await linkedIssue(f);
+    const pullUrl = `${protocol.url}/acme/repo/pull/7`;
+    const [pull, repository, ...rest] = await work.previewCodeLinks(f.readerWithoutDuty, {
+      urls: [pullUrl, `${protocol.url}/acme/repo`, `${protocol.url}/acme/other/pull/1`, 'https://example.com/acme/repo/pull/7'],
+    });
+    expect(rest).toEqual([]);
+    expect(pull).toMatchObject({
+      url: pullUrl, kind: 'pull', provider: 'github', repository: 'acme/repo', number: 7, projectId: f.projectId, error: null,
+      pull: { title: 'Provider-backed review fixture', state: 'open', author: 'octo', headBranch: 'feature/review', targetBranch: 'main' },
+      issues: [{ id: issue.id, key: issue.key }],
+    });
+    expect(repository).toMatchObject({ kind: 'repository', repository: 'acme/repo', pull: null });
+    expect(await work.previewCodeLinks(f.nonReader, { urls: [pullUrl] })).toEqual([]);
+  });
+});

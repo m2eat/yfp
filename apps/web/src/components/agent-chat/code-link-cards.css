@@ -1,0 +1,157 @@
+.code-link-cards {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 8px 0 0;
+}
+
+.code-link-cards--composer {
+  margin: 0;
+  padding: 8px 12px 0;
+}
+
+.code-link-card {
+  position: relative;
+  width: 360px;
+  max-width: 100%;
+}
+
+.code-link-card__link {
+  display: flex;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--semi-color-border);
+  border-left: 3px solid var(--semi-color-primary);
+  border-radius: var(--semi-border-radius-medium);
+  background: var(--semi-color-bg-1);
+  color: var(--semi-color-text-0);
+  text-decoration: none;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.code-link-card__link:hover {
+  border-color: var(--semi-color-primary-light-active);
+  border-left-color: var(--semi-color-primary);
+  background: var(--semi-color-fill-0);
+}
+
+.code-link-card__icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--semi-border-radius-small);
+  background: var(--semi-color-fill-0);
+  color: var(--semi-color-text-1);
+}
+
+.code-link-card__text {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  gap: 3px;
+}
+
+.code-link-card__source {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  overflow: hidden;
+  color: var(--semi-color-text-2);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.code-link-card__project { overflow: hidden; text-overflow: ellipsis; }
+
+.code-link-card__title {
+  overflow: hidden;
+  font-size: 13px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.code-link-card__meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  color: var(--semi-color-text-2);
+  font-size: 12px;
+}
+
+.code-link-card__meta code {
+  font-family: var(--semi-font-family-mono, ui-monospace, monospace);
+}
+
+.code-link-card__branch {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.code-link-card__state {
+  padding: 0 6px;
+  border-radius: 999px;
+  font-weight: 600;
+  line-height: 18px;
+}
+.code-link-card__state.is-open { background: rgba(var(--semi-green-5), 0.15); color: rgb(var(--semi-green-7)); }
+.code-link-card__state.is-merged { background: rgba(var(--semi-violet-5), 0.15); color: rgb(var(--semi-violet-7)); }
+.code-link-card__state.is-closed { background: rgba(var(--semi-red-5), 0.15); color: rgb(var(--semi-red-7)); }
+.code-link-card__state.is-draft { background: var(--semi-color-fill-1); color: var(--semi-color-text-1); }
+
+.code-link-card__issues {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  overflow: hidden;
+  color: var(--semi-color-text-1);
+  font-size: 12px;
+}
+
+.code-link-card__issues > span {
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.code-link-card__error {
+  color: var(--semi-color-warning);
+  font-size: 12px;
+}
+
+.code-link-card__dismiss {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--semi-color-text-2);
+  cursor: pointer;
+}
+
+.code-link-card__dismiss:hover { background: var(--semi-color-fill-1); color: var(--semi-color-text-0); }
+
+@media (prefers-reduced-motion: reduce) {
+  .code-link-card__link { transition: none; }
+}
+
+/* Under the person's own message, cards line up with the right-aligned bubble. */
+.agent-chat__link-cards { justify-content: flex-end; }
+
+.code-link-card:has(.code-link-card__dismiss) .code-link-card__link { padding-right: 30px; }

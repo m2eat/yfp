@@ -639,6 +639,12 @@ export class WorkController {
     return this.work.listCodeConnections(this.auth.requireActor(request), idSchema.parse(projectId));
   }
 
+  /** A read: resolves code platform addresses (repositories, PRs, commits) into cards. */
+  @Post('code-links/previews')
+  previewCodeLinks(@Req() request: Request, @Body() body: unknown) {
+    return this.work.previewCodeLinks(this.auth.requireActor(request), body);
+  }
+
   @Get('projects/:projectId/code-connections/instances/:instanceId/repositories')
   listProjectCodeRepositories(
     @Req() request: Request, @Param('projectId') projectId: unknown, @Param('instanceId') instanceId: unknown, @Query('q') search: unknown,

@@ -7,3 +7,6 @@ coverage/
 *.tsbuildinfo
 .DS_Store
 /backups
+
+# Browser e2e test runs (docs/e2e-testing)
+test-results/

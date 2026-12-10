@@ -4,6 +4,7 @@ import { and, eq } from 'drizzle-orm';
 import {
   allocations,
   auditEvents,
+  commandActivities,
   capacityWindows,
   closeRuntime,
   createRuntime,
@@ -1116,6 +1117,36 @@ describe('项目状态与状态历史', () => {
     expect(metrics.statuses.find(status => status.statusId === testing.id)).toMatchObject({ current: 1, currentUnknown: 0, entries: 1 });
     expect(metrics.statuses.find(status => status.name === '进行中')).toMatchObject({ current: 0, entries: 1, stay: { count: 1 } });
     expect(metrics.throughput).toHaveLength(2);
+  });
+
+  it('时间线与状态历史一致：重新打开后再次进入的阶段列出两次；操作记录列出状态历史与操作；项目外的人都不能读取', async () => {
+    const f = await fixture(false);
+    const issue = await started(f, '时间线');
+    const finished = await work.transitionIssue(f.employee, issue.id, { version: issue.rowVersion, status: 'done' });
+    const reopened = await work.reopenIssue(f.manager, finished.id, { version: finished.rowVersion, reason: '验收未通过' });
+    const history = await work.listStatusChanges(f.manager, issue.id);
+    expect(history.map(change => change.toStage)).toEqual(['backlog', 'planned', 'active', 'done', 'backlog']);
+    await expect(work.getIssueTimeline(f.outsider, issue.id)).rejects.toMatchObject({ status: 403 });
+    await expect(work.getIssueActivity(f.outsider, issue.id)).rejects.toMatchObject({ status: 403 });
+
+    const timeline = await work.getIssueTimeline(f.employee, issue.id);
+    expect(timeline).toMatchObject({ issueId: issue.id, historyComplete: true, historySince: history[0]!.createdAt, current: { stage: 'backlog', statusId: reopened.statusId, enteredAt: history[4]!.createdAt } });
+    const byStage = Object.fromEntries(timeline.stages.map(stage => [stage.stage, stage]));
+    expect(byStage.backlog!.visits.map(visit => [visit.enteredAt, visit.leftAt])).toEqual([[history[0]!.createdAt, history[1]!.createdAt], [history[4]!.createdAt, null]]);
+    expect(byStage.active).toMatchObject({ state: 'passed', visits: [{ enteredAt: history[2]!.createdAt, leftAt: history[3]!.createdAt }] });
+    expect(byStage.active!.visits[0]!.handler).toMatchObject({ role: 'assignee', personId: f.employee.personId, personName: '工程师' });
+    expect(byStage.done).toMatchObject({ state: 'passed', visits: [{ enteredAt: history[3]!.createdAt, leftAt: history[4]!.createdAt }] });
+    expect(byStage.triage!.state).toBe('skipped');
+    expect(byStage.backlog!.state).toBe('current');
+
+    await runtime.db.insert(commandActivities).values({
+      tenantId: f.tenantId, actorId: f.manager.personId, command: 'work.update_issue', via: 'ui',
+      subject: { owner: 'work', type: 'issue', id: issue.id }, summary: '修改工作项「时间线」的 标题',
+    });
+    const activity = await work.getIssueActivity(f.employee, issue.id);
+    expect(activity.statusChanges.map(change => change.toStage)).toEqual(['backlog', 'done', 'active', 'planned', 'backlog']);
+    expect(activity.statusChanges[0]).toMatchObject({ actorName: '管理者', toStatusName: '待规划', fromStatusName: '已完成', note: '验收未通过' });
+    expect(activity.commands).toEqual([expect.objectContaining({ command: 'work.update_issue', actorName: '管理者', summary: '修改工作项「时间线」的 标题' })]);
   });
 
   it('每个项目有七个默认状态，工作项创建时落在所属阶段的第一个状态并记入历史', async () => {

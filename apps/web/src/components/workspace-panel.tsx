@@ -2,7 +2,7 @@ import { createContext, lazy, Suspense, useCallback, useContext, useEffect, useL
 import type { CSSProperties, ReactNode } from 'react';
 import { Link, useBlocker, useLocation, useNavigate } from 'react-router-dom';
 import type { BlockerFunction, Location } from 'react-router-dom';
-import { Button, Modal, Resizable, SideSheet } from '@douyinfe/semi-ui';
+import { Modal, Resizable, SideSheet } from '@douyinfe/semi-ui';
 import { useQuery } from '@tanstack/react-query';
 import type { SessionView } from '@yfp/contracts';
 import { useWorkspace } from '@/components/workspace';
@@ -311,9 +311,6 @@ export function WorkspacePanelProvider({ children }: { children: ReactNode }) {
   const value = useMemo<PanelValue>(() => ({
     mode, detailId, openDetail, openCreate, openAgent, closePanel, returnToContent, returnToCollection, returnFromAgent, loadedItems, setLoadedItems, setDraft,
   }), [mode, detailId, openDetail, openCreate, openAgent, closePanel, returnToContent, returnToCollection, returnFromAgent, loadedItems, setDraft]);
-  const selectedIndex = loadedItems.findIndex(item => item.id === detailId);
-  const previousItem = selectedIndex > 0 ? loadedItems[selectedIndex - 1] : undefined;
-  const nextItem = selectedIndex >= 0 ? loadedItems[selectedIndex + 1] : undefined;
   const detailPageParams = new URLSearchParams();
   for (const key of ['detailTab', 'intent', 'version', 'comment']) {
     const value = params.get(key);
@@ -352,8 +349,6 @@ export function WorkspacePanelProvider({ children }: { children: ReactNode }) {
       title={<div className="workspace-panel-heading">
         <span>{mode === 'create' ? (createMode === 'intake' ? '提交需求请求' : '新建工作项') : '工作项详情'}</span>
         {mode === 'detail' && detailId ? <div className="workspace-panel-navigation">
-          <Button size="small" theme="borderless" disabled={!previousItem} aria-label="上一条已加载工作项" onClick={() => previousItem && openDetail(previousItem.id)}>上一条</Button>
-          <Button size="small" theme="borderless" disabled={!nextItem} aria-label="下一条已加载工作项" onClick={() => nextItem && openDetail(nextItem.id)}>下一条</Button>
           <Link to={{ pathname: `/tasks/${encodeURIComponent(detailId)}`, search: detailPageParams.toString(), hash: location.hash }} state={{ workspaceDetailOrigin: detailPageOrigin }}>进入详情页</Link>
         </div> : null}
       </div>}

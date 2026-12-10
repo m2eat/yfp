@@ -1,10 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { FormApi } from "@douyinfe/semi-ui/lib/es/form/interface";
-import { Banner, Button, Card, Dropdown, Form, Modal, TabPane, Tabs, Tag, Toast, useFormState } from "@douyinfe/semi-ui";
-import { IconAlertCircle, IconArrowLeft, IconCalendarClock, IconChevronDown, IconEditStroked, IconPlus, IconTickCircle } from "@douyinfe/semi-icons";
-import { workScenarioDefaults, type IssueRole, type IssueSeverity, type IssueTransitionOption, type MilestoneView, type ProjectModuleView, type WorkScenario } from "@yfp/contracts";
+import { Banner, Button, Card, Dropdown, Form, Input, Modal, TabPane, Tabs, Tag, Toast, useFormState } from "@douyinfe/semi-ui";
+import { IconAlertCircle, IconArrowLeft, IconCalendarClock, IconChevronDown, IconChevronLeft, IconChevronRight, IconCopy, IconEditStroked, IconLink, IconMore, IconPlus, IconTickCircle } from "@douyinfe/semi-icons";
+import { workScenarioDefaults, type IssueRole, type IssueSeverity, type IssueTimelineView, type IssueTransitionOption, type IssueTransitionsView, type MilestoneView, type ProjectModuleView, type WorkScenario } from "@yfp/contracts";
 
 import { MarkdownView, type MarkdownViewSource } from "@/components/markdown-view";
 import { MarkdownEditorField } from "@/components/markdown-editor-field";
@@ -46,6 +46,9 @@ import { endpoint } from "@/lib/api";
 import { IssueImportDialog } from "@/components/issue-import-dialog";
 import { IssueChildren } from "@/components/issue-children";
 import { ViewBar } from "@/components/view-bar";
+import { IssueActivityLog } from "@/components/issue-activity";
+import { formatStay, IssueStageBar } from "@/components/issue-stage-bar";
+import { TransitionBlockersDialog } from "@/components/transition-blockers";
 
 
 type IssueFormValues = {
@@ -448,6 +451,8 @@ function DetailEditor({ item, people, scenario, onSaved }: { item: WorkItem; peo
 }
 
 const forwardLabels = { start: "开始执行", submit: "提交审核", complete: "验收完成" } as const;
+/** The detail tabs besides those modules contribute, such as 代码. */
+const detailTabs = new Set(["overview", "children", "discussion", "activity"]);
 
 function optionLabel(option: IssueTransitionOption, simple: boolean): string {
   switch (option.action) {
@@ -473,17 +478,36 @@ function useIssueTransitions(item: WorkItem) {
   });
 }
 
+/** The moves offered here (return and reopen ask for a reason elsewhere), the main forward step, and the step waiting on conditions. */
+function nextSteps(item: WorkItem, transitions: IssueTransitionsView | undefined) {
+  const options = (transitions?.version === item.rowVersion ? transitions.options : []).filter(option => option.action !== "return" && option.action !== "reopen" && option.action !== null);
+  const forward = options.filter(option => option.action === "triage" || option.action === "start" || option.action === "submit" || option.action === "complete");
+  const main = forward.find(option => option.available && option.isDefault) ?? forward.find(option => option.available);
+  // The next step the user would take but for unmet conditions: it stays on show and lists them when clicked.
+  const waiting = main ? undefined : forward.find(option => option.isDefault && option.blockers.length > 0 && !option.blockers.some(blocker => actorBlockers.has(blocker.code)));
+  return { options, forward, main, waiting };
+}
+
+/** "还差 N 项条件" under the current stage, listing what the next step lacks when clicked. */
+function NextStepGate({ item }: { item: WorkItem }) {
+  const transitions = useIssueTransitions(item);
+  const [open, setOpen] = useState(false);
+  const { waiting } = nextSteps(item, transitions.data);
+  if (!waiting) return null;
+  const simple = item.workflow.preset === "simple";
+  return <>
+    <Button onClick={() => setOpen(true)} size="small" theme="borderless" type="warning">还差 {waiting.blockers.length} 项条件</Button>
+    {open ? <TransitionBlockersDialog blockers={waiting.blockers} onClose={() => setOpen(false)} title={`「${optionLabel(waiting, simple)}」还差的条件`} /> : null}
+  </>;
+}
+
 function StatusActions({ item, onSaved, primary = false }: { item: WorkItem; onSaved: (next: WorkItem) => void; primary?: boolean }) {
   const { session } = useWorkspace();
   const simple = item.workflow.preset === "simple";
   const transitions = useIssueTransitions(item);
   // The same moves as the board: a handoff asks for its handler, note and fields first, and failures show as a toast.
   const moves = useBoardMoves(onSaved);
-  const options = (transitions.data?.version === item.rowVersion ? transitions.data.options : []).filter(option => option.action !== "return" && option.action !== "reopen" && option.action !== null);
-  const forward = options.filter(option => option.action === "triage" || option.action === "start" || option.action === "submit" || option.action === "complete");
-  const main = forward.find(option => option.available && option.isDefault) ?? forward.find(option => option.available);
-  // The next step the user would take but for unmet conditions: it stays on show and lists them when clicked.
-  const waiting = main ? undefined : forward.find(option => option.isDefault && option.blockers.length > 0 && !option.blockers.some(blocker => actorBlockers.has(blocker.code)));
+  const { options, forward, main, waiting } = nextSteps(item, transitions.data);
   const go = (option: IssueTransitionOption) => moves.perform(item, option);
   const failure = moves.reasonDialog;
   if (primary) {
@@ -491,8 +515,8 @@ function StatusActions({ item, onSaved, primary = false }: { item: WorkItem; onS
     const claimButton = claim?.available ? <Button loading={moves.saving} onClick={() => void moves.claim(item)} theme="solid">认领</Button> : null;
     if (main) return <div className="flex flex-col gap-2">{claimButton}<Button loading={moves.saving} onClick={() => go(main)}>{optionLabel(main, simple)}</Button>{failure}</div>;
     if (waiting) {
-      return <div className="flex flex-col gap-1">{claimButton}<Button onClick={() => go(waiting)} title={waiting.reason ?? undefined}>{optionLabel(waiting, simple)}</Button>
-        <span className="text-xs text-muted-foreground">还差 {waiting.blockers.length} 项条件，点击查看</span>{failure}</div>;
+      // What it lacks shows under the current stage of the progress bar; clicking the step lists it too.
+      return <div className="flex flex-col gap-1">{claimButton}<Button onClick={() => go(waiting)} title={`还差 ${waiting.blockers.length} 项条件`}>{optionLabel(waiting, simple)}</Button>{failure}</div>;
     }
     if (claimButton) return <div className="flex flex-col gap-2">{claimButton}{failure}</div>;
     // An acceptor or manager waiting on the code gate sees why acceptance is not open yet.
@@ -501,7 +525,8 @@ function StatusActions({ item, onSaved, primary = false }: { item: WorkItem; onS
     if (!gated) return failure;
     return <div className="flex flex-col gap-2"><Button disabled>{optionLabel(gated, simple)}</Button><Banner bordered closeIcon={null} description={`${gated.reason} 请在“代码评审”中关联或刷新实际证据并完成指定评审；满足后再由指定验收人验收，代码集成不会自动完成任务。`} fullMode={false} title="暂不能验收" type="warning" />{failure}</div>;
   }
-  const rest = options.filter(option => option.available && option !== main);
+  // Cancelling sits in the "···" menu of the detail header.
+  const rest = options.filter(option => option.available && option !== main && option.action !== "cancel");
   if (!rest.length) return failure;
   return <div className="flex flex-col gap-2"><Dropdown clickToHide position="bottomLeft" trigger="click" render={<Dropdown.Menu>{rest.map(option => <Dropdown.Item key={option.statusId} onClick={() => go(option)}>{optionLabel(option, simple)}</Dropdown.Item>)}</Dropdown.Menu>}><Button disabled={moves.saving} icon={<IconChevronDown />} theme="outline">变更状态</Button></Dropdown>{failure}</div>;
 }
@@ -660,6 +685,88 @@ function issueRolePeople(item: WorkItem, simple: boolean): Array<{ role: IssueRo
   ];
 }
 
+/** The title, edited in place by whoever may edit the work item: Enter or leaving the field saves, Escape cancels. */
+function InlineTitle({ item, canEdit, onSaved }: { item: WorkItem; canEdit: boolean; onSaved: (next: WorkItem) => void }) {
+  const { session } = useWorkspace();
+  const [draft, setDraft] = useState<string | null>(null);
+  const markClean = usePanelDraft(`issue-title:${item.id}`, draft !== null && draft.trim() !== item.title);
+  const save = useMutation({ mutationFn: (title: string) => workApi.updateIssue(item.id, { version: item.rowVersion, title }, session.csrfToken) });
+  const stop = () => { setDraft(null); markClean(); };
+  function commit() {
+    const title = (draft ?? "").trim();
+    if (!title || title === item.title) return stop();
+    save.mutate(title, {
+      onSuccess: updated => { stop(); onSaved(updated); },
+      onError: reason => Toast.error(issueError(reason, "标题没有保存，请刷新后重试")),
+    });
+  }
+  if (draft !== null) {
+    return <Input aria-label="标题" autoFocus className="work-detail-top__title-input" disabled={save.isPending} maxLength={200} onBlur={commit}
+      onChange={setDraft} onKeyDown={event => {
+        if (event.key === "Enter" && !event.nativeEvent.isComposing) { event.preventDefault(); commit(); }
+        if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); stop(); }
+      }} size="large" value={draft} />;
+  }
+  return <h1 className="work-detail-top__title">
+    {canEdit ? <button className="work-detail-top__title-edit" onClick={() => setDraft(item.title)} title="点击修改标题" type="button">{item.title}<IconEditStroked aria-hidden /></button> : item.title}
+  </h1>;
+}
+
+async function copyText(text: string, done: string) {
+  try {
+    await navigator.clipboard.writeText(text);
+    Toast.success(done);
+  } catch {
+    Toast.error("复制没有成功，请手动复制");
+  }
+}
+
+/**
+ * The header of a work item: number, status, how long it has stayed in its stage, last update, copy link or number,
+ * previous and next in the list it was opened from, and a "···" menu for rare steps such as cancelling.
+ */
+function DetailHeader({ item, timeline, canEdit, canMove, fromList, onSaved, children }: {
+  item: WorkItem; timeline: IssueTimelineView | undefined; canEdit: boolean; canMove: boolean;
+  /** Opened from a list or view, whose loaded results previous and next step through. */
+  fromList: boolean;
+  onSaved: (next: WorkItem) => void; children?: ReactNode;
+}) {
+  const panel = useWorkspacePanel();
+  const transitions = useIssueTransitions(item);
+  const moves = useBoardMoves(onSaved);
+  const simple = item.workflow.preset === "simple";
+  const index = fromList ? panel.loadedItems.findIndex(entry => entry.id === item.id) : -1;
+  const previous = index > 0 ? panel.loadedItems[index - 1] : undefined;
+  const next = index >= 0 ? panel.loadedItems[index + 1] : undefined;
+  const cancels = canMove ? nextSteps(item, transitions.data).options.filter(option => option.action === "cancel" && option.available) : [];
+  const stay = timeline?.issueId === item.id && timeline.current.stage === item.status ? timeline.current.seconds : undefined;
+  return <header className="work-detail-top">
+    <div className="work-detail-top__bar">
+      <IssueKey value={item.key} />
+      <ItemStatusTag item={item} />
+      {stay !== undefined ? <span className="work-detail-top__meta" title="在当前阶段停留的时长">已停留 {stay === null ? "未知" : formatStay(stay)}</span> : null}
+      <span className="work-detail-top__meta" title={formatDateTime(item.updatedAt)}>更新于 {formatDateTime(item.updatedAt)}</span>
+      <span className="work-detail-top__spacer" />
+      {index >= 0 ? <span className="work-detail-top__nav">
+        <Button aria-label="上一条" disabled={!previous} icon={<IconChevronLeft />} onClick={() => previous && panel.openDetail(previous.id)} size="small" theme="borderless" title="上一条" />
+        <Button aria-label="下一条" disabled={!next} icon={<IconChevronRight />} onClick={() => next && panel.openDetail(next.id)} size="small" theme="borderless" title="下一条" />
+      </span> : null}
+      <Button aria-label="复制链接" icon={<IconLink />} onClick={() => void copyText(`${window.location.origin}/tasks/${encodeURIComponent(item.id)}`, "已复制链接")} size="small" theme="borderless" title="复制链接" />
+      <Button aria-label="复制编号" icon={<IconCopy />} onClick={() => void copyText(item.key, `已复制编号 ${item.key}`)} size="small" theme="borderless" title="复制编号" />
+      {cancels.length ? <Dropdown clickToHide position="bottomRight" trigger="click" render={<Dropdown.Menu>
+        {cancels.map(option => <Dropdown.Item key={option.statusId} onClick={() => Modal.confirm({
+          title: `${optionLabel(option, simple)}？`, content: `「${item.title}」会进入「${option.statusName}」。`, okText: "确定", cancelText: "再想想",
+          okButtonProps: { type: "danger" }, onOk: () => moves.perform(item, option),
+        })} type="danger">{optionLabel(option, simple)}</Dropdown.Item>)}
+      </Dropdown.Menu>}><Button aria-label="更多" disabled={moves.saving} icon={<IconMore />} size="small" theme="borderless" title="更多" /></Dropdown> : null}
+    </div>
+    {moves.reasonDialog}
+    {item.parent ? <p className="work-detail-surface__parent">父项：<Button onClick={() => panel.openDetail(item.parent!.id)} size="small" theme="borderless"><IssueKey value={item.parent.key} />{item.parent.title}</Button></p> : null}
+    <InlineTitle canEdit={canEdit} item={item} onSaved={onSaved} />
+    {children}
+  </header>;
+}
+
 export function TaskDetailSurface({ taskId, initialIntent, embedded = false }: { taskId: string; initialIntent?: DetailIntent; embedded?: boolean }) {
   const { project, projectId: collectionProjectId, session, workAvailable, workContext } = useWorkspace();
   const projectAncestors = workContext?.projectAncestors ?? [];
@@ -669,10 +776,11 @@ export function TaskDetailSurface({ taskId, initialIntent, embedded = false }: {
   const queryClient = useQueryClient();
   const [params, setParams] = useSearchParams();
   const selectedTab = params.get("detailTab");
-  const activeTab = selectedTab && (selectedTab === "info" || selectedTab === "summary" || selectedTab === "children" || selectedTab === "discussion" || isTaskDetailSlotKey(selectedTab))
-    ? selectedTab
-    : params.get("comment") || location.hash.startsWith("#comment-") ? "discussion"
-    : params.get("intent") || initialIntent ? "info" : "summary";
+  // Earlier links named the overview's two former tabs.
+  const requestedTab = selectedTab === "info" || selectedTab === "summary" ? "overview" : selectedTab;
+  const activeTab = requestedTab && (detailTabs.has(requestedTab) || isTaskDetailSlotKey(requestedTab))
+    ? requestedTab
+    : params.get("comment") || location.hash.startsWith("#comment-") ? "discussion" : "overview";
   const changeTab = (tab: string) => {
     const next = new URLSearchParams(params);
     next.set("detailTab", tab);
@@ -689,6 +797,10 @@ export function TaskDetailSurface({ taskId, initialIntent, embedded = false }: {
   });
   const commitments = useQuery({ queryKey: ["commitments", taskId], queryFn: () => workApi.commitments(taskId), enabled: Boolean(taskId) });
   const workflow = useProjectWorkflow(detail.data?.projectId);
+  const timeline = useQuery({
+    queryKey: ["issue-timeline", taskId, detail.data?.rowVersion], queryFn: () => workApi.issueTimeline(taskId),
+    enabled: Boolean(taskId) && detail.isSuccess, placeholderData: previous => previous,
+  });
 
   useEffect(() => { setScheduleOpen(requestedSchedule); if (requestedSchedule) setScheduleVisited(true); }, [requestedSchedule, taskId]);
   if (detail.isPending) return <LoadingPanel rows={5} />;
@@ -753,22 +865,38 @@ export function TaskDetailSurface({ taskId, initialIntent, embedded = false }: {
     invalidateWorkData(queryClient, item.projectId, item.id);
   };
 
+  const canEditFields = canManage && workAvailable;
+  const actions = <fieldset className="work-detail-actions work-detail-actions--primary" disabled={!workAvailable} style={{ border: 0, padding: 0, minWidth: 0 }}>
+    {!isArchivedDetail && detailProject ? <AssignmentActions item={item} onSaved={saved} /> : null}
+    {!isArchivedDetail && detailProject ? <StatusActions item={item} onSaved={saved} primary /> : null}
+    {canManage && simpleWorkflow && membersReady && (item.status === "backlog" || item.status === "planned") && item.assignmentStatus !== "accepted" ? <SimpleAssignmentActions item={item} onSaved={saved} people={members.data} /> : null}
+    {canManage && !simpleWorkflow && membersReady && (item.status === "backlog" || item.assignmentStatus === "conflict") ? <Button icon={<IconCalendarClock />} onClick={() => { setScheduleVisited(true); setScheduleOpen(true); }} theme="solid">安排执行</Button> : null}
+    <Button theme="borderless" onClick={panel.openAgent}>让助手帮忙</Button>
+    {!isArchivedDetail && (canManage || canBlock || canReturn || item.handlerId === session.person.id) ? <details className="work-detail-more-actions"><summary>更多操作</summary><div className="work-detail-actions work-detail-actions--more">
+      {canManage && membersReady ? <DetailEditor item={item} onSaved={saved} people={people} scenario={itemScenario} /> : null}
+      {canManage && detailProject ? <WorkflowMigrationActions item={item} onSaved={saved} scenario={detailProject.scenario} /> : null}
+      {canManage && !simpleWorkflow && membersReady && item.status !== "backlog" && item.status !== "triage" && item.status !== "done" && item.status !== "cancelled" ? <Button icon={<IconCalendarClock />} onClick={() => { setScheduleVisited(true); setScheduleOpen(true); }}>调整安排</Button> : null}
+      <StatusActions item={item} onSaved={saved} />
+      {canBlock ? <BlockActions item={item} onSaved={saved} /> : null}
+      <LifecycleActions item={item} onSaved={saved} sendBackRequested={intent === "send-back" && expectedVersion === item.rowVersion} />
+      {canManage ? <DependencyActions item={item} onSaved={saved} /> : null}
+      {canManage ? <ReminderDialog projectId={item.projectId} source={{ resource: issueResource(item.id), label: item.title }} /> : null}
+    </div></details> : null}
+  </fieldset>;
+
   const content = <div className="work-detail-surface">
-    <header className="work-detail-surface__heading">
-      <div>
-        <div className="work-detail-surface__tags">
-          <ItemStatusTag item={item} />
-          <Tag color={item.kindColor} size="small" type="light">{item.kindLabel}</Tag>
-          {item.severity ? <Tag color={item.severityColor ?? "grey"} size="small" type="ghost">{item.severityLabel}</Tag> : null}
-          {itemScenario.visibleFields.includes("priority") ? <ItemPriorityTag item={item} suffix="优先级" /> : null}
-          <Tag color={simpleWorkflow ? "cyan" : "purple"} size="small" type="light">{simpleWorkflow ? "简洁协作" : "严格安排"} · 配置 v{item.workflow.scenarioVersion}</Tag>
-          {item.assignmentStatus === "pending_ack" ? <Tag color="orange" size="small">待确认安排</Tag> : null}
-          {item.blockedReason ? <Tag color="red" size="small">已阻塞</Tag> : null}
-        </div>
-        {item.parent ? <p className="work-detail-surface__parent">父项：<Button onClick={() => panel.openDetail(item.parent!.id)} size="small" theme="borderless"><IssueKey value={item.parent.key} />{item.parent.title}</Button></p> : null}
-        <h1><IssueKey value={item.key} />{item.title}</h1>
+    <DetailHeader canEdit={canEditFields} fromList={embedded || Boolean((location.state as { workspaceDetailOrigin?: unknown } | null)?.workspaceDetailOrigin)} canMove={!isArchivedDetail && Boolean(detailProject) && workAvailable} item={item} onSaved={saved} timeline={timeline.data}>
+      <div className="work-detail-surface__tags">
+        <Tag color={item.kindColor} size="small" type="light">{item.kindLabel}</Tag>
+        {item.severity ? <Tag color={item.severityColor ?? "grey"} size="small" type="ghost">{item.severityLabel}</Tag> : null}
+        {itemScenario.visibleFields.includes("priority") ? <ItemPriorityTag item={item} suffix="优先级" /> : null}
+        <Tag color={simpleWorkflow ? "cyan" : "purple"} size="small" type="light">{simpleWorkflow ? "简洁协作" : "严格安排"} · 配置 v{item.workflow.scenarioVersion}</Tag>
+        {item.assignmentStatus === "pending_ack" ? <Tag color="orange" size="small">待确认安排</Tag> : null}
+        {item.blockedReason ? <Tag color="red" size="small">已阻塞</Tag> : null}
       </div>
-    </header>
+    </DetailHeader>
+    {timeline.data?.issueId === item.id ? <IssueStageBar gate={!isArchivedDetail && detailProject && workAvailable ? <NextStepGate item={item} /> : null} timeline={timeline.data} />
+      : timeline.isError ? <p className="work-detail-empty">阶段进度暂时无法读取。</p> : null}
     {intent && ["schedule", "report-conflict", "submit-review", "send-back"].includes(intent) ? <Banner bordered closeIcon={null} description={expectedVersion > 0 && expectedVersion !== item.rowVersion ? "链接中的动作版本已过期。请核对当前事实后重新选择操作；打开链接不会自动执行。" : intent === "report-conflict" ? "请核对当前安排，再填写冲突原因。" : intent === "submit-review" ? "请核对交付内容，再选择提交审核。" : intent === "send-back" ? "请填写打回原因；工作项会回到上一位处理人手中。" : simpleWorkflow ? "此工作项固定为简洁协作，不使用容量安排。由项目管理者直接分派，实际负责人确认后开始和完成。" : "请核对工作项及容量，再生成安排提案。"} fullMode={false} title={expectedVersion > 0 && expectedVersion !== item.rowVersion ? "动作提示已过期" : "待处理动作"} type={expectedVersion > 0 && expectedVersion !== item.rowVersion ? "warning" : "info"} /> : null}
     {outsideCurrentFilter ? <Banner bordered closeIcon={null} description={`该工作项位于 ${projectLabel}，仍按实际项目权限显示；关闭后将回到原筛选集合。`} fullMode={false} title={analysisCollection ? "不在当前已加载的分析来源页中" : "当前筛选外的工作项"} type="info" /> : null}
     {workReadOnly ? <Banner bordered closeIcon={null} description={workAvailable ? "该项目已归档，工作项、历史和讨论仍可查看，但不能继续写入或安排。" : "Work 当前已停用。工作项、历史和讨论仍可查看，但不能继续写入或安排；重新启用不会自动提交任何本地输入。"} fullMode={false} title={workAvailable ? "项目已归档" : "Work 当前只读"} type="warning" /> : null}
@@ -776,11 +904,15 @@ export function TaskDetailSurface({ taskId, initialIntent, embedded = false }: {
     {scheduleVisited && !simpleWorkflow && canManage && membersReady ? <div className="work-detail-schedule" hidden={!scheduleOpen}>
       <ScheduleProposalSurface key={`${item.id}:${initialIntent?.dates?.start ?? ""}:${initialIntent?.dates?.end ?? ""}`} canApprove initialDates={initialIntent?.dates} item={item} onDone={() => setScheduleOpen(false)} people={toPeople(members.data.filter(member => member.active && member.acceptingWork && member.duties.includes("executor")))} />
     </div> : null}
-    {scheduleOpen && simpleWorkflow ? <Banner closeIcon={null} fullMode={false} type="info" title="简洁协作不需要安排提案" description="请返回基本信息，由项目管理者直接分派；实际负责人确认后可以开始和完成。" /> : scheduleOpen && (!canManage || !membersReady) ? <Banner closeIcon={null} fullMode={false} type="warning" title="暂不能安排" description="安排需要当前项目管理资格及可用的成员资料。" /> : null}
+    {scheduleOpen && simpleWorkflow ? <Banner closeIcon={null} fullMode={false} type="info" title="简洁协作不需要安排提案" description="请返回概览，由项目管理者直接分派；实际负责人确认后可以开始和完成。" /> : scheduleOpen && (!canManage || !membersReady) ? <Banner closeIcon={null} fullMode={false} type="warning" title="暂不能安排" description="安排需要当前项目管理资格及可用的成员资料。" /> : null}
     <div className="work-detail-content" hidden={scheduleOpen && !simpleWorkflow && canManage && membersReady}>
-      <Tabs activeKey={isTaskDetailSlotKey(activeTab) && !taskDetailSlots.some(slot => slot.tabKey === activeTab) ? "summary" : activeTab} className="work-detail-tabs" keepDOM lazyRender onChange={changeTab} size="medium" tabPaneMotion={false}>
-        <TabPane itemKey="info" tab="基本信息">
-          <section className="work-detail-overview" aria-label="工作项基本信息">
+      <Tabs activeKey={isTaskDetailSlotKey(activeTab) && !taskDetailSlots.some(slot => slot.tabKey === activeTab) ? "overview" : activeTab} className="work-detail-tabs" keepDOM lazyRender onChange={changeTab} size="medium" tabPaneMotion={false}>
+        <TabPane itemKey="overview" tab="概览">
+          <section className="work-detail-overview" aria-label="工作项概览">
+            {actions}
+            {item.responseNote ? <Banner closeIcon={null} description={item.responseNote} fullMode={false} title="成员反馈" type="warning" /> : null}
+            {simpleWorkflow ? <Banner bordered closeIcon={null} description="此工作项固定为简洁协作：项目管理者直接分派，实际负责人确认后开始并完成；不会要求工时、容量、评审或验收。" fullMode={false} title="简洁协作流程" type="info" /> : null}
+            <RequirementContent item={item} scenario={itemScenario} />
             <dl className="work-plan-dates work-detail-facts">
               <div><dt>{roleName(workflow.data, "assignee")}</dt><dd>{item.assignee?.name ?? "未分配"}</dd></div>
               {item.handlerRole ? <div><dt>当前处理人</dt><dd>
@@ -797,46 +929,23 @@ export function TaskDetailSurface({ taskId, initialIntent, embedded = false }: {
                 <dt>{roleName(workflow.data, role)}</dt><dd>{personId ? people.find(person => person.id === personId)?.name ?? personId : "未指定"}</dd>
               </div>)}
             </dl>
-            {simpleWorkflow ? <Banner bordered closeIcon={null} description="此工作项固定为简洁协作：项目管理者直接分派，实际负责人确认后开始并完成；不会要求工时、容量、评审或验收。" fullMode={false} title="简洁协作流程" type="info" /> : null}
-            <fieldset className="work-detail-actions work-detail-actions--primary" disabled={!workAvailable} style={{ border: 0, padding: 0, minWidth: 0 }}>
-              {!isArchivedDetail && detailProject ? <AssignmentActions item={item} onSaved={saved} /> : null}
-              {!isArchivedDetail && detailProject ? <StatusActions item={item} onSaved={saved} primary /> : null}
-              {canManage && simpleWorkflow && membersReady && (item.status === "backlog" || item.status === "planned") && item.assignmentStatus !== "accepted" ? <SimpleAssignmentActions item={item} onSaved={saved} people={members.data} /> : null}
-              {canManage && !simpleWorkflow && membersReady && (item.status === "backlog" || item.assignmentStatus === "conflict") ? <Button icon={<IconCalendarClock />} onClick={() => { setScheduleVisited(true); setScheduleOpen(true); }} theme="solid">安排执行</Button> : null}
-              <Button theme="borderless" onClick={panel.openAgent}>让助手帮忙</Button>
-              {!isArchivedDetail && (canManage || canBlock || canReturn || item.handlerId === session.person.id) ? <details className="work-detail-more-actions"><summary>更多操作</summary><div className="work-detail-actions work-detail-actions--more">
-                {canManage && membersReady ? <DetailEditor item={item} onSaved={saved} people={people} scenario={itemScenario} /> : null}
-                {canManage && detailProject ? <WorkflowMigrationActions item={item} onSaved={saved} scenario={detailProject.scenario} /> : null}
-                {canManage && !simpleWorkflow && membersReady && item.status !== "backlog" && item.status !== "triage" && item.status !== "done" && item.status !== "cancelled" ? <Button icon={<IconCalendarClock />} onClick={() => { setScheduleVisited(true); setScheduleOpen(true); }}>调整安排</Button> : null}
-                <StatusActions item={item} onSaved={saved} />
-                {canBlock ? <BlockActions item={item} onSaved={saved} /> : null}
-                <LifecycleActions item={item} onSaved={saved} sendBackRequested={intent === "send-back" && expectedVersion === item.rowVersion} />
-                {canManage ? <DependencyActions item={item} onSaved={saved} /> : null}
-                {canManage ? <ReminderDialog projectId={item.projectId} source={{ resource: issueResource(item.id), label: item.title }} /> : null}
-              </div></details> : null}
-            </fieldset>
-            {item.responseNote ? <Banner closeIcon={null} description={item.responseNote} fullMode={false} title="成员反馈" type="warning" /> : null}
             <section className="work-detail-stack work-detail-relations"><h2>关联与依赖</h2>
               {item.dependencySummaries.length ? <ul className="work-relation-list">{item.dependencySummaries.map(dependency => <li key={dependency.id}><Button onClick={() => panel.openDetail(dependency.id)} theme="borderless">{dependency.title}</Button> · {dependency.kind === "blocks" ? "阻塞关系" : "关联"} · {workStatusMeta[dependency.status].label}</li>)}</ul> : <p className="work-detail-empty">尚无关联工作项。</p>}
             </section>
             <details className="work-detail-history-disclosure"><summary>承诺记录</summary>{commitments.isPending ? <LoadingPanel rows={1} /> : commitments.isError ? <ErrorPanel error={commitments.error} onRetry={() => commitments.refetch()} title="无法加载承诺记录" /> : <CommitmentHistory commitments={commitments.data} people={people} />}</details>
-          </section>
-        </TabPane>
-        <TabPane itemKey="summary" tab="工作项摘要">
-          <div className="work-detail-stack work-detail-summary">
-            <RequirementContent item={item} scenario={itemScenario} />
             <details className="work-detail-history-disclosure" open={Boolean(params.get("version") && !params.get("intent"))}><summary>历史版本</summary><WorkItemHistory item={item} /></details>
-          </div>
+          </section>
         </TabPane>
         <TabPane itemKey="children" tab={item.children.total ? `子项 ${item.children.closed}/${item.children.total}` : "子项"}>
           <IssueChildren canCreate={!workReadOnly && (detailProject?.role === "manager" || detailProject?.role === "member")} canManage={canManage && workAvailable} item={item} scenarioVersion={detailProject?.scenario.version ?? null} />
         </TabPane>
+        {/* 交付物 joins here with deliverables (F0.7). */}
         {taskDetailSlots.map(slot => <TabPane itemKey={slot.tabKey} key={slot.id} tab={slot.tab}>
           {slot.render(taskDetailSlotContext)}
         </TabPane>)}
-        <TabPane className="work-detail-discussion" itemKey="discussion" tab="探讨">
+        <TabPane className="work-detail-discussion" itemKey="discussion" tab="讨论">
           <ThreadPanel projectId={item.projectId} resource={issueResource(item.id)} readOnly={workReadOnly} openingPost={
-            <article className="thread-panel__opening" aria-label="探讨起点：工作项原文">
+            <article className="thread-panel__opening" aria-label="讨论起点：工作项原文">
               <header><Tag size="small" color="blue">工作项原文</Tag><time dateTime={item.createdAt}>{formatDateTime(item.createdAt)}</time><span>当前版本</span></header>
               <h2>{item.title}</h2>
               <details className="thread-panel__opening-details">
@@ -845,6 +954,9 @@ export function TaskDetailSurface({ taskId, initialIntent, embedded = false }: {
               </details>
             </article>
           } />
+        </TabPane>
+        <TabPane itemKey="activity" tab="操作记录">
+          <IssueActivityLog issueId={item.id} version={item.rowVersion} />
         </TabPane>
       </Tabs>
     </div>

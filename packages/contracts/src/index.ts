@@ -629,3 +629,4 @@ export * from './labels.js';
 export * from './status-rules.js';
 export * from './flow-metrics.js';
 export * from './views.js';
+export * from './issue-timeline.js';

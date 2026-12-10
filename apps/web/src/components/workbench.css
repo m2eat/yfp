@@ -141,8 +141,23 @@
 .work-detail-tabs .semi-tabs-tab { min-height: 44px; }
 .work-detail-tabs details > summary { cursor: pointer; color: var(--semi-color-text-2); font-size: 12px; padding-block: 4px; }
 .work-detail-content:not([hidden]) { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; }
-.work-detail-surface__heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
-.work-detail-surface__heading h1 { margin: 10px 0 8px; font-size: 21px; line-height: 1.45; font-weight: 600; overflow-wrap: anywhere; }
+.work-detail-top { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.work-detail-top__bar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; }
+.work-detail-top__meta { color: var(--semi-color-text-2); font-size: 12px; white-space: nowrap; }
+.work-detail-top__spacer { flex: 1 1 0; }
+.work-detail-top__nav { display: inline-flex; }
+.work-detail-top__title { margin: 2px 0 0; font-size: 21px; line-height: 1.45; font-weight: 600; overflow-wrap: anywhere; }
+.work-detail-top__title-edit { all: unset; cursor: text; border-radius: 4px; }
+.work-detail-top__title-edit:hover, .work-detail-top__title-edit:focus-visible { background: var(--semi-color-fill-0); outline: none; }
+.work-detail-top__title-edit .semi-icon { margin-left: 6px; color: var(--semi-color-text-3); font-size: 14px; opacity: 0; }
+.work-detail-top__title-edit:hover .semi-icon, .work-detail-top__title-edit:focus-visible .semi-icon { opacity: 1; }
+.work-detail-top__title-input { font-size: 18px; font-weight: 600; }
+.issue-activity { display: grid; gap: 20px; }
+.issue-activity h3 { margin: 0 0 8px; font-size: 13px; font-weight: 600; }
+.issue-activity__list { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.issue-activity__entry { display: grid; gap: 2px; padding-bottom: 10px; border-bottom: 1px solid var(--semi-color-border); font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
+.issue-activity__head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; color: var(--semi-color-text-2); font-size: 12px; }
+.issue-activity__note { color: var(--semi-color-text-2); }
 .work-detail-overview { display: grid; gap: 16px; }
 .work-detail-description { color: var(--semi-color-text-1); line-height: 1.8; overflow-wrap: anywhere; }
 .work-detail-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }

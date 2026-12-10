@@ -34,6 +34,7 @@ import type { CollaborationService } from './collaboration.js';
 import { extractDocumentText, extractableDocumentKind } from './office-text.js';
 import type { WorkService } from './work.js';
 import { viewAgentTools } from './agent-views.js';
+import { summarizeIssueTimeline } from './issue-timeline.js';
 import { ViewService } from './views.js';
 
 /** Reading published, scanned attachments through collaboration's own access checks. */
@@ -581,6 +582,7 @@ export function createWorkAgentContribution(
               status: issue.status,
               workflow: issue.workflow,
               scenario,
+              timeline: summarizeIssueTimeline(await work.getIssueTimeline(context.actor, issue.id)),
             };
           }
           await context.recordSources([projectSource(authorization.project, {
@@ -595,6 +597,23 @@ export function createWorkAgentContribution(
             description: authorization.project.description,
             scenario,
           };
+        },
+      },
+      {
+        name: 'work_get_issue',
+        contractVersion: CONTRACT_VERSION,
+        action: 'read_issue',
+        scopes: [PROJECT_SCOPE],
+        description: '读取当前固定项目中的一个工作项的全部字段，并附时间线摘要 timeline：当前阶段与停留天数（since 为进入时间，null 表示早于状态历史、未知），以及七个阶段各自的状态（current 当前、passed 已经过、upcoming 未开始、skipped 跳过或未经过、unknown 早于历史）、进入次数（被打回后再进入会计为多次）、首次进入与最后离开时间、累计停留天数、计划截止 planEnd、是否超期 overdue 与处理人。回答“卡在哪、停了多久、是否延期”时使用。',
+        inputSchema: z.object({ issueId: idSchema }).strict(),
+        available: (actor, scope) => projectAvailable(work, actor, scope, false),
+        execute: async (context, input) => {
+          const { data } = await requireToolProject(work, context, false);
+          const { issueId } = input as { issueId: string };
+          const issue = await requireScopedIssue(work, context, data.projectId, issueId);
+          const timeline = await work.getIssueTimeline(context.actor, issueId);
+          await recordIssueResults(context, work, [issue], {});
+          return { ...issue, timeline: summarizeIssueTimeline(timeline) };
         },
       },
       {

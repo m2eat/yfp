@@ -865,6 +865,16 @@ export class WorkController {
     return this.work.getIssue(this.auth.requireActor(request), idSchema.parse(issueId));
   }
 
+  @Get('issues/:issueId/timeline')
+  getIssueTimeline(@Req() request: Request, @Param('issueId') issueId: unknown) {
+    return this.work.getIssueTimeline(this.auth.requireActor(request), idSchema.parse(issueId));
+  }
+
+  @Get('issues/:issueId/activity')
+  getIssueActivity(@Req() request: Request, @Param('issueId') issueId: unknown) {
+    return this.work.getIssueActivity(this.auth.requireActor(request), idSchema.parse(issueId));
+  }
+
   @Get('issues/:issueId/children')
   listIssueChildren(@Req() request: Request, @Param('issueId') issueId: unknown) {
     return this.work.listChildren(this.auth.requireActor(request), idSchema.parse(issueId));

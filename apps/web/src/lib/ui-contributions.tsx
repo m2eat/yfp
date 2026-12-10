@@ -178,7 +178,7 @@ const taskDetailSlots = [
     owner: "work",
     order: 10,
     slot: "task-detail",
-    tab: "代码评审",
+    tab: "代码",
     tabKey: "code",
     eligible: (context: TaskDetailSlotContext) => context.workflow.codeReviewEligible,
     render: (context: TaskDetailSlotContext) => <CodeReviewSurface issueId={context.issueId} projectId={context.projectId} readOnly={context.readOnly} />,

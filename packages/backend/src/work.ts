@@ -151,6 +151,8 @@ import {
   type IssueTransitionOption,
   type IssueTransitionsView,
   type IssueStatusChangeView,
+  type IssueActivityView,
+  type IssueTimelineView,
   type StageGates,
   type TransitionBlocker,
   type TransitionBlockerItem,
@@ -256,6 +258,7 @@ import {
   runs,
   tenants,
   workIntakes,
+  commandActivities,
   type Runtime,
 } from '@yfp/database';
 import { and, asc, desc, eq, ilike, inArray, or, sql, type SQL } from 'drizzle-orm';
@@ -272,6 +275,7 @@ import {
   type ModuleTransaction,
 } from './tenant-transaction.js';
 import { computeFlowMetrics } from './flow-metrics.js';
+import { computeIssueTimeline } from './issue-timeline.js';
 import type { NotificationEventInput } from './notification-events.js';
 import { requireModuleJob } from './module-jobs.js';
 import {
@@ -3118,6 +3122,85 @@ export class WorkService {
       toStage: row.toStage, actorId: row.actorId, via: row.via, runId: row.runId, note: row.note, createdAt: row.createdAt,
       fromHandlerId: row.fromHandlerId, toHandlerId: row.toHandlerId, fields: row.fields, sentBack: row.sentBack,
     }));
+  }
+
+  /**
+   * The issue's way through the seven stages: each stay with its entry, exit and handler, against the plan dates, as
+   * `computeIssueTimeline` reads the status history. Whoever may read the issue may read its timeline.
+   */
+  async getIssueTimeline(actor: Actor, issueId: string, now = new Date()): Promise<IssueTimelineView> {
+    const issue = await this.getIssue(actor, issueId);
+    const db = moduleReadDatabase(this.runtime);
+    const [changes, workflow, tenant] = await Promise.all([
+      db.select().from(issueStatusChanges)
+        .where(and(eq(issueStatusChanges.tenantId, actor.tenantId), eq(issueStatusChanges.issueId, issueId)))
+        .orderBy(asc(issueStatusChanges.createdAt), asc(issueStatusChanges.id)),
+      this.workflowView(db, actor.tenantId, issue.projectId, false),
+      db.select({ timezone: tenants.timezone }).from(tenants).where(eq(tenants.id, actor.tenantId)).then(rows => rows[0]),
+    ]);
+    const roleHolders = {
+      creator: issue.ownerId, assignee: issue.assigneeId, reviewer: issue.reviewerId, tester: issue.testerId,
+      acceptor: issue.acceptorId, releaser: issue.releaserId,
+    };
+    const personIds = [...new Set([...Object.values(roleHolders), ...changes.flatMap(change => [change.fromHandlerId, change.toHandlerId])]
+      .filter((id): id is string => Boolean(id)))];
+    const named = personIds.length ? await db.select({ id: people.id, name: people.name }).from(people)
+      .where(and(eq(people.tenantId, actor.tenantId), inArray(people.id, personIds))) : [];
+    return computeIssueTimeline({
+      issue: {
+        id: issue.id, status: issue.status, statusId: issue.statusId, plannedStart: issue.plannedStart, plannedEnd: issue.plannedEnd,
+        committedDueAt: issue.committedDueAt, targetDate: issue.targetDate, people: roleHolders,
+      },
+      changes: changes.map(change => ({
+        fromStatusId: change.fromStatusId, toStatusId: change.toStatusId, fromStage: change.fromStage, toStage: change.toStage,
+        fromHandlerId: change.fromHandlerId, toHandlerId: change.toHandlerId, sentBack: change.sentBack, at: change.createdAt,
+      })),
+      statuses: workflow.statuses.map(status => ({
+        id: status.id, name: status.name, stage: status.stage, handlerRole: status.handlerRole, position: status.position, archived: status.archived,
+      })),
+      stages: workflow.stages.map(stage => ({ stage: stage.stage, label: stage.label, enabled: stage.enabled })),
+      roleLabels: Object.fromEntries(workflow.roles.map(role => [role.role, role.label])),
+      personNames: new Map(named.map(person => [person.id, person.name])),
+      now, timeZone: tenant?.timezone ?? 'Asia/Shanghai',
+    });
+  }
+
+  /** The issue's status history and the operations recorded on it, newest first; whoever may read the issue may read them. */
+  async getIssueActivity(actor: Actor, issueId: string): Promise<IssueActivityView> {
+    const issue = await this.getIssue(actor, issueId);
+    const db = moduleReadDatabase(this.runtime);
+    const [changes, commands, statusRows] = await Promise.all([
+      db.select().from(issueStatusChanges)
+        .where(and(eq(issueStatusChanges.tenantId, actor.tenantId), eq(issueStatusChanges.issueId, issueId)))
+        .orderBy(desc(issueStatusChanges.createdAt), desc(issueStatusChanges.id)).limit(200),
+      db.select().from(commandActivities).where(and(
+        eq(commandActivities.tenantId, actor.tenantId), eq(commandActivities.status, 'executed'),
+        sql`${commandActivities.subject}->>'type' = 'issue'`, sql`${commandActivities.subject}->>'id' = ${issueId}`,
+      )).orderBy(desc(sql`coalesce(${commandActivities.decidedAt}, ${commandActivities.createdAt})`), desc(commandActivities.id)).limit(200),
+      db.select({ id: projectStatuses.id, name: projectStatuses.name }).from(projectStatuses)
+        .where(and(eq(projectStatuses.tenantId, actor.tenantId), eq(projectStatuses.projectId, issue.projectId))),
+    ]);
+    const personIds = [...new Set([
+      ...changes.flatMap(change => [change.actorId, change.fromHandlerId, change.toHandlerId]), ...commands.map(command => command.actorId),
+    ].filter((id): id is string => Boolean(id)))];
+    const named = personIds.length ? await db.select({ id: people.id, name: people.name }).from(people)
+      .where(and(eq(people.tenantId, actor.tenantId), inArray(people.id, personIds))) : [];
+    const name = (id: string | null) => id ? named.find(person => person.id === id)?.name ?? null : null;
+    const statusName = (id: string | null) => id ? statusRows.find(status => status.id === id)?.name ?? null : null;
+    return {
+      issueId,
+      statusChanges: changes.map(row => ({
+        id: row.id, issueId: row.issueId, fromStatusId: row.fromStatusId, toStatusId: row.toStatusId, fromStage: row.fromStage,
+        toStage: row.toStage, actorId: row.actorId, via: row.via, runId: row.runId, note: row.note, createdAt: row.createdAt,
+        fromHandlerId: row.fromHandlerId, toHandlerId: row.toHandlerId, fields: row.fields, sentBack: row.sentBack,
+        actorName: name(row.actorId) ?? '', fromStatusName: statusName(row.fromStatusId), toStatusName: statusName(row.toStatusId) ?? '',
+        fromHandlerName: name(row.fromHandlerId), toHandlerName: name(row.toHandlerId),
+      })),
+      commands: commands.map(row => ({
+        id: row.id, command: row.command, via: row.via, actorId: row.actorId, actorName: name(row.actorId) ?? '', summary: row.summary,
+        createdAt: row.decidedAt ?? row.createdAt, undoneAt: row.undoneAt,
+      })),
+    };
   }
 
   /**

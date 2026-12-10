@@ -649,6 +649,29 @@ describe('Pi-backed persistent agent runtime', () => {
     expect(await work.getIssue(f.manager, parent.id)).toMatchObject({ statusId: current.statusId, rowVersion: current.rowVersion });
   });
 
+  it('reads a work item with a summary of its timeline', async () => {
+    const f = await fixture();
+    const backend = createBackend(runtime);
+    const agent = backend.get('agent');
+    const work = backend.get('work');
+    const issue = await work.createIssue(f.manager, f.projectId, { title: '支付对账' });
+    const session = await agent.createSession(f.manager, { scope: workScope(f.projectId), title: '时间线' });
+    provider.queueToolCall('work_get_issue', { issueId: issue.id });
+    provider.queueText('在待规划。');
+    const submitted = await agent.sendMessage(f.manager, session.id, { content: '支付对账现在到哪一步了？', clientMessageId: randomUUID(), expectedScopeVersion: session.scopeVersion });
+    await runAgentJob(agent, submitted.run.id);
+    await expect(agent.getRun(f.manager, submitted.run.id)).resolves.toMatchObject({ status: 'succeeded' });
+    const result = latestToolResult(provider.requests.at(-1)!) as { timeline: { stages: unknown[] } };
+    expect(result).toMatchObject({
+      id: issue.id, title: '支付对账',
+      timeline: {
+        historyComplete: true, current: { stage: 'backlog', since: issue.createdAt, overdue: false },
+        stages: expect.arrayContaining([expect.objectContaining({ stage: 'backlog', state: 'current', entries: 1 }), expect.objectContaining({ stage: 'done', state: 'upcoming', entries: 0 })]),
+      },
+    });
+    expect(result.timeline.stages).toHaveLength(7);
+  });
+
   it('saves a view from a structured query that runs to the same items as the same filters set by hand, and undoes it', async () => {
     const f = await fixture();
     const backend = createBackend(runtime);

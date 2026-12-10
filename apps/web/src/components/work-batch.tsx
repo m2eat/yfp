@@ -47,7 +47,7 @@ export function WorkBatchBar({ projectId, items, people, onClear, onDone }: {
   /** After a batch ran: keeps the items that failed chosen, and reports how it went. */
   onDone: (outcome: BatchOutcome, failedIds: string[]) => void;
 }) {
-  const { session } = useWorkspace();
+  const { session, workContext } = useWorkspace();
   const queryClient = useQueryClient();
   const [action, setAction] = useState<BatchAction | null>(null);
   const [draft, setDraft] = useState<Draft>(emptyDraft);
@@ -65,6 +65,8 @@ export function WorkBatchBar({ projectId, items, people, onClear, onDone }: {
     enabled: action === "parent",
   });
   const projectIds = useMemo(() => [...new Set(items.map(item => item.projectId))], [items]);
+  // Field changes are the project manager's; anyone else may only move the work they handle.
+  const manages = projectIds.every(id => workContext?.projects.find(project => project.id === id)?.role === "manager");
   const chosenIds = useMemo(() => new Set(items.map(item => item.id)), [items]);
   const set = (patch: Partial<Draft>) => setDraft(current => ({ ...current, ...patch }));
   const open = (next: BatchAction) => { setDraft({ ...emptyDraft, name: next === "newView" ? `选中的 ${items.length} 项` : "" }); setAction(next); };
@@ -196,9 +198,9 @@ export function WorkBatchBar({ projectId, items, people, onClear, onDone }: {
   return <>
     <div aria-label="批量操作" className="work-batch" role="toolbar">
       <span className="work-batch__count">已选 {items.length} 项{over ? `（每次最多 ${ISSUE_BATCH_LIMIT} 项）` : ""}</span>
-      <Dropdown position="top" render={menu(["priority", "kind", "labels", "module", "milestone", "parent", "role", "status"])} trigger="click">
+      {manages ? <Dropdown position="top" render={menu(["priority", "kind", "labels", "module", "milestone", "parent", "role", "status"])} trigger="click">
         <Button disabled={over} size="small" theme="solid">修改</Button>
-      </Dropdown>
+      </Dropdown> : <Button disabled={over} onClick={() => open("status")} size="small" theme="solid">改状态</Button>}
       <Button disabled={over} onClick={() => open("transition")} size="small">流转</Button>
       <Dropdown position="top" render={<Dropdown.Menu><Dropdown.Item onClick={() => open("newView")}>新建固定视图</Dropdown.Item><Dropdown.Item onClick={() => open("addToView")}>加入固定视图</Dropdown.Item></Dropdown.Menu>} trigger="click">
         <Button size="small">固定视图</Button>

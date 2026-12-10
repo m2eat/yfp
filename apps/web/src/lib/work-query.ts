@@ -1,25 +1,36 @@
-import type { IssueSeverity } from "@yfp/contracts";
+import {
+  defaultViewColumns,
+  viewQueryFromSearchParams,
+  viewQuerySchema,
+  viewQueryToSearchParams,
+  type IssueSeverity,
+  type SavedViewView,
+  type Swimlane,
+  type ViewColumn,
+  type ViewDisplay,
+  type ViewGroup,
+  type ViewQuery,
+  type ViewSort,
+} from "@yfp/contracts";
 import type { WorkKind, WorkPriority, WorkScopeMode, WorkStatus } from "@/lib/work-api";
 
 export const workStatuses = ["triage", "backlog", "planned", "active", "review", "done", "cancelled"] as const satisfies readonly WorkStatus[];
 export const openWorkStatuses = ["triage", "backlog", "planned", "active", "review"] as const satisfies readonly WorkStatus[];
 
-const statusLookup: Record<string, true> = { triage: true, backlog: true, planned: true, active: true, review: true, done: true, cancelled: true };
-const priorityLookup: Record<WorkPriority, true> = { urgent: true, high: true, medium: true, low: true, none: true };
-const kindLookup: Record<WorkKind, true> = { feature: true, task: true, bug: true };
-const severityLookup: Record<IssueSeverity, true> = { blocker: true, critical: true, major: true, minor: true };
-const assignmentLookup: Record<NonNullable<WorkUrlState["assignmentStatus"]>, true> = { pending_ack: true, accepted: true, conflict: true };
-
 export type WorkViewKind = "table" | "board" | "gantt";
 /** `created`: newest first; `manual`: the project's shared manual order, which board cards can be dragged into. */
-export type WorkSort = "created" | "manual";
+export type WorkSort = ViewSort;
 export type GanttScale = "week" | "month";
 
 export type WorkUrlState = {
   mode: WorkScopeMode;
   includeDescendants: boolean;
   statuses: WorkStatus[];
+  /** Project statuses within the stages. */
+  statusIds: string[];
   assigneeId: string | null;
+  handlerId: string | null;
+  creatorId: string | null;
   assignmentStatus: "pending_ack" | "accepted" | "conflict" | null;
   overdue: boolean;
   priority: WorkPriority | null;
@@ -27,11 +38,23 @@ export type WorkUrlState = {
   severity: IssueSeverity | null;
   label: string | null;
   labelGroup: string | null;
+  moduleId: string | null;
+  milestoneId: string | null;
+  parentId: string | null;
+  hasChildren: boolean | null;
+  date: ViewQuery["date"];
   search: string;
   sort: WorkSort;
+  groupBy: ViewGroup;
   /** List only: children right after their parent, indented. */
   nested: boolean;
   view: WorkViewKind;
+  /** Board rows chosen by the view; null follows the viewer's own board setting. */
+  swimlane: Swimlane | null;
+  /** List columns chosen by the view; null for the page's usual columns. */
+  columns: ViewColumn[] | null;
+  /** The saved or built-in view the page was opened from (`v`), whose query the filters started as. */
+  viewId: string | null;
   page: number;
   windowStart: string;
   windowEnd: string;
@@ -54,10 +77,6 @@ function isDateValue(value: string | null): value is string {
   return !Number.isNaN(parsed.getTime()) && dateValue(parsed) === value;
 }
 
-function isUuid(value: string | null): value is string {
-  return Boolean(value && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value));
-}
-
 export function defaultGanttWindow(now = new Date()): { start: string; end: string } {
   const start = new Date(now);
   start.setHours(12, 0, 0, 0);
@@ -66,51 +85,48 @@ export function defaultGanttWindow(now = new Date()): { start: string; end: stri
   return { start: dateValue(start), end: dateValue(end) };
 }
 
-export function defaultWorkUrlState(mode: WorkScopeMode, now = new Date(), defaultView: WorkViewKind = "table"): WorkUrlState {
-  const window = defaultGanttWindow(now);
-  return {
-    mode,
-    includeDescendants: false,
-    statuses: [...openWorkStatuses],
-    assigneeId: null,
-    assignmentStatus: null,
-    overdue: false,
-    priority: null,
-    kind: null,
-    severity: null,
-    label: null,
-    labelGroup: null,
-    search: "",
-    sort: "created",
-    nested: false,
-    view: defaultView,
-    page: 1,
-    windowStart: window.start,
-    windowEnd: window.end,
-    scale: "week",
-  };
-}
-
-function readStatuses(value: string | null, fallback: WorkStatus[]): WorkStatus[] | null {
-  if (value === null) return fallback;
-  if (value === "open") return [...openWorkStatuses];
-  if (value === "all") return [];
-  const values = value.split(",");
-  if (values.length === 0 || values.some(status => !Object.hasOwn(statusLookup, status))) return null;
-  const selected = new Set(values);
-  return workStatuses.filter(status => selected.has(status));
-}
-
 function readPositiveInteger(value: string | null): number | null {
   if (!value || !/^\d+$/.test(value)) return null;
   const parsed = Number(value);
   return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
 }
 
+const viewKinds: Record<ViewDisplay["mode"], WorkViewKind> = { list: "table", board: "board", gantt: "gantt" };
+const displayModes: Record<WorkViewKind, ViewDisplay["mode"]> = { table: "list", board: "board", gantt: "gantt" };
+
+/** The filters of a view query on the page, with `me` read as the viewer and people dropped where the scope has no person filter. */
+function filtersFromQuery(query: ViewQuery, mode: WorkScopeMode, me: string | null) {
+  const person = (value: string | null) => value === "me" ? me : value;
+  return {
+    statuses: [...query.stages],
+    statusIds: [...query.statusIds],
+    assigneeId: mode === "project" ? person(query.assigneeId) : null,
+    handlerId: person(query.handlerId),
+    creatorId: person(query.creatorId),
+    assignmentStatus: query.assignmentStatus,
+    overdue: query.overdue,
+    priority: query.priority,
+    kind: query.kind,
+    severity: query.severity,
+    label: query.label,
+    labelGroup: query.labelGroup,
+    moduleId: query.moduleId,
+    milestoneId: query.milestoneId,
+    parentId: query.parentId,
+    hasChildren: query.hasChildren,
+    date: query.date,
+    search: query.search,
+    sort: query.sort,
+    groupBy: query.groupBy,
+  } satisfies Partial<WorkUrlState>;
+}
+
 export function parseWorkUrlState(params: URLSearchParams, options: {
   canUseManager: boolean;
   canIncludeDescendants: boolean;
   defaultView?: WorkViewKind;
+  /** The viewer, for views that say `me`. */
+  me?: string | null;
 }): WorkUrlParseResult {
   const defaultMode: WorkScopeMode = options.canUseManager ? "project" : "personal";
   let normalized = false;
@@ -121,47 +137,29 @@ export function parseWorkUrlState(params: URLSearchParams, options: {
       ? "personal"
       : defaultMode;
   if (requestedMode !== mode) normalized = true;
+  if (params.get("status") === null) normalized = true;
 
-  const parsedStatuses = readStatuses(params.get("status"), []);
-  const statuses = parsedStatuses ?? [];
-  if (!parsedStatuses || params.get("status") === null) normalized = true;
+  const { query, display, invalid } = viewQueryFromSearchParams(params);
+  if (invalid.length) normalized = true;
+  const filters = filtersFromQuery(query, mode, options.me ?? null);
+  const droppedPerson = ["assignee", "handler", "creator"].some(key => params.get(key) === "me" && !options.me)
+    || (mode !== "project" && params.get("assignee") !== null);
+  if (droppedPerson) normalized = true;
 
   const rawDescendants = params.get("descendants");
   const requestedDescendants = rawDescendants === "1";
   const includeDescendants = mode === "project" && options.canIncludeDescendants && requestedDescendants;
   if (requestedDescendants !== includeDescendants || (rawDescendants !== null && rawDescendants !== "1")) normalized = true;
 
-  const requestedView = params.get("view");
-  const view: WorkViewKind = requestedView === "board" || requestedView === "gantt" || requestedView === "table" ? requestedView : options.defaultView ?? "table";
-  if (requestedView !== view) normalized = true;
+  const view: WorkViewKind = display.mode ? viewKinds[display.mode] : options.defaultView ?? "table";
+  if (!display.mode) normalized = true;
 
   const rawSearch = params.get("q") ?? "";
-  const search = rawSearch.trim().slice(0, 200);
-  if (rawSearch !== search) normalized = true;
+  if (rawSearch !== filters.search) normalized = true;
 
   const rawPage = params.get("page");
   const page = readPositiveInteger(rawPage) ?? 1;
   if (rawPage !== null && page === 1 && rawPage !== "1") normalized = true;
-
-  const rawPriority = params.get("priority");
-  const priority = rawPriority && Object.hasOwn(priorityLookup, rawPriority) ? rawPriority as WorkPriority : null;
-  if (rawPriority !== null && !priority) normalized = true;
-  const rawKind = params.get("kind");
-  const kind = rawKind && Object.hasOwn(kindLookup, rawKind) ? rawKind as WorkKind : null;
-  if (rawKind !== null && !kind) normalized = true;
-  const rawSeverity = params.get("severity");
-  const severity = rawSeverity && Object.hasOwn(severityLookup, rawSeverity) ? rawSeverity as IssueSeverity : null;
-  if (rawSeverity !== null && !severity) normalized = true;
-  const label = params.get("label")?.trim().slice(0, 30) || null;
-  const labelGroup = params.get("labelGroup")?.trim().slice(0, 20) || null;
-  const rawAssignment = params.get("assignment");
-  const assignmentStatus = rawAssignment && Object.hasOwn(assignmentLookup, rawAssignment)
-    ? rawAssignment as WorkUrlState["assignmentStatus"]
-    : null;
-  if (rawAssignment !== null && !assignmentStatus) normalized = true;
-  const rawAssignee = params.get("assignee");
-  const assigneeId = mode === "project" && isUuid(rawAssignee) ? rawAssignee : null;
-  if ((mode !== "project" && rawAssignee !== null) || (mode === "project" && rawAssignee !== null && !assigneeId)) normalized = true;
 
   const defaults = defaultGanttWindow();
   const rawStart = params.get("from");
@@ -173,27 +171,16 @@ export function parseWorkUrlState(params: URLSearchParams, options: {
   const rawScale = params.get("scale");
   const scale: GanttScale = rawScale === "month" || rawScale === "week" ? rawScale : "week";
   if (rawScale !== null && rawScale !== scale) normalized = true;
-  const rawSort = params.get("sort");
-  const sort: WorkSort = rawSort === "manual" ? "manual" : "created";
-  if (rawSort !== null && rawSort !== sort) normalized = true;
-  const rawNested = params.get("nest");
-  const nested = rawNested === "1";
-  if (rawNested !== null && rawNested !== "1") normalized = true;
-  const rawOverdue = params.get("overdue");
-  const overdue = rawOverdue === "1";
   const invalidMode = requestedMode !== null && requestedMode !== "project" && requestedMode !== "personal";
   const invalidDescendants = rawDescendants !== null && rawDescendants !== "1";
-  const invalidOverdue = rawOverdue !== null && rawOverdue !== "1";
-  if (invalidOverdue) normalized = true;
   const corrections = [
     requestedMode === "project" && !options.canUseManager ? "当前资格只能查看“我负责的”工作项，已改为个人范围。" : null,
     requestedDescendants && !includeDescendants ? "当前没有包含获授权子项目的范围资格，已关闭该条件。" : null,
-    (!parsedStatuses && params.get("status") !== null) || invalidMode || invalidDescendants || invalidOverdue || (rawPriority !== null && !priority) || (rawKind !== null && !kind) || (rawAssignment !== null && !assignmentStatus) || (rawAssignee !== null && !assigneeId) || (rawPage !== null && page === 1 && rawPage !== "1") || ((rawStart !== null || rawEnd !== null) && !datesValid) || (requestedView !== null && requestedView !== view) || (rawScale !== null && rawScale !== scale)
+    invalid.length || invalidMode || invalidDescendants || (rawPage !== null && page === 1 && rawPage !== "1") || ((rawStart !== null || rawEnd !== null) && !datesValid) || (rawScale !== null && rawScale !== scale)
       ? "已修正无效的筛选、日期、视图或页码参数。"
       : null,
-    rawSearch !== search ? "搜索词已按支持的长度和格式修正。" : null,
+    rawSearch.trim().slice(0, 200) !== rawSearch ? "搜索词已按支持的长度和格式修正。" : null,
   ].filter((message): message is string => message !== null);
-
 
   return {
     normalized,
@@ -201,19 +188,12 @@ export function parseWorkUrlState(params: URLSearchParams, options: {
     state: {
       mode,
       includeDescendants,
-      statuses,
-      assigneeId,
-      assignmentStatus,
-      overdue,
-      priority,
-      kind,
-      severity,
-      label,
-      labelGroup,
-      search,
-      sort,
-      nested,
+      ...filters,
+      nested: display.nested ?? false,
       view,
+      swimlane: display.swimlane ?? null,
+      columns: display.columns ?? null,
+      viewId: params.get("v")?.slice(0, 80) || null,
       page,
       windowStart: datesValid ? windowStart : defaults.start,
       windowEnd: datesValid ? windowEnd : defaults.end,
@@ -222,30 +202,60 @@ export function parseWorkUrlState(params: URLSearchParams, options: {
   };
 }
 
-function statusParameter(statuses: WorkStatus[]): string {
-  if (statuses.length === 0) return "all";
-  if (statuses.length === openWorkStatuses.length && openWorkStatuses.every(status => statuses.includes(status))) return "open";
-  return workStatuses.filter(status => statuses.includes(status)).join(",");
+/** The page's filters as a view query. */
+export function workStateToViewQuery(state: WorkUrlState): ViewQuery {
+  return viewQuerySchema.parse({
+    stages: state.statuses, statusIds: state.statusIds, kind: state.kind, priority: state.priority, severity: state.severity,
+    assigneeId: state.mode === "project" ? state.assigneeId : null, handlerId: state.handlerId, creatorId: state.creatorId,
+    assignmentStatus: state.assignmentStatus, label: state.label, labelGroup: state.labelGroup, moduleId: state.moduleId,
+    milestoneId: state.milestoneId, parentId: state.parentId, hasChildren: state.hasChildren, date: state.date,
+    search: state.search, overdue: state.overdue, groupBy: state.groupBy, sort: state.sort,
+  });
+}
+
+/** The page's display as a view display. */
+export function workStateToViewDisplay(state: WorkUrlState): ViewDisplay {
+  return {
+    mode: displayModes[state.view], nested: state.nested, swimlane: state.swimlane,
+    columns: state.columns ?? defaultViewColumns,
+  };
+}
+
+/** The page as it shows when `view` is opened from `state`: its query and display, with the scope and paging reset. */
+export function applyViewToState(state: WorkUrlState, view: SavedViewView, me: string | null, canIncludeDescendants: boolean): WorkUrlState {
+  return {
+    ...state,
+    ...filtersFromQuery(view.query, state.mode, me),
+    includeDescendants: state.mode === "project" && canIncludeDescendants && view.source.includeChildren,
+    nested: view.display.nested,
+    view: viewKinds[view.display.mode],
+    swimlane: view.display.swimlane,
+    // The usual columns stay out of the URL, so they read back as none chosen.
+    columns: view.preset || sameColumns(view.display.columns, defaultViewColumns) ? null : view.display.columns,
+    viewId: view.id,
+    page: 1,
+  };
+}
+
+function sameColumns(left: readonly ViewColumn[], right: readonly ViewColumn[]): boolean {
+  return left.length === right.length && left.every((column, index) => column === right[index]);
+}
+
+/** Whether the page shows something other than the view it was opened from. */
+export function differsFromView(state: WorkUrlState, view: SavedViewView, me: string | null, canIncludeDescendants: boolean): boolean {
+  const clean = applyViewToState(state, view, me, canIncludeDescendants);
+  return workFiltersKey(state) !== workFiltersKey(clean) || state.view !== clean.view
+    || state.swimlane !== clean.swimlane || JSON.stringify(state.columns) !== JSON.stringify(clean.columns);
 }
 
 export function serializeWorkUrlState(current: URLSearchParams, state: WorkUrlState): URLSearchParams {
-  const next = new URLSearchParams(current);
-  for (const key of ["mode", "descendants", "view", "status", "assignee", "assignment", "overdue", "priority", "kind", "severity", "label", "labelGroup", "q", "sort", "nest", "page", "from", "to", "scale"]) next.delete(key);
+  const next = viewQueryToSearchParams(workStateToViewQuery(state), {
+    mode: displayModes[state.view], nested: state.nested, ...(state.swimlane ? { swimlane: state.swimlane } : {}), ...(state.columns ? { columns: state.columns } : {}),
+  }, current);
+  for (const key of ["mode", "descendants", "page", "from", "to", "scale", "v"]) next.delete(key);
   next.set("mode", state.mode);
-  next.set("view", state.view);
-  next.set("status", statusParameter(state.statuses));
   if (state.includeDescendants) next.set("descendants", "1");
-  if (state.assigneeId && state.mode === "project") next.set("assignee", state.assigneeId);
-  if (state.assignmentStatus) next.set("assignment", state.assignmentStatus);
-  if (state.overdue) next.set("overdue", "1");
-  if (state.priority) next.set("priority", state.priority);
-  if (state.kind) next.set("kind", state.kind);
-  if (state.severity) next.set("severity", state.severity);
-  if (state.label) next.set("label", state.label);
-  if (state.labelGroup) next.set("labelGroup", state.labelGroup);
-  if (state.search) next.set("q", state.search);
-  if (state.sort === "manual") next.set("sort", "manual");
-  if (state.nested) next.set("nest", "1");
+  if (state.viewId) next.set("v", state.viewId);
   if (state.page > 1) next.set("page", String(state.page));
   if (state.view === "gantt") {
     next.set("from", state.windowStart);
@@ -257,13 +267,16 @@ export function serializeWorkUrlState(current: URLSearchParams, state: WorkUrlSt
 
 export function workFiltersKey(
   state: Pick<WorkUrlState, "mode" | "includeDescendants" | "statuses" | "assigneeId" | "assignmentStatus" | "overdue" | "priority" | "kind" | "search">
-    & Partial<Pick<WorkUrlState, "severity" | "label" | "labelGroup" | "nested">> & { sort?: WorkSort },
+    & Partial<Omit<WorkUrlState, "mode" | "includeDescendants" | "statuses" | "assigneeId" | "assignmentStatus" | "overdue" | "priority" | "kind" | "search">>,
 ): string {
   return JSON.stringify({
     mode: state.mode,
     includeDescendants: state.includeDescendants,
     statuses: workStatuses.filter(status => state.statuses.includes(status)),
+    statusIds: [...state.statusIds ?? []].sort(),
     assigneeId: state.assigneeId,
+    handlerId: state.handlerId ?? null,
+    creatorId: state.creatorId ?? null,
     assignmentStatus: state.assignmentStatus,
     overdue: state.overdue,
     priority: state.priority,
@@ -271,8 +284,14 @@ export function workFiltersKey(
     severity: state.severity ?? null,
     label: state.label ?? null,
     labelGroup: state.labelGroup ?? null,
+    moduleId: state.moduleId ?? null,
+    milestoneId: state.milestoneId ?? null,
+    parentId: state.parentId ?? null,
+    hasChildren: state.hasChildren ?? null,
+    date: state.date ?? null,
     search: state.search,
     sort: state.sort ?? "created",
+    groupBy: state.groupBy ?? "none",
     nested: state.nested ?? false,
   });
 }

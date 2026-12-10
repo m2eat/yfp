@@ -613,6 +613,46 @@ describe('Pi-backed persistent agent runtime', () => {
     expect(await ask('在支付对账下建一个对账重试。')).toMatchObject({ title: '对账重试', parentId: parent.id });
   });
 
+  it('saves a view from a structured query that runs to the same items as the same filters set by hand, and undoes it', async () => {
+    const f = await fixture();
+    const backend = createBackend(runtime);
+    const agent = backend.get('agent');
+    const work = backend.get('work');
+    const views = backend.get('views');
+    const commands = backend.get('commands');
+    const late = await work.createIssue(f.manager, f.projectId, { title: '支付超时', kind: 'bug', priority: 'urgent', targetDate: '2026-11-20' });
+    await work.createIssue(f.manager, f.projectId, { title: '文案错误', kind: 'bug', priority: 'low', targetDate: '2026-11-20' });
+    await work.createIssue(f.manager, f.projectId, { title: '上季度', kind: 'bug', priority: 'urgent', targetDate: '2026-08-01' });
+    const ask = async (content: string) => {
+      const session = await agent.createSession(f.manager, { scope: workScope(f.projectId), title: '视图' });
+      const submitted = await agent.sendMessage(f.manager, session.id, { content, clientMessageId: randomUUID(), expectedScopeVersion: session.scopeVersion });
+      await runAgentJob(agent, submitted.run.id);
+      await expect(agent.getRun(f.manager, submitted.run.id)).resolves.toMatchObject({ status: 'succeeded' });
+      return latestToolResult(provider.requests.at(-1)!);
+    };
+    const query = { kind: 'bug', priority: 'urgent', stages: ['triage', 'backlog', 'planned', 'active', 'review'], date: { field: 'target', from: '2026-10-01', to: '2026-12-31' } };
+
+    provider.queueToolCall('work_save_view', { name: '本季度延期的 P0 缺陷', scope: 'project', query, display: { mode: 'list' } });
+    provider.queueText('已保存视图。');
+    const saved = await ask('帮我建一个视图：本季度延期的 P0 缺陷。') as { id: string; activity: { undoable: boolean } };
+    expect(saved).toMatchObject({ name: '本季度延期的 P0 缺陷', scope: 'project', activity: { undoable: true } });
+    expect(exposedToolNames(provider.requests.at(-2)!)).toEqual(expect.arrayContaining(['work_save_view', 'work_run_view', 'work_list_views']));
+
+    const byHand = await views.run(f.manager, { source: { projectIds: [f.projectId] }, query });
+    const bySaved = await views.run(f.manager, { viewId: saved.id });
+    expect(bySaved.items.map(item => item.id)).toEqual(byHand.items.map(item => item.id));
+    expect(bySaved.items.map(item => item.id)).toEqual([late.id]);
+
+    provider.queueToolCall('work_run_view', { viewId: saved.id });
+    provider.queueText('只有一项。');
+    expect(await ask('看看这个视图里有什么。')).toMatchObject({ total: 1, items: [{ id: late.id, title: '支付超时' }], skippedProjects: [] });
+
+    const [activity] = await commands.listActivities(f.manager);
+    expect(activity).toMatchObject({ command: 'views.save', via: 'agent', undoable: true });
+    await commands.undo(f.manager, activity!.id);
+    await expect(views.get(f.manager, saved.id)).rejects.toMatchObject({ code: 'VIEW_NOT_FOUND' });
+  });
+
   it('lets the project manager finish triage through the transition tool, and nobody else', async () => {
     const f = await fixture();
     const backend = createBackend(runtime);

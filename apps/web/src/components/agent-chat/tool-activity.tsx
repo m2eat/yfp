@@ -60,6 +60,9 @@ const toolLabels: Record<string, string> = {
   work_update_own_issue: '流转工作项',
   work_split_issue: '拆分子项',
   work_set_parent: '调整父项',
+  work_save_view: '保存视图',
+  work_run_view: '运行视图',
+  work_list_views: '查看视图',
 };
 
 const writeTool = /_(create|update|comment|assign|batch|save|write|set|message|archive|move)_/;

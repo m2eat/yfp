@@ -44,6 +44,10 @@
       "types": "./dist/work.d.ts",
       "default": "./dist/work.js"
     },
+    "./views": {
+      "types": "./dist/views.d.ts",
+      "default": "./dist/views.js"
+    },
     "./errors": {
       "types": "./dist/errors.d.ts",
       "default": "./dist/errors.js"

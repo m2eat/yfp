@@ -45,6 +45,7 @@ import { kindChoices, priorityChoices, roleName, severityChoices, useProjectWork
 import { endpoint } from "@/lib/api";
 import { IssueImportDialog } from "@/components/issue-import-dialog";
 import { IssueChildren } from "@/components/issue-children";
+import { ViewBar } from "@/components/view-bar";
 
 
 type IssueFormValues = {
@@ -706,7 +707,7 @@ export function TaskDetailSurface({ taskId, initialIntent, embedded = false }: {
     : { ...workScenarioDefaults(item.workflow.preset), version: item.workflow.scenarioVersion };
   const expectedVersion = Number(params.get("version"));
   const intent = params.get("intent");
-  const collectionState = parseWorkUrlState(params, { canUseManager: project?.role === "manager", canIncludeDescendants: Boolean(project?.includeDescendants), defaultView: detailProject?.scenario.defaultView }).state;
+  const collectionState = parseWorkUrlState(params, { canUseManager: project?.role === "manager", canIncludeDescendants: Boolean(project?.includeDescendants), defaultView: detailProject?.scenario.defaultView, me: session.person.id }).state;
   const searchText = collectionState.search.toLocaleLowerCase();
   const committedOverdue = item.status !== "done" && item.status !== "cancelled" && Boolean(item.committedDueAt && new Date(item.committedDueAt).getTime() < Date.now());
   const hasCollectionContext = embedded && location.pathname === "/tasks";
@@ -731,6 +732,10 @@ export function TaskDetailSurface({ taskId, initialIntent, embedded = false }: {
     || Boolean(collectionState.priority && collectionState.priority !== item.priority)
     || Boolean(collectionState.kind && collectionState.kind !== item.kind)
     || Boolean(collectionState.overdue && !committedOverdue)
+    || Boolean(collectionState.handlerId && collectionState.handlerId !== item.handlerId)
+    || Boolean(collectionState.creatorId && collectionState.creatorId !== item.ownerId)
+    || Boolean(collectionState.moduleId && collectionState.moduleId !== item.moduleId)
+    || Boolean(collectionState.milestoneId && collectionState.milestoneId !== item.milestoneId)
     || Boolean(searchText && !`${item.key}\n${item.title}\n${item.body}`.toLocaleLowerCase().includes(searchText))
   ));
   const projectLabel = actualPathParts.length ? actualPathParts.join(" / ") : detailProject?.name ?? item.projectId;
@@ -928,7 +933,8 @@ export function TasksPage() {
   const archived = Boolean(project?.archived);
   const canAnalyze = Boolean(manager && !archived && workAvailable);
   const analysisOpen = canAnalyze && params.get("analysis") === "1";
-  const parsed = useMemo(() => parseWorkUrlState(params, { canUseManager: manager, canIncludeDescendants: Boolean(project?.includeDescendants), defaultView: project?.scenario.defaultView }), [manager, params, project?.includeDescendants, project?.scenario.defaultView]);
+  const me = session.person.id;
+  const parsed = useMemo(() => parseWorkUrlState(params, { canUseManager: manager, canIncludeDescendants: Boolean(project?.includeDescendants), defaultView: project?.scenario.defaultView, me }), [manager, me, params, project?.includeDescendants, project?.scenario.defaultView]);
   const members = useQuery({ queryKey: ["project-members", projectId], queryFn: () => workApi.projectMembers(projectId as string), enabled: Boolean(projectId) && !analysisOpen });
   useEffect(() => {
     if (!project || !projectId || !parsed.normalized) return;
@@ -962,6 +968,7 @@ export function TasksPage() {
     />
     {correctionNotice ? <Banner closeIcon={null} description={correctionNotice} fullMode={false} title="已修正链接参数" type="warning" /> : null}
     {!analysisOpen && members.isError ? <ErrorPanel error={members.error} onRetry={() => members.refetch()} title="成员资料暂不可用，工作项仍可浏览" /> : null}
+    {analysisOpen ? null : <ViewBar archived={archived} canIncludeDescendants={Boolean(manager && project.includeDescendants)} onApply={change} projectId={projectId} state={parsed.state} />}
     {analysisOpen ? <WorkAnalysisSurface currentProject={{ id: project.id, name: project.name }} onLoadedItems={panel.setLoadedItems} onOpenDetail={(id, source) => panel.openDetail(id, { analysisSource: source })} /> : <WorkSurface canIncludeDescendants={Boolean(project.includeDescendants)} canSchedule={canWrite} canUseManager={Boolean(manager)} onChange={change} onLoadedItems={panel.setLoadedItems} onOpenDetail={openDetail} people={people} projectId={projectId} value={parsed.state} visibleFields={project.scenario.visibleFields} />}
   </div>;
 }

@@ -250,7 +250,7 @@ import {
   workIntakes,
   type Runtime,
 } from '@yfp/database';
-import { and, asc, desc, eq, ilike, inArray, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, ilike, inArray, or, sql, type SQL } from 'drizzle-orm';
 import { DomainError } from './errors.js';
 import { recordDomainEvent } from './domain-events.js';
 import { advanceAuthorizationVersion } from './grants.js';
@@ -406,7 +406,22 @@ const toIntakeView = (intake: typeof workIntakes.$inferSelect): IntakeView => ({
 
 type IssueScopeInput = Pick<IssueQuery,
   'mode' | 'includeDescendants' | 'status' | 'assigneeId' | 'assignmentStatus' | 'overdue' | 'kind' | 'priority' | 'search' | 'label'
-> & Partial<Pick<IssueQuery, 'schedule' | 'windowStart' | 'windowEnd' | 'statusId' | 'handlerId' | 'severity' | 'labelGroup' | 'parentId' | 'hasChildren'>>;
+> & Partial<Pick<IssueQuery, 'schedule' | 'windowStart' | 'windowEnd' | 'statusId' | 'handlerId' | 'severity' | 'labelGroup' | 'parentId' | 'hasChildren'
+  | 'creatorId' | 'moduleId' | 'milestoneId' | 'dateField' | 'dateFrom' | 'dateTo'>>;
+
+/** Each readable project of a multi-project read: `project` reads all of it, `personal` only the reader's own work. */
+export type IssueReadScope = { projectId: string; read: 'project' | 'personal' };
+
+/** Order of a filtered set for `IssueQuery['sort']`, as SQL. */
+function issueOrder(sort: IssueQuery['sort']) {
+  switch (sort) {
+    case 'manual': return sql`${issues.rank} asc, ${issues.id} asc`;
+    case 'updated': return sql`${issues.updatedAt} desc, ${issues.id} desc`;
+    case 'priority': return sql`array_position(array['urgent','high','medium','low','none']::text[], ${issues.priority}) asc, ${issues.createdAt} desc, ${issues.id} desc`;
+    case 'due': return sql`coalesce(${issues.committedDueAt}::date, ${issues.targetDate}) asc nulls last, ${issues.createdAt} desc, ${issues.id} desc`;
+    default: return sql`${issues.createdAt} desc, ${issues.id} desc`;
+  }
+}
 
 type PersonalWorkScopeInput = Pick<PersonalWorkSummaryQuery, 'projectId' | 'relation' | 'focus' | 'search'> & {
   status?: PersonalWorkQuery['status'];
@@ -1200,7 +1215,7 @@ export class WorkService {
       parsed.nested
         ? this.nestedIssuePage(resolved.predicate, parsed)
         : moduleReadDatabase(this.runtime).select().from(issues).where(resolved.predicate)
-          .orderBy(...parsed.sort === 'manual' ? [asc(issues.rank), asc(issues.id)] : [desc(issues.createdAt), desc(issues.id)])
+          .orderBy(issueOrder(parsed.sort))
           .limit(parsed.pageSize).offset((parsed.page - 1) * parsed.pageSize),
     ]);
     const visibleProjectIds = await this.authorizedProjectIds(actor);
@@ -1214,12 +1229,53 @@ export class WorkService {
   }
 
   /**
+   * One page of work across several projects, each read as `scopes` says; the caller has settled the reader's
+   * current right in each. `fixedIssueIds` limits the set to those items.
+   */
+  async queryIssuesInScopes(
+    actor: Actor, scopes: IssueReadScope[], input: Partial<IssueQuery>, fixedIssueIds?: string[],
+  ): Promise<{ total: number; items: IssueView[] }> {
+    const parsed = issueQuerySchema.parse(input);
+    const full = scopes.filter(scope => scope.read === 'project').map(scope => scope.projectId);
+    const own = scopes.filter(scope => scope.read === 'personal').map(scope => scope.projectId);
+    if (full.length + own.length === 0 || fixedIssueIds?.length === 0) return { total: 0, items: [] };
+    const reach = or(
+      full.length ? inArray(issues.projectId, full) : undefined,
+      own.length ? and(inArray(issues.projectId, own), eq(issues.assigneeId, actor.personId)) : undefined,
+    )!;
+    const predicate = and(
+      this.issuePredicate(actor, [...full, ...own], { ...parsed, mode: 'project' }),
+      reach,
+      fixedIssueIds ? inArray(issues.id, fixedIssueIds) : undefined,
+    )!;
+    const db = moduleReadDatabase(this.runtime);
+    const [[count], rows] = await Promise.all([
+      db.select({ total: sql<number>`count(*)` }).from(issues).where(predicate),
+      parsed.nested
+        ? this.nestedIssuePage(predicate, parsed)
+        : db.select().from(issues).where(predicate).orderBy(issueOrder(parsed.sort))
+          .limit(parsed.pageSize).offset((parsed.page - 1) * parsed.pageSize),
+    ]);
+    return { total: Number(count?.total ?? 0), items: await this.toIssueViews(actor, rows, await this.authorizedProjectIds(actor)) };
+  }
+
+  /** The source projects and, with `includeChildren`, every project below them. */
+  async expandProjectIds(actor: Actor, projectIds: string[], includeChildren: boolean): Promise<string[]> {
+    if (!includeChildren) return [...new Set(projectIds)];
+    const result = new Set<string>();
+    for (const projectId of projectIds) {
+      for (const id of await this.subtreeProjectIds(actor.tenantId, projectId, moduleReadDatabase(this.runtime))) result.add(id);
+    }
+    return [...result];
+  }
+
+  /**
    * One page of the filtered set with children right after their parent. Siblings keep the set's order: each item's
    * position in that order is appended to its parent's path, and the page is cut from the paths in order.
    */
-  private async nestedIssuePage(predicate: ReturnType<WorkService['issuePredicate']>, query: Pick<IssueQuery, 'sort' | 'page' | 'pageSize'>): Promise<IssueRecord[]> {
+  private async nestedIssuePage(predicate: SQL | undefined, query: Pick<IssueQuery, 'sort' | 'page' | 'pageSize'>): Promise<IssueRecord[]> {
     const db = moduleReadDatabase(this.runtime);
-    const order = query.sort === 'manual' ? sql`${issues.rank} asc, ${issues.id} asc` : sql`${issues.createdAt} desc, ${issues.id} desc`;
+    const order = issueOrder(query.sort);
     const page = await db.execute<{ id: string }>(sql`
       with recursive filtered as (
         select ${issues.id} as id, ${issues.parentId} as parent_id, row_number() over (order by ${order}) as ord
@@ -1535,10 +1591,34 @@ export class WorkService {
       )` : undefined,
       input.search ? this.issueSearch(input.search) : undefined,
       input.parentId ? eq(issues.parentId, input.parentId) : undefined,
+      input.creatorId ? eq(issues.ownerId, input.creatorId) : undefined,
+      input.moduleId ? eq(issues.moduleId, input.moduleId) : undefined,
+      input.milestoneId ? eq(issues.milestoneId, input.milestoneId) : undefined,
+      input.dateField ? this.issueDatePredicate(input.dateField, input.dateFrom, input.dateTo) : undefined,
       input.hasChildren === undefined ? undefined : input.hasChildren
         ? sql`exists (select 1 from issues child where child.tenant_id = ${issues.tenantId} and child.parent_id = ${issues.id})`
         : sql`not exists (select 1 from issues child where child.tenant_id = ${issues.tenantId} and child.parent_id = ${issues.id})`,
       schedulePredicate,
+    );
+  }
+
+  /** The item's date within `from`–`to`, both inclusive; timestamps count by their Shanghai calendar day. */
+  private issueDatePredicate(field: NonNullable<IssueQuery['dateField']>, from: string | undefined, to: string | undefined) {
+    if (field === 'planned') {
+      return and(
+        sql`${issues.plannedStart} is not null and ${issues.plannedEnd} is not null`,
+        to ? sql`${issues.plannedStart} <= ${to}::date` : undefined,
+        from ? sql`${issues.plannedEnd} >= ${from}::date` : undefined,
+      );
+    }
+    const value = field === 'created' ? sql`(${issues.createdAt} at time zone 'Asia/Shanghai')::date`
+      : field === 'updated' ? sql`(${issues.updatedAt} at time zone 'Asia/Shanghai')::date`
+        : field === 'committed' ? sql`(${issues.committedDueAt} at time zone 'Asia/Shanghai')::date`
+          : sql`${issues.targetDate}`;
+    return and(
+      sql`${value} is not null`,
+      from ? sql`${value} >= ${from}::date` : undefined,
+      to ? sql`${value} <= ${to}::date` : undefined,
     );
   }
 

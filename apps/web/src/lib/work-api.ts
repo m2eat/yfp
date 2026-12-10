@@ -82,7 +82,8 @@ import type {
   WorkSummaryView,
   WorkItemVersionView, MilestoneInput, MilestoneUpdateInput, MilestoneView, ProjectCandidateView, ProjectModuleInput, ProjectModuleUpdateInput, ProjectModuleView,
   BoardPreferencesView, IssuePriority, IssueTransitionsView, PersonalBoardPreferencesInput, ProjectCardFieldsInput, MoveIssueStatusInput, ReorderIssueInput, ProjectPriorityUpdateInput, ProjectStageUpdateInput, ProjectStatusArchiveInput, ProjectStatusCreateInput,
-  ProjectStatusReorderInput, ProjectStatusRestoreInput, ProjectStatusUpdateInput, ProjectWorkflowView } from "@yfp/contracts";
+  ProjectStatusReorderInput, ProjectStatusRestoreInput, ProjectStatusUpdateInput, ProjectWorkflowView,
+  SavedViewView, ViewPinInput, ViewRunInput, ViewRunResult, ViewSaveInput, ViewSort, ViewUpdateInput } from "@yfp/contracts";
 
 import { request } from "@/lib/api";
 
@@ -125,7 +126,13 @@ export type WorkQuery = {
   labelGroup?: string | null;
   search: string;
   schedule: WorkSchedule;
-  sort?: "created" | "manual";
+  sort?: ViewSort;
+  handlerId?: string | null;
+  creatorId?: string | null;
+  moduleId?: string | null;
+  milestoneId?: string | null;
+  /** Inclusive dates of one of the item's dates; either end may be open. */
+  date?: { field: "created" | "updated" | "target" | "committed" | "planned"; from: string | null; to: string | null } | null;
   /** Children right after their parent. */
   nested?: boolean;
   parentId?: string | null;
@@ -162,6 +169,15 @@ function appendBaseQuery(params: URLSearchParams, query: WorkSummaryQuery) {
   if (query.labelGroup) params.set("labelGroup", query.labelGroup);
   if (query.search.trim()) params.set("search", query.search.trim());
   if (query.parentId) params.set("parentId", query.parentId);
+  if (query.handlerId) params.set("handlerId", query.handlerId);
+  if (query.creatorId) params.set("creatorId", query.creatorId);
+  if (query.moduleId) params.set("moduleId", query.moduleId);
+  if (query.milestoneId) params.set("milestoneId", query.milestoneId);
+  if (query.date) {
+    params.set("dateField", query.date.field);
+    if (query.date.from) params.set("dateFrom", query.date.from);
+    if (query.date.to) params.set("dateTo", query.date.to);
+  }
   if (typeof query.hasChildren === "boolean") params.set("hasChildren", String(query.hasChildren));
 }
 
@@ -169,7 +185,7 @@ function workQueryString(query: WorkQuery): string {
   const params = new URLSearchParams();
   appendBaseQuery(params, query);
   if (query.schedule !== "all") params.set("schedule", query.schedule);
-  if (query.sort === "manual") params.set("sort", "manual");
+  if (query.sort && query.sort !== "created") params.set("sort", query.sort);
   if (query.nested) params.set("nested", "true");
   if (query.schedule === "scheduled" && query.windowStart && query.windowEnd) {
     params.set("windowStart", query.windowStart);
@@ -228,6 +244,16 @@ export type CodeWebhookView = {
   autoAdvance: boolean;
   instanceWebhookConfigured: boolean;
   deliveries: Array<{ id: string; event: string; action: string | null; pullNumber: number | null; status: string; result: string | null; receivedAt: string }>;
+};
+
+export const viewApi = {
+  list: (projectId?: string) => request<SavedViewView[]>(`/views${projectId ? `?projectId=${encodeURIComponent(projectId)}` : ""}`),
+  get: (viewId: string) => request<SavedViewView>(`/views/${encodeURIComponent(viewId)}`),
+  run: (input: ViewRunInput, csrfToken: string) => request<ViewRunResult>("/views/run", { method: "POST", csrfToken, body: input }),
+  save: (input: ViewSaveInput, csrfToken: string) => request<SavedViewView>("/views", { method: "POST", csrfToken, body: input }),
+  update: (viewId: string, input: ViewUpdateInput, csrfToken: string) => request<SavedViewView>(`/views/${viewId}`, { method: "PUT", csrfToken, body: input }),
+  pin: (viewId: string, input: ViewPinInput, csrfToken: string) => request<SavedViewView>(`/views/${viewId}/pin`, { method: "POST", csrfToken, body: input }),
+  remove: (viewId: string, version: number, csrfToken: string) => request<{ id: string }>(`/views/${viewId}/delete`, { method: "POST", csrfToken, body: { version } }),
 };
 
 export const workApi = {

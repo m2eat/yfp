@@ -77,19 +77,28 @@ const issueBaseQuerySchema = z.object({
   parentId: idSchema.optional(),
   /** Only issues with (or without) children. */
   hasChildren: z.boolean().optional(),
+  /** Who created the item. */
+  creatorId: idSchema.optional(),
+  moduleId: idSchema.optional(),
+  milestoneId: idSchema.optional(),
+  /** A date of the item within `dateFrom`–`dateTo` (inclusive, either may be open); `planned` means the planned dates overlap it. */
+  dateField: z.enum(['created', 'updated', 'target', 'committed', 'planned']).optional(),
+  dateFrom: dateSchema.optional(), dateTo: dateSchema.optional(),
 }).strict();
 export const issueQuerySchema = issueBaseQuerySchema.extend({
   schedule: z.enum(['all', 'scheduled', 'unscheduled']).default('all'),
   windowStart: dateSchema.optional(), windowEnd: dateSchema.optional(),
-  /** `created`: newest first; `manual`: the project's shared manual order. */
-  sort: z.enum(['created', 'manual']).default('created'),
+  /** `created`: newest first; `manual`: the project's shared manual order; `updated`: latest change first; `priority`: most urgent first; `due`: earliest due first. */
+  sort: z.enum(['created', 'manual', 'updated', 'priority', 'due']).default('created'),
   /** Children right after their parent, siblings in `sort` order; an item whose parent is filtered out stands at the top level. */
   nested: z.boolean().default(false),
   page: z.number().int().positive().default(1), pageSize: z.number().int().min(1).max(100).default(50),
 }).strict()
   .refine(input => (input.windowStart === undefined) === (input.windowEnd === undefined), '排期窗口必须同时提供开始和结束日期')
   .refine(input => !input.windowStart || !input.windowEnd || input.windowStart <= input.windowEnd, '排期窗口结束日期不能早于开始日期')
-  .refine(input => input.schedule === 'scheduled' || (input.windowStart === undefined && input.windowEnd === undefined), '排期窗口仅适用于已排期集合');
+  .refine(input => input.schedule === 'scheduled' || (input.windowStart === undefined && input.windowEnd === undefined), '排期窗口仅适用于已排期集合')
+  .refine(input => input.dateField !== undefined || (input.dateFrom === undefined && input.dateTo === undefined), '日期范围需要指定日期字段')
+  .refine(input => !input.dateFrom || !input.dateTo || input.dateFrom <= input.dateTo, '日期范围的结束日期不能早于开始日期');
 export const workSummaryQuerySchema = issueBaseQuerySchema;
 export const projectWorkSummariesQuerySchema = z.object({
   projectIds: z.array(idSchema).min(1).max(50).refine(ids => new Set(ids).size === ids.length, '项目范围不能包含重复项目'),
@@ -571,3 +580,4 @@ export * from './issue-kinds.js';
 export * from './labels.js';
 export * from './status-rules.js';
 export * from './flow-metrics.js';
+export * from './views.js';

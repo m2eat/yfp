@@ -12,6 +12,12 @@ import {
   Req,
 } from '@nestjs/common';
 import {
+  viewDeleteInputSchema,
+  viewListQuerySchema,
+  viewPinInputSchema,
+  viewRunInputSchema,
+  viewSaveInputSchema,
+  viewUpdateInputSchema,
   approveInputSchema,
   milestoneInputSchema,
   projectCandidatesQuerySchema,
@@ -91,6 +97,7 @@ import {
 } from '@yfp/contracts';
 import { AuthService } from '@yfp/backend/auth';
 import { WorkService } from '@yfp/backend/work';
+import { ViewService } from '@yfp/backend/views';
 import { z } from 'zod';
 import { CodeWebhookService } from '@yfp/backend/code-webhooks';
 import { CommandBus } from '@yfp/backend/commands';
@@ -113,6 +120,12 @@ const ISSUE_QUERY_KEYS: Record<string, true> = {
   search: true,
   parentId: true,
   hasChildren: true,
+  creatorId: true,
+  moduleId: true,
+  milestoneId: true,
+  dateField: true,
+  dateFrom: true,
+  dateTo: true,
   nested: true,
   schedule: true,
   sort: true,
@@ -138,6 +151,12 @@ const WORK_SUMMARY_QUERY_KEYS: Record<string, true> = {
   search: true,
   parentId: true,
   hasChildren: true,
+  creatorId: true,
+  moduleId: true,
+  milestoneId: true,
+  dateField: true,
+  dateFrom: true,
+  dateTo: true,
 };
 const PROJECT_WORK_SUMMARIES_QUERY_KEYS: Record<string, true> = { projectIds: true };
 
@@ -181,6 +200,12 @@ function baseIssueQueryInput(query: Record<string, unknown>) {
     search: query.search,
     parentId: query.parentId,
     hasChildren: query.hasChildren === undefined ? undefined : query.hasChildren === 'true',
+    creatorId: query.creatorId,
+    moduleId: query.moduleId,
+    milestoneId: query.milestoneId,
+    dateField: query.dateField,
+    dateFrom: query.dateFrom,
+    dateTo: query.dateTo,
   };
 }
 
@@ -305,6 +330,8 @@ function parsePlanBaselineComparison(query: Record<string, unknown>) {
   });
 }
 
+const viewIdSchema = z.string().min(1).max(80);
+
 @Controller()
 export class WorkController {
   constructor(
@@ -312,7 +339,47 @@ export class WorkController {
     private readonly work: WorkService,
     private readonly commands: CommandBus,
     private readonly codeWebhooks: CodeWebhookService,
+    private readonly views: ViewService,
   ) {}
+
+  @Get('views')
+  listViews(@Req() request: Request, @Query() query: Record<string, unknown>) {
+    requireAllowedQueryKeys(query, { projectId: true });
+    return this.views.list(this.auth.requireActor(request), viewListQuerySchema.parse({ projectId: scalarQueryValue(query, 'projectId') }));
+  }
+
+  @Post('views/run')
+  @HttpCode(200)
+  runView(@Req() request: Request, @Body() body: unknown) {
+    return this.views.run(this.auth.requireActor(request), viewRunInputSchema.parse(body));
+  }
+
+  @Get('views/:viewId')
+  getView(@Req() request: Request, @Param('viewId') viewId: unknown) {
+    return this.views.get(this.auth.requireActor(request), viewIdSchema.parse(viewId));
+  }
+
+  @Post('views')
+  saveView(@Req() request: Request, @Body() body: unknown) {
+    return this.uiCommand(request, 'views.save', { view: viewSaveInputSchema.parse(body) });
+  }
+
+  @Put('views/:viewId')
+  updateView(@Req() request: Request, @Param('viewId') viewId: unknown, @Body() body: unknown) {
+    return this.uiCommand(request, 'views.update', { viewId: idSchema.parse(viewId), changes: viewUpdateInputSchema.parse(body) });
+  }
+
+  @Post('views/:viewId/pin')
+  @HttpCode(200)
+  pinView(@Req() request: Request, @Param('viewId') viewId: unknown, @Body() body: unknown) {
+    return this.uiCommand(request, 'views.pin', { viewId: idSchema.parse(viewId), pin: viewPinInputSchema.parse(body) });
+  }
+
+  @Post('views/:viewId/delete')
+  @HttpCode(200)
+  deleteView(@Req() request: Request, @Param('viewId') viewId: unknown, @Body() body: unknown) {
+    return this.uiCommand(request, 'views.delete', { viewId: idSchema.parse(viewId), delete: viewDeleteInputSchema.parse(body) });
+  }
 
   private async uiCommand<T>(request: Request, name: string, input: unknown): Promise<T> {
     return this.command(request, name, async actor => (await this.commands.execute<T>(actor, name, input, { kind: 'ui' })).result);

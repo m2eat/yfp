@@ -24,6 +24,8 @@ import { createManagementAgentContribution } from './agent-management-contributi
 import { AuthService } from './auth.js';
 import { CommandBus } from './commands.js';
 import { createWorkCommands } from './work-commands.js';
+import { createViewCommands } from './view-commands.js';
+import { ViewService } from './views.js';
 import { CollaborationService } from './collaboration.js';
 import { DirectoryService } from './directory.js';
 import { DomainError } from './errors.js';
@@ -107,6 +109,7 @@ export type BackendServices = {
   feishuBot: FeishuBotService;
   dailyDigest: DailyDigestService;
   agentFiles: AgentFileService;
+  views: ViewService;
 };
 export type BackendServiceKey = keyof BackendServices;
 export type BackendHttpContribution =
@@ -354,6 +357,8 @@ export function createBackend(runtime: Runtime, options: BackendOptions = {}): B
   agent.onRunSettled(feishuBot.onRunSettled);
   const dailyDigest = new DailyDigestService(runtime, work, commands, notifications, agentPolicy);
   commands.register(createWorkCommands(runtime, work, collaboration));
+  const views = new ViewService(runtime, work);
+  commands.register(createViewCommands(views));
   commands.register(createReportCommands(reports, reportNotifications));
   commands.register(createFeishuCommands(options.feishuDocumentArchive ?? new FeishuDocumentArchiver(new FeishuDocumentMetadataResolver(runtime))));
   commands.register(createAutomationCommands(automations));
@@ -381,6 +386,7 @@ export function createBackend(runtime: Runtime, options: BackendOptions = {}): B
     integrations,
     reports, reportNotifications, agent, management, commands, feishuBot, dailyDigest,
     agentFiles: new AgentFileService(runtime),
+    views,
   } satisfies BackendServices);
 
   externalOperations.setOutcomeProjector('notification_delivery', notifications.settleExternalOperation);
@@ -401,7 +407,7 @@ export function createBackend(runtime: Runtime, options: BackendOptions = {}): B
 
   const agentContributions = [
     createIdentityAgentContribution(runtime, organizationDirectory),
-    createWorkAgentContribution(runtime, work, commands, collaboration),
+    createWorkAgentContribution(runtime, work, commands, collaboration, views),
     createReportsAgentContribution(reports, commands),
     createManagementAgentContribution(management),
     createFeishuAgentContribution(commands),

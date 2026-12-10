@@ -30,6 +30,8 @@ import type { CommandBus } from './commands.js';
 import type { CollaborationService } from './collaboration.js';
 import { extractDocumentText, extractableDocumentKind } from './office-text.js';
 import type { WorkService } from './work.js';
+import { viewAgentTools } from './agent-views.js';
+import { ViewService } from './views.js';
 
 /** Reading published, scanned attachments through collaboration's own access checks. */
 export type WorkAttachmentReader = Pick<CollaborationService, 'listForwardableAttachments' | 'attachmentDownload'>;
@@ -409,7 +411,12 @@ function issueResourceRef(issueId: string): ResourceRef {
   return { owner: 'work', type: 'issue', id: issueId, contractVersion: CONTRACT_VERSION };
 }
 
-export function createWorkAgentContribution(runtime: Runtime, work: WorkService, commands: CommandBus, attachments?: WorkAttachmentReader): AgentContribution {
+export function createWorkAgentContribution(
+  runtime: Runtime, work: WorkService, commands: CommandBus, attachments?: WorkAttachmentReader, views: ViewService = new ViewService(runtime, work),
+): AgentContribution {
+  const viewTools = viewAgentTools(work, views,
+    (context, issues) => recordIssueResults(context, work, issues, {}),
+    (context, name, input) => runAgentCommand(commands, context, name, input));
   return {
     owner: 'work',
     scopes: [{
@@ -461,6 +468,7 @@ export function createWorkAgentContribution(runtime: Runtime, work: WorkService,
       },
     ],
     tools: [
+      ...viewTools,
       {
         name: 'work_get_personal_summary',
         contractVersion: CONTRACT_VERSION,

@@ -2,7 +2,7 @@ import { sql } from 'drizzle-orm';
 import { pgTable, uuid, text, boolean, integer, doublePrecision, timestamp, date, jsonb, bigserial, primaryKey, unique, uniqueIndex, foreignKey, check, index } from 'drizzle-orm/pg-core';
 import type { PgTableExtraConfigValue } from 'drizzle-orm/pg-core';
 import type { DomainEventVia } from './event-schema.js';
-import type { ProposalContent, IssueStatus, AssignmentStatus, RunStatus, IssueKind, IssuePriority, ProjectStatusColor, CardField, Duty, IssueRole, IssueSeverity, StatusRuleTrigger, Swimlane, AssistantScope, ResourceRef, AssistantCapabilitySnapshot, AssistantTaskInput, NotificationSource, WorkScenario, IssueWorkflow } from '@yfp/contracts';
+import type { ProposalContent, IssueStatus, AssignmentStatus, RunStatus, IssueKind, IssuePriority, ProjectStatusColor, CardField, Duty, IssueRole, IssueSeverity, StatusRuleTrigger, Swimlane, AssistantScope, ResourceRef, AssistantCapabilitySnapshot, AssistantTaskInput, NotificationSource, WorkScenario, IssueWorkflow, ViewDisplay, ViewQuery, ViewSource } from '@yfp/contracts';
 
 export const tenants = pgTable('tenants', {
   id: uuid().defaultRandom().primaryKey(), name: text().notNull(),
@@ -329,6 +329,35 @@ export const personBoardPreferences = pgTable('person_board_preferences', {
   foreignKey({ columns: [t.tenantId, t.projectId], foreignColumns: [projects.tenantId, projects.id] }).onDelete('cascade'),
   foreignKey({ columns: [t.tenantId, t.personId], foreignColumns: [people.tenantId, people.id] }).onDelete('cascade'),
   check('person_board_card_fields', sql`${t.cardFields} is null or ${t.cardFields} <@ array['kind','severity','priority','labels','assignee','handler','due','module','milestone','estimate']::text[]`),
+]);
+/**
+ * A named source, query and display. A project view belongs to its project and shows to its members; a personal
+ * view only to its owner. Neither grants any read: running one reads each source project with the viewer's own right.
+ */
+export const savedViews = pgTable('saved_views', {
+  id: uuid().defaultRandom().primaryKey(), tenantId: uuid('tenant_id').notNull(),
+  scope: text().$type<'project' | 'personal'>().notNull(),
+  projectId: uuid('project_id'), ownerId: uuid('owner_id').notNull(),
+  name: text().notNull(), description: text().notNull().default(''),
+  kind: text().$type<'condition' | 'fixed'>().notNull().default('condition'),
+  source: jsonb().$type<ViewSource>().notNull(),
+  query: jsonb().$type<ViewQuery>().notNull(),
+  display: jsonb().$type<ViewDisplay>().notNull(),
+  fixedIssueIds: uuid('fixed_issue_ids').array().notNull().default(sql`'{}'::uuid[]`),
+  pinned: boolean().notNull().default(false), rank: integer().notNull().default(0),
+  rowVersion: integer('row_version').notNull().default(1),
+  createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true, mode: 'string' }).notNull().defaultNow(),
+}, t => [
+  foreignKey({ columns: [t.tenantId, t.projectId], foreignColumns: [projects.tenantId, projects.id] }).onDelete('cascade'),
+  foreignKey({ columns: [t.tenantId, t.ownerId], foreignColumns: [people.tenantId, people.id] }).onDelete('cascade'),
+  check('saved_view_scope', sql`(${t.scope} = 'project' and ${t.projectId} is not null) or (${t.scope} = 'personal' and ${t.projectId} is null)`),
+  check('saved_view_kind', sql`${t.kind} in ('condition', 'fixed')`),
+  check('saved_view_name', sql`char_length(${t.name}) between 1 and 60`),
+  check('saved_view_description', sql`char_length(${t.description}) <= 500`),
+  check('saved_view_fixed_issues', sql`cardinality(${t.fixedIssueIds}) <= 500 and (${t.kind} = 'fixed' or cardinality(${t.fixedIssueIds}) = 0)`),
+  index('saved_views_project_idx').on(t.tenantId, t.projectId).where(sql`${t.projectId} is not null`),
+  index('saved_views_owner_idx').on(t.tenantId, t.ownerId),
 ]);
 export const issues = pgTable('issues', {
   id: uuid().defaultRandom().primaryKey(), tenantId: uuid('tenant_id').notNull(), projectId: uuid('project_id').notNull(), teamId: uuid('team_id').notNull(),

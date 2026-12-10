@@ -80,6 +80,7 @@ const ReviewPage = lazy(() => import("@/pages/workbench-page").then(module => ({
 const ProjectsPage = lazy(() => import("@/pages/projects-page").then(module => ({ default: module.ProjectsPage })));
 const ProjectPage = lazy(() => import("@/pages/projects-page").then(module => ({ default: module.ProjectPage })));
 const ProjectManagePage = lazy(() => import("@/pages/projects-page").then(module => ({ default: module.ProjectManagePage })));
+const ViewsPage = lazy(() => import("@/pages/views-page").then(module => ({ default: module.ViewsPage })));
 const TasksPage = lazy(() => import("@/pages/tasks-page").then(module => ({ default: module.TasksPage })));
 const TaskDetailPage = lazy(() => import("@/pages/tasks-page").then(module => ({ default: module.TaskDetailPage })));
 const PeoplePage = lazy(() => import("@/pages/people-page").then(module => ({ default: module.PeoplePage })));
@@ -135,6 +136,7 @@ const routes = [
   { id: "identity.settings", owner: "identity", order: 110, path: "/settings", render: () => <SettingsPage /> },
   { id: "reports.home", owner: "reports", order: 120, path: "/reports", render: () => <ReportsPage /> },
   { id: "work.tasks", owner: "work", order: 130, path: "/tasks", workspaceContent: true, render: () => <TasksPage /> },
+  { id: "work.views", owner: "work", order: 135, path: "/views", workspaceContent: true, render: () => <ViewsPage /> },
   { id: "work.task", owner: "work", order: 140, path: "/tasks/:taskId", workspaceContent: true, render: () => <TaskDetailPage /> },
   { id: "work.people", owner: "work", order: 150, path: "/people", workspaceContent: true, render: () => <PeoplePage /> },
   { id: "work.proposals", owner: "work", order: 160, path: "/proposals", guard: "manager", workspaceContent: true, render: () => <ProposalsPage /> },
@@ -147,6 +149,7 @@ const navigation = [
   { id: "agent.landing-nav", owner: "agent", order: 0, to: "/home", label: "首页", activePaths: ["/home"], available: session => session.agent.enabled },
   { id: "work.workbench-nav", owner: "work", order: 10, to: "/workbench", label: "我的工作", activePaths: ["/workbench"], available: session => isModuleAvailable(session, "work") },
   { id: "work.projects-nav", owner: "work", order: 20, to: "/projects", label: "项目", projectScoped: true, activePaths: ["/projects", "/tasks", "/proposals", "/review"], available: session => isModuleAvailable(session, "work") },
+  { id: "work.views-nav", owner: "work", order: 25, to: "/views", label: "视图", activePaths: ["/views"], available: session => isModuleAvailable(session, "work") },
   { id: "reports.home-nav", owner: "reports", order: 30, to: "/reports", label: "工作报告", activePaths: ["/reports"], available: session => isModuleAvailable(session, "reports") },
   { id: "work.people-nav", owner: "work", order: 40, to: "/people", label: "团队", activePaths: ["/people"], available: session => isModuleAvailable(session, "work") },
   // Only for people whose role may create automations; others reach their existing rules from the Agent page.

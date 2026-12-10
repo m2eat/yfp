@@ -1,6 +1,7 @@
 import { Module, Controller, Get, Inject, type Type } from '@nestjs/common';
 import { RuntimeToken, type Runtime } from '@yfp/database';
 import { WorkService } from '@yfp/backend/work';
+import { ViewService } from '@yfp/backend/views';
 import { AuthService } from '@yfp/backend/auth';
 import { ExternalOperationControlService } from '@yfp/backend/external-operation-control';
 import { AuthorizationService } from '@yfp/backend/authorization';
@@ -105,6 +106,7 @@ const serviceTokens: { [K in BackendServiceKey]: Type<BackendServices[K]> } = {
   feishuBot: FeishuBotService,
   dailyDigest: DailyDigestService,
   agentFiles: AgentFileService,
+  views: ViewService,
 };
 
 @Controller()

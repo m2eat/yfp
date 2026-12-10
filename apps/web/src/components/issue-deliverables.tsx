@@ -23,7 +23,7 @@ export function IssueDeliverables({ view, stages, projectId, error, pending, onR
       PR 交付物要靠关联并合并的 PR 来满足，没有连接仓库就无法满足，必填的 PR 交付物会让工作项一直停在所在阶段。请项目负责人在
       <Link to={`/projects/${encodeURIComponent(projectId)}/manage?tab=integrations`}>“成员与设置 → 集成”</Link>中连接代码仓库，或在项目“流程”里把它改为选填。
     </span>} /> : null}
-    <p className="text-sm text-muted-foreground">PR 交付物不需要手动提交：关联的 PR 合并到交付分支、且必需检查都通过后自动满足；检查失败或代码证据需要刷新时会变回未满足。必填交付物未满足时，工作项不能向后离开所在阶段。</p>
+    <p className="text-sm text-muted-foreground">PR 交付物不需要手动提交：关联的 PR 合并到交付分支、且必需检查都通过后自动满足；检查失败、或代码信息还没更新时会变回未满足（代码信息会自动更新，请稍后再看）。必填交付物未满足时，工作项不能向后离开所在阶段。</p>
     {deliverableStages.filter(stage => view.items.some(item => item.stage === stage)).map(stage => {
       const items = view.items.filter(item => item.stage === stage);
       const count = view.stages.find(entry => entry.stage === stage);

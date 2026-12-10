@@ -1172,7 +1172,7 @@ describe('PR deliverables met by code signals', () => {
     protocol.checkConclusion = 'success';
     await work.refreshCodeReview(f.reviewer, issue.id, { version: issue.rowVersion });
     await runtime.db.update(codePullLinks).set({ refreshGeneration: sql`${codePullLinks.refreshGeneration} + 1` }).where(eq(codePullLinks.issueId, issue.id));
-    expect((await work.getIssueDeliverables(f.reviewer, issue.id)).items[0]).toMatchObject({ satisfied: false, detail: '#7：代码证据需要刷新' });
+    expect((await work.getIssueDeliverables(f.reviewer, issue.id)).items[0]).toMatchObject({ satisfied: false, detail: '#7：代码信息还没更新，请稍后再看' });
     await work.refreshCodeReview(f.reviewer, issue.id, { version: issue.rowVersion });
 
     const notificationService = new NotificationService(runtime);

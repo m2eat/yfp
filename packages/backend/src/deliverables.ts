@@ -34,7 +34,7 @@ const stageOrder = issueStatusSchema.options;
 const codeBlockerText: Record<string, string> = {
   CODE_CONNECTION_DISABLED: '代码连接已停用',
   CODE_PLATFORM_REQUEST_FAILED: '最近一次读取代码平台失败',
-  CODE_EVIDENCE_REFRESH_REQUIRED: '代码证据需要刷新',
+  CODE_EVIDENCE_REFRESH_REQUIRED: '代码信息还没更新，请稍后再看',
   CODE_CONNECTION_POLICY_CHANGED: '代码连接的策略变了，需要重新刷新',
   CODE_PULL_NOT_MERGED: '尚未合并',
   CODE_TARGET_BRANCH_MISMATCH: '没有合并到交付分支',

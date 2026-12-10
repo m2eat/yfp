@@ -1097,6 +1097,11 @@ describe('项目状态与状态历史', () => {
     expect(onlyToday.counts.total).toBe(5);
     const limited = await work.personalWorkBuckets(f.employee, { limit: 2 }, { now });
     expect(limited).toMatchObject({ truncated: true, items: [{ id: rows.overdue.id }, { id: rows.today.id }] });
+    // 首页的“已延期”与我的工作的“已延期”卡片读同一个分桶计数：它覆盖全部未结束工作，不随 limit 或桶筛选变化，
+    // 且等于“已延期”一组列出的条目数（不是摘要里按承诺截止时刻算的“承诺已逾期”）。
+    const onlyOverdue = await work.personalWorkBuckets(f.employee, { bucket: 'overdue' }, { now });
+    expect(onlyOverdue.items.map(item => item.id)).toEqual([rows.overdue.id]);
+    expect([limited.counts.overdue, onlyToday.counts.overdue, onlyOverdue.counts.overdue, onlyOverdue.items.length]).toEqual(Array(4).fill(view.counts.overdue));
 
     // The organization's time zone decides the day: in New York it is still 11-05, so last night's commitment is today.
     await runtime.db.update(tenants).set({ timezone: 'America/New_York' }).where(eq(tenants.id, f.tenantId));

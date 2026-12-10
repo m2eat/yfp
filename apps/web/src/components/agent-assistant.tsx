@@ -83,6 +83,7 @@ import { modalBodyStyle } from '@/lib/form';
 import { AgentActivityList, LatestAgentAction, RunResults } from '@/components/agent-activity';
 import { activityQueryKey } from '@/lib/activity-api';
 import { moduleAvailable, useWorkspace } from '@/components/workspace';
+import { workApi } from '@/lib/work-api';
 import { usePanelDraft } from '@/components/workspace-panel';
 import { invalidateWorkData } from '@/components/work-view';
 import { AgentWorkContext } from '@/components/agent-work-context';
@@ -1217,7 +1218,8 @@ function AssistantPanel({
   const running = activeRuns.length > 0;
   const scopeMismatch = Boolean(sessionScope && suggestedScope && !scopesEqual(sessionScope, suggestedScope.scope));
   const promptScope = selectedSessionId ? sessionScope : suggestedScope?.scope;
-  const promptLabel = sessionScope ? scopeLabel(sessionScope) : suggestedScope?.label ?? '';
+  const sessionScopeLabel = useScopeLabel(sessionScope);
+  const promptLabel = sessionScope ? sessionScopeLabel : suggestedScope?.label ?? '';
   const promptWorkScope = workProjectScopeData(promptScope);
   const scopeManager = Boolean(promptWorkScope && projects.some(project => project.id === promptWorkScope.projectId && project.role === 'manager'));
   const managementProjectId = scopeManager ? promptWorkScope?.projectId ?? null : null;
@@ -1344,7 +1346,7 @@ function AssistantPanel({
       <Button onClick={() => onSwitchToProject(mentionedProject.project, mentionedProject.request)} size="small" theme="borderless">切换到该项目</Button>
     </span>} fullMode={false} type="info" /> : null}
     {agentBlockedReason ? <Banner bordered closeIcon={null} description={agentBlockedReason} fullMode={false} title="暂时无法发送" type="warning" /> : null}
-    {scopeMismatch && sessionScope && suggestedScope ? <Banner bordered description={`当前页面为 ${suggestedScope.label}；此会话固定在 ${scopeLabel(sessionScope)}。如需切换范围，请新建对话。`} fullMode={false} type="info" /> : null}
+    {scopeMismatch && sessionScope && suggestedScope ? <Banner bordered description={`当前页面为 ${suggestedScope.label}；此会话固定在 ${sessionScopeLabel}。如需切换范围，请新建对话。`} fullMode={false} type="info" /> : null}
     {reportsExecutionDisabled ? <Banner bordered closeIcon={null} description="工作报告已停用。会话与历史仍可查看；你的本地 Agent 输入未提交，重新启用后也不会自动发送。" fullMode={false} title="报告范围已停止执行" type="warning" /> : null}
     {draftStale ? <Banner bordered closeIcon={null} description={<span>Work 访问范围已在当前输入开始后变更。输入仍保留且不会发送；放弃后可按当前范围重新输入。<Button onClick={onDiscardDraft} size="small" theme="borderless">放弃当前输入</Button></span>} fullMode={false} title="Agent 输入版本已过期" type="warning" /> : null}
     {capabilitiesError ? <p className="agent-chat__notice" role="alert"><IconAlertCircle />无法确认已部署的助手能力；普通执行已停用，会话、历史和设置仍可使用。</p> : null}
@@ -1361,7 +1363,7 @@ function AssistantPanel({
       <div className="agent-chat__heading">
         <h2 className="agent-chat__title">{detail ? assistantPlainText(detail.title) : '新对话'}</h2>
         <button className="agent-chat__scope" onClick={() => setContextOpen(true)} type="button" aria-label="查看会话范围">
-          <IconHash />{sessionScope ? scopeLabel(sessionScope) : suggestedScope?.label ?? '未选择范围'}
+          <IconHash />{sessionScope ? sessionScopeLabel : suggestedScope?.label ?? '未选择范围'}
         </button>
         {running ? <span className="agent-chat__live"><span />运行中</span> : null}
       </div>
@@ -1700,7 +1702,7 @@ function SessionHistory({
           type="button"
         >
           <span className="agent-sessions__title">{assistantPlainText(item.title)}</span>
-          <span className="agent-sessions__meta">{scopeLabel(item.scope)} · {formatDateTime(item.updatedAt).slice(-5)}</span>
+          <span className="agent-sessions__meta"><ScopeName scope={item.scope} /> · {formatDateTime(item.updatedAt).slice(-5)}</span>
         </button>)}
       </div>)}
     </nav>
@@ -2097,6 +2099,33 @@ function scopeLabel(scope: AssistantScope): string {
   if (workScope?.issueId) return `工作项 ${workScope.issueId.slice(0, 8)}`;
   if (workScope) return `项目 ${workScope.projectId.slice(0, 8)}`;
   return `${scope.owner} / ${scope.type}`;
+}
+
+/**
+ * The scope by name: the project's name, or the work item's key and title. A project or work item the person can no
+ * longer see (no access, archived or deleted) gets a general description instead of a raw ID.
+ */
+function useScopeLabel(scope: AssistantScope | null): string {
+  const { workAvailable, workContext } = useWorkspace();
+  const work = scope ? workProjectScopeData(scope) : null;
+  const issueId = work?.issueId ?? null;
+  const issue = useQuery({
+    queryKey: ['issue', issueId], queryFn: () => workApi.issue(issueId as string),
+    enabled: Boolean(issueId && workAvailable), retry: false, staleTime: 60_000,
+  });
+  if (!scope) return '';
+  if (!work) return scopeLabel(scope);
+  const project = workContext?.projects.find(candidate => candidate.id === work.projectId);
+  if (issueId) {
+    if (issue.data) return `工作项：${issue.data.key} ${issue.data.title}`;
+    if (issue.isError || !workAvailable) return '工作项（无权查看或已删除）';
+    return project ? `${project.name} 的工作项` : '工作项';
+  }
+  return project ? `项目：${project.name}` : '项目（无权查看、已归档或已删除）';
+}
+
+function ScopeName({ scope }: { scope: AssistantScope }) {
+  return <>{useScopeLabel(scope)}</>;
 }
 
 function scopeInputLabel(scope: AssistantScopeInput | AssistantScope): string {

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 import type { ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import Mention from '@tiptap/extension-mention';
+import type { Editor } from '@tiptap/core';
 import type { SuggestionKeyDownProps, SuggestionProps } from '@tiptap/suggestion';
 import { IconFolder, IconGit, IconGithubLogo, IconGitlabLogo, IconListView, IconUser } from '@douyinfe/semi-icons';
 import type { AssistantMentionGroup, AssistantMentionView, AssistantScope, AssistantScopeInput } from '@yfp/contracts';
@@ -57,6 +58,9 @@ type MenuState = {
 class MentionMenuStore {
   private state: MenuState = null;
   private listeners = new Set<() => void>();
+  /** The chat input's editor, whose Enter-to-send runs before the suggestion plugin sees the key. */
+  private editor: Editor | null = null;
+  attach(editor: Editor) { this.editor = editor; }
   subscribe = (listener: () => void) => {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
@@ -64,6 +68,9 @@ class MentionMenuStore {
   get = () => this.state;
   set(next: MenuState) {
     this.state = next;
+    // While the menu offers something to pick, Enter picks it (like a click) instead of sending the message.
+    const status = (this.editor?.storage as Record<string, { allowHotKeySend?: boolean } | undefined> | undefined)?.SemiAIChatInput;
+    if (status) status.allowHotKeySend = !(next && next.items.length > 0 && next.command);
     for (const listener of this.listeners) listener();
   }
   move(delta: number) {
@@ -103,10 +110,10 @@ export function useMentionExtension(search: (query: string) => Promise<MentionIt
         }
       },
       render: () => ({
-        onBeforeStart: () => store.set({ items: [], selected: 0, rect: null, command: null, loading: true }),
-        onStart: (props: SuggestionProps<MentionItem>) => store.set({
+        onBeforeStart: (props: SuggestionProps<MentionItem>) => { store.attach(props.editor); store.set({ items: [], selected: 0, rect: null, command: null, loading: true }); },
+        onStart: (props: SuggestionProps<MentionItem>) => { store.attach(props.editor); store.set({
           items: props.items, selected: 0, rect: props.clientRect?.() ?? null, command: props.command, loading: false,
-        }),
+        }); },
         onUpdate: (props: SuggestionProps<MentionItem>) => store.set({
           items: props.items, selected: 0, rect: props.clientRect?.() ?? null, command: props.command, loading: false,
         }),

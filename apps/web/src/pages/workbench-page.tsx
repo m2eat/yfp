@@ -9,7 +9,7 @@ import { useWorkContext, useWorkspace } from "@/components/workspace";
 import { useWorkspacePanel } from "@/components/workspace-panel";
 import { ItemStatusTag, WorkCard } from "@/components/work-view";
 import { MyDecisionItems, PersonalBucketList, type BucketFilter } from "@/components/personal-buckets";
-import { workApi } from "@/lib/work-api";
+import { personalWorkBucketsQuery, workApi } from "@/lib/work-api";
 import { formatDate, formatDateTime } from "@/lib/format";
 import "./workbench-page.css";
 
@@ -122,8 +122,7 @@ export function WorkbenchPage() {
   const arrangements = usePersonalItems({ ...base, relation: "assigned", sort: "schedule", status: openStatuses }, view === "arrangements");
   const summary = useQuery({ queryKey: ["personal-work-summary", projectId ?? null], queryFn: () => workApi.personalWorkSummary({ projectId }) });
   const buckets = useQuery({
-    queryKey: ["personal-work", "buckets", projectId ?? null, search],
-    queryFn: () => workApi.personalWorkBuckets({ projectId, search: search || undefined, limit: 500 }),
+    ...personalWorkBucketsQuery(projectId, search),
     placeholderData: previous => previous,
   });
   const loadedItems = useMemo<PersonalWorkItemView[]>(() => view === "arrangements" ? arrangements.items : view === "board" ? [...waiting.items, ...active.items, ...review.items, ...finished.items] : view === "buckets" ? buckets.data?.items ?? [] : [],

@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { QueryClient } from "@tanstack/react-query";
@@ -437,6 +437,7 @@ export function RestoreCancelledButton({ item, onSaved, primary = false, size = 
   const [open, setOpen] = useState(false);
   const [reason, setReason] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const reasonId = useId();
   const restore = useMutation({ mutationFn: (text: string) => workApi.reopenIssue(item.id, { version: item.rowVersion, reason: text }, session.csrfToken) });
   const close = () => { if (!restore.isPending) { setOpen(false); setReason(""); setError(null); } };
   function submit() {
@@ -458,7 +459,9 @@ export function RestoreCancelledButton({ item, onSaved, primary = false, size = 
     <Modal centered closable={!restore.isPending} maskClosable={!restore.isPending} okButtonProps={{ loading: restore.isPending }} okText="确认恢复" onCancel={close} onOk={submit}
       title={`恢复 ${item.key}「${item.title}」`} visible={open} width="min(480px, calc(100vw - 32px))">
       <p className="text-sm text-muted-foreground">恢复后工作项回到「待规划」，需要重新安排。终止原因：{cancellationText(item)}。</p>
-      <TextArea aria-label="恢复原因" autoFocus maxCount={2000} maxLength={2000} onChange={value => { setReason(value); setError(null); }} placeholder="说明为什么恢复" rows={3} value={reason} />
+      {/* Same label and required mark as the detail page's Form fields. */}
+      <label className="semi-form-field-label semi-form-field-label-left semi-form-field-label-required" htmlFor={reasonId} style={{ display: "block", marginTop: 12 }}><div className="semi-form-field-label-text">恢复原因</div></label>
+      <TextArea aria-required autoFocus id={reasonId} maxCount={2000} maxLength={2000} onChange={value => { setReason(value); setError(null); }} placeholder="说明为什么恢复" rows={3} validateStatus={error ? "error" : "default"} value={reason} />
       {error ? <p className="text-sm" role="alert" style={{ color: "var(--semi-color-danger)" }}>{error}</p> : null}
     </Modal>
   </>;

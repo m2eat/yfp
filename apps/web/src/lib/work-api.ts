@@ -429,3 +429,14 @@ export const workApi = {
     request<ProjectModuleView>(`/projects/${projectId}/modules/${moduleId}`, { method: "PUT", csrfToken, body: input }),
   setProjectMemberDuty: (projectId: string, input: MembershipDutyInput, csrfToken: string) => request<ProjectMemberDuty>(`/projects/${projectId}/members`, { method: "PUT", csrfToken, body: input }),
 };
+
+/**
+ * 我的工作's time buckets as one shared query, so the home page's “已延期” and 我的工作's own count read the very same
+ * numbers (the counts cover all open work; `limit` only caps the listed items).
+ */
+export function personalWorkBucketsQuery(projectId: string | undefined, search: string) {
+  return {
+    queryKey: ["personal-work", "buckets", projectId ?? null, search] as const,
+    queryFn: () => workApi.personalWorkBuckets({ projectId, search: search || undefined, limit: 500 }),
+  };
+}

@@ -410,10 +410,10 @@ function DeliverableSlotDialog({ projectId, stage, slot, onClose }: { projectId:
   return <Modal bodyStyle={modalBodyStyle} centered closable={!save.isPending} footer={null} maskClosable={!save.isPending} onCancel={() => { if (!save.isPending) onClose(); }}
     title={slot ? `编辑交付物 ${slot.name}` : `在「${stage.label}」中添加交付物`} visible width={dialogWidth}>
     <div className="project-dialog">
-      <p className="project-dialog__intro">目前只支持 PR 交付物：工作项有关联的 PR 合并到交付分支、且必需检查都通过时自动满足，不需要手动提交；检查失败或证据需要刷新时会变回未满足。必填的交付物未满足时，工作项不能向后离开「{stage.label}」。</p>
+      <p className="project-dialog__intro">目前只支持 PR 交付物：工作项有关联的 PR 合并到交付分支、且必需检查都通过时自动满足，不需要手动提交；检查失败、或代码信息还没更新时会变回未满足（代码信息会自动更新，请稍后再看）。必填的交付物未满足时，工作项不能向后离开「{stage.label}」。</p>
       {unconnected ? <Banner closeIcon={null} description={<span>项目还没有连接代码仓库，PR 交付物将无法满足；设为必填会让工作项停在「{stage.label}」。请先在<Link to={`/projects/${encodeURIComponent(projectId)}/manage?tab=integrations`}>“成员与设置 → 集成”</Link>中连接仓库。</span>} fullMode={false} type="warning" /> : null}
       <Form<SlotValues> autoScrollToError className="project-dialog__form" onSubmit={values => save.mutate(values, { onSuccess: onClose })} onSubmitFail={focusFirstInvalidField}
-        initValues={{ name: slot?.name ?? "代码合并", required: slot?.required ?? true, description: slot?.description ?? "", issueKinds: slot?.issueKinds ?? [] }}>
+        initValues={{ name: slot?.name ?? "代码合并", required: slot?.required ?? false, description: slot?.description ?? "", issueKinds: slot?.issueKinds ?? [] }}>
         <Form.Input field="name" label="名称" maxLength={30} placeholder="如：代码合并" rules={[{ required: true, message: "请输入交付物名称。" }]} />
         <Form.Checkbox field="required" noLabel>必填：未满足时不能离开这个阶段</Form.Checkbox>
         <Form.Select extraText="不选表示所有类型都需要。" field="issueKinds" label="适用类型" multiple optionList={issueKinds.map(kind => ({ value: kind, label: issueKindLabels[kind] }))} style={{ width: "100%" }} />

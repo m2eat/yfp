@@ -31,7 +31,7 @@ const selfMessageAction = 'feishu.capability.self_message';
 const contactAlternatives = ['contact:contact:access_as_app', 'contact:contact:readonly_as_app'];
 const capabilities: FeishuCapabilityDefinition[] = [
   {
-    id: 'messages', title: '机器人消息', description: '任务提醒、审批通知、日报周报提醒。',
+    id: 'messages', title: '机器人消息', description: '工作提醒、审批通知、日报周报提醒。',
     scopeGroups: [['im:message:send_as_bot', 'im:message', 'im:message:send']], userAuthorization: false,
     resourceHint: '开启并发布机器人，收件人在应用可用范围。仅显式确认后给当前管理员本人发送固定测试文本；飞书接受不等于送达或已读。',
     documentationUrl: 'https://open.feishu.cn/document/server-docs/im-v1/message/create',

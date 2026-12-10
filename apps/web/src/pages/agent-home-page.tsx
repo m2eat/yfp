@@ -1,11 +1,13 @@
+import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
+import { Select } from "@douyinfe/semi-ui";
 import { Link } from "react-router-dom";
 import type { PersonalWorkFocus } from "@yfp/contracts";
 
 import { AgentAssistant } from "@/components/agent-assistant";
 import { useWorkspace } from "@/components/workspace";
 import { activityApi, activityQueryKey } from "@/lib/activity-api";
-import { personalAssistantScope } from "@/lib/assistant-scope";
+import { personalAssistantScope, workProjectAssistantScope } from "@/lib/assistant-scope";
 import { workApi } from "@/lib/work-api";
 import "./agent-home-page.css";
 
@@ -16,7 +18,14 @@ type Attention = { label: string; value: number; focus: PersonalWorkFocus };
  * toolbar. Totals and recent work stay in the assistant's own work context column.
  */
 export function AgentHomePage() {
-  const { session } = useWorkspace();
+  const { session, workAvailable, workContext } = useWorkspace();
+  // “我的工作” reads across projects; making or changing work happens in one project's range. Switching starts a new
+  // conversation there, carrying the request the person made (see AgentAssistant's `onSwitchToProject`).
+  const [range, setRange] = useState<{ projectId: string | null; request: string; epoch: number }>({ projectId: null, request: "", epoch: 0 });
+  const projects = (workContext?.projects ?? []).filter(project => !project.archived && workAvailable && session.agent.scopes.includes("project"))
+    .sort((left, right) => left.name.localeCompare(right.name) || left.id.localeCompare(right.id));
+  const project = projects.find(entry => entry.id === range.projectId) ?? null;
+  const switchTo = (projectId: string | null, request = "") => setRange(current => ({ projectId, request, epoch: current.epoch + 1 }));
   const summary = useQuery({ queryKey: ["personal-work-summary", null], queryFn: () => workApi.personalWorkSummary({}) });
   const activities = useQuery({ queryKey: activityQueryKey, queryFn: () => activityApi.list(20) });
   const pendingConfirmations = activities.data?.filter(activity => activity.status === "pending").length ?? 0;
@@ -41,9 +50,15 @@ export function AgentHomePage() {
       {attention.map(item => <li key={item.focus}><Link to={`/workbench?focus=${item.focus}`}>{item.label} <strong>{item.value}</strong></Link></li>)}
       {summary.isSuccess && attention.length === 0 && pendingConfirmations === 0 ? <li className="agent-home__attention-clear">今天没有待你处理的事项</li> : null}
     </ul>
+    {projects.length > 0 ? <div className="agent-home__scope">
+      <span id="agent-home-scope-label">工作范围</span>
+      <Select aria-labelledby="agent-home-scope-label" filter onChange={value => switchTo(typeof value === "string" && value ? value : null)}
+        optionList={[{ value: "", label: "我的工作（只读）" }, ...projects.map(entry => ({ value: entry.id, label: entry.name }))]} size="small" value={project?.id ?? ""} />
+    </div> : null}
   </header>;
 
   return <section aria-labelledby="agent-home-title" className="agent-home">
-    <AgentAssistant open presentation="workspace" suggestedScope={{ label: "我的工作", scope: personalAssistantScope() }} workspaceToolbar={toolbar} />
+    <AgentAssistant initialPrompt={range.request} key={range.epoch} onSwitchToProject={projects.length > 0 ? (target, request) => switchTo(target.id, request) : undefined} open presentation="workspace"
+      suggestedScope={project ? { label: `项目：${project.name}`, scope: workProjectAssistantScope(project.id) } : { label: "我的工作", scope: personalAssistantScope() }} workspaceToolbar={toolbar} />
   </section>;
 }

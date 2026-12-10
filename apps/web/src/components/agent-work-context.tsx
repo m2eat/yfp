@@ -66,7 +66,7 @@ function itemPrompt(item: WorkItem, scope: AssistantScopeInput, manager: boolean
   const work = `工作项 #${item.id}《${item.title}》`;
   if (reportsTeamScopeData(scope)) return `结合当前报告范围分析 ${work}；安排工作前核验实际项目权限、候选人与容量。`;
   if (isPersonalScope(scope)) {
-    return `请在当前个人工作范围内读取并分析 ${work} 的当前状态、时间安排、阻塞风险和下一步建议。只提供分析，不要修改任务或安排。`;
+    return `请在当前个人工作范围内读取并分析 ${work} 的当前状态、时间安排、阻塞风险和下一步建议。只提供分析，不要修改工作项或安排。`;
   }
   const workScope = workProjectScopeData(scope);
   if (workScope?.issueId) {
@@ -75,7 +75,7 @@ function itemPrompt(item: WorkItem, scope: AssistantScopeInput, manager: boolean
   if (manager) {
     return `请在当前项目固定范围内分析 ${work} 的当前状态、阻塞风险和下一步；如建议派单，先核查候选人资格和容量，提案必须保持待人工审批。`;
   }
-  return `请在当前项目固定范围内分析 ${work} 的当前状态、阻塞风险和下一步；仅在我已确认负责时，建议是否开始执行或提交审核。`;
+  return `请在当前项目固定范围内分析 ${work} 的当前状态、阻塞风险和下一步；仅在我已确认负责时，建议是否开始执行或提交验收。`;
 }
 
 function summaryPrompt(scope: AssistantScopeInput, manager: boolean, kind: "open" | "active" | "pending" | "overdue", value: number): string {
@@ -95,16 +95,16 @@ function summaryPrompt(scope: AssistantScopeInput, manager: boolean, kind: "open
     pending: `分析当前项目待确认安排（当前统计 ${count}）的影响和待处理事项。`,
     overdue: `分析当前项目已逾期承诺（当前统计 ${count}）的风险和可行方案。`,
   };
-  const managerNote = manager ? "如涉及派单，先核查候选人资格和容量，且仅可创建待人工审批的提案。" : "不要建议改派、改期、完成或取消任务。";
+  const managerNote = manager ? "如涉及派单，先核查候选人资格和容量，且仅可创建待人工审批的提案。" : "不要建议改派、改期、完成或取消工作项。";
   return `请只在当前项目固定范围内，${requests[kind]}${managerNote}`;
 }
 
 function ScopePermission({ scope, manager }: { scope: AssistantScopeInput; manager: boolean }) {
   const text = isPersonalScope(scope)
-    ? "仅读取你的工作与安排；不会创建、改派或更新任务。"
+    ? "仅读取你的工作与安排；不会创建、改派或更新工作项。"
     : manager
       ? "可读取候选人与容量，并创建待人工审批的派单提案；不会自动批准。"
-      : "仅读取获权内容；只能在已确认负责的任务上开始工作或提交审核。";
+      : "仅读取获权内容；只能在已确认负责的工作项上开始工作或提交验收。";
   return <p className="agent-work-context__permission">{text}</p>;
 }
 
@@ -289,7 +289,7 @@ export function AgentWorkContext({ scope, onPrompt, disabled = false, businessAv
           { label: "分析项目风险", text: "请在当前项目固定范围内，分析未完成工作、阻塞和逾期风险，并给出推进建议。" },
           { label: "建议派单", text: "请在当前项目固定范围内，基于候选人资格与容量，为合适的未分配 backlog 工作建议派单；如创建提案，必须保持待人工审批，不得自动批准。" },
         ]
-        : [{ label: "分析可推进工作", text: "请在当前项目固定范围内，分析我已确认负责或可推进的工作，并建议下一步；不要改派、改期、完成或取消任务。" }];
+        : [{ label: "分析可推进工作", text: "请在当前项目固定范围内，分析我已确认负责或可推进的工作，并建议下一步；不要改派、改期、完成或取消工作项。" }];
 
   return <section className="agent-work-context" aria-label="Agent 工作上下文">
     <header className="agent-work-context__header">

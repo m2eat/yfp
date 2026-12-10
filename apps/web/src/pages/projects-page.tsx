@@ -274,7 +274,7 @@ function ProjectEditDialog({ project, triggerLabel = "编辑项目" }: { project
         width={wideModalWidth}
       >
         <div className="project-dialog">
-          <p className="project-dialog__intro">归档会阻止新的业务写入；服务端会在存在未完成任务、待审批提案或运行中的任务时拒绝归档。</p>
+          <p className="project-dialog__intro">归档会阻止新的业务写入；服务端会在存在未完成工作项、待审批提案或运行中的后台作业时拒绝归档。</p>
           <Form<ProjectFormValues> autoScrollToError onSubmitFail={focusFirstInvalidField} className="project-dialog__form"
           initValues={{
             archived: project.archived ? "archived" : project.status,
@@ -338,7 +338,7 @@ function ProjectEditDialog({ project, triggerLabel = "编辑项目" }: { project
         width={compactModalWidth}
       >
         <div className="flex flex-col gap-5">
-          <p className="text-sm text-muted-foreground">{pendingArchiveStateChange.archived === "archived" ? "归档后，新的工作项、成员、职责和集成写入将保持关闭；服务端仍会检查未完成工作项、待审批提案和运行中的任务。" : "恢复项目只会解除该项目自身的只读状态，不会自动恢复成员资格、安排或任何未提交的编辑。"}</p>
+          <p className="text-sm text-muted-foreground">{pendingArchiveStateChange.archived === "archived" ? "归档后，新的工作项、成员、职责和集成写入将保持关闭；服务端仍会检查未完成工作项、待审批提案和运行中的后台作业。" : "恢复项目只会解除该项目自身的只读状态，不会自动恢复成员资格、安排或任何未提交的编辑。"}</p>
           <div className="flex justify-end gap-2">
             <Button disabled={updateProject.isPending} onClick={() => setPendingArchiveStateChange(null)} theme="borderless">取消</Button>
             <Button disabled={updateProject.isPending} loading={updateProject.isPending} onClick={() => submit(pendingArchiveStateChange, true)} type={pendingArchiveStateChange.archived === "archived" ? "danger" : "primary"}>确认{pendingArchiveStateChange.archived === "archived" ? "归档" : "恢复"}</Button>
@@ -534,7 +534,7 @@ function RemoveMemberDialog({ member, project }: { member: ProjectMemberView; pr
         width={compactModalWidth}
       >
         <div className="project-dialog">
-          <p className="project-dialog__intro">有已分配任务或待处理工作时，服务端会拒绝移除并说明需要先处理的工作。最后一位在职项目管理员也不能被移除。</p>
+          <p className="project-dialog__intro">有已分配工作项或待处理工作时，服务端会拒绝移除并说明需要先处理的工作。最后一位在职项目管理员也不能被移除。</p>
           {formError ? <Banner bordered description={formError} fullMode={false} title="无法移除成员" type="danger" /> : null}
           <div className="project-dialog__actions">
             <Button disabled={removeMember.isPending} onClick={() => setOpen(false)} theme="borderless">取消</Button>
@@ -637,13 +637,13 @@ function ProjectMembers({ project }: { project: ProjectRecordView }) {
       dataIndex: "skills",
       render: (skills: string[]) => skills.length > 0 ? <div className="flex flex-wrap gap-1">{skills.map((skill) => <Tag color="grey" key={skill} size="small" type="ghost">{skill}</Tag>)}</div> : <span className="text-sm text-muted-foreground">未填写</span>,
       title: "技能",
-      width: 260,
+      width: 200,
     },
     {
       dataIndex: "responsibilities",
       render: (value: string) => value || <span className="text-sm text-muted-foreground">未填写</span>,
       title: "职责与专长",
-      width: 280,
+      width: 200,
     },
     {
       align: "right",
@@ -677,7 +677,7 @@ function ProjectMembers({ project }: { project: ProjectRecordView }) {
           {canManage ? session.isAdmin ? <AddDirectoryMemberDialog project={project} members={membersQuery.data} /> : <InviteMemberDialog project={project} /> : null}
         </div>
       </div>
-      <div className="project-members__table"><Table columns={columns} dataSource={membersQuery.data} pagination={false} rowKey="id" scroll={{ x: 1040, y: "var(--yfp-table-body-max-height)" }} /></div>
+      <div className="project-members__table"><Table columns={columns} dataSource={membersQuery.data} pagination={false} rowKey="id" scroll={{ x: "max(100%, 940px)", y: "var(--yfp-table-body-max-height)" }} /></div>
       <div className="project-members__mobile-list">
         {membersQuery.data.map((member) => (
           <article className="project-member-row" key={member.id}>

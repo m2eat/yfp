@@ -114,7 +114,7 @@ export class WorkResourceOwnerAdapter {
       eq(issues.id, resource.id),
     ));
     const [issue] = tx ? await query.for('update') : await query;
-    if (!issue) throw new DomainError(404, 'ISSUE_NOT_FOUND', '任务不存在');
+    if (!issue) throw new DomainError(404, 'ISSUE_NOT_FOUND', '工作项不存在');
     return issue;
   }
 }

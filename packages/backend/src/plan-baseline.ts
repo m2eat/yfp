@@ -324,7 +324,7 @@ export async function comparePlanBaseline(
       notes: [
         '原始数据是已批准的不可变基线；当前范围按本次读取者的项目负责人权限重新解析，不沿用审批人的授权范围。',
         '取消、重开和完成仅列出基线后真实审计事件；总数覆盖全部历史，eventsTruncated 时数组仅为前 100 条生命周期事件证据。',
-        '受限依赖以受限标记显示，不能据此推断关联任务或项目标识。',
+        '受限依赖以受限标记显示，不能据此推断关联工作项或项目标识。',
       ],
     };
   }), { isolationLevel: 'repeatable read' });
@@ -361,7 +361,7 @@ export async function recordPlanChange(
   }
 
   const [snapshot] = await captureItems(tx, actor.tenantId, [{ id: issue.projectId, name: '', rowVersion: 0 }], issue.id);
-  if (!snapshot) throw new DomainError(409, 'PLAN_CHANGE_SNAPSHOT_MISSING', '计划变更缺少当前任务快照');
+  if (!snapshot) throw new DomainError(409, 'PLAN_CHANGE_SNAPSHOT_MISSING', '计划变更缺少当前工作项快照');
   await tx.insert(planChanges).values({
     tenantId: actor.tenantId,
     issueId: issue.id,
@@ -470,7 +470,7 @@ async function captureItems(
       onlyIssueId ? eq(issues.id, onlyIssueId) : undefined,
     )).orderBy(asc(issues.id)).limit(maxItems + 1);
   if (!onlyIssueId && rows.length > maxItems) {
-    throw new DomainError(409, 'PLAN_BASELINE_ITEM_LIMIT', '计划基线任务数超过 2000，不能截断创建');
+    throw new DomainError(409, 'PLAN_BASELINE_ITEM_LIMIT', '计划基线工作项数超过 2000，不能截断创建');
   }
   if (rows.length === 0) return [];
   const issueIds = rows.map(row => row.issue.id);
@@ -698,8 +698,8 @@ async function clock(tenantId: string, db: BaselineDatabase): Promise<{ asOf: st
 
 function baselineNotes(itemCount: number): string[] {
   return [
-    `预览包含当前授权范围内的全部 ${itemCount} 个任务；分析筛选条件不会缩小基线范围。`,
-    '批准时会在同一事务内重新读取任务、分配、依赖和承诺；任何变化都会要求重新预览。',
+    `预览包含当前授权范围内的全部 ${itemCount} 个工作项；分析筛选条件不会缩小基线范围。`,
+    '批准时会在同一事务内重新读取工作项、分配、依赖和承诺；任何变化都会要求重新预览。',
     '受限依赖不会出现在返回快照的标识字段中，但批准哈希始终按完整服务器快照计算。',
   ];
 }

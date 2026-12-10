@@ -176,7 +176,7 @@ export async function queryWorkAnalysis(
       scope: {
         projects: scopedProjects.map(toProject),
         coverage: 'authorized_only',
-        notice: '仅统计当前具备项目负责人权限且未归档的项目；未获授权项目及其人员、任务和占用均不会显示。',
+        notice: '仅统计当前具备项目负责人权限且未归档的项目；未获授权项目及其人员、工作项和占用均不会显示。',
       },
       options: {
         projects: managed.map(toProject),
@@ -189,7 +189,7 @@ export async function queryWorkAnalysis(
         targetRiskDays,
         notes: [
           '指标卡基于共同筛选范围；指标仅进一步缩小下钻列表。',
-          '人员负载始终覆盖所选项目范围，不受任务状态、类型、优先级、搜索或指标下钻筛选影响。',
+          '人员负载始终覆盖所选项目范围，不受工作项状态、类型、优先级、搜索或指标下钻筛选影响。',
           '剩余工时仅扣除当前可授权读取的已知占用；未知或未获授权范围的占用会使最终剩余工时未知。',
           '审核和阻塞等待仅根据审计事件计算；缺少开始事件时明确标为未知。',
         ],
@@ -255,8 +255,8 @@ export async function queryWorkAnalysis(
         unknownBlockStarts: currentBlockedUnknownCount,
         sourceWatermark: iso(summary.sourceWatermark),
         notes: [
-          '“陈旧”仅表示任务记录超过七日未更新，不推断人员没有进行任何线下活动。',
-          '历史等待区间没有可信开始事件时不会用任务更新时间替代。',
+          '“陈旧”仅表示工作项记录超过七日未更新，不推断人员没有进行任何线下活动。',
+          '历史等待区间没有可信开始事件时不会用工作项更新时间替代。',
         ],
       },
       loads: loads.map(load => toLoad(load)),
@@ -886,8 +886,8 @@ function toLoad(row: LoadRow): WorkAnalysisLoad {
   const unknownReasons: string[] = [];
   if (capacityState === 'missing') unknownReasons.push('缺少所选统计周的容量窗口。');
   if (capacityState === 'stale') unknownReasons.push(`容量窗口超过 ${capacityStaleDays} 天未更新。`);
-  if (unestimatedCount > 0) unknownReasons.push('存在未估算的当前任务。');
-  if (unscheduledCount > 0) unknownReasons.push('存在未排期的当前任务。');
+  if (unestimatedCount > 0) unknownReasons.push('存在未估算的当前工作项。');
+  if (unscheduledCount > 0) unknownReasons.push('存在未排期的当前工作项。');
   if (reviewCount > 0) unknownReasons.push('当前审核工作没有独立记录的工时。');
   if (row.hasUnauthorizedOccupancy) unknownReasons.push('存在未获授权项目的占用，未披露其项目或工时。');
   return {
@@ -913,7 +913,7 @@ function toLoad(row: LoadRow): WorkAnalysisLoad {
 }
 
 function nextAction(issue: PageIssue): string {
-  if (issue.status === 'done' || issue.status === 'cancelled') return '任务已结束';
+  if (issue.status === 'done' || issue.status === 'cancelled') return '工作项已结束';
   if (issue.blockedReason) return '等待解除阻塞';
   if (issue.status === 'triage') return '等待负责人分流';
   if (issue.status === 'review') {

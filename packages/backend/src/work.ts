@@ -843,7 +843,7 @@ export class WorkService {
       action === 'respond_assignment'
       && (requestedIds.length !== 1 || issue.assigneeId !== requestedIds[0] || issue.assignmentStatus !== 'pending_ack')
     ) {
-      throw new DomainError(409, 'ASSIGNMENT_NOTIFICATION_TARGET_INVALID', '待确认任务通知只能发送给当前唯一待确认负责人。');
+      throw new DomainError(409, 'ASSIGNMENT_NOTIFICATION_TARGET_INVALID', '待确认工作项通知只能发送给当前唯一待确认负责人。');
     }
     if (
       action === 'accept_review'
@@ -876,7 +876,7 @@ export class WorkService {
       return { source, objectPath: `/tasks/${issue.id}`, persons, bindings: [] };
     }
     if (input.action === 'respond_assignment') {
-      throw new DomainError(409, 'ASSIGNMENT_NOTIFICATION_TARGET_INVALID', '任务确认卡不能发送到项目群。');
+      throw new DomainError(409, 'ASSIGNMENT_NOTIFICATION_TARGET_INVALID', '工作项确认卡不能发送到项目群。');
     }
     const bindingIds = [...new Set(input.bindingIds)];
     const bindings = await tx.select({ id: projectChatBindings.id, name: feishuChats.name }).from(projectChatBindings)
@@ -1828,7 +1828,7 @@ export class WorkService {
       eq(issues.tenantId, actor.tenantId),
       eq(issues.id, issueId),
     ));
-    if (!issue) throw new DomainError(404, 'ISSUE_NOT_FOUND', '任务不存在');
+    if (!issue) throw new DomainError(404, 'ISSUE_NOT_FOUND', '工作项不存在');
     await this.requireProject(actor, issue.projectId);
     const views = await this.toIssueViews(actor, [issue], await this.authorizedProjectIds(actor));
     return views[0]!;
@@ -2275,10 +2275,10 @@ export class WorkService {
       const [issue] = await tx.select().from(issues).where(and(
         eq(issues.tenantId, actor.tenantId), eq(issues.id, issueId),
       )).for('update');
-      if (!issue) throw new DomainError(404, 'ISSUE_NOT_FOUND', '任务不存在');
+      if (!issue) throw new DomainError(404, 'ISSUE_NOT_FOUND', '工作项不存在');
       await this.requireWritableProject(actor, issue.projectId, true, tx);
       assertIssueNotFrozen(issue);
-      if (issue.rowVersion !== parsed.version) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
+      if (issue.rowVersion !== parsed.version) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '工作项已被其他操作更新，请刷新后重试');
       await this.assertIssueValuesAllowed(tx, actor, issue, parsed);
       const [updated] = await tx.update(issues).set({
         moduleId: parsed.moduleId === undefined ? issue.moduleId : parsed.moduleId,
@@ -2295,7 +2295,7 @@ export class WorkService {
         releaserId: parsed.releaserId === undefined ? issue.releaserId : parsed.releaserId,
         rowVersion: sql`${issues.rowVersion} + 1`, updatedAt: new Date().toISOString(),
       }).where(and(eq(issues.tenantId, actor.tenantId), eq(issues.id, issueId), eq(issues.rowVersion, parsed.version))).returning();
-      if (!updated) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
+      if (!updated) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '工作项已被其他操作更新，请刷新后重试');
       await this.audit(tx, actor, 'issue.updated', issueId, { version: parsed.version });
       if (updated.priority === 'urgent' && issue.priority !== 'urgent' && updated.assigneeId && updated.assigneeId !== actor.personId) {
         await this.enqueueNotification(tx, {
@@ -2331,7 +2331,7 @@ export class WorkService {
     const parsed = issueUpdateInputSchema.parse({ ...input, version: 1 });
     await tenantTransaction(this.runtime, actor, 'work', 'work.check_issue_update', async tx => {
       const [issue] = await tx.select().from(issues).where(and(eq(issues.tenantId, actor.tenantId), eq(issues.id, issueId)));
-      if (!issue) throw new DomainError(404, 'ISSUE_NOT_FOUND', '任务不存在');
+      if (!issue) throw new DomainError(404, 'ISSUE_NOT_FOUND', '工作项不存在');
       await this.requireWritableProject(actor, issue.projectId, true, tx);
       assertIssueNotFrozen(issue);
       await this.assertIssueValuesAllowed(tx, actor, issue, parsed);
@@ -2451,7 +2451,7 @@ export class WorkService {
       const issue = await this.lockIssue(tx, actor.tenantId, issueId);
       if (run) await this.assertWritableRun(tx, actor, issue.projectId, run);
       const authorization = await this.requireWritableProject(actor, issue.projectId, false, tx);
-      if (issue.rowVersion !== parsed.version) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
+      if (issue.rowVersion !== parsed.version) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '工作项已被其他操作更新，请刷新后重试');
       const target = await this.targetStatus(tx, actor.tenantId, issue.projectId, parsed.status, parsed.statusId);
       const now = new Date().toISOString();
       const manager = authorization.membership.role === 'manager';
@@ -2460,14 +2460,14 @@ export class WorkService {
       // Whether this move exists from here and the actor may make it; the conditions of the move come after.
       if (parsed.status === 'active') {
         if (issue.status !== 'planned' || !(byRule ? issue.assigneeId : issue.assigneeId === actor.personId) || issue.assignmentStatus !== 'accepted') {
-          throw new DomainError(409, 'INVALID_ISSUE_TRANSITION', '只有已确认负责人可以开始已计划任务');
+          throw new DomainError(409, 'INVALID_ISSUE_TRANSITION', '只有已确认负责人可以开始已计划的工作项');
         }
       } else if (parsed.status === 'review') {
         // Simple work never enters review; that is one of the move's conditions.
         const executor = issue.assigneeId === actor.personId && issue.assignmentStatus === 'accepted';
         const allowed = byRule ? Boolean(issue.assigneeId) && issue.assignmentStatus === 'accepted' : executor || issue.handlerId === actor.personId;
         if (!simple && (issue.status !== 'active' || !allowed)) {
-          throw new DomainError(409, 'INVALID_ISSUE_TRANSITION', byRule ? '工作项不在进行中或负责人尚未确认，不能提交审核' : '只有当前负责人或当前处理人可以提交审核');
+          throw new DomainError(409, 'INVALID_ISSUE_TRANSITION', byRule ? '工作项不在进行中或负责人尚未确认，不能提交验收' : '只有当前负责人或当前处理人可以提交验收');
         }
       } else if (byRule) {
         throw new DomainError(409, 'RULE_TARGET_INVALID', '状态规则只能推进到进行中或待验收');
@@ -2481,14 +2481,14 @@ export class WorkService {
             throw new DomainError(403, 'ISSUE_ASSIGNEE_COMPLETION_REQUIRED', '只有已确认的当前负责人或当前处理人可以完成进行中的协作事项');
           }
         } else if (issue.status !== 'review') {
-          throw new DomainError(403, 'ISSUE_ACCEPTANCE_REQUIRED', '仅指定验收人或项目负责人可以完成审核中的任务');
+          throw new DomainError(403, 'ISSUE_ACCEPTANCE_REQUIRED', '仅指定验收人或项目负责人可以完成审核中的工作项');
         }
       } else {
         // Undoing a creation takes back the creator's own item while nothing else has touched it.
         const undoingOwnCreation = options.undoCreate === true && issue.ownerId === actor.personId && !issue.assigneeId
           && (issue.status === 'triage' || issue.status === 'backlog');
         if ((!manager && !undoingOwnCreation) || issue.status === 'done' || issue.status === 'cancelled') {
-          throw new DomainError(403, 'MANAGER_ROLE_REQUIRED', '仅项目负责人可以取消未结束任务');
+          throw new DomainError(403, 'MANAGER_ROLE_REQUIRED', '仅项目负责人可以取消未结束的工作项');
         }
       }
       const plan = await this.planHandoff(tx, actor, issue, target, parsed.handoff, null, via);
@@ -2514,7 +2514,7 @@ export class WorkService {
         rowVersion: sql`${issues.rowVersion} + 1`,
         updatedAt: now,
       }).where(and(eq(issues.tenantId, actor.tenantId), eq(issues.id, issue.id), eq(issues.rowVersion, parsed.version))).returning();
-      if (!updated) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
+      if (!updated) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '工作项已被其他操作更新，请刷新后重试');
       // A termination's explanation leads the note; a note the cancelled status asks for follows it.
       const cancelNote = parsed.cancellation?.note ?? null;
       const note = [cancelNote, plan.note ?? options.rule ?? null].filter((part): part is string => Boolean(part)).join('；') || null;
@@ -2529,7 +2529,7 @@ export class WorkService {
           source: issueNotificationSource(issue.id, updated.rowVersion),
           eventKey: `issue:${issue.id}:review:${updated.rowVersion}`,
           kind: 'issue_review_pending',
-          message: `${issue.title} 已提交审核`,
+          message: `${issue.title} 已提交验收`,
           personIds: [updated.reviewerId, updated.acceptorId].filter((personId): personId is string => personId !== null),
           // The acceptor can accept straight from the Feishu card.
           ...(updated.acceptorId && updated.workflow.preset === 'strict' ? { actionByPerson: { [updated.acceptorId]: 'accept_review' } } : {}),
@@ -2553,15 +2553,15 @@ export class WorkService {
     const blocked = await tenantTransaction(this.runtime, actor, 'work', 'work.block_issue', async tx => {
       const issue = await this.lockIssue(tx, actor.tenantId, issueId);
       const authorization = await this.requireWritableProject(actor, issue.projectId, false, tx);
-      if (issue.rowVersion !== parsed.version) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
-      if (issue.status === 'done' || issue.status === 'cancelled') throw new DomainError(409, 'ISSUE_CLOSED', '已结束任务不能更新阻塞状态');
+      if (issue.rowVersion !== parsed.version) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '工作项已被其他操作更新，请刷新后重试');
+      if (issue.status === 'done' || issue.status === 'cancelled') throw new DomainError(409, 'ISSUE_CLOSED', '已结束的工作项不能更新阻塞状态');
       if (authorization.membership.role !== 'manager' && issue.assigneeId !== actor.personId) {
         throw new DomainError(403, 'ISSUE_UPDATE_DENIED', '仅负责人或项目负责人可以更新阻塞状态');
       }
       const [updated] = await tx.update(issues).set({
         blockedReason: parsed.reason, rowVersion: sql`${issues.rowVersion} + 1`, updatedAt: new Date().toISOString(),
       }).where(and(eq(issues.tenantId, actor.tenantId), eq(issues.id, issue.id), eq(issues.rowVersion, parsed.version))).returning();
-      if (!updated) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
+      if (!updated) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '工作项已被其他操作更新，请刷新后重试');
       await this.audit(tx, actor, parsed.reason ? 'issue.blocked' : 'issue.unblocked', issue.id, { reason: parsed.reason });
       if (parsed.reason) {
         await this.enqueueNotification(tx, {
@@ -2584,10 +2584,10 @@ export class WorkService {
     const returned = await tenantTransaction(this.runtime, actor, 'work', 'work.return_issue', async tx => {
       const issue = await this.lockIssue(tx, actor.tenantId, issueId);
       const authorization = await this.requireWritableProject(actor, issue.projectId, false, tx);
-      if (issue.status !== 'review') throw new DomainError(409, 'INVALID_ISSUE_TRANSITION', '仅审核中的任务可以退回');
-      if (issue.rowVersion !== parsed.version) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
+      if (issue.status !== 'review') throw new DomainError(409, 'INVALID_ISSUE_TRANSITION', '仅审核中的工作项可以退回');
+      if (issue.rowVersion !== parsed.version) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '工作项已被其他操作更新，请刷新后重试');
       if (authorization.membership.role !== 'manager' && issue.reviewerId !== actor.personId && issue.acceptorId !== actor.personId) {
-        throw new DomainError(403, 'REVIEWER_REQUIRED', '仅指定审核/验收人或项目负责人可以退回任务');
+        throw new DomainError(403, 'REVIEWER_REQUIRED', '仅指定审核/验收人或项目负责人可以退回工作项');
       }
       if (parsed.statusId && (await this.requireActiveStatus(tx, actor.tenantId, issue.projectId, parsed.statusId)).stage !== 'active') {
         throw new DomainError(409, 'STATUS_STAGE_MISMATCH', '退回只能进入进行中阶段的状态');
@@ -2601,7 +2601,7 @@ export class WorkService {
       const [updated] = await tx.update(issues).set({
         status: 'active', statusId: target.id, ...plan.roles, responseNote: parsed.reason, rowVersion: sql`${issues.rowVersion} + 1`, updatedAt: new Date().toISOString(),
       }).where(and(eq(issues.tenantId, actor.tenantId), eq(issues.id, issue.id), eq(issues.rowVersion, parsed.version))).returning();
-      if (!updated) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
+      if (!updated) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '工作项已被其他操作更新，请刷新后重试');
       await this.recordStatusChange(tx, actor, issue, updated, { sentBack: true }, parsed.reason, plan.fields);
       await this.audit(tx, actor, 'issue.returned', issue.id, { reason: parsed.reason });
       if (updated.assigneeId) {
@@ -2822,7 +2822,7 @@ export class WorkService {
     const reopened = await tenantTransaction(this.runtime, actor, 'work', 'work.reopen_issue', async tx => {
       const issue = await this.lockIssue(tx, actor.tenantId, issueId);
       await this.requireWritableProject(actor, issue.projectId, true, tx);
-      if (issue.rowVersion !== parsed.version) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
+      if (issue.rowVersion !== parsed.version) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '工作项已被其他操作更新，请刷新后重试');
       const target = parsed.statusId ? await this.requireActiveStatus(tx, actor.tenantId, issue.projectId, parsed.statusId) : null;
       if (target && target.stage !== 'backlog') throw new DomainError(409, 'STATUS_STAGE_MISMATCH', '重新打开只能进入待规划阶段的状态');
       await tx.update(issueCommitments).set({ state: 'superseded', supersededAt: new Date().toISOString() }).where(and(
@@ -2833,7 +2833,7 @@ export class WorkService {
         plannedStart: null, plannedEnd: null, actualCompletedAt: null, blockedReason: null, responseNote: parsed.reason,
         rowVersion: sql`${issues.rowVersion} + 1`, updatedAt: new Date().toISOString(),
       }).where(and(eq(issues.tenantId, actor.tenantId), eq(issues.id, issue.id), eq(issues.rowVersion, parsed.version))).returning();
-      if (!updated) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
+      if (!updated) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '工作项已被其他操作更新，请刷新后重试');
       await this.recordStatusChange(tx, actor, issue, updated, {}, parsed.reason);
       await this.audit(tx, actor, 'issue.reopened', issue.id, { reason: parsed.reason });
       return (await this.toIssueViews(actor, [updated], await this.authorizedProjectIds(actor), tx))[0]!;
@@ -2875,14 +2875,14 @@ export class WorkService {
         if (stage === 'backlog') return { action: 'reopen', reason: manager ? null : '仅项目负责人可以重新打开' };
         return { action: null, reason: '已结束的工作项需先重新打开' };
       }
-      if (stage === 'cancelled') return { action: 'cancel', reason: manager ? null : '仅项目负责人可以取消未结束任务' };
+      if (stage === 'cancelled') return { action: 'cancel', reason: manager ? null : '仅项目负责人可以取消未结束的工作项' };
       if (stage === 'backlog' && issue.status === 'triage') return { action: 'triage', reason: manager ? null : '仅项目负责人可以完成分诊' };
       if (stage === 'active' && issue.status === 'review') {
-        return { action: 'return', reason: manager || issue.reviewerId === actor.personId || issue.acceptorId === actor.personId ? null : '仅指定审核/验收人或项目负责人可以退回任务' };
+        return { action: 'return', reason: manager || issue.reviewerId === actor.personId || issue.acceptorId === actor.personId ? null : '仅指定审核/验收人或项目负责人可以退回工作项' };
       }
-      if (stage === 'active' && issue.status === 'planned') return { action: 'start', reason: executor ? null : '只有已确认负责人可以开始已计划任务' };
+      if (stage === 'active' && issue.status === 'planned') return { action: 'start', reason: executor ? null : '只有已确认负责人可以开始已计划的工作项' };
       if (stage === 'review' && issue.status === 'active') {
-        return { action: 'submit', reason: simple ? '简洁协作由当前负责人直接完成，不进入审核流程' : executor || handling ? null : '只有当前负责人或当前处理人可以提交审核' };
+        return { action: 'submit', reason: simple ? '简洁协作由当前负责人直接完成，不进入审核流程' : executor || handling ? null : '只有当前负责人或当前处理人可以提交验收' };
       }
       if (stage === 'done' && simple && issue.status === 'active') {
         return { action: 'complete', reason: executor || handling ? null : '只有已确认的当前负责人或当前处理人可以完成进行中的协作事项' };
@@ -2903,7 +2903,7 @@ export class WorkService {
     await this.getIssue(actor, issueId);
     return tenantTransaction(this.runtime, actor, 'work', 'work.list_transitions', async tx => {
       const [issue] = await tx.select().from(issues).where(and(eq(issues.tenantId, actor.tenantId), eq(issues.id, issueId)));
-      if (!issue) throw new DomainError(404, 'ISSUE_NOT_FOUND', '任务不存在');
+      if (!issue) throw new DomainError(404, 'ISSUE_NOT_FOUND', '工作项不存在');
       const { denied, manager, workflow, verdict } = await this.transitionVerdicts(tx, actor, issue);
       const enabled = new Set(workflow.stages.filter(stage => stage.enabled).map(stage => stage.stage));
       const verdicts = new Map(issueStatusSchema.options.map(stage => [stage, verdict(stage)]));
@@ -3000,7 +3000,7 @@ export class WorkService {
     const parsed = reorderIssueInputSchema.parse(input);
     return tenantTransaction(this.runtime, actor, 'work', 'work.reorder_issue', async tx => {
       const [located] = await tx.select({ projectId: issues.projectId }).from(issues).where(and(eq(issues.tenantId, actor.tenantId), eq(issues.id, issueId)));
-      if (!located) throw new DomainError(404, 'ISSUE_NOT_FOUND', '任务不存在');
+      if (!located) throw new DomainError(404, 'ISSUE_NOT_FOUND', '工作项不存在');
       // One reorder at a time per project, so neighbours read here stay neighbours; the project is locked before the issue.
       await tx.select({ id: projects.id }).from(projects).where(and(eq(projects.tenantId, actor.tenantId), eq(projects.id, located.projectId))).for('update');
       const issue = await this.lockIssue(tx, actor.tenantId, issueId);
@@ -3556,7 +3556,7 @@ export class WorkService {
   async getIssueDeliverables(actor: Actor, issueId: string): Promise<IssueDeliverablesView> {
     await this.getIssue(actor, issueId);
     const [issue] = await moduleReadDatabase(this.runtime).select().from(issues).where(and(eq(issues.tenantId, actor.tenantId), eq(issues.id, issueId)));
-    if (!issue) throw new DomainError(404, 'ISSUE_NOT_FOUND', '任务不存在');
+    if (!issue) throw new DomainError(404, 'ISSUE_NOT_FOUND', '工作项不存在');
     return issueDeliverables(this.runtime, actor, issue);
   }
 
@@ -3668,7 +3668,7 @@ export class WorkService {
       const issue = await this.lockIssue(tx, actor.tenantId, issueId);
       if (run) await this.assertWritableRun(tx, actor, issue.projectId, run);
       const authorization = await this.requireWritableProject(actor, issue.projectId, false, tx);
-      if (issue.rowVersion !== parsed.version) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
+      if (issue.rowVersion !== parsed.version) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '工作项已被其他操作更新，请刷新后重试');
       const target = await this.requireActiveStatus(tx, actor.tenantId, issue.projectId, parsed.statusId);
       if (target.stage !== issue.status) throw new DomainError(409, 'STATUS_STAGE_MISMATCH', '只能移到同一阶段的其他状态，跨阶段请使用流转');
       if (target.id === issue.statusId) throw new DomainError(409, 'STATUS_UNCHANGED', '工作项已处于该状态');
@@ -3687,7 +3687,7 @@ export class WorkService {
       const [updated] = await tx.update(issues).set({
         statusId: target.id, ...plan.roles, rowVersion: sql`${issues.rowVersion} + 1`, updatedAt: new Date().toISOString(),
       }).where(and(eq(issues.tenantId, actor.tenantId), eq(issues.id, issue.id), eq(issues.rowVersion, parsed.version))).returning();
-      if (!updated) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
+      if (!updated) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '工作项已被其他操作更新，请刷新后重试');
       await this.recordStatusChange(tx, actor, issue, updated, { via: via === 'system' ? undefined : via, runId: run?.id ?? null }, plan.note ?? options.rule ?? null, plan.fields);
       await this.audit(tx, actor, 'issue.status_moved', issue.id, { from: issue.statusId, to: target.id, note: plan.note });
       await this.notifyHandoff(tx, actor, issue, updated, target, plan.note, []);
@@ -3747,14 +3747,14 @@ export class WorkService {
       const issue = await this.lockIssue(tx, actor.tenantId, issueId);
       if (run) await this.assertWritableRun(tx, actor, issue.projectId, run);
       await this.requireWritableProject(actor, issue.projectId, false, tx);
-      if (issue.rowVersion !== parsed.version) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
+      if (issue.rowVersion !== parsed.version) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '工作项已被其他操作更新，请刷新后重试');
       const role = appointedRole(issue.handlerRole);
       if (!role || issue.handlerId) throw new DomainError(409, 'ISSUE_NOT_CLAIMABLE', '该工作项没有在等待认领');
       await this.assertClaimant(tx, actor, issue.projectId, role);
       const [updated] = await tx.update(issues).set({
         [`${role}Id`]: actor.personId, rowVersion: sql`${issues.rowVersion} + 1`, updatedAt: new Date().toISOString(),
       }).where(and(eq(issues.tenantId, actor.tenantId), eq(issues.id, issue.id), eq(issues.rowVersion, parsed.version))).returning();
-      if (!updated) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
+      if (!updated) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '工作项已被其他操作更新，请刷新后重试');
       await this.audit(tx, actor, 'issue.claimed', issue.id, { role });
       return (await this.toIssueViews(actor, [updated], await this.authorizedProjectIds(actor), tx))[0]!;
     });
@@ -3766,7 +3766,7 @@ export class WorkService {
       const issue = await this.lockIssue(tx, actor.tenantId, issueId);
       const role = appointedRole(issue.handlerRole);
       if (issue.rowVersion !== version || !role || issue[`${role}Id`] !== actor.personId) {
-        throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
+        throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '工作项已被其他操作更新，请刷新后重试');
       }
       await tx.update(issues).set({ [`${role}Id`]: null, rowVersion: sql`${issues.rowVersion} + 1`, updatedAt: new Date().toISOString() })
         .where(and(eq(issues.tenantId, actor.tenantId), eq(issues.id, issue.id)));
@@ -3787,7 +3787,7 @@ export class WorkService {
       const issue = await this.lockIssue(tx, actor.tenantId, issueId);
       if (run) await this.assertWritableRun(tx, actor, issue.projectId, run);
       const authorization = await this.requireWritableProject(actor, issue.projectId, false, tx);
-      if (issue.rowVersion !== parsed.version) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
+      if (issue.rowVersion !== parsed.version) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '工作项已被其他操作更新，请刷新后重试');
       const target = await this.sendBackTarget(tx, issue);
       if (!target.status) throw new DomainError(409, 'SEND_BACK_UNAVAILABLE', target.reason);
       const denied = this.sendBackDenied(issue, actor, authorization.membership.role === 'manager');
@@ -3796,7 +3796,7 @@ export class WorkService {
         status: target.status.stage, statusId: target.status.id, ...(issue.status === 'review' ? { responseNote: parsed.reason } : {}),
         rowVersion: sql`${issues.rowVersion} + 1`, updatedAt: new Date().toISOString(),
       }).where(and(eq(issues.tenantId, actor.tenantId), eq(issues.id, issue.id), eq(issues.rowVersion, parsed.version))).returning();
-      if (!updated) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
+      if (!updated) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '工作项已被其他操作更新，请刷新后重试');
       await this.recordStatusChange(tx, actor, issue, updated, { via, runId: run?.id ?? null, sentBack: true }, parsed.reason);
       await this.audit(tx, actor, 'issue.sent_back', issue.id, { from: issue.statusId, to: target.status.id, reason: parsed.reason });
       if (updated.handlerId && updated.handlerId !== actor.personId) {
@@ -3862,12 +3862,12 @@ export class WorkService {
       await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${actor.tenantId}))`);
       const issue = await this.lockIssue(tx, actor.tenantId, issueId);
       await this.requireWritableProject(actor, issue.projectId, true, tx);
-      if (issue.rowVersion !== parsed.version) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
+      if (issue.rowVersion !== parsed.version) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '工作项已被其他操作更新，请刷新后重试');
       const ids = parsed.dependencies.map(dependency => dependency.dependsOnIssueId);
       if (new Set(ids).size !== ids.length || ids.includes(issue.id)) throw new DomainError(400, 'INVALID_DEPENDENCY', '依赖不能重复或指向自身');
       if (ids.length > 0) {
         const targets = await tx.select().from(issues).where(and(eq(issues.tenantId, actor.tenantId), inArray(issues.id, ids)));
-        if (targets.length !== ids.length) throw new DomainError(404, 'DEPENDENCY_NOT_FOUND', '存在不存在的依赖任务');
+        if (targets.length !== ids.length) throw new DomainError(404, 'DEPENDENCY_NOT_FOUND', '存在不存在的依赖工作项');
         for (const target of targets) await this.requireWritableProject(actor, target.projectId, true, tx);
       }
       await this.assertNoDependencyCycle(tx, actor.tenantId, issue.id, parsed.dependencies.filter(dependency => dependency.kind === 'blocks').map(dependency => dependency.dependsOnIssueId));
@@ -3883,7 +3883,7 @@ export class WorkService {
       }).where(and(
         eq(issues.tenantId, actor.tenantId), eq(issues.id, issue.id), eq(issues.rowVersion, parsed.version),
       )).returning();
-      if (!updated) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
+      if (!updated) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '工作项已被其他操作更新，请刷新后重试');
       await this.audit(tx, actor, 'issue.dependencies_updated', issue.id, { dependencies: parsed.dependencies });
       return (await this.toIssueViews(actor, [updated], await this.authorizedProjectIds(actor), tx))[0]!;
     });
@@ -3926,13 +3926,13 @@ export class WorkService {
         }
       }
       const issue = await this.lockIssue(tx, actor.tenantId, parsed.issueId);
-      if (issue.projectId !== projectId) throw new DomainError(409, 'ISSUE_PROJECT_MISMATCH', '任务不属于当前项目');
+      if (issue.projectId !== projectId) throw new DomainError(409, 'ISSUE_PROJECT_MISMATCH', '工作项不属于当前项目');
       if (issue.workflow.preset !== 'strict') throw new DomainError(409, 'SIMPLE_ASSIGNMENT_REQUIRED', '简洁协作使用明确分派和负责人确认，不创建工时安排提案');
       if (issue.status === 'done' || issue.status === 'cancelled' || issue.status === 'triage') {
-        throw new DomainError(409, 'ISSUE_NOT_ASSIGNABLE', '当前任务尚未分诊完成或已结束，不能安排');
+        throw new DomainError(409, 'ISSUE_NOT_ASSIGNABLE', '当前工作项尚未分诊完成或已结束，不能安排');
       }
       if (issue.title.length === 0 || issue.body.length === 0 || issue.acceptance.length === 0 || issue.estimateHours === null) {
-        throw new DomainError(409, 'ISSUE_INCOMPLETE', '任务必须具备范围、验收标准和工作量估计后才能安排');
+        throw new DomainError(409, 'ISSUE_INCOMPLETE', '工作项必须具备范围、验收标准和工作量估计后才能安排');
       }
       const [pending] = await tx.select({ id: proposals.id }).from(proposals).where(and(
         eq(proposals.tenantId, actor.tenantId),
@@ -3941,7 +3941,7 @@ export class WorkService {
         eq(proposals.workEpoch, workEpoch),
         sql`${proposals.content}->>'issueId' = ${issue.id}`,
       ));
-      if (pending) throw new DomainError(409, 'ISSUE_REPLAN_PENDING', '任务已有待处理的安排变更提案');
+      if (pending) throw new DomainError(409, 'ISSUE_REPLAN_PENDING', '工作项已有待处理的安排变更提案');
       const assignee = await this.eligibleMember(tx, actor.tenantId, projectId, parsed.personId, 'executor');
       const [capacity] = await tx.select().from(capacityWindows).where(and(
         eq(capacityWindows.tenantId, actor.tenantId), eq(capacityWindows.personId, parsed.personId), eq(capacityWindows.weekStart, parsed.weekStart),
@@ -4014,7 +4014,7 @@ export class WorkService {
       const issue = await this.lockIssue(tx, actor.tenantId, proposal.content.issueId);
       if (issue.workflow.preset !== 'strict') throw new DomainError(409, 'SIMPLE_ASSIGNMENT_REQUIRED', '简洁协作不能批准工时安排提案');
       if (issue.projectId !== proposal.projectId || issue.rowVersion !== proposal.content.issueVersion || issue.status === 'done' || issue.status === 'cancelled') {
-        throw new DomainError(409, 'ISSUE_CHANGED', '任务已变更，请重新生成安排提案');
+        throw new DomainError(409, 'ISSUE_CHANGED', '工作项已变更，请重新生成安排提案');
       }
       const assignee = await this.eligibleMember(tx, actor.tenantId, proposal.projectId, proposal.content.personId, 'executor');
       const [previousAllocation] = await tx.select().from(allocations).where(and(
@@ -4040,7 +4040,7 @@ export class WorkService {
         proposedDueAt: proposal.content.dueAt, committedDueAt: null, plannedStart: proposal.content.plannedStart,
         plannedEnd: proposal.content.plannedEnd, responseNote: null, rowVersion: sql`${issues.rowVersion} + 1`, updatedAt: now,
       }).where(and(eq(issues.tenantId, actor.tenantId), eq(issues.id, issue.id), eq(issues.rowVersion, proposal.content.issueVersion))).returning();
-      if (!updatedIssue) throw new DomainError(409, 'ISSUE_CHANGED', '任务已变更，请重新生成安排提案');
+      if (!updatedIssue) throw new DomainError(409, 'ISSUE_CHANGED', '工作项已变更，请重新生成安排提案');
       await this.recordStatusChange(tx, actor, issue, updatedIssue);
       await tx.insert(allocations).values({
         id: randomUUID(), tenantId: actor.tenantId, issueId: issue.id, personId: proposal.content.personId,
@@ -4061,7 +4061,7 @@ export class WorkService {
       });
       await this.enqueueNotification(tx, {
         actor, source: issueNotificationSource(issue.id, updatedIssue.rowVersion), eventKey: `proposal:${proposal.id}:assignment`,
-        kind: 'assignment_pending', message: `您有一项待确认任务：${issue.title}`, personIds: [proposal.content.personId],
+        kind: 'assignment_pending', message: `您有一项待确认的工作项：${issue.title}`, personIds: [proposal.content.personId],
       });
       return toProposalView(updatedProposal);
     });
@@ -4102,20 +4102,20 @@ export class WorkService {
       if (issue.assigneeId !== actor.personId) {
         throw new DomainError(403, 'ASSIGNEE_REQUIRED', '只有当前负责人可以反馈分派结果');
       }
-      if (issue.rowVersion !== parsed.version) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
+      if (issue.rowVersion !== parsed.version) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '工作项已被其他操作更新，请刷新后重试');
       if (issue.assignmentStatus !== 'pending_ack') throw new DomainError(409, 'ASSIGNMENT_NOT_PENDING', '当前安排不再等待确认，请刷新后重试');
       const accepted = parsed.response === 'accept';
       const now = new Date().toISOString();
       let commitmentId: string | null = null;
       if (issue.workflow.preset === 'strict') {
         const commitment = await this.currentCommitment(tx, actor.tenantId, issue.id);
-        if (!commitment || commitment.personId !== actor.personId) throw new DomainError(409, 'COMMITMENT_MISSING', '任务承诺记录不存在或已变更');
+        if (!commitment || commitment.personId !== actor.personId) throw new DomainError(409, 'COMMITMENT_MISSING', '工作项承诺记录不存在或已变更');
         commitmentId = commitment.id;
         if (accepted) {
           const confirmed = await tx.update(allocations).set({ state: 'confirmed' }).where(and(
             eq(allocations.tenantId, actor.tenantId), eq(allocations.issueId, issue.id), eq(allocations.personId, actor.personId), eq(allocations.state, 'tentative'),
           )).returning();
-          if (confirmed.length === 0) throw new DomainError(409, 'ALLOCATION_MISSING', '任务暂定容量记录不存在');
+          if (confirmed.length === 0) throw new DomainError(409, 'ALLOCATION_MISSING', '工作项暂定容量记录不存在');
         } else {
           await this.releaseAllocation(tx, actor.tenantId, issue.id);
         }
@@ -4131,7 +4131,7 @@ export class WorkService {
       }).where(and(
         eq(issues.tenantId, actor.tenantId), eq(issues.id, issue.id), eq(issues.rowVersion, parsed.version), eq(issues.assignmentStatus, 'pending_ack'),
       )).returning();
-      if (!updated) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
+      if (!updated) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '工作项已被其他操作更新，请刷新后重试');
       const managers = await this.directManagerIds(tx, actor.tenantId, issue.projectId);
       await this.enqueueNotification(tx, {
         actor, source: issueNotificationSource(issue.id, updated.rowVersion), eventKey: `issue:${issue.id}:assignment:${updated.rowVersion}`,
@@ -4591,17 +4591,17 @@ export class WorkService {
             resolution: '在“代码评审”中关联或刷新实际证据并完成指定评审，再由指定验收人验收',
           });
         } else if (!code.required && issue.acceptorId !== actor.personId && !target.manager) {
-          blockers.push({ code: 'ISSUE_ACCEPTANCE_REQUIRED', message: '仅指定验收人或项目负责人可以完成审核中的任务', resolution: '由指定验收人或项目负责人验收' });
+          blockers.push({ code: 'ISSUE_ACCEPTANCE_REQUIRED', message: '仅指定验收人或项目负责人可以完成审核中的工作项', resolution: '由指定验收人或项目负责人验收' });
         }
       }
       const blocked = issue.blockedReason && (starting || completing);
-      if (blocked && starting) blockers.push({ code: 'ISSUE_BLOCKED', message: '请先解除阻塞后再开始任务', resolution: '解除阻塞' });
+      if (blocked && starting) blockers.push({ code: 'ISSUE_BLOCKED', message: '请先解除阻塞后再开始', resolution: '解除阻塞' });
       if (starting || (completing && simple)) {
         const unresolved = await this.gateItems(tx, actor, issue, and(
           sql`${issues.id} in (select depends_on_issue_id from issue_dependencies where tenant_id = ${issue.tenantId} and issue_id = ${issue.id} and kind = 'blocks')`,
           sql`${issues.status} <> 'done'`,
         ));
-        if (unresolved) blockers.push({ code: 'HARD_DEPENDENCY_UNRESOLVED', message: '存在尚未完成的硬前置任务', items: unresolved, resolution: '先完成这些前置工作项' });
+        if (unresolved) blockers.push({ code: 'HARD_DEPENDENCY_UNRESOLVED', message: '存在尚未完成的硬前置工作项', items: unresolved, resolution: '先完成这些前置工作项' });
       }
       if (blocked && completing) blockers.push({ code: 'ISSUE_BLOCKED', message: '阻塞中的工作项不能完成', resolution: '解除阻塞' });
       if ((gatedStages as readonly IssueStatus[]).includes(stage)) {
@@ -5212,7 +5212,7 @@ export class WorkService {
       || Array.isArray(source.data)
       || Object.keys(source.data).length !== 0
     ) {
-      throw new DomainError(403, 'NOTIFICATION_SOURCE_FORBIDDEN', '通知来源不是当前可读取的工作任务。');
+      throw new DomainError(403, 'NOTIFICATION_SOURCE_FORBIDDEN', '通知来源不是当前可读取的工作项。');
     }
     const db: Executor = tx ?? moduleReadDatabase(this.runtime);
     const query = db.select().from(issues).where(and(
@@ -5221,7 +5221,7 @@ export class WorkService {
     ));
     const [issue] = tx ? await query.for('share') : await query;
     if (!issue || requireCurrentVersion && issue.rowVersion !== source.version) {
-      throw new DomainError(403, 'NOTIFICATION_SOURCE_FORBIDDEN', '通知来源任务已更新、删除或不再可读取。');
+      throw new DomainError(403, 'NOTIFICATION_SOURCE_FORBIDDEN', '通知来源工作项已更新、删除或不再可读取。');
     }
     return issue;
   }
@@ -5233,13 +5233,13 @@ export class WorkService {
       || resource.contractVersion !== 1
       || !idSchema.safeParse(resource.id).success
     ) {
-      throw new DomainError(403, 'NOTIFICATION_SOURCE_FORBIDDEN', '通知预览只支持当前可读取的工作任务。');
+      throw new DomainError(403, 'NOTIFICATION_SOURCE_FORBIDDEN', '通知预览只支持当前可读取的工作项。');
     }
     const [issue] = await tx.select().from(issues).where(and(
       eq(issues.tenantId, tenantId),
       eq(issues.id, resource.id),
     )).for('share');
-    if (!issue) throw new DomainError(404, 'NOTIFICATION_SOURCE_NOT_FOUND', '通知预览关联的任务不存在。');
+    if (!issue) throw new DomainError(404, 'NOTIFICATION_SOURCE_NOT_FOUND', '通知预览关联的工作项不存在。');
     return issue;
   }
 
@@ -5291,7 +5291,7 @@ export class WorkService {
   /** Locks the issue for a write; frozen work refuses every write but freezing itself (`frozen: 'allow'`). */
   private async lockIssue(tx: Transaction, tenantId: string, issueId: string, options: { frozen?: 'allow' } = {}): Promise<IssueRecord> {
     const [issue] = await tx.select().from(issues).where(and(eq(issues.tenantId, tenantId), eq(issues.id, issueId))).for('update');
-    if (!issue) throw new DomainError(404, 'ISSUE_NOT_FOUND', '任务不存在');
+    if (!issue) throw new DomainError(404, 'ISSUE_NOT_FOUND', '工作项不存在');
     if (options.frozen !== 'allow') assertIssueNotFrozen(issue);
     return issue;
   }

@@ -57,7 +57,7 @@ export function ExternalAgentSettings({ csrfToken }: { csrfToken: string }) {
   const create = useMutation({
     mutationFn: (values: TokenFormValues) => connectionsApi.createToken(csrfToken, {
       name: String(values.name ?? "").trim(),
-      access: values.access ?? "write",
+      access: values.access ?? "read",
       expiresInDays: values.expiresInDays === "never" ? null : Number(values.expiresInDays ?? 90) as 7 | 30 | 90 | 365,
     }),
     onSuccess: result => {
@@ -88,12 +88,12 @@ export function ExternalAgentSettings({ csrfToken }: { csrfToken: string }) {
       地址：<code>{url}</code> <Button onClick={() => void copy(url, "地址")} size="small" theme="borderless">复制</Button>
     </p>
 
-    <Form<TokenFormValues> className="settings-page__form" initValues={{ access: "write", expiresInDays: "90" }} onSubmit={values => create.mutate(values)}>
+    <Form<TokenFormValues> className="settings-page__form" initValues={{ access: "read", expiresInDays: "90" }} onSubmit={values => create.mutate(values)}>
       <div className="settings-page__field-grid">
-        <Form.Input field="name" label="令牌名称" maxLength={60} placeholder="例如：我的 Claude Code" rules={[{ message: "请填写名称，便于以后辨认。", required: true }]} />
-        <Form.Select field="expiresInDays" label="有效期" optionList={lifetimes} />
+        <Form.Input field="name" id="access-token-name" label="令牌名称" maxLength={60} placeholder="例如：我的 Claude Code" rules={[{ message: "请填写名称，便于以后辨认。", required: true }]} />
+        <Form.Select field="expiresInDays" id="access-token-lifetime" label="有效期" optionList={lifetimes} />
       </div>
-      <Form.RadioGroup field="access" label="权限" options={[
+      <Form.RadioGroup field="access" id="access-token-access" label="权限" options={[
         { label: "只读：查看工作、规则与统计", value: "read" },
         { label: "读写：还可以创建、修改、流转工作项", value: "write" },
       ]} />

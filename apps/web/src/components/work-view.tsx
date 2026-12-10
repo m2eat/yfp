@@ -2,9 +2,9 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "rea
 import type { ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { QueryClient } from "@tanstack/react-query";
-import { Avatar, Banner, Button, Checkbox, DatePicker, Dropdown, Form, Input, Pagination, Select, Table, Tag, Toast } from "@douyinfe/semi-ui";
+import { Avatar, Banner, Button, Checkbox, DatePicker, Dropdown, Form, Input, Modal, Pagination, Select, Table, Tag, TextArea, Toast } from "@douyinfe/semi-ui";
 import type { ColumnProps } from "@douyinfe/semi-ui/lib/es/table/interface";
-import { viewDateFieldLabels, viewDateFields, viewGroupLabels, viewGroups, viewSortLabels, viewSorts, type ViewColumn, type ViewDateField, type ViewGroup, type ViewSort, editableSwimlanes, swimlanes, type IssueUpdateInput, issueKindLabels, issueKinds, issueSeverities, swimlaneLabels, type IssueSeverity, type Swimlane, issuePriorities, issuePriorityLabels, issueStageLabels, type CardField, type IssueTransitionsView, type ProjectStatusColor, type ProjectWorkflowStatusView, type ProjectWorkflowView, type WorkScenarioField, type WorkSummaryView } from "@yfp/contracts";
+import { issueCancelReasonLabels, viewDateFieldLabels, viewDateFields, viewGroupLabels, viewGroups, viewSortLabels, viewSorts, type ViewColumn, type ViewDateField, type ViewGroup, type ViewSort, editableSwimlanes, swimlanes, type IssueUpdateInput, issueKindLabels, issueKinds, issueSeverities, swimlaneLabels, type IssueSeverity, type Swimlane, issuePriorities, issuePriorityLabels, issueStageLabels, type CardField, type IssueTransitionsView, type ProjectStatusColor, type ProjectWorkflowStatusView, type ProjectWorkflowView, type WorkScenarioField, type WorkSummaryView } from "@yfp/contracts";
 import { MoveMenu, useBoardMoves } from "@/components/board-moves";
 import { WorkBatchBar, WorkBatchOutcome, type BatchOutcome } from "@/components/work-batch";
 import { BoardSettingsDialog } from "@/components/board-settings";
@@ -342,6 +342,8 @@ export function WorkTable({ items, nested = false, includeDescendants, canSchedu
     project: { dataIndex: "projectId", title: "所属项目", width: 160, render: (_value: unknown, item: WorkItem) => projectNames.get(item.projectId) ?? "—" },
     updated: { dataIndex: "updatedAt", title: "更新时间", width: 150, render: (_value: unknown, item: WorkItem) => formatDateTime(item.updatedAt) },
   }), [names.milestones, names.modules, projectNames]);
+  const cancelReasonColumn: ColumnProps<WorkItem> = { dataIndex: "cancellation", title: "终止原因", width: 180, render: (_value: unknown, item: WorkItem) => cancellationText(item) };
+  const showsCancellation = items.some(item => item.status === "cancelled");
   const selectColumn = useMemo<ColumnProps<WorkItem> | null>(() => {
     if (!selection) return null;
     const { selected, onChange } = selection;
@@ -387,8 +389,12 @@ export function WorkTable({ items, nested = false, includeDescendants, canSchedu
         ...(visibleFields.includes("priority") ? [columnFor.priority] : []),
         ...(includeDescendants ? [columnFor.project] : []),
       ]),
-    ...(canSchedule ? [{ title: "操作", width: 100, render: (_value: unknown, item: WorkItem) => item.workflow.preset === "strict" ? <Button icon={<IconCalendarClock />} onClick={() => onSchedule(item)} size="small" theme="borderless">安排</Button> : null }] : []),
-  ], [canSchedule, chosen, columnFor, depths, includeDescendants, items, onOpenDetail, onSchedule, selectColumn, visibleFields]);
+    ...(showsCancellation ? [cancelReasonColumn] : []),
+    // Terminated work is not scheduled; it is restored first.
+    ...(canSchedule ? [{ title: "操作", width: 100, render: (_value: unknown, item: WorkItem) => item.status === "cancelled"
+      ? <RestoreCancelledButton item={item} size="small" />
+      : item.workflow.preset === "strict" ? <Button icon={<IconCalendarClock />} onClick={() => onSchedule(item)} size="small" theme="borderless">安排</Button> : null }] : []),
+  ], [canSchedule, chosen, columnFor, depths, includeDescendants, items, onOpenDetail, onSchedule, selectColumn, visibleFields, showsCancellation]);
   const baseWidth = columns.reduce((sum, column) => sum + Number(column.width ?? 120), 0);
   if (compact) return <div className="work-compact-list">{rows.map(item => <section key={item.id}><ItemStatusTag item={item} /><WorkCard canSchedule={canSchedule} item={item} onOpenDetail={onOpenDetail} onSchedule={onSchedule} /></section>)}</div>;
   const lookup = { ...names, projects: projectNames };
@@ -413,9 +419,53 @@ function emptyColumn(): BoardColumnState {
 
 const cardDateFormatter = new Intl.DateTimeFormat("zh-CN", { month: "numeric", day: "numeric" });
 
-/** Card fields chosen for a board, with the names of the project's modules and milestones. */
+/** Why a terminated work item was terminated, with the note given; a dash for any other. */
+export function cancellationText(item: WorkItem): string {
+  if (item.status !== "cancelled" || !item.cancellation?.reason) return "—";
+  return `${issueCancelReasonLabels[item.cancellation.reason]}${item.cancellation.note ? `（${item.cancellation.note}）` : ""}`;
+}
+
+/**
+ * Puts a terminated work item back to the backlog, asking for the reason in a dialog of its own. Project managers only;
+ * the server checks again.
+ */
+export function RestoreCancelledButton({ item, onSaved, primary = false, size = "default" }: {
+  item: WorkItem; onSaved?: (next: WorkItem) => void; primary?: boolean; size?: "small" | "default";
+}) {
+  const { session } = useWorkspace();
+  const queryClient = useQueryClient();
+  const [open, setOpen] = useState(false);
+  const [reason, setReason] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const restore = useMutation({ mutationFn: (text: string) => workApi.reopenIssue(item.id, { version: item.rowVersion, reason: text }, session.csrfToken) });
+  const close = () => { if (!restore.isPending) { setOpen(false); setReason(""); setError(null); } };
+  function submit() {
+    const text = reason.trim();
+    if (!text) return setError("请填写恢复原因。");
+    restore.mutate(text, {
+      onSuccess: updated => {
+        setOpen(false); setReason(""); setError(null);
+        queryClient.setQueryData(["issue", item.id], updated);
+        invalidateWorkData(queryClient, item.projectId, item.id);
+        onSaved?.(updated);
+        Toast.success(`已恢复 ${item.key} 到「待规划」`);
+      },
+      onError: failure => setError(failure instanceof Error ? failure.message : "无法恢复，请刷新后重试"),
+    });
+  }
+  return <>
+    <Button onClick={() => setOpen(true)} size={size} theme={primary ? "solid" : "borderless"}>{primary ? "恢复到待规划" : "恢复"}</Button>
+    <Modal centered closable={!restore.isPending} maskClosable={!restore.isPending} okButtonProps={{ loading: restore.isPending }} okText="确认恢复" onCancel={close} onOk={submit}
+      title={`恢复 ${item.key}「${item.title}」`} visible={open} width="min(480px, calc(100vw - 32px))">
+      <p className="text-sm text-muted-foreground">恢复后工作项回到「待规划」，需要重新安排。终止原因：{cancellationText(item)}。</p>
+      <TextArea aria-label="恢复原因" autoFocus maxCount={2000} maxLength={2000} onChange={value => { setReason(value); setError(null); }} placeholder="说明为什么恢复" rows={3} value={reason} />
+      {error ? <p className="text-sm" role="alert" style={{ color: "var(--semi-color-danger)" }}>{error}</p> : null}
+    </Modal>
+  </>;
+}
+
 /** A work item's labels in the colors of its project's library, with each label's description on hover. */
-function LabelTags({ projectId, labels }: { projectId: string; labels: string[] }) {
+export function LabelTags({ projectId, labels }: { projectId: string; labels: string[] }) {
   const library = useLabelLibrary(projectId);
   const byName = new Map((library.data?.labels ?? []).map(label => [label.name.toLowerCase(), label]));
   return <>{labels.map(name => {
@@ -425,6 +475,7 @@ function LabelTags({ projectId, labels }: { projectId: string; labels: string[] 
   })}</>;
 }
 
+/** Card fields chosen for a board, with the names of the project's modules and milestones. */
 export type CardDisplay = { fields: CardField[]; moduleNames: Map<string, string>; milestoneNames: Map<string, string> };
 
 export function WorkCard({ item, canSchedule = false, onOpenDetail, onSchedule, context, action, display }: {

@@ -11,7 +11,7 @@ import { modalBodyStyle } from "@/lib/form";
 import { roleName, useProjectWorkflow } from "@/lib/work-workflow";
 
 const actionVerbs: Record<NonNullable<IssueTransitionOption["action"]>, string> = {
-  triage: "完成分诊，移到", start: "开始执行", submit: "提交审核", complete: "完成", cancel: "终止为", return: "退回到", reopen: "重新打开到", move: "移到",
+  triage: "完成分诊，移到", start: "开始执行", submit: "提交验收", complete: "完成", cancel: "终止为", return: "退回到", reopen: "重新打开到", move: "移到",
 };
 
 function errorText(error: unknown, fallback: string): string {

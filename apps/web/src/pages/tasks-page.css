@@ -39,6 +39,8 @@
   gap: 6px;
 }
 
+.work-detail-surface__tags .work-label.semi-tag { margin-left: 0; }
+
 .work-detail-facts {
   padding-block: 2px 16px;
   border-bottom: 1px solid var(--semi-color-border);

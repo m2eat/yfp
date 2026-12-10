@@ -75,6 +75,8 @@ export type IssueDeliverableStageCount = { stage: DeliverableStage; total: numbe
 /** `GET /issues/:id/deliverables`: the slots that apply to the work item's type, by stage, and how far each is met. */
 export type IssueDeliverablesView = {
   issueId: string; asOf: string;
+  /** Whether the project has a switched-on code connection; without one a PR deliverable cannot be met. */
+  codeConnected: boolean;
   items: IssueDeliverableView[];
   /** Only stages with at least one slot. */
   stages: IssueDeliverableStageCount[];

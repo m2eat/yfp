@@ -66,6 +66,8 @@
 .personal-metric[data-tone="pending"] strong { color: var(--semi-color-warning); }
 .personal-metric[aria-pressed="true"] { border-color: var(--semi-color-primary); background: var(--semi-color-primary-light-default); color: var(--semi-color-primary); }
 .personal-buckets { display: flex; min-height: 0; min-width: 0; flex-direction: column; gap: 12px; overflow-y: auto; padding-bottom: 6px; }
+/* Groups keep their full height and the list scrolls; a shrinking group would let a large one squeeze a small one out. */
+.personal-buckets > * { flex-shrink: 0; }
 .personal-bucket { border: 1px solid var(--semi-color-border); border-radius: 8px; overflow: hidden; }
 .personal-bucket > header { display: flex; align-items: center; gap: 8px; padding: 8px 16px; background: var(--semi-color-fill-0); }
 .personal-bucket h2 { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 13px; font-weight: 600; }

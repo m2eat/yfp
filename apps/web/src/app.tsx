@@ -50,7 +50,7 @@ function LoginScreen() {
             <Typography.Title heading={3} style={{ margin: 0 }}>研发协作</Typography.Title>
           </div>
           <Typography.Paragraph type="tertiary" style={{ margin: 0 }}>
-            使用组织飞书账号登录，查看任务、记录工作进展，与团队协作。
+            使用组织飞书账号登录，查看工作项、记录工作进展，与团队协作。
           </Typography.Paragraph>
           <Banner fullMode={false} closeIcon={null} icon={<IconShield />} title="仅限已授权成员" description="账号需由组织管理员预先开通。若无法登录，请联系管理员确认成员身份与账号状态。" />
           {error ? <div role="alert"><Banner type="danger" fullMode={false} closeIcon={null} title="无法启动飞书登录" description={error} /></div> : null}

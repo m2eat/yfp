@@ -262,7 +262,7 @@ function createWorkIssueAuthorizationOwner(get: BackendServiceResolver): Authori
     action: 'query' | 'single' | 'write' | 'reference' | 'history',
   ) => {
     if (!await get('work').authorizeIssueAction(actor, scope.resourceId, scope.scopeVersion, action)) {
-      throw new DomainError(403, 'WORK_ISSUE_ACCESS_DENIED', '任务不存在、版本已过期或当前无权访问');
+      throw new DomainError(403, 'WORK_ISSUE_ACCESS_DENIED', '工作项不存在、版本已过期或当前无权访问');
     }
   };
   return {

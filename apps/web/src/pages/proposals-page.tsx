@@ -86,11 +86,11 @@ function ManualProposalDialog({ project }: { project: ProjectView }) {
     setFormError(null);
     const numericHours = Number(hours);
     if (!issueId || !personId || !dueAt) {
-      setFormError("请选择任务、成员和承诺截止时间。");
+      setFormError("请选择工作项、成员和承诺截止时间。");
       return;
     }
     if (!availableIssues.some(issue => issue.id === issueId)) {
-      setFormError("只有固定为严格安排流程的任务可以创建容量提案。请刷新候选任务后重新选择。");
+      setFormError("只有固定为严格安排流程的工作项可以创建容量提案。请刷新候选工作项后重新选择。");
       return;
     }
     if (!weekIsMonday) {
@@ -139,17 +139,17 @@ function ManualProposalDialog({ project }: { project: ProjectView }) {
         visible={open}
         width="min(684px, calc(100vw - 32px))"
       >
-        <p className="proposals-page__dialog-intro">仅固定为严格安排流程的任务可创建容量提案。提案内容在创建后不可修改；批准时会用记录的版本和容量快照重新校验。</p>
+        <p className="proposals-page__dialog-intro">仅固定为严格安排流程的工作项可创建容量提案。提案内容在创建后不可修改；批准时会用记录的版本和容量快照重新校验。</p>
         <form className="proposals-page__form" onSubmit={submit}>
           <div className="proposals-page__form-fields">
             <div className="proposals-page__field">
-              <label id="proposal-issue-label">待分配任务</label>
+              <label id="proposal-issue-label">待分配工作项</label>
               <Select
                 aria-labelledby="proposal-issue-label"
                 disabled={issuesQuery.isPending}
                 optionList={availableIssues.map((issue) => ({ label: issue.title, value: issue.id }))}
                 onChange={(value) => setIssueId(typeof value === "string" ? value : null)}
-                placeholder="选择待规划任务"
+                placeholder="选择待规划工作项"
                 validateStatus={inputStatus}
                 value={issueId ?? undefined}
               />
@@ -236,7 +236,7 @@ function ManualProposalDialog({ project }: { project: ProjectView }) {
               type="info"
             />
           ) : null}
-          {issuesQuery.isSuccess && availableIssues.length === 0 ? <Banner bordered closeIcon={null} description="当前项目没有固定为严格安排流程的未完成任务。简洁协作任务应在详情中由项目管理者直接分派。" fullMode={false} title="没有可创建提案的任务" type="info" /> : null}
+          {issuesQuery.isSuccess && availableIssues.length === 0 ? <Banner bordered closeIcon={null} description="当前项目没有固定为严格安排流程的未完成工作项。简洁协作工作项应在详情中由项目管理者直接分派。" fullMode={false} title="没有可创建提案的工作项" type="info" /> : null}
           {issuesQuery.isError || peopleQuery.isError ? <Banner bordered description={issuesQuery.isError ? (issuesQuery.error instanceof Error ? issuesQuery.error.message : "无法读取候选工作") : peopleQuery.error instanceof Error ? peopleQuery.error.message : "无法读取候选成员"} fullMode={false} title="无法准备提案" type="danger" /> : null}
           {formError ? <Banner bordered description={formError} fullMode={false} title="无法创建提案" type="danger" /> : null}
           <div className="proposals-page__form-actions">
@@ -331,7 +331,7 @@ function ProposalActions({ proposal, project }: { proposal: ProposalView; projec
         width="min(520px, calc(100vw - 32px))"
       >
         {confirmation === "approve"
-          ? "服务端会用内容哈希、任务版本和容量版本重新校验。只有校验通过才会创建暂定占用和待成员确认的任务。"
+          ? "服务端会用内容哈希、工作项版本和容量版本重新校验。只有校验通过才会创建暂定占用和待成员确认的工作项。"
           : "拒绝不会改写提案内容。若需要新的安排，请创建一份新的提案。"}
       </Modal>
     </>
@@ -371,7 +371,7 @@ function ProposalCard({ proposal, project }: { proposal: ProposalView; project: 
         <details className="proposals-page__audit">
           <summary>查看校验快照与记录信息</summary>
           <div>
-            <span>任务版本快照：{content.issueVersion}</span>
+            <span>工作项版本快照：{content.issueVersion}</span>
             <span>容量版本快照：{content.capacityVersion}</span>
             <span>提案版本：{proposal.version}</span>
             <span className="proposals-page__audit-hash">内容哈希：{proposal.contentHash}</span>
@@ -406,12 +406,12 @@ export function ProposalsPage() {
 
   return (
     <div className="page-layout proposals-page">
-      <PageHeader actions={!project.archived ? <ManualProposalDialog project={project} /> : undefined} description="提案是严格安排任务的不可变容量快照。批准前会重新校验容量和版本；简洁协作由项目管理者直接分派，任何 Agent 输出都不会自动分配。" title="排期提案" />
+      <PageHeader actions={!project.archived ? <ManualProposalDialog project={project} /> : undefined} description="提案是严格安排工作项的不可变容量快照。批准前会重新校验容量和版本；简洁协作由项目管理者直接分派，任何 Agent 输出都不会自动分配。" title="排期提案" />
       <nav aria-label="审核分类" className="proposals-page__review-nav">
-        <Link to={projectHref("/review", projectId)}>任务验收</Link>
+        <Link to={projectHref("/review", projectId)}>工作项验收</Link>
         <span aria-current="page">分配提案</span>
       </nav>
-      {proposals.length === 0 ? <EmptyPanel action={!project.archived ? <ManualProposalDialog project={project} /> : undefined} description="没有待审批或历史提案。只有固定为严格安排的任务可先补齐估算和验收标准，再选择成员和容量周；简洁协作不创建容量提案。" title="还没有提案" /> : <div className="proposals-page__list">{proposals.map((proposal) => <ProposalCard key={proposal.id} project={project} proposal={proposal} />)}</div>}
+      {proposals.length === 0 ? <EmptyPanel action={!project.archived ? <ManualProposalDialog project={project} /> : undefined} description="没有待审批或历史提案。只有固定为严格安排的工作项可先补齐估算和验收标准，再选择成员和容量周；简洁协作不创建容量提案。" title="还没有提案" /> : <div className="proposals-page__list">{proposals.map((proposal) => <ProposalCard key={proposal.id} project={project} proposal={proposal} />)}</div>}
     </div>
   );
 }

@@ -1040,7 +1040,7 @@ export class ReportService {
 
   private requireWorkService(): WorkService {
     if (!this.work) {
-      throw new DomainError(409, 'REPORT_WORK_REFERENCES_UNAVAILABLE', '当前企业未启用项目协作，不能使用项目或任务引用');
+      throw new DomainError(409, 'REPORT_WORK_REFERENCES_UNAVAILABLE', '当前企业未启用项目协作，不能使用项目或工作项引用');
     }
     return this.work;
   }
@@ -1342,7 +1342,7 @@ export class ReportService {
     try {
       await this.requireWorkService().requireProject(actor, projectId, false, tx);
     } catch (error) {
-      if (error instanceof DomainError) throw new DomainError(403, 'REPORT_PROJECT_ACCESS_DENIED', '项目标签和任务引用需要当前项目访问权限');
+      if (error instanceof DomainError) throw new DomainError(403, 'REPORT_PROJECT_ACCESS_DENIED', '项目标签和工作项引用需要当前项目访问权限');
       throw error;
     }
   }

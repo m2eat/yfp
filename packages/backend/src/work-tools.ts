@@ -404,7 +404,7 @@ export async function resolveProjectScope(work: WorkService, actor: Actor, input
 
 export async function requireScopedIssue(work: WorkService, context: Pick<WorkToolCall, 'actor'>, projectId: string, issueId: string) {
   const issue = await work.getIssue(context.actor, issueId);
-  if (issue.projectId !== projectId) throw new DomainError(409, 'assistant_scope_mismatch', '任务不属于本次固定会话范围');
+  if (issue.projectId !== projectId) throw new DomainError(409, 'assistant_scope_mismatch', '工作项不属于本次固定会话范围');
   return issue;
 }
 

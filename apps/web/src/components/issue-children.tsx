@@ -103,7 +103,7 @@ export function IssueChildren({ item, canCreate, canManage, scenarioVersion }: {
     </ul> : null}
     {canCreate ? <div className="work-children__create">
       <div className="work-children__row" ref={createRow}>
-        <Select aria-label="子项类型" onChange={value => setKind(value as IssueKind)} optionList={kinds} size="default" style={{ width: 96 }} value={chosenKind} />
+        <Select aria-label="子项类型" onChange={value => setKind(value as IssueKind)} optionList={kinds} size="default" style={{ flex: "none", width: 96 }} value={chosenKind} />
         <Input aria-label="新子项标题" disabled={!scenarioVersion} maxLength={200} onChange={value => setTitle(value)} onEnterPress={submit} placeholder="输入标题，回车创建，接着输入下一条" value={title} />
         <Button disabled={!title.trim()} loading={create.isPending} onClick={submit}>创建</Button>
       </div>

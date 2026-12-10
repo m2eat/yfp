@@ -83,13 +83,22 @@ describe('command bus', () => {
     await expect(commands().undo(manager, activity.id)).rejects.toMatchObject({ code: 'COMMAND_ALREADY_UNDONE' });
   });
 
+  it('names only the fields an edit actually changed, in words', async () => {
+    const { projectId, manager } = await fixture();
+    const { result: created } = await createIssue(manager, projectId, '原标题', { kind: 'ui' });
+    const { activity } = await commands().execute<IssueView>(manager, 'work.update_issue', {
+      issueId: created.id, changes: { version: created.rowVersion, title: '原标题', body: created.body, priority: 'high' },
+    }, { kind: 'ui' });
+    expect(activity.summary).toBe('修改工作项「原标题」的 优先级');
+  });
+
   it('restores only the changed fields and refuses a stale undo after a later edit', async () => {
     const { projectId, manager } = await fixture();
     const { result: created } = await createIssue(manager, projectId, '原标题', { kind: 'ui' });
     const { result: updated, activity } = await commands().execute<IssueView>(manager, 'work.update_issue', {
       issueId: created.id, changes: { version: created.rowVersion, title: '新标题', priority: 'high' },
     }, agent());
-    expect(activity.summary).toBe('修改工作项「新标题」的 title、priority');
+    expect(activity.summary).toBe('修改工作项「新标题」的 标题、优先级');
 
     await commands().undo(manager, activity.id);
     expect(await work().getIssue(manager, created.id)).toMatchObject({ title: '原标题', priority: 'medium' });
@@ -347,6 +356,20 @@ describe('confirmation commands', () => {
     expect(await work().getIssue(f.member, started[1]!.id)).toMatchObject({ status: 'active', rowVersion: started[1]!.rowVersion });
   });
 
+  it('lists the unmet conditions of a move alongside why the person may not make it', async () => {
+    const f = await simpleFixture();
+    const issue = await f.create('别人负责的');
+    const assigned = await work().assignSimpleIssue(f.manager, issue.id, { version: issue.rowVersion, personId: f.member.personId, reason: '负责' });
+    const accepted = await work().respondToIssue(f.member, assigned.id, { version: assigned.rowVersion, response: 'accept', note: '' });
+    const started = await work().transitionIssue(f.member, accepted.id, { version: accepted.rowVersion, status: 'active' });
+    const blocked = await work().blockIssue(f.member, started.id, { version: started.rowVersion, reason: '等待确认' });
+    const { result } = await commands().execute<IssueBatchResult>(f.manager, 'work.batch_update_issues', {
+      items: [{ issueId: blocked.id, version: blocked.rowVersion, transition: { status: 'done' } }],
+    }, { kind: 'ui' });
+    expect(result.items[0]).toMatchObject({ ok: false, error: { blockers: [expect.objectContaining({ code: 'ISSUE_BLOCKED' })] } });
+    expect(result.items[0]).not.toMatchObject({ error: { code: 'TRANSITION_BLOCKED' } });
+  });
+
   it('refuses a member item by item when the batch changes fields only a manager may change', async () => {
     const f = await simpleFixture();
     const own = await f.create('成员的');
@@ -493,7 +516,7 @@ describe('change sets', () => {
     const view = await commands().getChangeSet(f.manager, changeSetId);
     expect(view).toMatchObject({ id: changeSetId, undoable: true, undoBlockedReason: null, undo: null });
     expect(view.activities.map(activity => activity.summary)).toEqual([
-      '创建工作项「子项一」', '创建工作项「子项二」', '创建工作项「子项三」', '修改工作项「父项（Agent 改名）」的 title',
+      '创建工作项「子项一」', '创建工作项「子项二」', '创建工作项「子项三」', '修改工作项「父项（Agent 改名）」的 标题',
     ]);
     expect(view.activities.every(activity => activity.changeSetId === changeSetId)).toBe(true);
     expect(view.activities[0]!.changes).toEqual([
@@ -505,7 +528,7 @@ describe('change sets', () => {
     const result = await commands().undoChangeSet(f.manager, changeSetId);
     expect(result).toMatchObject({ changeSetId, completed: true, failed: null, remaining: [], skipped: [] });
     expect(result.undone.map(entry => entry.summary)).toEqual([
-      '修改工作项「父项（Agent 改名）」的 title', '创建工作项「子项三」', '创建工作项「子项二」', '创建工作项「子项一」',
+      '修改工作项「父项（Agent 改名）」的 标题', '创建工作项「子项三」', '创建工作项「子项二」', '创建工作项「子项一」',
     ]);
     expect(await work().getIssue(f.manager, parent.id)).toMatchObject({ title: '父项', children: { total: 3, closed: 3 } });
     for (const child of children) expect(await work().getIssue(f.manager, child.id)).toMatchObject({ status: 'cancelled' });
@@ -526,7 +549,7 @@ describe('change sets', () => {
 
     const result = await commands().undoChangeSet(f.manager, changeSetId);
     expect(result.completed).toBe(false);
-    expect(result.undone.map(entry => entry.summary)).toEqual(['修改工作项「父项（Agent 改名）」的 title', '创建工作项「子项三」']);
+    expect(result.undone.map(entry => entry.summary)).toEqual(['修改工作项「父项（Agent 改名）」的 标题', '创建工作项「子项三」']);
     expect(result.failed).toMatchObject({ summary: '创建工作项「子项二」', code: 'COMMAND_UNDO_STALE', reason: '该工作项在 Agent 操作之后已被修改，不能撤销' });
     expect(result.remaining).toEqual([{ activityId: expect.any(String), summary: '创建工作项「子项一」', reason: '前面一项未能撤销，已停止' }]);
 

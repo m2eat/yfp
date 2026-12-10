@@ -1187,6 +1187,32 @@ describe('PR deliverables met by code signals', () => {
     expect((await work.checkIssueTransition(f.manager, issue.id, { status: 'active' })).blockers.map(blocker => blocker.code)).not.toContain('DELIVERABLE_MISSING');
   });
 
+  it('says a PR deliverable cannot be met until the project connects a repository', async () => {
+    const f = await fixture();
+    await work.createDeliverableSlot(f.manager, f.projectId, { stage: 'active', name: '代码合并' });
+    const issue = await work.createIssue(f.manager, f.projectId, {
+      title: '没有仓库的工作项', body: '说明', acceptance: '验收标准', priority: 'medium', estimateHours: 1, targetDate: null,
+      reviewerId: f.reviewer.personId, acceptorId: f.acceptor.personId,
+    });
+    await runtime.db.update(issues).set({ status: 'active', assigneeId: f.manager.personId, assignmentStatus: 'accepted' }).where(eq(issues.id, issue.id));
+    const view = await work.getIssueDeliverables(f.reviewer, issue.id);
+    expect(view.codeConnected).toBe(false);
+    expect(view.items[0]).toMatchObject({ satisfied: false, detail: '项目还没有连接代码仓库' });
+    expect((await leaveActive(f.manager, issue.id)).blockers).toEqual(expect.arrayContaining([expect.objectContaining({
+      code: 'DELIVERABLE_MISSING', resolution: expect.stringContaining('项目还没有连接代码仓库'),
+    })]));
+
+    // A switched-off connection does not count either; a switched-on one brings the usual next step back.
+    const { connection } = await linkedIssue(f);
+    await runtime.db.update(codeConnections).set({ enabled: false, rowVersion: sql`${codeConnections.rowVersion} + 1` }).where(eq(codeConnections.id, connection.id));
+    expect((await work.getIssueDeliverables(f.reviewer, issue.id)).codeConnected).toBe(false);
+    await runtime.db.update(codeConnections).set({ enabled: true, rowVersion: sql`${codeConnections.rowVersion} + 1` }).where(eq(codeConnections.id, connection.id));
+    expect((await work.getIssueDeliverables(f.reviewer, issue.id))).toMatchObject({ codeConnected: true, items: [expect.objectContaining({ detail: '还没有关联 PR' })] });
+    expect((await leaveActive(f.manager, issue.id)).blockers).toEqual(expect.arrayContaining([expect.objectContaining({
+      code: 'DELIVERABLE_MISSING', resolution: '关联并合并 PR，等待必需检查通过',
+    })]));
+  });
+
   it('applies slots only to the types they name, ignores switched-off or optional ones, and still reads on frozen work', async () => {
     const f = await fixture();
     const bugsOnly = await work.createDeliverableSlot(f.manager, f.projectId, { stage: 'active', name: '缺陷修复 PR', issueKinds: ['bug'] });

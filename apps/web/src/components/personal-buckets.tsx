@@ -90,7 +90,7 @@ export function PersonalBucketList({ view, filter, projectNames, isPending, erro
       <header><h2><span aria-hidden="true" />{personalWorkBucketLabels[group.bucket]}</h2><span>{filter === "pending" ? group.items.length : view.counts[group.bucket]}</span></header>
       {group.items.length === 0 ? <p className="personal-collection-note">这一组没有工作</p> : group.items.map(item => <BucketRow item={item} key={item.id} moves={moves} projectName={projectNames.get(item.projectId) ?? "当前项目"} />)}
     </section>)}
-    {view.truncated ? <p className="personal-collection-note">只显示了前 {view.items.length} 项。可以按项目或关键词缩小范围，或在“任务看板”里查看全部。</p> : null}
+    {view.truncated ? <p className="personal-collection-note">只显示了前 {view.items.length} 项。可以按项目或关键词缩小范围，或在“工作看板”里查看全部。</p> : null}
     {moves.reasonDialog}
   </section>;
 }

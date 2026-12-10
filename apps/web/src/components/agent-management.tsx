@@ -323,7 +323,7 @@ export function AgentManagement({ projectId }: { projectId: string }) {
       <dl className="agent-management__facts">
         {factCountLabels.map(({ key, label }) => <div key={key}><dt>{label}</dt><dd>{overview.facts.counts[key]}</dd></div>)}
       </dl>
-      <p className="agent-management__coverage">覆盖：任务 {overview.facts.coverage.issues.loaded}/{overview.facts.coverage.issues.total} {overview.facts.coverage.issues.complete ? '完整' : '不完整'} · 接单 {overview.facts.coverage.intakes.loaded}/{overview.facts.coverage.intakes.total} {overview.facts.coverage.intakes.complete ? '完整' : '不完整'} · 审核 {overview.facts.coverage.reviews.loaded}/{overview.facts.coverage.reviews.total} {overview.facts.coverage.reviews.complete ? '完整' : '不完整'} · 报告 {overview.facts.coverage.reports.status === 'known' ? '可用' : overview.facts.coverage.reports.reason ?? '不可用'} · 讨论证据 {overview.facts.externalStatus.discussionEvidence === 'known' ? '可用' : '自动扫描未读取；请打开对应审核操作查看获准证据'}</p>
+      <p className="agent-management__coverage">覆盖：工作项 {overview.facts.coverage.issues.loaded}/{overview.facts.coverage.issues.total} {overview.facts.coverage.issues.complete ? '完整' : '不完整'} · 接单 {overview.facts.coverage.intakes.loaded}/{overview.facts.coverage.intakes.total} {overview.facts.coverage.intakes.complete ? '完整' : '不完整'} · 审核 {overview.facts.coverage.reviews.loaded}/{overview.facts.coverage.reviews.total} {overview.facts.coverage.reviews.complete ? '完整' : '不完整'} · 报告 {overview.facts.coverage.reports.status === 'known' ? '可用' : overview.facts.coverage.reports.reason ?? '不可用'} · 讨论证据 {overview.facts.externalStatus.discussionEvidence === 'known' ? '可用' : '自动扫描未读取；请打开对应审核操作查看获准证据'}</p>
     </section> : null}
     <section className="agent-management__actions" aria-labelledby="agent-management-actions-heading">
       <div className="agent-management__section-heading"><div><h4 id="agent-management-actions-heading">当前决策</h4><p>打开决策可查看依据、结案类别和不可变处置历史。</p></div><span>{orderedActions.length} 项</span></div>
@@ -478,7 +478,7 @@ function DecisionItemCard({ action, policyEnabled, projectId }: { action: Decisi
   }
 
   const links = [
-    ['issue', '打开任务'],
+    ['issue', '打开工作项'],
     ['intake', '处理接单'],
     ['arrangement', '查看安排'],
     ['review', '进入审核'],

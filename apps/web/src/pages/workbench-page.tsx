@@ -17,7 +17,7 @@ const relations: Record<PersonalWorkRelation, string> = {
   all: "与我相关", assigned: "我执行", created: "我发起", reviewing: "我评审", accepting: "我验收", handling: "我处理",
 };
 const focusLabels: Record<PersonalWorkFocus, string> = {
-  all: "全部任务", pending: "待我确认的安排", review: "待我审核", conflict: "安排有冲突", overdue: "承诺已逾期",
+  all: "全部工作项", pending: "待我确认的安排", review: "待我审核", conflict: "安排有冲突", overdue: "承诺已逾期",
   handling: "待我处理", claimable: "等待认领",
 };
 const groups: Array<{ key: string; label: string; statuses: IssueStatus[]; tone: string }> = [
@@ -29,7 +29,7 @@ const groups: Array<{ key: string; label: string; statuses: IssueStatus[]; tone:
 const openStatuses: IssueStatus[] = ["triage", "backlog", "planned", "active", "review"];
 type WorkbenchView = "buckets" | "board" | "arrangements" | "decisions";
 const views: Array<{ key: WorkbenchView; label: string }> = [
-  { key: "buckets", label: "按时间" }, { key: "board", label: "任务看板" }, { key: "arrangements", label: "工作安排" }, { key: "decisions", label: "待处理事项" },
+  { key: "buckets", label: "按时间" }, { key: "board", label: "工作看板" }, { key: "arrangements", label: "工作安排" }, { key: "decisions", label: "待处理事项" },
 ];
 /** The metric cards on top; each filters the list by time, or to the arrangements waiting on the person's confirmation. */
 const metricCards: Array<{ key: BucketFilter; label: string }> = [
@@ -51,8 +51,8 @@ function usePersonalItems(query: CollectionQuery, enabled: boolean) {
 type PersonalCollection = ReturnType<typeof usePersonalItems>;
 
 function CollectionEnd({ collection, empty }: { collection: PersonalCollection; empty: string }) {
-  if (collection.isPending) return <p className="personal-collection-note" role="status">正在加载任务…</p>;
-  if (collection.isError) return <Banner closeIcon={null} fullMode={false} type="danger" description={<div className="personal-query-error"><span>{collection.error instanceof Error ? collection.error.message : "任务暂时无法加载"}</span><Button size="small" theme="borderless" onClick={() => collection.isFetchNextPageError ? collection.fetchNextPage() : collection.refetch()}>重试</Button></div>} />;
+  if (collection.isPending) return <p className="personal-collection-note" role="status">正在加载工作项…</p>;
+  if (collection.isError) return <Banner closeIcon={null} fullMode={false} type="danger" description={<div className="personal-query-error"><span>{collection.error instanceof Error ? collection.error.message : "工作项暂时无法加载"}</span><Button size="small" theme="borderless" onClick={() => collection.isFetchNextPageError ? collection.fetchNextPage() : collection.refetch()}>重试</Button></div>} />;
   if (collection.items.length === 0) return <p className="personal-collection-note">{empty}</p>;
   if (collection.hasNextPage) return <Button className="personal-load-more" loading={collection.isFetchingNextPage} onClick={() => collection.fetchNextPage()} theme="borderless" type="tertiary">加载更多 · 已显示 {collection.items.length} / {collection.total}</Button>;
   return null;
@@ -150,7 +150,7 @@ export function WorkbenchPage() {
     { key: "handling", label: "项工作待我处理", count: counts.handling },
     { key: "claimable", label: "项工作等待认领", count: counts.claimable },
     { key: "pending", label: "项安排待确认", count: counts.pendingConfirmation },
-    { key: "review", label: "项任务待我审核", count: counts.review },
+    { key: "review", label: "项工作待我审核", count: counts.review },
     { key: "conflict", label: "项安排存在冲突", count: counts.conflicts },
     ...view === "buckets" ? [] : [{ key: "overdue" as const, label: "项承诺已逾期", count: counts.overdue }],
   ].filter(item => item.count > 0) as Array<{ key: PersonalWorkFocus; label: string; count: number }> : [];
@@ -174,32 +174,32 @@ export function WorkbenchPage() {
         <strong>{metricCount(card.key) ?? "—"}</strong><span>{card.label}</span>
       </button>)}
     </section> : null}
-    {view === "decisions" ? null : summary.isError ? <Banner fullMode={false} closeIcon={null} type="warning" description={<span>待办提醒暂时无法加载，仍可浏览任务。<Button size="small" theme="borderless" onClick={() => summary.refetch()}>重试</Button></span>} /> : attention.length > 0 ? <section className="personal-attention" aria-label="需要我处理"><span className="personal-attention__label">需要你处理</span>{attention.map(item => <Button key={item.key} data-tone={item.key} aria-pressed={focus === item.key} theme="borderless" onClick={() => { setMobileGroup(item.key === "review" ? "review" : item.key === "handling" || item.key === "claimable" ? "active" : "waiting"); update({ focus: focus === item.key ? null : item.key, relation: null, q: null, bucket: null, view: item.key === "pending" || item.key === "conflict" ? "arrangements" : "board" }); }}><strong>{item.count}</strong> {item.label}</Button>)}</section> : null}
+    {view === "decisions" ? null : summary.isError ? <Banner fullMode={false} closeIcon={null} type="warning" description={<span>待办提醒暂时无法加载，仍可浏览工作项。<Button size="small" theme="borderless" onClick={() => summary.refetch()}>重试</Button></span>} /> : attention.length > 0 ? <section className="personal-attention" aria-label="需要我处理"><span className="personal-attention__label">需要你处理</span>{attention.map(item => <Button key={item.key} data-tone={item.key} aria-pressed={focus === item.key} theme="borderless" onClick={() => { setMobileGroup(item.key === "review" ? "review" : item.key === "handling" || item.key === "claimable" ? "active" : "waiting"); update({ focus: focus === item.key ? null : item.key, relation: null, q: null, bucket: null, view: item.key === "pending" || item.key === "conflict" ? "arrangements" : "board" }); }}><strong>{item.count}</strong> {item.label}</Button>)}</section> : null}
     <div className="personal-workspace__toolbar">
       <div className="personal-view-switch" role="group" aria-label="我的工作视图">{views.filter(entry => entry.key !== "decisions" || managesProject).map(entry => <Button aria-pressed={view === entry.key} key={entry.key} onClick={() => update({ view: entry.key === "buckets" ? null : entry.key, focus: null, bucket: null })} theme="borderless">{entry.label}</Button>)}</div>
-      <div className="personal-workspace__filters"><Input aria-label="搜索我的任务" className="personal-workspace__search" prefix={<IconSearch />} placeholder="搜索我的任务" value={searchDraft} onChange={setSearchDraft} maxLength={200} showClear /><Select className="personal-workspace__project" aria-label="筛选任务所属项目" filter value={projectId ?? ""} onChange={value => update({ project: value ? String(value) : null })} optionList={[{ value: "", label: "全部项目" }, ...projects.map(project => ({ value: project.id, label: projectNames.get(project.id) ?? project.name }))]} /></div>
+      <div className="personal-workspace__filters"><Input aria-label="搜索我的工作项" className="personal-workspace__search" prefix={<IconSearch />} placeholder="搜索我的工作项" value={searchDraft} onChange={setSearchDraft} maxLength={200} showClear /><Select className="personal-workspace__project" aria-label="筛选工作项所属项目" filter value={projectId ?? ""} onChange={value => update({ project: value ? String(value) : null })} optionList={[{ value: "", label: "全部项目" }, ...projects.map(project => ({ value: project.id, label: projectNames.get(project.id) ?? project.name }))]} /></div>
     </div>
     <div className="personal-workspace__scope">
       {view === "buckets" ? <p>{bucketFilter ? `只看${metricCards.find(card => card.key === bucketFilter)?.label}的工作。` : "未结束的工作按承诺截止或目标日期（取较早的）分组，日期按团队时区计算。"}{buckets.data?.counts.blocked ? ` 其中 ${buckets.data.counts.blocked} 项被阻塞，可以催前序处理人。` : ""}</p>
         : view === "decisions" ? <p>你负责处置的风险扫描结果。</p>
-        : view === "board" ? <div className="personal-relations" role="group" aria-label="任务与我的关系">{Object.entries(relations).map(([value, label]) => <Button key={value} size="small" theme="borderless" type="tertiary" aria-pressed={relation === value} onClick={() => update({ relation: value === "all" ? null : value, focus: null })}>{label}</Button>)}</div> : <p>只看分配给我的未结束任务，按计划和截止时间查看安排。</p>}
+        : view === "board" ? <div className="personal-relations" role="group" aria-label="工作项与我的关系">{Object.entries(relations).map(([value, label]) => <Button key={value} size="small" theme="borderless" type="tertiary" aria-pressed={relation === value} onClick={() => update({ relation: value === "all" ? null : value, focus: null })}>{label}</Button>)}</div> : <p>只看分配给我的未结束工作项，按计划和截止时间查看安排。</p>}
       {focus !== "all" && view !== "buckets" ? <Tag closable color="blue" onClose={() => update({ focus: null })}>{focusLabels[focus]}</Tag> : null}
       {bucketFilter && view === "buckets" ? <Tag closable color="blue" onClose={() => update({ bucket: null })}>{metricCards.find(card => card.key === bucketFilter)?.label}</Tag> : null}
     </div>
-    {projects.length === 0 ? <EmptyPanel title="还没有可参与的项目" description="获得项目资格后，与你相关的任务和工作安排会显示在这里。" action={<Link to="/projects">查看项目</Link>} />
+    {projects.length === 0 ? <EmptyPanel title="还没有可参与的项目" description="获得项目资格后，与你相关的工作项和工作安排会显示在这里。" action={<Link to="/projects">查看项目</Link>} />
       : view === "buckets" ? <PersonalBucketList error={buckets.isError ? buckets.error : null} filter={bucketFilter} isPending={buckets.isPending} onRetry={() => void buckets.refetch()} projectNames={projectNames} view={buckets.data} />
       : view === "decisions" ? <MyDecisionItems projectNames={projectNames} />
       : view === "board" ? <>
-      <Select className="personal-mobile-group" aria-label="选择任务状态分组" value={mobileGroup} onChange={value => setMobileGroup(String(value))} optionList={groups.map((group, index) => ({ value: group.key, label: `${group.label}${collections[index].total === undefined ? "" : ` · ${collections[index].total}`}` }))} />
-      <div className="personal-board" role="region" aria-label="与我相关的任务看板">{groups.map((group, index) => {
+      <Select className="personal-mobile-group" aria-label="选择工作项状态分组" value={mobileGroup} onChange={value => setMobileGroup(String(value))} optionList={groups.map((group, index) => ({ value: group.key, label: `${group.label}${collections[index].total === undefined ? "" : ` · ${collections[index].total}`}` }))} />
+      <div className="personal-board" role="region" aria-label="与我相关的工作看板">{groups.map((group, index) => {
         const collection = collections[index];
         return <section className="personal-board__column" data-tone={group.tone} data-mobile-active={mobileGroup === group.key} key={group.key} aria-label={group.label}>
           <header><h2><span aria-hidden="true" />{group.label}</h2><span className="personal-board__count">{collection.total === undefined ? "—" : collection.total}</span></header>
           <div className="personal-board__cards">{collection.items.map(item => <WorkCard key={item.id} item={item} onOpenDetail={openDetail} context={<TaskContext item={item} projectName={projectNames.get(item.projectId) ?? "当前项目"} />} action={item.assigneeId === session.person.id && item.assignmentStatus === "pending_ack" ? <Button size="small" theme="borderless" onClick={() => openDetail(item.id)}>{item.workflow.preset === "simple" ? "确认分派" : "确认安排"}</Button> : item.status === "review" && (item.reviewerId === session.person.id || item.acceptorId === session.person.id) ? <Button size="small" theme="borderless" onClick={() => openDetail(item.id)}>去审核</Button> : undefined} />)}</div>
-          <CollectionEnd collection={collection} empty={search || focus !== "all" ? "没有符合条件的任务" : group.key === "finished" ? "完成的工作会留在这里" : "暂无任务"} />
+          <CollectionEnd collection={collection} empty={search || focus !== "all" ? "没有符合条件的工作项" : group.key === "finished" ? "完成的工作会留在这里" : "暂无工作项"} />
         </section>;
       })}</div>
-    </> : <section className="personal-arrangements" aria-label="我的工作安排"><div className="personal-arrangements__heading"><h2>我的安排</h2>{arrangements.total !== undefined ? <span>{arrangements.total} 项</span> : null}</div>{arrangements.items.map(item => <ArrangementCard key={item.id} item={item} projectName={projectNames.get(item.projectId) ?? "当前项目"} onOpen={openDetail} />)}<CollectionEnd collection={arrangements} empty={search || focus !== "all" ? "没有符合条件的工作安排" : "目前没有分配给你的未结束任务。收到安排后，可以在这里确认或反馈冲突。"} /></section>}
+    </> : <section className="personal-arrangements" aria-label="我的工作安排"><div className="personal-arrangements__heading"><h2>我的安排</h2>{arrangements.total !== undefined ? <span>{arrangements.total} 项</span> : null}</div>{arrangements.items.map(item => <ArrangementCard key={item.id} item={item} projectName={projectNames.get(item.projectId) ?? "当前项目"} onOpen={openDetail} />)}<CollectionEnd collection={arrangements} empty={search || focus !== "all" ? "没有符合条件的工作安排" : "目前没有分配给你的未结束工作项。收到安排后，可以在这里确认或反馈冲突。"} /></section>}
   </div>;
 }
 

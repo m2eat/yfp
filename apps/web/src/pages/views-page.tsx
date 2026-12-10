@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Banner, Button, Checkbox, DatePicker, Input, Modal, Pagination, Select, Tag, TextArea, Toast } from "@douyinfe/semi-ui";
-import { IconPlus } from "@douyinfe/semi-icons";
+import { IconBookmark, IconPlus } from "@douyinfe/semi-icons";
 import {
   issueKindLabels, issueKinds, issuePriorities, issuePriorityLabels, issueSeverities, issueSeverityLabels, issueStageLabels, viewColumnLabels, viewColumns,
   viewDateFieldLabels, viewDateFields, viewGroupLabels, viewGroups, viewQuerySchema, viewSortLabels, viewSorts,
@@ -206,7 +206,7 @@ export function ViewsPage() {
         <h3>我的视图</h3>
         {own.length === 0 ? <p className="text-xs text-muted-foreground">还没有自己的视图。可以在项目工作项页设置筛选后“保存为视图”，或在这里新建跨项目视图。</p> : null}
         {own.map(view => <Button className="views-page__item" data-active={view.id === selected?.id || undefined} key={view.id} onClick={() => choose(view)} theme="borderless">
-          {view.pinned ? "· " : ""}{view.name}
+          {view.pinned ? <IconBookmark aria-label="已固定" size="small" style={{ marginRight: 4 }} /> : null}{view.name}
         </Button>)}
       </nav>
       <section className="views-page__main">

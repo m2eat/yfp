@@ -5,9 +5,6 @@
 .code-review__header h2 { font-size: 16px; line-height: 24px; }
 .code-review__header p, .code-review__decisions > header p, .code-review-link__header p { margin: 4px 0 0; color: var(--semi-color-text-2); font-size: 13px; line-height: 20px; }
 .code-review__header-actions, .code-review-link__tags { display: flex; flex: 0 0 auto; flex-wrap: wrap; align-items: center; gap: 8px; }
-.code-review__content-hash { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 12px; border: 1px solid var(--semi-color-border); border-radius: 8px; background: var(--semi-color-fill-0); }
-.code-review__content-hash span { color: var(--semi-color-text-2); font-size: 12px; line-height: 18px; }
-.code-review__content-hash code { min-width: 0; overflow-wrap: anywhere; color: var(--semi-color-text-1); font-size: 12px; }
 .code-review__blockers, .code-review-evidence__limitations { display: grid; gap: 4px; margin: 0; padding-left: 18px; }
 .code-review__links { display: grid; gap: 14px; }
 .code-review__empty { display: grid; justify-items: center; gap: 8px; padding: 28px 16px; border: 1px dashed var(--semi-color-border); border-radius: 8px; color: var(--semi-color-text-2); text-align: center; }

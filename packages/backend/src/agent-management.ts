@@ -399,7 +399,7 @@ export class AgentManagementService implements ManagementAnalysisSink, Managemen
         case 'adopt_proposal': {
           const proposal = (await checking.actionProposals(actor, action, tx)).find(candidate => candidate.id === parsed.proposalId);
           if (!proposal || proposal.contentHash !== parsed.contentHash) {
-            throw new DomainError(409, 'DECISION_PROPOSAL_MISMATCH', '提案不属于当前事项的源任务，或内容哈希已变化');
+            throw new DomainError(409, 'DECISION_PROPOSAL_MISMATCH', '提案不属于当前事项的源工作项，或内容哈希已变化');
           }
           if (proposal.status === 'rejected') {
             throw new DomainError(409, 'DECISION_PROPOSAL_REJECTED', '已退回的提案不能作为处置结果');

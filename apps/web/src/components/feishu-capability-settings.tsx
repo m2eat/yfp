@@ -115,7 +115,7 @@ export function FeishuCapabilitySettings() {
   const applicationText = [
     `YFP 飞书权限申请 · ${session.tenant.name}`,
     `应用 App ID：${catalog.appId ?? "待配置"}`,
-    "用途：团队任务协作、授权工作事实查询、员工确认的工作报告；不采集私人聊天，不自动评定绩效。",
+    "用途：团队工作协作、授权工作事实查询、员工确认的工作报告；不采集私人聊天，不自动评定绩效。",
     "审批范围：先仅测试成员、测试群及测试文档；验证后按需扩大。通讯录范围、应用可用范围、文档资源权限分别配置。",
     ...selectedDefinitions.flatMap(item => [
       "", `${item.title}：${item.description}`,

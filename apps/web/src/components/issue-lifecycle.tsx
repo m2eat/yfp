@@ -44,9 +44,11 @@ export function WatchButton({ item }: { item: WorkItem }) {
   const view = watch.data?.issueId === item.id ? watch.data : undefined;
   const watching = view?.watching ?? false;
   const title = watchHint(view);
+  // Why one watches shows on the button itself, so it can be read without hovering (on a touch screen too).
+  const roles = view && view.choice !== true ? view.implicit.map(role => issueWatchRoleLabels[role]).join("、") : "";
   return <Button aria-pressed={watching} disabled={!view} icon={watching ? <IconBell /> : <IconBellStroked />} loading={toggle.isPending}
     onClick={() => toggle.mutate(!watching)} size="small" theme={watching ? "light" : "borderless"} title={title}>
-    {watching ? "已关注" : "关注"}{view && view.watcherCount > 0 ? ` · ${view.watcherCount}` : ""}
+    {watching ? roles ? `已关注（${roles}）` : "已关注" : "关注"}{view && view.watcherCount > 0 ? ` · ${view.watcherCount}` : ""}
   </Button>;
 }
 

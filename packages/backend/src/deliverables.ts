@@ -17,7 +17,7 @@ import {
   type ProjectDeliverableSlotView,
   type TransitionBlocker,
 } from '@yfp/contracts';
-import { auditEvents, issues, projectDeliverableSlots, projectStageSettings, type Runtime } from '@yfp/database';
+import { auditEvents, codeConnections, issues, projectDeliverableSlots, projectStageSettings, type Runtime } from '@yfp/database';
 import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import { codeDelivery, readsCodeConnection, type CodeDeliveryLink } from './code-review.js';
 import { DomainError } from './errors.js';
@@ -180,6 +180,20 @@ async function applicableSlots(db: Database, issue: IssueRow, stages?: readonly 
   return rows.sort((left, right) => stageOrder.indexOf(left.stage) - stageOrder.indexOf(right.stage));
 }
 
+/** Whether the project has a switched-on code connection; without one no PR can be linked, so a PR slot cannot be met. */
+async function projectCodeConnected(db: Database, tenantId: string, projectId: string): Promise<boolean> {
+  const [row] = await db.select({ id: codeConnections.id }).from(codeConnections).where(and(
+    eq(codeConnections.tenantId, tenantId), eq(codeConnections.projectId, projectId), eq(codeConnections.enabled, true),
+  )).limit(1);
+  return Boolean(row);
+}
+
+/** What to do about a missing PR deliverable: link and merge a PR, or first connect a repository when there is none. */
+export const deliverableResolution = {
+  connected: '关联并合并 PR，等待必需检查通过',
+  unconnected: '项目还没有连接代码仓库，PR 交付物无法满足。请项目负责人先在“成员与设置 → 集成”中连接仓库，再关联并合并 PR',
+} as const;
+
 /** A PR slot is met when at least one linked PR is delivered on the evidence stored now. */
 function pullSlotMet(links: readonly CodeDeliveryLink[]): boolean {
   return links.some(link => link.blockers.length === 0);
@@ -212,11 +226,12 @@ export async function deliverableBlocker(db: Database, issue: IssueRow, to: Issu
   const met = pullSlots.length > 0 && pullSlotMet(await codeDelivery(db, issue.tenantId, issue.id));
   const missing = slots.filter(slot => slot.kind !== 'pull_request' || !met);
   if (missing.length === 0) return null;
+  const connected = !missing.some(slot => slot.kind === 'pull_request') || await projectCodeConnected(db, issue.tenantId, issue.projectId);
   return {
     code: 'DELIVERABLE_MISSING',
     message: `还有 ${missing.length} 个必填交付物未满足：${missing.map(slot => slot.name).join('、')}`,
     items: missing.map(slot => ({ id: slot.id, key: '', title: slot.name, state: '未满足', stage: slot.stage })),
-    resolution: '关联并合并 PR，等待必需检查通过',
+    resolution: connected ? deliverableResolution.connected : deliverableResolution.unconnected,
   };
 }
 
@@ -234,9 +249,10 @@ export async function issueDeliverables(runtime: Runtime, actor: Actor, issue: I
   }
   const readsAll = links.every(link => readable.get(link.connection.id) === true);
   const met = pullSlotMet(links);
+  const codeConnected = await projectCodeConnected(db, issue.tenantId, issue.projectId);
   const detail = (): string | null => {
     if (met) return null;
-    if (links.length === 0) return '还没有关联 PR';
+    if (links.length === 0) return codeConnected ? '还没有关联 PR' : '项目还没有连接代码仓库';
     const reasons = [...new Set(links.flatMap(link => link.blockers.map(code => codeBlockerText[code] ?? code)))];
     return links.length === 1 ? `#${links[0]!.number}：${reasons.join('、')}` : `关联的 PR 都未满足：${reasons.join('、')}`;
   };
@@ -262,5 +278,5 @@ export async function issueDeliverables(runtime: Runtime, actor: Actor, issue: I
       required: required.length, requiredSatisfied: required.filter(item => item.satisfied).length,
     }];
   });
-  return { issueId: issue.id, asOf: new Date().toISOString(), items, stages };
+  return { issueId: issue.id, asOf: new Date().toISOString(), codeConnected, items, stages };
 }

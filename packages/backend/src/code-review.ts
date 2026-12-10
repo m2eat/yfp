@@ -368,7 +368,7 @@ async function lockIssue(tx: ModuleTransaction, tenantId: string, issueId: strin
     eq(issues.tenantId, tenantId),
     eq(issues.id, issueId),
   )).for('update');
-  if (!issue) throw new DomainError(404, 'ISSUE_NOT_FOUND', '任务不存在');
+  if (!issue) throw new DomainError(404, 'ISSUE_NOT_FOUND', '工作项不存在');
   return issue;
 }
 
@@ -385,7 +385,7 @@ async function lockActiveReviewRows(tx: ModuleTransaction, tenantId: string, iss
 async function readIssue(runtime: Runtime, work: WorkService, actor: Actor, issueId: string): Promise<Issue> {
   const db = moduleReadDatabase(runtime);
   const [issue] = await db.select().from(issues).where(and(eq(issues.tenantId, actor.tenantId), eq(issues.id, issueId)));
-  if (!issue) throw new DomainError(404, 'ISSUE_NOT_FOUND', '任务不存在');
+  if (!issue) throw new DomainError(404, 'ISSUE_NOT_FOUND', '工作项不存在');
   await work.requireProject(actor, issue.projectId);
   return issue;
 }
@@ -759,7 +759,7 @@ async function prepareRefresh(
   return tenantTransaction(runtime, actor, 'work', 'work.code_review.refresh.prepare', async tx => {
     const issue = await lockIssue(tx, actor.tenantId, issueId);
     await work.requireWritableProject(actor, issue.projectId, false, tx);
-    if (issue.rowVersion !== version) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
+    if (issue.rowVersion !== version) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '工作项已被其他操作更新，请刷新后重试');
     const links = await tx.select().from(codePullLinks).where(and(
       eq(codePullLinks.tenantId, actor.tenantId),
       eq(codePullLinks.issueId, issue.id),
@@ -805,7 +805,7 @@ async function applyRefresh(
   const outcome = await tenantTransaction(runtime, actor, 'work', 'work.code_review.refresh.record', async tx => {
     const issue = await lockIssue(tx, actor.tenantId, issueId);
     await work.requireWritableProject(actor, issue.projectId, false, tx);
-    if (issue.rowVersion !== version) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
+    if (issue.rowVersion !== version) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '工作项已被其他操作更新，请刷新后重试');
     let failed = false;
     for (let index = 0; index < prepared.length; index += 1) {
       const capture = prepared[index]!;
@@ -1376,7 +1376,7 @@ export async function linkCodePull(
     const issue = await lockIssue(tx, actor.tenantId, issueId);
     await work.requireWritableProject(actor, issue.projectId, true, tx);
     assertIssueNotFrozen(issue);
-    if (issue.rowVersion !== parsed.version) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
+    if (issue.rowVersion !== parsed.version) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '工作项已被其他操作更新，请刷新后重试');
     if (issue.workflow.preset !== 'strict') throw new DomainError(409, 'CODE_REVIEW_STRICT_WORKFLOW_REQUIRED', '关联拉取请求前必须将工作项显式迁移到严格流程');
     if (issue.status === 'done' || issue.status === 'cancelled') throw new DomainError(409, 'ISSUE_CLOSED', '已结束工作项不能新增代码关联');
     const connection = await lockConnection(tx, actor.tenantId, parsed.connectionId);
@@ -1404,7 +1404,7 @@ export async function linkCodePull(
     const [updated] = await tx.update(issues).set({ rowVersion: sql`${issues.rowVersion} + 1`, updatedAt: now() }).where(and(
       eq(issues.tenantId, actor.tenantId), eq(issues.id, issue.id), eq(issues.rowVersion, parsed.version),
     )).returning();
-    if (!updated) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
+    if (!updated) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '工作项已被其他操作更新，请刷新后重试');
     const details = { connectionId: connection.id, number: parsed.number, issueVersion: updated.rowVersion };
     const [event] = await tx.insert(auditEvents).values({
       tenantId: actor.tenantId, actorId: actor.personId, action: 'code_review.linked', entityId: issue.id, details,
@@ -1429,7 +1429,7 @@ export async function unlinkCodePull(
     const issue = await lockIssue(tx, actor.tenantId, issueId);
     await work.requireWritableProject(actor, issue.projectId, true, tx);
     assertIssueNotFrozen(issue);
-    if (issue.rowVersion !== parsed.version) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
+    if (issue.rowVersion !== parsed.version) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '工作项已被其他操作更新，请刷新后重试');
     if (issue.status === 'done' || issue.status === 'cancelled') throw new DomainError(409, 'ISSUE_CLOSED', '已结束工作项不能移除代码关联');
     const [link] = await tx.select().from(codePullLinks).where(and(
       eq(codePullLinks.tenantId, actor.tenantId), eq(codePullLinks.id, linkId), eq(codePullLinks.issueId, issue.id),
@@ -1442,7 +1442,7 @@ export async function unlinkCodePull(
     const [updated] = await tx.update(issues).set({ rowVersion: sql`${issues.rowVersion} + 1`, updatedAt: now() }).where(and(
       eq(issues.tenantId, actor.tenantId), eq(issues.id, issue.id), eq(issues.rowVersion, parsed.version),
     )).returning();
-    if (!updated) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
+    if (!updated) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '工作项已被其他操作更新，请刷新后重试');
     const details = { linkId: link.id, reason: parsed.reason, issueVersion: updated.rowVersion };
     const [event] = await tx.insert(auditEvents).values({
       tenantId: actor.tenantId, actorId: actor.personId, action: 'code_review.unlinked', entityId: issue.id, details,
@@ -1486,7 +1486,7 @@ export async function decideCodeReview(
       const locked = await lockIssue(tx, actor.tenantId, issueId);
       await work.requireWritableProject(actor, locked.projectId, false, tx);
       assertIssueNotFrozen(locked);
-      if (locked.rowVersion !== parsed.version) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
+      if (locked.rowVersion !== parsed.version) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '工作项已被其他操作更新，请刷新后重试');
       if (locked.workflow.preset !== 'strict') throw new DomainError(409, 'CODE_REVIEW_STRICT_WORKFLOW_REQUIRED', '只有严格流程工作项可以记录技术审核');
       if (locked.status === 'done' || locked.status === 'cancelled') throw new DomainError(409, 'ISSUE_CLOSED', '已结束工作项不能记录新的技术审核');
       if (locked.reviewerId !== actor.personId) throw new DomainError(403, 'DESIGNATED_REVIEWER_REQUIRED', '只有当前指定技术审核人可以记录代码审核结论');

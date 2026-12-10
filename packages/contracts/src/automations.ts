@@ -83,7 +83,7 @@ export const automationTriggerSchema = z.discriminatedUnion('kind', [
 /** Events offered when choosing a trigger, in the form and to the Agent; other event types are accepted too. */
 export const automationEventOptions = [
   { value: 'work.issue_blocked', label: '工作项被阻塞' },
-  { value: 'work.issue_review_pending', label: '工作项提交审核' },
+  { value: 'work.issue_review_pending', label: '工作项提交验收' },
   { value: 'work.issue_returned', label: '工作项被退回' },
   { value: 'work.assignment_pending', label: '有待确认的安排' },
   { value: 'work.create_issue', label: '创建工作项' },

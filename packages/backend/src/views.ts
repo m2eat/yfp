@@ -42,7 +42,10 @@ type Executor = Runtime['db'] | ModuleTransaction;
 export class ViewService {
   constructor(private readonly runtime: Runtime, private readonly work: WorkService) {}
 
-  /** Built-in views, then the project's views and the viewer's personal views reading the project; or all personal views. */
+  /**
+   * Built-in views, then the project's views and the viewer's personal views reading this project alone; or all
+   * personal views. A personal view across several projects belongs to the views page, not to one project's view bar.
+   */
   async list(actor: Actor, input: ViewListQuery = {}): Promise<SavedViewView[]> {
     const { projectId } = viewListQuerySchema.parse(input);
     const db = moduleReadDatabase(this.runtime);
@@ -52,7 +55,7 @@ export class ViewService {
       projectId
         ? or(
           and(eq(savedViews.scope, 'project'), eq(savedViews.projectId, projectId)),
-          and(eq(savedViews.scope, 'personal'), eq(savedViews.ownerId, actor.personId), sql`${savedViews.source}->'projectIds' ? ${projectId}`),
+          and(eq(savedViews.scope, 'personal'), eq(savedViews.ownerId, actor.personId), sql`${savedViews.source}->'projectIds' = ${JSON.stringify([projectId])}::jsonb`),
         )
         : and(eq(savedViews.scope, 'personal'), eq(savedViews.ownerId, actor.personId), isNull(savedViews.projectId)),
     )).orderBy(sql`${savedViews.scope} = 'project' desc`, sql`${savedViews.pinned} desc`, asc(savedViews.rank), asc(savedViews.createdAt));

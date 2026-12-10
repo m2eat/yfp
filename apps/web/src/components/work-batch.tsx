@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button, Dropdown, Input, Modal, Radio, RadioGroup, Select, Toast } from "@douyinfe/semi-ui";
 import { appointedIssueRoles, issueCancelReasonLabels, issueCancelReasons, ISSUE_BATCH_LIMIT, type IssueCancelReason, VIEW_FIXED_ISSUE_LIMIT, type IssueBatchItemInput, type IssueBatchResult, type IssueRole, type IssueStatus, type TransitionBlocker } from "@yfp/contracts";
@@ -210,9 +210,23 @@ export function WorkBatchBar({ projectId, items, people, onClear, onDone }: {
     }
   }
 
+  // The bar stays at the bottom of the window, centred on the list it acts on even when a side panel narrows it;
+  // the dock keeps the room it covers free at the end of the list.
+  const dock = useRef<HTMLDivElement>(null);
+  const [center, setCenter] = useState<number | null>(null);
+  useEffect(() => {
+    const element = dock.current;
+    if (!element) return;
+    const update = () => { const rect = element.getBoundingClientRect(); setCenter(rect.left + rect.width / 2); };
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(element);
+    window.addEventListener("resize", update);
+    return () => { observer.disconnect(); window.removeEventListener("resize", update); };
+  }, []);
   const over = items.length > ISSUE_BATCH_LIMIT;
   const menu = (entries: BatchAction[]) => <Dropdown.Menu>{entries.map(entry => <Dropdown.Item disabled={over && entry !== "newView" && entry !== "addToView"} key={entry} onClick={() => open(entry)}>{actionTitles[entry].replace(/^修改/, "")}</Dropdown.Item>)}</Dropdown.Menu>;
-  return <>
+  return <div className="work-batch-dock" ref={dock} style={{ "--work-batch-center": center === null ? "50%" : `${center}px` } as CSSProperties}>
     <div aria-label="批量操作" className="work-batch" role="toolbar">
       <span className="work-batch__count">已选 {items.length} 项{over ? `（每次最多 ${ISSUE_BATCH_LIMIT} 项）` : ""}</span>
       {manages ? <Dropdown position="top" render={menu(["priority", "kind", "labels", "module", "milestone", "parent", "role", "status"])} trigger="click">
@@ -228,7 +242,7 @@ export function WorkBatchBar({ projectId, items, people, onClear, onDone }: {
       title={`${actionTitles[action]}（${items.length} 项）`} visible width="min(480px, calc(100vw - 32px))">
       {body()}
     </Modal> : null}
-  </>;
+  </div>;
 }
 
 /** "8 项成功，2 项未满足门禁", with each item that failed and why, the gates of a refused move listed as on a single move. */
@@ -249,7 +263,7 @@ export function WorkBatchOutcome({ outcome, onClose }: { outcome: BatchOutcome; 
         const item = outcome.items.get(entry.issueId);
         return <li key={entry.issueId}>
           {item ? <><IssueKey value={item.key} /><span className="work-batch-outcome__title">{item.title}</span></> : null}
-          <span className="work-batch-outcome__reason">{entry.error.message}</span>
+          <span className="work-batch-outcome__reason">{entry.error.message}{entry.error.code !== "TRANSITION_BLOCKED" && entry.error.blockers?.length ? `；另外还有 ${entry.error.blockers.length} 项条件未满足` : ""}</span>
           {entry.error.blockers?.length ? <Button onClick={() => setShowing({ title: `「${item?.title ?? "工作项"}」还不能流转`, blockers: entry.error.blockers! })} size="small" theme="borderless">查看条件</Button> : null}
         </li>;
       })}

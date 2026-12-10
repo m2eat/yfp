@@ -189,3 +189,19 @@ body[theme-mode="dark"] {
 .semi-banner.semi-banner-bordered { border-color: rgba(31, 35, 41, .08); }
 .semi-banner .semi-banner-title, .semi-banner .semi-banner-title .semi-typography { font-size: 14px; line-height: 22px; font-weight: 500; }
 .semi-banner .semi-banner-description, .semi-banner .semi-banner-description .semi-typography { color: var(--semi-color-text-1); font-size: 13px; line-height: 20px; }
+
+/*
+ * Buttons inside a disabled fieldset are disabled natively, but Semi styles disabled buttons by its own class only, so
+ * they would still look usable. Give them Semi's disabled look.
+ */
+fieldset:disabled .semi-button,
+fieldset:disabled .semi-button:hover,
+fieldset:disabled .semi-button:active {
+  border-color: transparent;
+  background-color: var(--semi-color-disabled-bg);
+  color: var(--semi-color-disabled-text);
+  box-shadow: none;
+  cursor: not-allowed;
+}
+fieldset:disabled .semi-button.semi-button-borderless { background-color: transparent; }
+fieldset:disabled .semi-button .semi-icon { color: var(--semi-color-disabled-text); }

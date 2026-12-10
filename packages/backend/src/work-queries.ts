@@ -195,7 +195,7 @@ export function createWorkQueries(work: WorkService): CommandDefinition[] {
       if (!input.issueId) return { scenario, issue: null };
       const issue = await work.getIssue(actor, input.issueId);
       if (issue.projectId !== input.projectId) {
-        throw new DomainError(409, 'assistant_scope_mismatch', '任务不属于本次固定会话范围');
+        throw new DomainError(409, 'assistant_scope_mismatch', '工作项不属于本次固定会话范围');
       }
       return { scenario, issue: { issue, timeline: await work.getIssueTimeline(actor, issue.id) } };
     },

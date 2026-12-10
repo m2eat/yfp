@@ -15,6 +15,8 @@ import {
   ScheduleProposalSurface,
   ItemPriorityTag,
   ItemStatusTag,
+  LabelTags,
+  RestoreCancelledButton,
   WorkSurface,
   invalidateWorkData,
   workStatusMeta,
@@ -452,7 +454,7 @@ function DetailEditor({ item, people, scenario, onSaved }: { item: WorkItem; peo
   </div></Form>;
 }
 
-const forwardLabels = { start: "开始执行", submit: "提交审核", complete: "验收完成" } as const;
+const forwardLabels = { start: "开始执行", submit: "提交验收", complete: "验收完成" } as const;
 /** The detail tabs besides those modules contribute, such as 代码. */
 const detailTabs = new Set(["overview", "children", "deliverables", "discussion", "activity"]);
 
@@ -460,7 +462,7 @@ function optionLabel(option: IssueTransitionOption, simple: boolean): string {
   switch (option.action) {
     case "start":
     case "submit": return option.isDefault ? forwardLabels[option.action] : `${forwardLabels[option.action]}（${option.statusName}）`;
-    case "complete": return `${simple ? "完成任务" : "验收完成"}${option.isDefault ? "" : `（${option.statusName}）`}`;
+    case "complete": return `${simple ? "完成" : "验收完成"}${option.isDefault ? "" : `（${option.statusName}）`}`;
     case "triage": return option.isDefault ? "完成分诊" : `完成分诊（${option.statusName}）`;
     case "cancel": return option.isDefault ? "终止工作项" : `终止为「${option.statusName}」`;
     case "move": return `移到「${option.statusName}」`;
@@ -525,7 +527,7 @@ function StatusActions({ item, onSaved, primary = false }: { item: WorkItem; onS
     const gated = !simple && item.status === "review" && (item.acceptorId === session.person.id || options.some(option => option.action === "cancel" && option.available))
       ? forward.find(option => option.action === "complete" && option.isDefault && option.reason) : undefined;
     if (!gated) return failure;
-    return <div className="flex flex-col gap-2"><Button disabled>{optionLabel(gated, simple)}</Button><Banner bordered closeIcon={null} description={`${gated.reason} 请在“代码评审”中关联或刷新实际证据并完成指定评审；满足后再由指定验收人验收，代码集成不会自动完成任务。`} fullMode={false} title="暂不能验收" type="warning" />{failure}</div>;
+    return <div className="flex flex-col gap-2"><Button disabled>{optionLabel(gated, simple)}</Button><Banner bordered closeIcon={null} description={`${gated.reason} 请在“代码评审”中关联或刷新实际证据并完成指定评审；满足后再由指定验收人验收，代码集成不会自动完成工作项。`} fullMode={false} title="暂不能验收" type="warning" />{failure}</div>;
   }
   // Cancelling sits in the "···" menu of the detail header.
   const rest = options.filter(option => option.available && option !== main && option.action !== "cancel");
@@ -623,7 +625,8 @@ function LifecycleActions({ item, onSaved, sendBackRequested = false }: { item: 
   }, [sendBackRequested, back, askedFromLink, moves, item]);
   // Sending back from review to where the work came from covers a return.
   const returnable = !(back && back.stage === "active") && offered.some(option => option.action === "return" && option.available);
-  const reopenable = offered.some(option => option.action === "reopen" && option.available);
+  // A terminated item is restored by the main action above, with its own reason dialog.
+  const reopenable = item.status !== "cancelled" && offered.some(option => option.action === "reopen" && option.available);
   if (!command && !returnable && !reopenable && !back) return null;
   return <div className="flex flex-col gap-2">
     {back && !command ? <Button onClick={() => moves.sendBack(item, back)} theme="outline" type="danger">打回到「{back.statusName}」</Button> : null}
@@ -693,13 +696,18 @@ function InlineTitle({ item, canEdit, onSaved }: { item: WorkItem; canEdit: bool
   const [draft, setDraft] = useState<string | null>(null);
   const markClean = usePanelDraft(`issue-title:${item.id}`, draft !== null && draft.trim() !== item.title);
   const save = useMutation({ mutationFn: (title: string) => workApi.updateIssue(item.id, { version: item.rowVersion, title }, session.csrfToken) });
+  // Enter saves and then disables the field, whose blur would save a second time against the old version.
+  const committing = useRef(false);
   const stop = () => { setDraft(null); markClean(); };
   function commit() {
-    const title = (draft ?? "").trim();
+    if (committing.current || draft === null) return;
+    const title = draft.trim();
     if (!title || title === item.title) return stop();
+    committing.current = true;
     save.mutate(title, {
       onSuccess: updated => { stop(); onSaved(updated); },
       onError: reason => Toast.error(issueError(reason, "标题没有保存，请刷新后重试")),
+      onSettled: () => { committing.current = false; },
     });
   }
   if (draft !== null) {
@@ -890,6 +898,7 @@ export function TaskDetailSurface({ taskId, initialIntent, embedded = false }: {
     {!isArchivedDetail && detailProject ? <AssignmentActions item={item} onSaved={saved} /> : null}
     {!isArchivedDetail && detailProject ? <StatusActions item={item} onSaved={saved} primary /> : null}
     {canManage && simpleWorkflow && membersReady && (item.status === "backlog" || item.status === "planned") && item.assignmentStatus !== "accepted" ? <SimpleAssignmentActions item={item} onSaved={saved} people={members.data} /> : null}
+    {canManage && item.status === "cancelled" && !item.frozen ? <RestoreCancelledButton item={item} onSaved={saved} primary /> : null}
     {canManage && !simpleWorkflow && membersReady && (item.status === "backlog" || item.assignmentStatus === "conflict") ? <Button icon={<IconCalendarClock />} onClick={() => { setScheduleVisited(true); setScheduleOpen(true); }} theme="solid">安排执行</Button> : null}
     <Button theme="borderless" onClick={panel.openAgent}>让助手帮忙</Button>
     {!isArchivedDetail && (canManage || canBlock || canReturn || item.handlerId === session.person.id) ? <details className="work-detail-more-actions"><summary>更多操作</summary><div className="work-detail-actions work-detail-actions--more">
@@ -910,6 +919,7 @@ export function TaskDetailSurface({ taskId, initialIntent, embedded = false }: {
         <Tag color={item.kindColor} size="small" type="light">{item.kindLabel}</Tag>
         {item.severity ? <Tag color={item.severityColor ?? "grey"} size="small" type="ghost">{item.severityLabel}</Tag> : null}
         {itemScenario.visibleFields.includes("priority") ? <ItemPriorityTag item={item} suffix="优先级" /> : null}
+        {item.labels.length ? <LabelTags labels={item.labels} projectId={item.projectId} /> : null}
         <Tag color={simpleWorkflow ? "cyan" : "purple"} size="small" type="light">{simpleWorkflow ? "简洁协作" : "严格安排"} · 配置 v{item.workflow.scenarioVersion}</Tag>
         {item.assignmentStatus === "pending_ack" ? <Tag color="orange" size="small">待确认安排</Tag> : null}
         {item.blockedReason ? <Tag color="red" size="small">已阻塞</Tag> : null}
@@ -962,7 +972,7 @@ export function TaskDetailSurface({ taskId, initialIntent, embedded = false }: {
           <IssueChildren canCreate={!workReadOnly && (detailProject?.role === "manager" || detailProject?.role === "member")} canManage={canManage && workAvailable} item={item} scenarioVersion={detailProject?.scenario.version ?? null} />
         </TabPane>
         <TabPane itemKey="deliverables" tab={deliverables.data?.items.length ? `交付物 ${deliverables.data.items.filter(entry => entry.satisfied).length}/${deliverables.data.items.length}` : "交付物"}>
-          <IssueDeliverables error={deliverables.error} onRetry={() => deliverables.refetch()} pending={deliverables.isPending} stages={workflow.data?.stages} view={deliverables.data} />
+          <IssueDeliverables error={deliverables.error} onRetry={() => deliverables.refetch()} pending={deliverables.isPending} projectId={item.projectId} stages={workflow.data?.stages} view={deliverables.data} />
         </TabPane>
         {taskDetailSlots.map(slot => <TabPane itemKey={slot.tabKey} key={slot.id} tab={slot.tab}>
           {slot.render(taskDetailSlotContext)}

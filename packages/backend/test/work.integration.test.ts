@@ -1531,7 +1531,7 @@ describe('可执行流转', () => {
 
     const managerView = await work.listTransitions(f.manager, accepted.id);
     expect(managerView.version).toBe(accepted.rowVersion);
-    expect(byName(managerView.options, '进行中')).toMatchObject({ action: 'start', available: false, reason: '只有已确认负责人可以开始已计划任务' });
+    expect(byName(managerView.options, '进行中')).toMatchObject({ action: 'start', available: false, reason: '只有已确认负责人可以开始已计划的工作项' });
     expect(byName(managerView.options, '待验收')).toMatchObject({ action: null, available: false, reason: '不能从「已计划」直接进入「待验收」' });
     expect(byName(managerView.options, '作废')).toMatchObject({ action: 'cancel', available: true, isDefault: false });
     expect(byName(managerView.options, '已取消')).toMatchObject({ action: 'cancel', available: true, isDefault: true });
@@ -1539,7 +1539,7 @@ describe('可执行流转', () => {
     await agrees(byName(managerView.options, '进行中'), () => work.transitionIssue(f.manager, accepted.id, { version: accepted.rowVersion, status: 'active' }));
 
     const employeeView = await work.listTransitions(f.employee, accepted.id);
-    expect(byName(employeeView.options, '已取消')).toMatchObject({ available: false, reason: '仅项目负责人可以取消未结束任务' });
+    expect(byName(employeeView.options, '已取消')).toMatchObject({ available: false, reason: '仅项目负责人可以取消未结束的工作项' });
     await agrees(byName(employeeView.options, '已取消'), () => work.transitionIssue(f.employee, accepted.id, { version: accepted.rowVersion, status: 'cancelled', cancellation: { reason: 'wont_do' } }));
     const start = byName(employeeView.options, '进行中');
     expect(start).toMatchObject({ action: 'start', available: true });
@@ -1550,7 +1550,7 @@ describe('可执行流转', () => {
     const review = await work.transitionIssue(f.employee, active.id, { version: active.rowVersion, status: 'review' });
 
     const employeeReview = await work.listTransitions(f.employee, review.id);
-    expect(byName(employeeReview.options, '已完成')).toMatchObject({ action: 'complete', available: false, reason: '仅指定验收人或项目负责人可以完成审核中的任务' });
+    expect(byName(employeeReview.options, '已完成')).toMatchObject({ action: 'complete', available: false, reason: '仅指定验收人或项目负责人可以完成审核中的工作项' });
     expect(byName(employeeReview.options, '进行中')).toMatchObject({ action: 'return', needsReason: true, available: false });
     await agrees(byName(employeeReview.options, '已完成'), () => work.transitionIssue(f.employee, review.id, { version: review.rowVersion, status: 'done' }));
     await agrees(byName(employeeReview.options, '进行中'), () => work.returnIssue(f.employee, review.id, { version: review.rowVersion, reason: '返工' }));
@@ -1577,7 +1577,7 @@ describe('可执行流转', () => {
     const accepted = await work.respondToIssue(f.employee, assigned.id, { version: assigned.rowVersion, response: 'accept', note: '' });
     const blocked = await work.blockIssue(f.employee, accepted.id, { version: accepted.rowVersion, reason: '等待场地' });
     const blockedStart = byName((await work.listTransitions(f.employee, blocked.id)).options, '进行中');
-    expect(blockedStart).toMatchObject({ action: 'start', available: false, reason: '请先解除阻塞后再开始任务' });
+    expect(blockedStart).toMatchObject({ action: 'start', available: false, reason: '请先解除阻塞后再开始' });
     await agrees(blockedStart, () => work.transitionIssue(f.employee, blocked.id, { version: blocked.rowVersion, status: 'active' }));
     const cleared = await work.blockIssue(f.employee, blocked.id, { version: blocked.rowVersion, reason: null });
     const active = await work.transitionIssue(f.employee, cleared.id, { version: cleared.rowVersion, status: 'active' });
@@ -1943,7 +1943,7 @@ describe('门禁与阻塞原因', () => {
     // Who may not make the move is still refused as before, not listed as a condition.
     await expect(work.transitionIssue(f.manager, linked.id, { version: linked.rowVersion, status: 'review' })).rejects.toMatchObject({ code: 'INVALID_ISSUE_TRANSITION' });
     expect(await work.checkIssueTransition(f.manager, linked.id, { status: 'review' })).toMatchObject({
-      allowed: false, refusal: { code: 'TRANSITION_REFUSED', message: '只有当前负责人或当前处理人可以提交审核' }, blockers: [{ code: 'CHILDREN_UNFINISHED' }],
+      allowed: false, refusal: { code: 'TRANSITION_REFUSED', message: '只有当前负责人或当前处理人可以提交验收' }, blockers: [{ code: 'CHILDREN_UNFINISHED' }],
     });
 
     await work.updateStage(f.manager, f.projectId, 'review', gates(true, true));

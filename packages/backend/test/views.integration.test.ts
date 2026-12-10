@@ -165,6 +165,16 @@ describe('saved views', () => {
     await expect(views().pin(f.manager, 'preset:open', { version: 1, pinned: false })).rejects.toMatchObject({ code: 'VIEW_PRESET_READONLY' });
   });
 
+  it("shows on a project's view bar only the personal views reading that project alone", async () => {
+    const f = await fixture();
+    const { result: alone } = await save(f.manager, { scope: 'personal', name: '只看支付', source: { projectIds: [f.alpha] } });
+    const { result: across } = await save(f.manager, { scope: 'personal', name: '跨项目全景', source: { projectIds: [f.alpha, f.beta] } });
+    const onBar = (await views().list(f.manager, { projectId: f.alpha })).map(view => view.id);
+    expect(onBar).toContain(alone.id);
+    expect(onBar).not.toContain(across.id);
+    expect((await views().list(f.manager)).map(view => view.id)).toEqual(expect.arrayContaining([alone.id, across.id]));
+  });
+
   it('runs the built-in views for the viewer', async () => {
     const f = await fixture();
     const assigned = await f.issue(f.alpha, '分给成员');

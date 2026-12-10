@@ -213,8 +213,11 @@ export function createWorkCommands(runtime: Runtime, work: WorkService, collabor
       const before = await work.getIssue(actor, input.issueId);
       const updated = await work.updateIssue(actor, input.issueId, input.changes);
       const changed = editableIssueFields.filter(field => input.changes[field] !== undefined);
+      // Name only the fields whose values moved, in words: an edit form sends every field, changed or not.
+      const moved = changedIssueFields(before, updated).map(field => batchFieldNames[field]);
       return {
-        result: updated, subject: issueRef(updated.id), summary: `修改工作项「${updated.title}」的 ${changed.join('、')}`,
+        result: updated, subject: issueRef(updated.id),
+        summary: moved.length > 0 ? `修改工作项「${updated.title}」的 ${moved.join('、')}` : `修改工作项「${updated.title}」：无改动`,
         eventPayload: { changedFields: changedIssueFields(before, updated) },
         undo: { issueId: updated.id, rowVersion: updated.rowVersion, previous: Object.fromEntries(changed.map(field => [field, before[field]])) },
         changes: await issueChanges(work, actor, before, updated),
@@ -804,7 +807,7 @@ export function createWorkCommands(runtime: Runtime, work: WorkService, collabor
           results.push({ issueId: item.issueId, ok: true, issue });
           records.push({ command, subject: issueRef(issue.id), summary, changes, ...(eventPayload ? { eventPayload } : {}) });
         } catch (error) {
-          results.push({ issueId: item.issueId, ok: false, error: batchItemError(error) });
+          results.push({ issueId: item.issueId, ok: false, error: await withTransitionBlockers(work, actor, item, batchItemError(error)) });
         }
       }
       const changed = results.flatMap(result => result.ok ? [result.issue] : []);
@@ -1024,8 +1027,9 @@ async function applyBatchItem(
     }
     const names = (Object.keys(fields) as Array<keyof typeof fields>).map(field => batchFieldNames[field]);
     if (names.length > 0) {
+      const edited = current;
       current = await work.updateIssue(actor, item.issueId, { version: current.rowVersion, ...fields });
-      changed.push(...names);
+      changed.push(...changedIssueFields(edited, current).map(field => batchFieldNames[field]));
     }
     if (item.statusId !== undefined && item.statusId !== current.statusId) {
       current = await work.moveIssueStatus(actor, item.issueId, { version: current.rowVersion, statusId: item.statusId }, run);
@@ -1113,6 +1117,24 @@ export function mergeLabels(current: readonly string[], add: readonly string[], 
 }
 
 /** Why an item of a batch was left as it was, in the form the UI shows (with the blockers of a refused transition). */
+/**
+ * A move refused for who is making it (or because there is no such move from here) stops before its conditions are
+ * checked; the conditions still unmet are added, so the person learns both what to ask for and what is left to do.
+ */
+async function withTransitionBlockers(
+  work: WorkService, actor: Actor, item: BatchItem, error: { code: string; message: string; blockers?: TransitionBlocker[] },
+): Promise<{ code: string; message: string; blockers?: TransitionBlocker[] }> {
+  if (!item.transition || error.blockers?.length) return error;
+  try {
+    const check = await work.checkIssueTransition(actor, item.issueId, {
+      status: item.transition.status, ...(item.transition.statusId ? { statusId: item.transition.statusId } : {}),
+    });
+    return check.blockers.length ? { ...error, blockers: check.blockers } : error;
+  } catch {
+    return error;
+  }
+}
+
 function batchItemError(error: unknown): { code: string; message: string; blockers?: TransitionBlocker[] } {
   if (error instanceof DomainError) {
     const blockers = error.details?.blockers;

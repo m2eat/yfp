@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link } from "react-router-dom";
 import { IconArrowDown, IconArrowUp, IconEditStroked, IconPlus } from "@douyinfe/semi-icons";
 import { Banner, Button, Form, Modal, Select, Switch, Tag, Toast } from "@douyinfe/semi-ui";
 import {
@@ -403,10 +404,14 @@ function DeliverableSlotDialog({ projectId, stage, slot, onClose }: { projectId:
       ? workApi.updateDeliverableSlot(projectId, slot.id, { version: slot.rowVersion, ...input }, csrf)
       : workApi.createDeliverableSlot(projectId, { stage: stage.stage as DeliverableStage, kind: "pull_request", ...input }, csrf);
   }, slot ? "已更新交付物" : "已添加交付物");
+  // A PR deliverable is met only through a linked PR, which needs a switched-on code connection in the project.
+  const connections = useQuery({ queryKey: ["code-connections", projectId, "deliverable-slot"], queryFn: () => workApi.listCodeConnections(projectId) });
+  const unconnected = connections.isSuccess && !connections.data.connections.some(connection => connection.enabled);
   return <Modal bodyStyle={modalBodyStyle} centered closable={!save.isPending} footer={null} maskClosable={!save.isPending} onCancel={() => { if (!save.isPending) onClose(); }}
     title={slot ? `编辑交付物 ${slot.name}` : `在「${stage.label}」中添加交付物`} visible width={dialogWidth}>
     <div className="project-dialog">
       <p className="project-dialog__intro">目前只支持 PR 交付物：工作项有关联的 PR 合并到交付分支、且必需检查都通过时自动满足，不需要手动提交；检查失败或证据需要刷新时会变回未满足。必填的交付物未满足时，工作项不能向后离开「{stage.label}」。</p>
+      {unconnected ? <Banner closeIcon={null} description={<span>项目还没有连接代码仓库，PR 交付物将无法满足；设为必填会让工作项停在「{stage.label}」。请先在<Link to={`/projects/${encodeURIComponent(projectId)}/manage?tab=integrations`}>“成员与设置 → 集成”</Link>中连接仓库。</span>} fullMode={false} type="warning" /> : null}
       <Form<SlotValues> autoScrollToError className="project-dialog__form" onSubmit={values => save.mutate(values, { onSuccess: onClose })} onSubmitFail={focusFirstInvalidField}
         initValues={{ name: slot?.name ?? "代码合并", required: slot?.required ?? true, description: slot?.description ?? "", issueKinds: slot?.issueKinds ?? [] }}>
         <Form.Input field="name" label="名称" maxLength={30} placeholder="如：代码合并" rules={[{ required: true, message: "请输入交付物名称。" }]} />

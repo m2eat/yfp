@@ -21,7 +21,8 @@
 .issue-stage-bar__body { display: flex; flex-direction: column; min-width: 0; cursor: default; }
 .issue-stage-bar__name { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px; font-weight: 600; font-size: 13px; }
 .issue-stage-bar__count { color: var(--semi-color-text-2); font-weight: 400; font-size: 12px; }
-.issue-stage-bar__line { overflow: hidden; color: var(--semi-color-text-2); text-overflow: ellipsis; white-space: nowrap; }
+/* Lines wrap rather than cut off: dates and people are what the bar is read for. */
+.issue-stage-bar__line { color: var(--semi-color-text-2); overflow-wrap: anywhere; }
 .issue-stage-bar__stage[data-tone="muted"] .issue-stage-bar__line { color: var(--semi-color-text-3); }
 .issue-stage-bar__gate .semi-button { height: auto; padding: 0; font-size: 12px; }
 .issue-stage-bar__tip ul { margin: 4px 0 0; padding-left: 16px; }

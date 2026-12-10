@@ -2,7 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import type { ReactNode } from "react";
 import { Link, NavLink, Navigate, Outlet, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { Avatar, Badge, Banner, Button, Dropdown, Select, Tag, Toast, Typography } from "@douyinfe/semi-ui";
-import { IconArrowLeft, IconArticle, IconBell, IconCheckList, IconChevronDown, IconExit, IconFolder, IconGridView, IconHome, IconMenu, IconPlus, IconSetting, IconShield, IconUserGroup } from "@douyinfe/semi-icons";
+import { IconArrowLeft, IconArticle, IconBell, IconBolt, IconCheckList, IconChevronDown, IconExit, IconFolder, IconGridView, IconHome, IconLayers, IconMenu, IconPlus, IconSetting, IconShield, IconUserGroup } from "@douyinfe/semi-icons";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ProjectAncestorView, ProjectTreeNode, ProjectView, SessionView, WorkContextView } from "@yfp/contracts";
 
@@ -267,6 +267,8 @@ const navigationIcons: Record<string, ReactNode> = {
   "/projects": <IconFolder />,
   "/reports": <IconArticle />,
   "/people": <IconUserGroup />,
+  "/views": <IconLayers />,
+  "/automations": <IconBolt />,
 };
 
 function pathActive(pathname: string, paths: readonly string[]): boolean {
@@ -510,7 +512,7 @@ function WorkspaceContent() {
   if (pathname === "/" && !workAvailable) return <Navigate replace to={workspaceLanding} />;
   if (workRoute && !workAvailable) return <>
     <Banner closeIcon={null} description="Work 当前已停用。页面中已加载的合格历史和本地未保存输入会保留，但所有 Work 写入均已停止；重新启用不会自动提交或重放任何本地输入。" fullMode={false} title="项目协作当前只读" type="warning" />
-    {qualifiedHistoryRoute || lastAvailableWorkPath.current === pathname ? <Outlet /> : <EmptyPanel action={<Link to={workspaceLanding}>前往首页</Link>} description="当前没有可安全选择的 Work 项目。只有合格的历史任务链接可以继续以只读方式打开；系统不会自动选择其他项目。" title="Work 已停用" />}
+    {qualifiedHistoryRoute || lastAvailableWorkPath.current === pathname ? <Outlet /> : <EmptyPanel action={<Link to={workspaceLanding}>前往首页</Link>} description="当前没有可安全选择的 Work 项目。只有合格的历史工作项链接可以继续以只读方式打开；系统不会自动选择其他项目。" title="Work 已停用" />}
   </>;
   if (workRoute && workContextState === "loading") {
     return <div className="flex flex-col gap-3"><p role="status">正在确认工作区访问范围…</p><LoadingPanel rows={4} /></div>;
@@ -526,7 +528,7 @@ function WorkspaceContent() {
     <Link className="text-primary" to={session.isAdmin ? "/projects?create=1" : "/projects"}>{session.isAdmin ? "创建或维护项目" : "查看我的项目"}</Link>
   } />;
   return <>
-    {project?.archived && projectRequired ? <div className="mb-4"><Banner type="info" closeIcon={null} title="项目已归档" description="历史任务和记录仍可查看。需要继续协作时，请由有权人员在项目设置中恢复项目。" /></div> : null}
+    {project?.archived && projectRequired ? <div className="mb-4"><Banner type="info" closeIcon={null} title="项目已归档" description="历史工作项和记录仍可查看。需要继续协作时，请由有权人员在项目设置中恢复项目。" /></div> : null}
     <Outlet />
   </>;
 }
@@ -556,7 +558,7 @@ export function WorkspaceIndex() {
 
 export function ManagerRoute({ children }: { children: ReactNode }) {
   const { project } = useWorkspace();
-  if (project?.role !== "manager") return <EmptyPanel title="无权访问管理功能" description="此功能仅向当前项目管理者开放。成员可在任务、团队和通知中处理自己的工作。" />;
+  if (project?.role !== "manager") return <EmptyPanel title="无权访问管理功能" description="此功能仅向当前项目管理者开放。成员可在工作项、团队和通知中处理自己的工作。" />;
   return <>{children}</>;
 }
 

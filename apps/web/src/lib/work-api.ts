@@ -58,6 +58,8 @@ import type {
   LinkCodePullInput,
   MembershipInput,
   PersonView,
+  PersonalWorkBucketsQuery,
+  PersonalWorkBucketsView,
   PersonalWorkQuery,
   PersonalWorkQueryView,
   PersonalWorkSummaryQuery,
@@ -210,9 +212,9 @@ function summaryQueryString(query: WorkSummaryQuery): string {
   return params.toString();
 }
 
-function personalWorkQueryString(query: Partial<PersonalWorkQuery>): string {
+function personalWorkQueryString(query: Partial<PersonalWorkQuery> | Partial<PersonalWorkBucketsQuery>): string {
   const params = new URLSearchParams();
-  for (const [key, value] of Object.entries(query)) {
+  for (const [key, value] of Object.entries(query) as Array<[string, unknown]>) {
     if (value !== undefined && value !== "") params.set(key, Array.isArray(value) ? value.join(",") : String(value));
   }
   return params.toString();
@@ -267,6 +269,7 @@ export const viewApi = {
 export const workApi = {
   context: () => request<WorkContextView>("/work/context"),
   personalWork: (query: Partial<PersonalWorkQuery>) => request<PersonalWorkQueryView>(`/me/work?${personalWorkQueryString(query)}`),
+  personalWorkBuckets: (query: Partial<PersonalWorkBucketsQuery>) => request<PersonalWorkBucketsView>(`/me/work/buckets?${personalWorkQueryString(query)}`),
   personalWorkSummary: (query: Partial<PersonalWorkSummaryQuery>) => request<PersonalWorkSummaryView>(`/me/work/summary?${personalWorkQueryString(query)}`),
   analysis: (input: WorkAnalysisInput) => request<WorkAnalysisView>(`/work/analysis?${analysisQueryString(input)}`),
   planBaselines: (scope: PlanBaselineScopeInput) => request<PlanBaselineSummary[]>(`/work/plan-baselines?${planBaselineScopeQuery(scope)}`),

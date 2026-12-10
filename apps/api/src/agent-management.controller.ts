@@ -60,6 +60,11 @@ export class AgentManagementController {
       decisionCreateInputSchema.parse(body)));
   }
 
+  @Get('assistant/my-actions')
+  listMyActions(@Req() request: Request) {
+    return this.management.listMyActions(this.auth.requireActor(request));
+  }
+
   @Get('assistant/actions/:id')
   getAction(@Req() request: Request, @Param('id') id: unknown) {
     return this.management.getAction(this.auth.requireActor(request), idSchema.parse(id));

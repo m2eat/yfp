@@ -5,6 +5,7 @@ import {
   issueSeveritySchema,
   handoffInputSchema,
   ISSUE_BATCH_AGENT_LIMIT,
+  personalWorkBucketSchema,
   personalWorkFocusSchema,
   personalWorkRelationSchema,
   idSchema,
@@ -35,6 +36,7 @@ import type { CollaborationService } from './collaboration.js';
 import { extractDocumentText, extractableDocumentKind } from './office-text.js';
 import type { WorkService } from './work.js';
 import { viewAgentTools } from './agent-views.js';
+import { bucketOf, calendarFor, dueDateOf } from './personal-work-buckets.js';
 import { summarizeIssueTimeline } from './issue-timeline.js';
 import { ViewService } from './views.js';
 
@@ -64,6 +66,7 @@ const personalWorkToolInputSchema = z.object({
   focus: personalWorkFocusSchema.optional().describe('handling：当前由用户处理的未结束工作（待我处理）；claimable：等待用户所在职责认领的工作'),
   status: z.array(z.enum(['triage', 'backlog', 'planned', 'active', 'review', 'done', 'cancelled'])).max(7).optional(),
   page: z.number().int().positive().optional(),
+  bucket: personalWorkBucketSchema.optional().describe('只看一个桶的未结束工作：overdue 已延期、today 今天、this_week 本周、later 之后、unscheduled 未排期；给出时忽略 relation、focus、status 与 page'),
 }).strict();
 const capacityToolInputSchema = z.object({ weekStart: z.iso.date() }).strict();
 const projectCandidateToolInputSchema = z.object({
@@ -560,22 +563,44 @@ export function createWorkAgentContribution(
         contractVersion: CONTRACT_VERSION,
         action: 'list_personal_work',
         scopes: [PERSONAL_SCOPE],
-        description: '分页读取当前认证用户在全部获权且未归档项目中的相关工作，包含负责人、评审、验收、当前处理人、排期和承诺安排；focus 为 handling 时只看待用户处理的工作，为 claimable 时看等待用户认领的工作。',
+        description: '分页读取当前认证用户在全部获权且未归档项目中的相关工作，包含负责人、评审、验收、当前处理人、排期和承诺安排；focus 为 handling 时只看待用户处理的工作，为 claimable 时看等待用户认领的工作。每项带 bucket（已延期/今天/本周/之后/未排期，按承诺截止或目标日期在组织时区计算）、dueDate 和 blocked；buckets 为全部未结束工作在各桶的数量。给出 bucket 时只返回该桶的未结束工作，并附被阻塞项的前序工作项及其处理人。',
         inputSchema: personalWorkToolInputSchema,
         available: async (_actor, scope) => isScope(scope, 'identity', 'personal') && personalAssistantScopeDataSchema.safeParse(scope.data).success,
         execute: async (context, input) => {
           requirePersonalScope(context.scope);
-          const parsed = input as z.infer<typeof personalWorkToolInputSchema>;
+          const { bucket, ...parsed } = input as z.infer<typeof personalWorkToolInputSchema>;
           await context.checkpoint();
-          const result = await work.queryPersonalWork(context.actor, {
-            ...parsed,
-            page: parsed.page ?? 1,
-            pageSize: MAX_READ_ITEMS,
-          });
+          if (bucket) {
+            const result = await work.personalWorkBuckets(context.actor, { bucket, limit: MAX_READ_ITEMS });
+            const projects = await recordIssueResults(context, work, result.items, {});
+            await context.checkpoint();
+            return {
+              today: result.today, weekEnd: result.weekEnd, timeZone: result.timeZone, buckets: result.counts, truncated: result.truncated,
+              items: result.items,
+              projectScenarios: projects.map(project => ({ projectId: project.id, scenario: project.scenario })),
+            };
+          }
+          const [result, buckets] = await Promise.all([
+            work.queryPersonalWork(context.actor, { ...parsed, page: parsed.page ?? 1, pageSize: MAX_READ_ITEMS }),
+            work.personalWorkBuckets(context.actor, { limit: 1 }),
+          ]);
           const projects = await recordIssueResults(context, work, result.items, {});
           await context.checkpoint();
+          const calendar = calendarFor(buckets.today, buckets.timeZone);
+          const open = (status: string) => status !== 'done' && status !== 'cancelled';
           return {
             ...result,
+            today: buckets.today, weekEnd: buckets.weekEnd, timeZone: buckets.timeZone, buckets: buckets.counts,
+            items: result.items.map(item => {
+              const dueDate = dueDateOf(item, calendar.timeZone);
+              return {
+                ...item,
+                // Finished work has no bucket.
+                bucket: open(item.status) ? bucketOf(dueDate, calendar) : null,
+                dueDate,
+                blocked: open(item.status) && (Boolean(item.blockedReason) || item.dependencySummaries.some(dependency => dependency.kind === 'blocks' && dependency.status !== 'done')),
+              };
+            }),
             projectScenarios: projects.map(project => ({ projectId: project.id, scenario: project.scenario })),
           };
         },

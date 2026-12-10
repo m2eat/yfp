@@ -18,6 +18,7 @@ import {
   milestoneUpdateInputSchema,
   issueQuerySchema,
   issueUpdateInputSchema,
+  personalWorkBucketsQuerySchema,
   personalWorkQuerySchema,
   personalWorkSummaryQuerySchema,
   projectWorkSummariesQuerySchema,
@@ -59,6 +60,8 @@ import {
   type IssueUpdateInput,
   type IssueView,
   type NotificationView,
+  type PersonalWorkBucketsQuery,
+  type PersonalWorkBucketsView,
   type PersonalWorkItemView,
   type PersonalWorkQuery,
   type PersonalWorkQueryView,
@@ -294,6 +297,7 @@ import {
 } from './tenant-transaction.js';
 import { computeFlowMetrics } from './flow-metrics.js';
 import { computeIssueTimeline } from './issue-timeline.js';
+import { bucketCalendar, bucketOf, calendarFor, compareBucketed, dueDateOf, emptyBucketCounts } from './personal-work-buckets.js';
 import type { NotificationEventInput } from './notification-events.js';
 import { requireModuleJob } from './module-jobs.js';
 import {
@@ -1456,6 +1460,91 @@ export class WorkService {
         handling: Number(summary?.handling ?? 0),
         claimable: Number(queue?.claimable ?? 0),
       },
+    };
+  }
+
+  /**
+   * The person's open work (the same relations as 我的工作, so including what they handle now) sorted into one bucket
+   * each by its due date, read in the organization's time zone (projects carry none of their own), with whether it is
+   * blocked and by which unfinished hard predecessors.
+   */
+  async personalWorkBuckets(
+    actor: Actor, input: Partial<PersonalWorkBucketsQuery>, at: { now?: Date; today?: string } = {},
+  ): Promise<PersonalWorkBucketsView> {
+    const now = at.now ?? new Date();
+    const parsed = personalWorkBucketsQuerySchema.parse(input);
+    const resolved = await this.resolvePersonalWorkScope(actor, { ...parsed, relation: 'all', focus: 'all', status: ['triage', 'backlog', 'planned', 'active', 'review'] });
+    const db = moduleReadDatabase(this.runtime);
+    const [rows, [tenant]] = await Promise.all([
+      db.select({
+        id: issues.id, committedDueAt: issues.committedDueAt, targetDate: issues.targetDate, blockedReason: issues.blockedReason,
+        handlerId: issues.handlerId, assigneeId: issues.assigneeId, assignmentStatus: issues.assignmentStatus,
+        priority: issues.priority, updatedAt: issues.updatedAt,
+      }).from(issues).where(resolved.predicate),
+      db.select({ timezone: tenants.timezone }).from(tenants).where(eq(tenants.id, actor.tenantId)),
+    ]);
+    const timeZone = tenant?.timezone ?? 'Asia/Shanghai';
+    // A caller that already knows the local day (the morning digest) passes it, so the buckets match the day it is for.
+    const calendar = at.today ? calendarFor(at.today, timeZone) : bucketCalendar(now, timeZone);
+    const predecessorRows = rows.length === 0 ? [] : await db.select({
+      issueId: issueDependencies.issueId, id: issues.id, key: issues.key, title: issues.title, projectId: issues.projectId,
+      status: issues.status, statusId: issues.statusId, handlerId: issues.handlerId,
+    }).from(issueDependencies)
+      .innerJoin(issues, and(eq(issues.tenantId, issueDependencies.tenantId), eq(issues.id, issueDependencies.dependsOnIssueId)))
+      .where(and(
+        eq(issueDependencies.tenantId, actor.tenantId), inArray(issueDependencies.issueId, rows.map(row => row.id)),
+        eq(issueDependencies.kind, 'blocks'), sql`${issues.status} <> 'done'`,
+      ));
+    const predecessorsOf = new Map<string, typeof predecessorRows>();
+    for (const row of predecessorRows) predecessorsOf.set(row.issueId, [...predecessorsOf.get(row.issueId) ?? [], row]);
+    const counts = { ...emptyBucketCounts(), total: rows.length, pendingConfirmation: 0, handling: 0, blocked: 0 };
+    const sorted = rows.map(row => {
+      const dueDate = dueDateOf(row, calendar.timeZone);
+      const bucket = bucketOf(dueDate, calendar);
+      const blocked = Boolean(row.blockedReason) || predecessorsOf.has(row.id);
+      counts[bucket] += 1;
+      if (blocked) counts.blocked += 1;
+      if (row.handlerId === actor.personId) counts.handling += 1;
+      if (row.assigneeId === actor.personId && row.assignmentStatus === 'pending_ack') counts.pendingConfirmation += 1;
+      return { ...row, dueDate, bucket, blocked };
+    }).sort(compareBucketed);
+    const selected = sorted.filter(row => !parsed.bucket || row.bucket === parsed.bucket);
+    const shown = selected.slice(0, parsed.limit);
+    const records = shown.length === 0 ? [] : await db.select().from(issues)
+      .where(and(eq(issues.tenantId, actor.tenantId), inArray(issues.id, shown.map(row => row.id))));
+    const recordOf = new Map(records.map(record => [record.id, record]));
+    const ordered = shown.map(row => recordOf.get(row.id)).filter((record): record is IssueRecord => record !== undefined);
+    const views = await this.toPersonalWorkItemViews(actor, ordered, resolved.visibleProjectIds);
+    // Predecessors the person may not read are only counted, as on the detail page.
+    const visible = new Set(resolved.visibleProjectIds);
+    const shownPredecessors = predecessorRows.filter(row => visible.has(row.projectId) && shown.some(item => item.id === row.issueId));
+    const statusIds = [...new Set(shownPredecessors.map(row => row.statusId))];
+    const handlerIds = [...new Set(shownPredecessors.map(row => row.handlerId).filter((id): id is string => id !== null))];
+    const [statusNames, handlerNames] = await Promise.all([
+      statusIds.length ? db.select({ id: projectStatuses.id, name: projectStatuses.name }).from(projectStatuses)
+        .where(and(eq(projectStatuses.tenantId, actor.tenantId), inArray(projectStatuses.id, statusIds))) : Promise.resolve([]),
+      handlerIds.length ? db.select({ id: people.id, name: people.name }).from(people)
+        .where(and(eq(people.tenantId, actor.tenantId), inArray(people.id, handlerIds))) : Promise.resolve([]),
+    ]);
+    const statusName = new Map(statusNames.map(row => [row.id, row.name]));
+    const handlerName = new Map(handlerNames.map(row => [row.id, row.name]));
+    const shownById = new Map(shown.map(row => [row.id, row]));
+    return {
+      asOf: now.toISOString(),
+      today: calendar.today, weekEnd: calendar.weekEnd, timeZone: calendar.timeZone,
+      filters: parsed,
+      counts,
+      items: views.map(view => {
+        const row = shownById.get(view.id)!;
+        const all = predecessorsOf.get(view.id) ?? [];
+        const predecessors = all.filter(predecessor => visible.has(predecessor.projectId)).map(predecessor => ({
+          id: predecessor.id, key: predecessor.key, title: predecessor.title, projectId: predecessor.projectId, status: predecessor.status,
+          statusName: statusName.get(predecessor.statusId) ?? '', handlerId: predecessor.handlerId,
+          handlerName: predecessor.handlerId ? handlerName.get(predecessor.handlerId) ?? null : null,
+        }));
+        return { ...view, bucket: row.bucket, dueDate: row.dueDate, blocked: row.blocked, predecessors, hiddenPredecessors: all.length - predecessors.length };
+      }),
+      truncated: selected.length > shown.length,
     };
   }
 

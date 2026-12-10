@@ -3,11 +3,12 @@ import { Link, Navigate, useLocation, useSearchParams } from "react-router-dom";
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Banner, Button, Input, Select, Tag } from "@douyinfe/semi-ui";
 import { IconCalendarClock, IconRefresh, IconSearch } from "@douyinfe/semi-icons";
-import type { IssueStatus, PersonalWorkFocus, PersonalWorkItemView, PersonalWorkQuery, PersonalWorkRelation } from "@yfp/contracts";
+import { personalWorkBucketSchema, type IssueStatus, type PersonalWorkFocus, type PersonalWorkItemView, type PersonalWorkQuery, type PersonalWorkRelation } from "@yfp/contracts";
 import { EmptyPanel, IssueKey } from "@/components/states";
 import { useWorkContext, useWorkspace } from "@/components/workspace";
 import { useWorkspacePanel } from "@/components/workspace-panel";
 import { ItemStatusTag, WorkCard } from "@/components/work-view";
+import { MyDecisionItems, PersonalBucketList, type BucketFilter } from "@/components/personal-buckets";
 import { workApi } from "@/lib/work-api";
 import { formatDate, formatDateTime } from "@/lib/format";
 import "./workbench-page.css";
@@ -26,6 +27,14 @@ const groups: Array<{ key: string; label: string; statuses: IssueStatus[]; tone:
   { key: "finished", label: "已结束", statuses: ["done", "cancelled"], tone: "finished" },
 ];
 const openStatuses: IssueStatus[] = ["triage", "backlog", "planned", "active", "review"];
+type WorkbenchView = "buckets" | "board" | "arrangements" | "decisions";
+const views: Array<{ key: WorkbenchView; label: string }> = [
+  { key: "buckets", label: "按时间" }, { key: "board", label: "任务看板" }, { key: "arrangements", label: "工作安排" }, { key: "decisions", label: "待处理事项" },
+];
+/** The metric cards on top; each filters the list by time, or to the arrangements waiting on the person's confirmation. */
+const metricCards: Array<{ key: BucketFilter; label: string }> = [
+  { key: "overdue", label: "已延期" }, { key: "today", label: "今天" }, { key: "this_week", label: "本周" }, { key: "unscheduled", label: "未排期" }, { key: "pending", label: "待我确认" },
+];
 
 type CollectionQuery = Omit<PersonalWorkQuery, "page" | "pageSize">;
 function usePersonalItems(query: CollectionQuery, enabled: boolean) {
@@ -77,12 +86,16 @@ export function WorkbenchPage() {
   const panel = useWorkspacePanel();
   const queryClient = useQueryClient();
   const [params, setParams] = useSearchParams();
-  const view = params.get("view") === "arrangements" ? "arrangements" : "board";
   const projectId = params.get("project") || undefined;
   const rawRelation = params.get("relation");
   const relation: PersonalWorkRelation = rawRelation && Object.hasOwn(relations, rawRelation) ? rawRelation as PersonalWorkRelation : "all";
   const rawFocus = params.get("focus");
   const focus: PersonalWorkFocus = rawFocus && Object.hasOwn(focusLabels, rawFocus) ? rawFocus as PersonalWorkFocus : "all";
+  const rawView = params.get("view");
+  // Links that only carry a focus (from the Agent home page) keep opening the board they were made for.
+  const view: WorkbenchView = views.some(entry => entry.key === rawView) ? rawView as WorkbenchView : focus !== "all" ? "board" : "buckets";
+  const rawBucket = params.get("bucket");
+  const bucketFilter: BucketFilter | null = rawBucket === "pending" ? "pending" : personalWorkBucketSchema.safeParse(rawBucket).success ? rawBucket as BucketFilter : null;
   const search = (params.get("q") ?? "").trim().slice(0, 200);
   const [searchDraft, setSearchDraft] = useState(search);
   const [mobileGroup, setMobileGroup] = useState("waiting");
@@ -108,7 +121,13 @@ export function WorkbenchPage() {
   const finished = usePersonalItems({ ...base, status: groups[3].statuses }, view === "board");
   const arrangements = usePersonalItems({ ...base, relation: "assigned", sort: "schedule", status: openStatuses }, view === "arrangements");
   const summary = useQuery({ queryKey: ["personal-work-summary", projectId ?? null], queryFn: () => workApi.personalWorkSummary({ projectId }) });
-  const loadedItems = useMemo(() => view === "arrangements" ? arrangements.items : [...waiting.items, ...active.items, ...review.items, ...finished.items], [view, arrangements.items, waiting.items, active.items, review.items, finished.items]);
+  const buckets = useQuery({
+    queryKey: ["personal-work", "buckets", projectId ?? null, search],
+    queryFn: () => workApi.personalWorkBuckets({ projectId, search: search || undefined, limit: 500 }),
+    placeholderData: previous => previous,
+  });
+  const loadedItems = useMemo<PersonalWorkItemView[]>(() => view === "arrangements" ? arrangements.items : view === "board" ? [...waiting.items, ...active.items, ...review.items, ...finished.items] : view === "buckets" ? buckets.data?.items ?? [] : [],
+    [view, arrangements.items, waiting.items, active.items, review.items, finished.items, buckets.data]);
   useEffect(() => { panel.setLoadedItems(loadedItems); }, [loadedItems, panel.setLoadedItems]);
   useEffect(() => () => panel.setLoadedItems([]), [panel.setLoadedItems]);
   const projectNames = useMemo(() => {
@@ -124,6 +143,7 @@ export function WorkbenchPage() {
     }));
   }, [workProjects, projectAncestors]);
   const projects = workProjects.filter(project => !project.archived);
+  const managesProject = projects.some(project => project.role === "manager");
   const collections = [waiting, active, review, finished];
   const counts = summary.data?.counts;
   const attention: Array<{ key: PersonalWorkFocus; label: string; count: number }> = counts ? [
@@ -132,29 +152,44 @@ export function WorkbenchPage() {
     { key: "pending", label: "项安排待确认", count: counts.pendingConfirmation },
     { key: "review", label: "项任务待我审核", count: counts.review },
     { key: "conflict", label: "项安排存在冲突", count: counts.conflicts },
-    { key: "overdue", label: "项承诺已逾期", count: counts.overdue },
+    ...view === "buckets" ? [] : [{ key: "overdue" as const, label: "项承诺已逾期", count: counts.overdue }],
   ].filter(item => item.count > 0) as Array<{ key: PersonalWorkFocus; label: string; count: number }> : [];
   const refresh = () => {
     void queryClient.invalidateQueries({ queryKey: ["personal-work"] });
     void queryClient.invalidateQueries({ queryKey: ["personal-work-summary"] });
+    void queryClient.invalidateQueries({ queryKey: ["assistant", "management", "mine"] });
   };
+  const bucketCounts = buckets.data?.counts;
+  const metricCount = (key: BucketFilter) => !bucketCounts ? undefined : key === "pending" ? bucketCounts.pendingConfirmation : bucketCounts[key];
   const openDetail = (id: string) => panel.openDetail(id);
 
   return <div className="personal-workspace">
     <header className="personal-workspace__heading">
-      <div><h1>我的工作</h1><p className="personal-workspace__description">与你相关的任务与安排</p></div>
+      <div><h1>我的工作</h1><p className="personal-workspace__description">与你相关的未结束工作，按截止时间排好</p></div>
       <div className="personal-workspace__today"><span>{new Intl.DateTimeFormat("zh-CN", { month: "long", day: "numeric", weekday: "long" }).format(new Date())}</span><Button aria-label="刷新我的工作" icon={<IconRefresh />} theme="borderless" type="tertiary" onClick={refresh} /></div>
     </header>
-    {summary.isError ? <Banner fullMode={false} closeIcon={null} type="warning" description={<span>待办提醒暂时无法加载，仍可浏览任务。<Button size="small" theme="borderless" onClick={() => summary.refetch()}>重试</Button></span>} /> : attention.length > 0 ? <section className="personal-attention" aria-label="需要我处理"><span className="personal-attention__label">需要你处理</span>{attention.map(item => <Button key={item.key} data-tone={item.key} aria-pressed={focus === item.key} theme="borderless" onClick={() => { setMobileGroup(item.key === "review" ? "review" : item.key === "handling" || item.key === "claimable" ? "active" : "waiting"); update({ focus: focus === item.key ? null : item.key, relation: null, q: null, view: item.key === "pending" || item.key === "conflict" ? "arrangements" : null }); }}><strong>{item.count}</strong> {item.label}</Button>)}</section> : null}
+    {projects.length > 0 ? <section className="personal-metrics" aria-label="按时间统计">
+      {metricCards.map(card => <button aria-pressed={view === "buckets" && bucketFilter === card.key} className="personal-metric" data-tone={card.key} key={card.key} type="button"
+        onClick={() => update({ view: null, focus: null, relation: null, bucket: view === "buckets" && bucketFilter === card.key ? null : card.key })}>
+        <strong>{metricCount(card.key) ?? "—"}</strong><span>{card.label}</span>
+      </button>)}
+    </section> : null}
+    {view === "decisions" ? null : summary.isError ? <Banner fullMode={false} closeIcon={null} type="warning" description={<span>待办提醒暂时无法加载，仍可浏览任务。<Button size="small" theme="borderless" onClick={() => summary.refetch()}>重试</Button></span>} /> : attention.length > 0 ? <section className="personal-attention" aria-label="需要我处理"><span className="personal-attention__label">需要你处理</span>{attention.map(item => <Button key={item.key} data-tone={item.key} aria-pressed={focus === item.key} theme="borderless" onClick={() => { setMobileGroup(item.key === "review" ? "review" : item.key === "handling" || item.key === "claimable" ? "active" : "waiting"); update({ focus: focus === item.key ? null : item.key, relation: null, q: null, bucket: null, view: item.key === "pending" || item.key === "conflict" ? "arrangements" : "board" }); }}><strong>{item.count}</strong> {item.label}</Button>)}</section> : null}
     <div className="personal-workspace__toolbar">
-      <div className="personal-view-switch" role="group" aria-label="我的工作视图"><Button aria-pressed={view === "board"} onClick={() => update({ view: null, focus: null })} theme="borderless">任务看板</Button><Button aria-pressed={view === "arrangements"} onClick={() => update({ view: "arrangements", focus: null })} theme="borderless">工作安排</Button></div>
+      <div className="personal-view-switch" role="group" aria-label="我的工作视图">{views.filter(entry => entry.key !== "decisions" || managesProject).map(entry => <Button aria-pressed={view === entry.key} key={entry.key} onClick={() => update({ view: entry.key === "buckets" ? null : entry.key, focus: null, bucket: null })} theme="borderless">{entry.label}</Button>)}</div>
       <div className="personal-workspace__filters"><Input aria-label="搜索我的任务" className="personal-workspace__search" prefix={<IconSearch />} placeholder="搜索我的任务" value={searchDraft} onChange={setSearchDraft} maxLength={200} showClear /><Select className="personal-workspace__project" aria-label="筛选任务所属项目" filter value={projectId ?? ""} onChange={value => update({ project: value ? String(value) : null })} optionList={[{ value: "", label: "全部项目" }, ...projects.map(project => ({ value: project.id, label: projectNames.get(project.id) ?? project.name }))]} /></div>
     </div>
     <div className="personal-workspace__scope">
-      {view === "board" ? <div className="personal-relations" role="group" aria-label="任务与我的关系">{Object.entries(relations).map(([value, label]) => <Button key={value} size="small" theme="borderless" type="tertiary" aria-pressed={relation === value} onClick={() => update({ relation: value === "all" ? null : value, focus: null })}>{label}</Button>)}</div> : <p>只看分配给我的未结束任务，按计划和截止时间查看安排。</p>}
-      {focus !== "all" ? <Tag closable color="blue" onClose={() => update({ focus: null })}>{focusLabels[focus]}</Tag> : null}
+      {view === "buckets" ? <p>{bucketFilter ? `只看${metricCards.find(card => card.key === bucketFilter)?.label}的工作。` : "未结束的工作按承诺截止或目标日期（取较早的）分组，日期按团队时区计算。"}{buckets.data?.counts.blocked ? ` 其中 ${buckets.data.counts.blocked} 项被阻塞，可以催前序处理人。` : ""}</p>
+        : view === "decisions" ? <p>你负责处置的风险扫描结果。</p>
+        : view === "board" ? <div className="personal-relations" role="group" aria-label="任务与我的关系">{Object.entries(relations).map(([value, label]) => <Button key={value} size="small" theme="borderless" type="tertiary" aria-pressed={relation === value} onClick={() => update({ relation: value === "all" ? null : value, focus: null })}>{label}</Button>)}</div> : <p>只看分配给我的未结束任务，按计划和截止时间查看安排。</p>}
+      {focus !== "all" && view !== "buckets" ? <Tag closable color="blue" onClose={() => update({ focus: null })}>{focusLabels[focus]}</Tag> : null}
+      {bucketFilter && view === "buckets" ? <Tag closable color="blue" onClose={() => update({ bucket: null })}>{metricCards.find(card => card.key === bucketFilter)?.label}</Tag> : null}
     </div>
-    {projects.length === 0 ? <EmptyPanel title="还没有可参与的项目" description="获得项目资格后，与你相关的任务和工作安排会显示在这里。" action={<Link to="/projects">查看项目</Link>} /> : view === "board" ? <>
+    {projects.length === 0 ? <EmptyPanel title="还没有可参与的项目" description="获得项目资格后，与你相关的任务和工作安排会显示在这里。" action={<Link to="/projects">查看项目</Link>} />
+      : view === "buckets" ? <PersonalBucketList error={buckets.isError ? buckets.error : null} filter={bucketFilter} isPending={buckets.isPending} onRetry={() => void buckets.refetch()} projectNames={projectNames} view={buckets.data} />
+      : view === "decisions" ? <MyDecisionItems projectNames={projectNames} />
+      : view === "board" ? <>
       <Select className="personal-mobile-group" aria-label="选择任务状态分组" value={mobileGroup} onChange={value => setMobileGroup(String(value))} optionList={groups.map((group, index) => ({ value: group.key, label: `${group.label}${collections[index].total === undefined ? "" : ` · ${collections[index].total}`}` }))} />
       <div className="personal-board" role="region" aria-label="与我相关的任务看板">{groups.map((group, index) => {
         const collection = collections[index];

@@ -68,6 +68,7 @@ import {
   projectSeverityUpdateInputSchema,
   issueQuerySchema,
   issueUpdateInputSchema,
+  personalWorkBucketsQuerySchema,
   personalWorkQuerySchema,
   personalWorkSummaryQuerySchema,
   projectWorkSummariesQuerySchema,
@@ -266,6 +267,17 @@ function parsePersonalWorkQuery(query: Record<string, unknown>) {
     sort: scalarQueryValue(query, 'sort'),
     page: page === undefined ? undefined : Number(page),
     pageSize: pageSize === undefined ? undefined : Number(pageSize),
+  });
+}
+
+function parsePersonalWorkBucketsQuery(query: Record<string, unknown>) {
+  requireAllowedQueryKeys(query, { projectId: true, search: true, bucket: true, limit: true });
+  const limit = scalarQueryValue(query, 'limit');
+  return personalWorkBucketsQuerySchema.parse({
+    projectId: scalarQueryValue(query, 'projectId'),
+    search: scalarQueryValue(query, 'search'),
+    bucket: scalarQueryValue(query, 'bucket'),
+    limit: limit === undefined ? undefined : Number(limit),
   });
 }
 
@@ -688,6 +700,11 @@ export class WorkController {
   @Get('me/work')
   queryPersonalWork(@Req() request: Request, @Query() query: Record<string, unknown>) {
     return this.work.queryPersonalWork(this.auth.requireActor(request), parsePersonalWorkQuery(query));
+  }
+
+  @Get('me/work/buckets')
+  personalWorkBuckets(@Req() request: Request, @Query() query: Record<string, unknown>) {
+    return this.work.personalWorkBuckets(this.auth.requireActor(request), parsePersonalWorkBucketsQuery(query));
   }
 
   @Get('me/work/summary')

@@ -672,6 +672,35 @@ describe('Pi-backed persistent agent runtime', () => {
     expect(result.timeline.stages).toHaveLength(7);
   });
 
+  it('lists personal work with its bucket, due date and blocked mark, and one bucket on request', async () => {
+    const f = await fixture();
+    const backend = createBackend(runtime);
+    const agent = backend.get('agent');
+    const work = backend.get('work');
+    const ask = async (content: string) => {
+      const session = await agent.createSession(f.manager, { scope: personalScope, title: '我的工作' });
+      const submitted = await agent.sendMessage(f.manager, session.id, { content, clientMessageId: randomUUID(), expectedScopeVersion: session.scopeVersion });
+      await runAgentJob(agent, submitted.run.id);
+      await expect(agent.getRun(f.manager, submitted.run.id)).resolves.toMatchObject({ status: 'succeeded' });
+      return latestToolResult(provider.requests.at(-1)!);
+    };
+    const late = await work.createIssue(f.manager, f.projectId, { title: '早该交的', targetDate: '2020-01-02' });
+    await work.blockIssue(f.manager, late.id, { version: late.rowVersion, reason: '等供应商' });
+    const loose = await work.createIssue(f.manager, f.projectId, { title: '还没排期' });
+
+    provider.queueToolCall('work_list_personal_work', {});
+    provider.queueText('有一项已延期。');
+    const all = await ask('我手上的工作怎么样？') as { buckets: Record<string, number>; today: string; items: Array<{ id: string; bucket: string; dueDate: string | null; blocked: boolean }> };
+    expect(all.buckets).toMatchObject({ overdue: 1, unscheduled: 1, total: 2, blocked: 1 });
+    expect(all.today).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    expect(all.items.find(item => item.id === late.id)).toMatchObject({ bucket: 'overdue', dueDate: '2020-01-02', blocked: true });
+    expect(all.items.find(item => item.id === loose.id)).toMatchObject({ bucket: 'unscheduled', dueDate: null, blocked: false });
+
+    provider.queueToolCall('work_list_personal_work', { bucket: 'overdue' });
+    provider.queueText('就这一项。');
+    expect(await ask('哪些延期了？')).toMatchObject({ buckets: { overdue: 1 }, items: [{ id: late.id, bucket: 'overdue', blocked: true }] });
+  });
+
   it('saves a view from a structured query that runs to the same items as the same filters set by hand, and undoes it', async () => {
     const f = await fixture();
     const backend = createBackend(runtime);

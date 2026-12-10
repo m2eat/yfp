@@ -276,14 +276,32 @@ function useUnreadNotifications(): number {
   return notifications.data?.filter(notification => !notification.readAt).length ?? 0;
 }
 
+/**
+ * How many open work items the person handles now, for the badge on 我的工作; null when switched off in personal
+ * settings or unavailable. It shares 我的工作's own summary query, so the two agree.
+ */
+function useWorkBadge(): number | null {
+  const { session, workAvailable } = useWorkspace();
+  const enabled = workAvailable && session.preferences.workBadge;
+  const summary = useQuery({ queryKey: ["personal-work-summary", null], queryFn: () => workApi.personalWorkSummary({}), enabled, staleTime: 30_000, refetchInterval: 120_000 });
+  return enabled ? summary.data?.counts.handling ?? null : null;
+}
+
+function NavBadge({ count }: { count: number | null }) {
+  if (!count) return null;
+  return <span className="workspace-nav__badge" aria-label={`${count} 项待你处理`}>{count > 99 ? "99+" : count}</span>;
+}
+
 function WorkspaceNav() {
   const { rootProject, session } = useWorkspace();
   const { pathname } = useLocation();
   const entries = getWorkspaceNavigation(session);
+  const workBadge = useWorkBadge();
   const href = (entry: typeof entries[number]) => entry.projectScoped ? projectHref(entry.to, rootProject?.id ?? null) : entry.to;
   return <nav className="workspace-nav" aria-label="主导航">
     {entries.map(entry => <Link key={entry.to} className="workspace-nav__item" aria-current={pathActive(pathname, entry.activePaths) ? "page" : undefined} to={href(entry)}>
       <span className="workspace-nav__icon" aria-hidden="true">{navigationIcons[entry.to] ?? <IconGridView />}</span>{entry.label}
+      {entry.to === "/workbench" ? <NavBadge count={workBadge} /> : null}
     </Link>)}
   </nav>;
 }
@@ -293,10 +311,11 @@ function WorkspaceMobileNav() {
   const { pathname } = useLocation();
   const entries = getWorkspaceNavigation(session);
   const active = entries.find(entry => pathActive(pathname, entry.activePaths));
+  const workBadge = useWorkBadge();
   const href = (entry: typeof entries[number]) => entry.projectScoped ? projectHref(entry.to, rootProject?.id ?? null) : entry.to;
   return <div className="workspace-mobile-nav">
     <Dropdown clickToHide trigger="click" position="bottomLeft" render={<Dropdown.Menu>
-      {entries.map(entry => <Dropdown.Item key={entry.to} active={entry === active} icon={navigationIcons[entry.to]}><Link className="block w-full" to={href(entry)}>{entry.label}</Link></Dropdown.Item>)}
+      {entries.map(entry => <Dropdown.Item key={entry.to} active={entry === active} icon={navigationIcons[entry.to]}><Link className="flex w-full items-center gap-2" to={href(entry)}>{entry.label}{entry.to === "/workbench" ? <NavBadge count={workBadge} /> : null}</Link></Dropdown.Item>)}
       <Dropdown.Divider />
       <Dropdown.Item icon={<IconSetting />}><Link className="block w-full" to="/settings">个人设置</Link></Dropdown.Item>
       {session.isAdmin ? <Dropdown.Item icon={<IconShield />}><Link className="block w-full" to="/admin">后台管理</Link></Dropdown.Item> : null}

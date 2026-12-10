@@ -338,6 +338,8 @@ export type AgentAssistantProps = {
   workspaceToolbar?: ReactNode;
   /** A reference placed in the empty composer once, e.g. the task the person came from. `id` is `type/uuid`. */
   initialMention?: { id: string; label: string } | null;
+  /** The side tab to open first in the workspace presentation, e.g. `management` from 我的工作. */
+  initialContextTab?: string;
 };
 
 type DraftImage = AssistantImageInput & {
@@ -375,7 +377,7 @@ type PendingRunInput = {
 };
 
 
-export function AgentAssistant({ open, suggestedScope, presentation = 'panel', initialSessionId = null, onSessionChange, workspaceToolbar, initialMention = null }: AgentAssistantProps) {
+export function AgentAssistant({ open, suggestedScope, presentation = 'panel', initialSessionId = null, onSessionChange, workspaceToolbar, initialMention = null, initialContextTab }: AgentAssistantProps) {
   const { refreshSession, session: workspaceSession, workAuthorizationEpoch } = useWorkspace();
   const queryClient = useQueryClient();
   const [selectedSessionId, setSelectedSessionId] = useState<string | null>(initialSessionId);
@@ -967,6 +969,7 @@ export function AgentAssistant({ open, suggestedScope, presentation = 'panel', i
     modelsLoading={modelsQuery.isPending}
     open={open}
     presentation={presentation}
+    initialContextTab={initialContextTab}
     workspaceToolbar={workspaceToolbar}
     onAddImages={addDraftImages}
     onAddFiles={addDraftFiles}
@@ -1042,6 +1045,7 @@ type AssistantPanelProps = {
   modelsLoading: boolean;
   open: boolean;
   presentation: 'panel' | 'workspace';
+  initialContextTab?: string;
   workspaceToolbar?: ReactNode;
   onAddImages: (files: File[]) => void;
   onAddFiles: (files: File[]) => void;
@@ -1120,6 +1124,7 @@ function AssistantPanel({
   modelsLoading,
   open,
   presentation,
+  initialContextTab,
   workspaceToolbar,
   onAddImages,
   onAddFiles,
@@ -1166,9 +1171,9 @@ function AssistantPanel({
   const [historyOpen, setHistoryOpen] = useState(false);
   const [activityOpen, setActivityOpen] = useState(false);
   const [contextOpen, setContextOpen] = useState(false);
-  const [contextPanelOpen, setContextPanelOpen] = useState(readContextPanelOpen);
+  const [contextPanelOpen, setContextPanelOpen] = useState(() => Boolean(initialContextTab) || readContextPanelOpen());
   const [workspacePane, setWorkspacePane] = useState<'history' | 'conversation' | 'context'>('conversation');
-  const [workspaceContextTab, setWorkspaceContextTab] = useState('work');
+  const [workspaceContextTab, setWorkspaceContextTab] = useState(initialContextTab ?? 'work');
   const workspace = presentation === 'workspace';
   useEffect(() => {
     if (open) return;

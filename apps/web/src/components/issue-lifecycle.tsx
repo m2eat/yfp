@@ -41,23 +41,34 @@ export function WatchButton({ item }: { item: WorkItem }) {
 
 /** Nudge whoever handles the work item now, with a line of your own; once in 24 hours for each item. */
 export function NudgeButton({ item }: { item: WorkItem }) {
+  const recipient = item.handler ?? item.assignee;
+  if (item.status === "done" || item.status === "cancelled") return null;
+  return <NudgeIssueButton issueId={item.id} recipient={recipient} />;
+}
+
+/**
+ * Nudge the handler of a given open work item, such as the unfinished predecessor that blocks one's own work. `label`
+ * names the button when it is not about the item in front of the person.
+ */
+export function NudgeIssueButton({ issueId, recipient, label = "催办", subject }: {
+  issueId: string; recipient: { id: string; name: string } | null; label?: string; subject?: string;
+}) {
   const { session } = useWorkspace();
   const [open, setOpen] = useState(false);
-  const recipient = item.handler ?? item.assignee;
-  const status = useQuery({ queryKey: ["issue-nudge", item.id], queryFn: () => workApi.nudgeStatus(item.id), enabled: Boolean(recipient) });
-  const nudge = useMutation({ mutationFn: (message: string) => workApi.nudgeHandler(item.id, { message }, session.csrfToken) });
-  if (!recipient || recipient.id === session.person.id || item.status === "done" || item.status === "cancelled") return null;
-  const nextAllowedAt = status.data?.issueId === item.id ? status.data.nextAllowedAt : null;
+  const status = useQuery({ queryKey: ["issue-nudge", issueId], queryFn: () => workApi.nudgeStatus(issueId), enabled: Boolean(recipient) && recipient?.id !== session.person.id });
+  const nudge = useMutation({ mutationFn: (message: string) => workApi.nudgeHandler(issueId, { message }, session.csrfToken) });
+  if (!recipient || recipient.id === session.person.id) return null;
+  const nextAllowedAt = status.data?.issueId === issueId ? status.data.nextAllowedAt : null;
   return <>
     <Button disabled={Boolean(nextAllowedAt)} icon={<IconAlarm />} onClick={() => setOpen(true)} size="small" theme="borderless"
-      title={nextAllowedAt ? `已催办过，${formatDateTime(nextAllowedAt)} 之后可以再催` : `提醒${recipient.name}处理`}>催办</Button>
+      title={nextAllowedAt ? `已催办过，${formatDateTime(nextAllowedAt)} 之后可以再催` : `提醒${recipient.name}处理${subject ? `「${subject}」` : ""}`}>{label}</Button>
     {open ? <Modal bodyStyle={modalBodyStyle} centered closable={!nudge.isPending} footer={null} maskClosable={!nudge.isPending} onCancel={() => setOpen(false)}
       title={`催办${recipient.name}`} visible width={dialogWidth}>
       <Form<{ message?: string }> onSubmit={values => nudge.mutate(String(values.message ?? "").trim(), {
         onSuccess: result => { setOpen(false); void status.refetch(); Toast.success(`已提醒${result.recipientName}`); },
         onError: error => Toast.error(errorText(error, "催办没有发出，请稍后重试")),
       })}>
-        <p className="mb-2 text-sm text-muted-foreground">{recipient.name}会在站内和飞书收到提醒，看到是你发的。同一工作项 24 小时内只能催办一次。</p>
+        <p className="mb-2 text-sm text-muted-foreground">{subject ? `为「${subject}」提醒` : ""}{recipient.name}会在站内和飞书收到提醒，看到是你发的。同一工作项 24 小时内只能催办一次。</p>
         <Form.TextArea field="message" label="附言（可选）" maxLength={200} placeholder="例如：今天下班前能给个进展吗？" rows={2} />
         <div className="flex justify-end gap-2">
           <Button disabled={nudge.isPending} onClick={() => setOpen(false)} theme="borderless">取消</Button>

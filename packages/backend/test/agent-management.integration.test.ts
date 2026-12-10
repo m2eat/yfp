@@ -918,7 +918,10 @@ describe('项目管理风险工作流', () => {
     });
     expect(manual).toMatchObject({ source: 'manual', ownerId: f.manager.personId, status: 'open', objectId: issue.id });
     expect((await management.getAction(f.manager, manual.id)).events[0]).toMatchObject({ actorId: f.manager.personId, toStatus: 'open' });
+    // 我的工作 lists the open items the person owns, and nobody else's.
+    expect((await management.listMyActions(f.manager)).map(item => item.id)).toContain(manual.id);
     const other = await fixture();
+    expect((await management.listMyActions(other.manager)).map(item => item.id)).not.toContain(manual.id);
     await expect(management.createAction(other.manager, other.projectId, {
       kind: 'blocked', objectType: 'issue', objectId: issue.id, title: '无权引用',
       explanation: '不能通过人工发现绕过来源授权', ownerId: other.manager.personId,

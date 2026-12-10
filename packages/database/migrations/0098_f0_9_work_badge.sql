@@ -1,0 +1,1 @@
+ALTER TABLE "people" ADD COLUMN "work_badge" boolean DEFAULT true NOT NULL;

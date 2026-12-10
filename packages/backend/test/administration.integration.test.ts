@@ -771,6 +771,7 @@ describe('真实隔离数据库中的管理闭环', () => {
     })).rejects.toMatchObject({ status: 409 });
 
     const profile = await administration.getProfile(f.member);
+    expect(profile.workBadge).toBe(true);
     const savedProfile = await administration.updateProfile(f.member, {
       version: profile.rowVersion,
       name: '已保存的成员资料',
@@ -778,15 +779,17 @@ describe('真实隔离数据库中的管理闭环', () => {
       skills: ['PostgreSQL', 'TypeScript'],
       responsibilities: '维护项目交付闭环',
       defaultPage: 'projects',
+      workBadge: false,
     });
     expect(await administration.getProfile(f.member)).toMatchObject({
       person: { id: f.member.personId, name: '已保存的成员资料', jobTitle: '后端工程师' },
       defaultPage: 'projects',
+      workBadge: false,
       rowVersion: savedProfile.rowVersion,
     });
     expect(await auth.session(f.member, 'csrf-for-profile-check')).toMatchObject({
       person: { id: f.member.personId, name: '已保存的成员资料' },
-      preferences: { defaultPage: 'projects' },
+      preferences: { defaultPage: 'projects', workBadge: false },
     });
     await expect(administration.updateProfile(f.member, {
       version: profile.rowVersion,

@@ -1047,6 +1047,66 @@ describe('项目状态与状态历史', () => {
     expect((await work.queryPersonalWork(tester, { relation: 'handling' })).items.map(item => [item.id, item.relations])).toEqual([[claimed.id, ['handling']]]);
   });
 
+  it('我的工作分桶：按组织时区把每项未结束工作归入唯一的桶，标出阻塞与前序处理人，红点数与列表一致', async () => {
+    const f = await fixture(false);
+    const tester = await addMember(f, '测试工程师', ['tester']);
+    // Friday 2026-11-06 09:30 in Shanghai.
+    const now = new Date('2026-11-06T01:30:00Z');
+    const [project] = await runtime.db.select({ teamId: projects.teamId }).from(projects).where(eq(projects.id, f.projectId));
+    const row = (title: string, values: Partial<typeof issues.$inferInsert>) => ({
+      id: randomUUID(), tenantId: f.tenantId, projectId: f.projectId, teamId: project!.teamId, title, body: '', acceptance: '',
+      priority: 'medium' as const, kind: 'feature' as const, status: 'active' as const, assigneeId: f.employee.personId, assignmentStatus: 'accepted' as const, ...values,
+    });
+    const rows = {
+      // 11-05 23:00 in Shanghai: overdue there, but still "today" in New York (11-05 10:00 there, now 11-05 20:30).
+      overdue: row('昨晚到期', { committedDueAt: '2026-11-05T15:00:00Z' }),
+      // 11-06 00:30 in Shanghai: today, although the UTC date is 11-05.
+      today: row('今天到期', { committedDueAt: '2026-11-05T16:30:00Z', assigneeId: f.manager.personId, reviewerId: f.employee.personId }),
+      // The earlier of the two dates counts: the target date 11-08 (Sunday) beats the commitment on 11-12.
+      thisWeek: row('周日前', { targetDate: '2026-11-08', committedDueAt: '2026-11-12T02:00:00Z' }),
+      later: row('下周一', { targetDate: '2026-11-09', blockedReason: '等外部接口', assigneeId: f.manager.personId, reviewerId: f.employee.personId }),
+      unscheduled: row('没排期', { status: 'planned', assignmentStatus: 'pending_ack' }),
+      done: row('已完成的旧事', { status: 'done', targetDate: '2026-10-01' }),
+      predecessor: row('前序接口', { assigneeId: tester.personId, ownerId: tester.personId }),
+    };
+    await runtime.db.insert(issues).values(Object.values(rows));
+    await runtime.db.insert(issueDependencies).values({ tenantId: f.tenantId, issueId: rows.thisWeek.id, dependsOnIssueId: rows.predecessor.id, kind: 'blocks' });
+
+    const view = await work.personalWorkBuckets(f.employee, {}, { now });
+    expect(view).toMatchObject({ today: '2026-11-06', weekEnd: '2026-11-08', timeZone: 'Asia/Shanghai', truncated: false });
+    expect(view.items.map(item => [item.title, item.bucket, item.dueDate, item.blocked])).toEqual([
+      ['昨晚到期', 'overdue', '2026-11-05', false],
+      ['今天到期', 'today', '2026-11-06', false],
+      ['周日前', 'this_week', '2026-11-08', true],
+      ['下周一', 'later', '2026-11-09', true],
+      ['没排期', 'unscheduled', null, false],
+    ]);
+    expect(view.counts).toMatchObject({ overdue: 1, today: 1, this_week: 1, later: 1, unscheduled: 1, total: 5, pendingConfirmation: 1, blocked: 2, handling: 3 });
+    expect(view.items.find(item => item.id === rows.thisWeek.id)).toMatchObject({
+      predecessors: [{ id: rows.predecessor.id, title: '前序接口', status: 'active', handlerId: tester.personId, handlerName: '测试工程师' }], hiddenPredecessors: 0,
+    });
+
+    // The navigation count (the summary's "handling") is the list's own: the items the person handles now (the assignee
+    // while planned or active; the reviewer does not handle an active item).
+    const summary = await work.summarizePersonalWork(f.employee, {});
+    expect(summary.counts.handling).toBe(view.counts.handling);
+    expect(view.items.filter(item => item.handlerId === f.employee.personId).map(item => item.id).sort()).toEqual([rows.overdue.id, rows.thisWeek.id, rows.unscheduled.id].sort());
+
+    const onlyToday = await work.personalWorkBuckets(f.employee, { bucket: 'today' }, { now });
+    expect(onlyToday.items.map(item => item.id)).toEqual([rows.today.id]);
+    expect(onlyToday.counts.total).toBe(5);
+    const limited = await work.personalWorkBuckets(f.employee, { limit: 2 }, { now });
+    expect(limited).toMatchObject({ truncated: true, items: [{ id: rows.overdue.id }, { id: rows.today.id }] });
+
+    // The organization's time zone decides the day: in New York it is still 11-05, so last night's commitment is today.
+    await runtime.db.update(tenants).set({ timezone: 'America/New_York' }).where(eq(tenants.id, f.tenantId));
+    const newYork = await work.personalWorkBuckets(f.employee, {}, { now });
+    expect(newYork).toMatchObject({ today: '2026-11-05', weekEnd: '2026-11-08' });
+    expect(newYork.items.find(item => item.id === rows.overdue.id)?.bucket).toBe('today');
+    expect(newYork.items.find(item => item.id === rows.today.id)?.bucket).toBe('today');
+    await expect(work.personalWorkBuckets(f.outsider, {}, { now })).resolves.toMatchObject({ counts: { total: 0 }, items: [] });
+  });
+
   it('状态规则按顺序取第一条匹配的执行，以保存人的身份推进，免去执行人要求但保留门禁', async () => {
     const f = await fixture(false);
     const statuses = await work.listStatuses(f.manager, f.projectId);

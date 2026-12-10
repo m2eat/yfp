@@ -132,12 +132,37 @@ describe('daily digest', () => {
 
     const [text] = sentTexts();
     expect(sentTexts()).toHaveLength(1);
-    expect(text).toContain('王经理，早上好');
+    expect(text).toContain('王经理，早上好。与你相关的未结束工作 3 项：');
     expect(text).toContain('待你确认的安排 1 项：「补齐对账单导出」');
-    expect(text).toContain('承诺已逾期 1 项：「接入新支付网关」');
     expect(text).toContain('待你审核 1 项：「评审退款流程方案」');
     expect(text).toContain('待你处理 2 项');
+    // Organized by bucket against the digest's own day: the 11-01 commitment is overdue on 11-06.
+    expect(text).toContain('· 已延期 1 项：「接入新支付网关」');
+    expect(text).toContain('· 未排期 2 项');
+    expect(text.indexOf('已延期')).toBeLessThan(text.indexOf('需要你动手的：'));
     const rows = await runtime.db.select().from(feishuDailyDigests).where(eq(feishuDailyDigests.tenantId, f.tenantId));
     expect(Object.fromEntries(rows.map(row => [row.personId, row.status]))).toEqual({ [f.manager]: 'sent', [f.idle]: 'skipped' });
+  });
+
+  it('tells the open work by bucket against the digest day, with titles for the near buckets and blocked marks', async () => {
+    const f = await fixture();
+    const [project] = await runtime.db.select({ id: projects.id, teamId: projects.teamId }).from(projects).where(eq(projects.tenantId, f.tenantId));
+    const issue = (title: string, values: Partial<typeof issues.$inferInsert>) => ({
+      id: randomUUID(), tenantId: f.tenantId, projectId: project!.id, teamId: project!.teamId, title, ownerId: f.manager, status: 'active' as const, ...values,
+    });
+    await runtime.db.insert(issues).values([
+      issue('今天要交的报表', { targetDate: '2026-11-06' }),
+      // 2026-11-06 is a Friday; Sunday 11-08 is still this week, Monday 11-09 is not.
+      issue('周日前的复盘', { targetDate: '2026-11-08', blockedReason: '等法务确认' }),
+      issue('下周的迁移', { targetDate: '2026-11-09' }),
+    ]);
+    const { text } = await digest.compose({ tenantId: f.tenantId, personId: f.manager }, '2026-11-06');
+    expect(text).toContain('与你相关的未结束工作 6 项：');
+    expect(text).toContain('· 今天到期 1 项：「今天要交的报表」');
+    expect(text).toContain('· 本周到期 1 项：「周日前的复盘」（被阻塞）');
+    expect(text).toContain('· 之后到期 1 项');
+    expect(text).toContain('· 其中被阻塞 1 项');
+    const order = ['已延期', '今天到期', '本周到期', '之后到期', '未排期'].map(label => text!.indexOf(label));
+    expect([...order].sort((a, b) => a - b)).toEqual(order);
   });
 });

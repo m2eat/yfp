@@ -128,6 +128,7 @@ async function workContext(member: AuthenticatedMember): Promise<WorkContextResp
 }
 
 async function cleanupTenant(tenantId: string): Promise<void> {
+  await runtime.pool.query('delete from issues where tenant_id=$1', [tenantId]);
   await runtime.pool.query('delete from sessions where tenant_id=$1', [tenantId]);
   await runtime.pool.query('delete from role_grants where tenant_id=$1', [tenantId]);
   await runtime.pool.query('delete from memberships where tenant_id=$1', [tenantId]);
@@ -181,6 +182,23 @@ describe('session and work context HTTP boundary', () => {
     expect(disclosedIds).not.toContain(fixture.siblingProjectId);
     expect(disclosedIds).not.toContain(fixture.unrelatedProjectId);
     expect(disclosedIds).not.toContain(fixture.otherTenantProjectId);
+  });
+
+  it('serves 我的工作 buckets, the navigation count preference and the person\'s open decision items', async () => {
+    const fixture = await scopedFixture();
+    const session = await (await fetch(`${origin}/api/v1/session`, { headers: { cookie: fixture.cookie } })).json() as { preferences: { workBadge: boolean } };
+    expect(session.preferences.workBadge).toBe(true);
+    await runtime.pool.query("insert into issues(id,tenant_id,project_id,team_id,title,owner_id,target_date) select $1,$2,$3,team_id,'去年的事',$4,'2020-01-01' from projects where id=$3", [
+      randomUUID(), fixture.tenantId, fixture.authorizedProjectId, fixture.personId,
+    ]);
+    const response = await fetch(`${origin}/api/v1/me/work/buckets?limit=10`, { headers: { cookie: fixture.cookie } });
+    expect(response.status).toBe(200);
+    const buckets = await response.json() as { counts: Record<string, number>; items: Array<{ title: string; bucket: string }> };
+    expect(buckets.counts).toMatchObject({ overdue: 1, total: 1 });
+    expect(buckets.items).toEqual([expect.objectContaining({ title: '去年的事', bucket: 'overdue' })]);
+    const actions = await fetch(`${origin}/api/v1/assistant/my-actions`, { headers: { cookie: fixture.cookie } });
+    expect(actions.status).toBe(200);
+    expect(await actions.json()).toEqual([]);
   });
 
   it('drops revoked and expired scope immediately and refuses an inactive identity', async () => {

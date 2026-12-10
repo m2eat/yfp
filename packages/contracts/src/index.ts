@@ -160,6 +160,21 @@ export const personalWorkQuerySchema = personalWorkSummaryQuerySchema.extend({
   sort: z.enum(['updated', 'schedule']).default('updated'),
   page: z.number().int().positive().default(1), pageSize: z.number().int().min(1).max(100).default(20),
 }).strict();
+/**
+ * 我的工作 buckets, in the order an item is tried: its due date (the earlier of the committed due date, as a local date,
+ * and the target date) before today, today, later this week (through Sunday), later still, or no due date at all.
+ */
+export const personalWorkBuckets = ['overdue', 'today', 'this_week', 'later', 'unscheduled'] as const;
+export const personalWorkBucketSchema = z.enum(personalWorkBuckets);
+export const personalWorkBucketLabels: Record<(typeof personalWorkBuckets)[number], string> = {
+  overdue: '已延期', today: '今天', this_week: '本周', later: '之后', unscheduled: '未排期',
+};
+export const personalWorkBucketsQuerySchema = z.object({
+  projectId: idSchema.optional(), search: text(200).optional(),
+  /** Only the items of this bucket; the counts still cover every bucket. */
+  bucket: personalWorkBucketSchema.optional(),
+  limit: z.number().int().min(1).max(500).default(200),
+}).strict();
 export const capacityInputSchema = z.object({
   personId: idSchema, weekStart: weekSchema, grossHours: hours,
   unavailableHours: hours, fixedHours: hours, bufferHours: hours,
@@ -265,6 +280,8 @@ export const profileUpdateInputSchema = z.object({
   skills: z.array(text(80).min(1)).max(30), responsibilities: text(2000),
   skillLevels: skillLevelsSchema.optional(),
   defaultPage: z.enum(['agent', 'home', 'projects', 'tasks']),
+  /** Show the count of work waiting on the person beside 我的工作; left out, it stays as it was. */
+  workBadge: z.boolean().optional(),
 }).strict();
 export const positionInputSchema = z.object({
   name: text(60).min(1), description: text(500), defaultDuties: z.array(dutySchema).max(6),
@@ -451,7 +468,7 @@ export type DepartmentView = {
   memberCount: number; active: boolean;
 };
 export type ProfileSettingsView = {
-  person: PersonView; rowVersion: number; defaultPage: 'agent' | 'home' | 'projects' | 'tasks';
+  person: PersonView; rowVersion: number; defaultPage: 'agent' | 'home' | 'projects' | 'tasks'; workBadge: boolean;
 };
 export type DirectoryPage = { items: AdminPersonView[]; total: number };
 export type WorkContextView = {
@@ -460,7 +477,7 @@ export type WorkContextView = {
 };
 export type SessionView = {
   person: PersonView; tenant: { id: string; name: string; timezone: string };
-  isAdmin: boolean; preferences: { defaultPage: 'agent' | 'home' | 'projects' | 'tasks' };
+  isAdmin: boolean; preferences: { defaultPage: 'agent' | 'home' | 'projects' | 'tasks'; workBadge: boolean };
   csrfToken: string; integrations: { feishu: boolean; model: boolean };
   /** Cross-cutting capabilities from the person's roles; business data access is checked per resource. */
   capabilities: import('./access.js').AccessCapability[];
@@ -568,6 +585,34 @@ export type PersonalWorkQuery = z.output<typeof personalWorkQuerySchema>;
 export type PersonalWorkSummaryQuery = z.output<typeof personalWorkSummaryQuerySchema>;
 export type PersonalWorkItemView = IssueView & { relations: Array<Exclude<PersonalWorkRelation, 'all'>> };
 export type PersonalWorkQueryView = { asOf: string; filters: PersonalWorkQuery; total: number; items: PersonalWorkItemView[] };
+export type PersonalWorkBucket = z.output<typeof personalWorkBucketSchema>;
+export type PersonalWorkBucketsQuery = z.output<typeof personalWorkBucketsQuerySchema>;
+/** An unfinished hard predecessor of a blocked item, with whoever handles it now (the one to nudge). */
+export type PersonalWorkPredecessor = {
+  id: string; key: string; title: string; projectId: string; status: IssueStatus; statusName: string;
+  handlerId: string | null; handlerName: string | null;
+};
+export type PersonalWorkBucketItem = PersonalWorkItemView & {
+  bucket: PersonalWorkBucket;
+  /** The local date the bucket was taken from; null when unscheduled. */
+  dueDate: string | null;
+  /** An unfinished hard predecessor, or a recorded reason for being blocked. */
+  blocked: boolean;
+  /** The unfinished hard predecessors the person may see; `hiddenPredecessors` counts the others. */
+  predecessors: PersonalWorkPredecessor[]; hiddenPredecessors: number;
+};
+export type PersonalWorkBucketsView = {
+  asOf: string;
+  /** The day and week the buckets were taken against, in `timeZone`. */
+  today: string; weekEnd: string; timeZone: string;
+  filters: PersonalWorkBucketsQuery;
+  /** Over all of the person's open work in scope, whatever `bucket` and `limit` select. */
+  counts: Record<PersonalWorkBucket, number> & { total: number; pendingConfirmation: number; handling: number; blocked: number };
+  /** In bucket order, then by due date, priority and last update; at most `limit`. */
+  items: PersonalWorkBucketItem[];
+  /** More items matched than `limit` returned. */
+  truncated: boolean;
+};
 export type PersonalWorkSummaryView = {
   asOf: string; total: number; byStatus: Record<IssueStatus, number>;
   counts: { open: number; pendingConfirmation: number; review: number; conflicts: number; overdue: number; handling: number; claimable: number };

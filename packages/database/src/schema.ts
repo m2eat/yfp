@@ -17,6 +17,8 @@ export const people = pgTable('people', {
   responsibilities: text().notNull().default(''), active: boolean().notNull().default(true),
   rowVersion: integer('row_version').notNull().default(1),
   defaultPage: text('default_page').$type<'agent' | 'home' | 'projects' | 'tasks'>().notNull().default('agent'),
+  /** Whether the 我的工作 navigation entry shows how many open work items the person handles now. */
+  workBadge: boolean('work_badge').notNull().default(true),
   /** Primary department, taken from the directory. */
   departmentId: uuid('department_id'),
   /** Direct manager; `directory` follows the Feishu leader on every sync, `manual` keeps an administrator's choice. */

@@ -951,6 +951,7 @@ export class AdministrationService {
       person: toPersonView(person),
       rowVersion: person.rowVersion,
       defaultPage: person.defaultPage,
+      workBadge: person.workBadge,
     };
   }
 
@@ -973,6 +974,7 @@ export class AdministrationService {
         skillLevels: normalizeSkillLevels(parsed.skills, parsed.skillLevels ?? current.skillLevels),
         responsibilities: parsed.responsibilities,
         defaultPage: parsed.defaultPage,
+        ...(parsed.workBadge !== undefined ? { workBadge: parsed.workBadge } : {}),
         rowVersion: sql`${people.rowVersion} + 1`,
       }).where(and(
         eq(people.tenantId, actor.tenantId),
@@ -985,6 +987,7 @@ export class AdministrationService {
         person: toPersonView(updated),
         rowVersion: updated.rowVersion,
         defaultPage: updated.defaultPage,
+        workBadge: updated.workBadge,
       };
     });
   }

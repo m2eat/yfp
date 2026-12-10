@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { closeRuntime, createRuntime, domainEvents, memberships, people, projects, roleGrants, teams, tenants, type Runtime } from '@yfp/database';
 import { and, eq, sql } from 'drizzle-orm';
-import { workScenarioDefaults, type Actor, type IssueView, type ThreadCommentView } from '@yfp/contracts';
+import { workScenarioDefaults, type Actor, type IssueBatchResult, type IssueView, type ThreadCommentView } from '@yfp/contracts';
+import { mergeLabels } from '../src/work-commands.js';
 import { createBackend, type BackendAssembly } from '../src/modules.js';
 import { projectGrant } from '../../../test/authorization-fixtures.js';
 import { clearTestModuleState } from './module-fixtures.js';
@@ -222,28 +223,112 @@ describe('confirmation commands', () => {
     await expect(commands().confirm(stranger, another.id)).rejects.toMatchObject({ code: 'COMMAND_ACTIVITY_NOT_FOUND' });
   });
 
-  it('applies a batch atomically and returns a failed confirmation to pending', async () => {
+  it('applies an Agent batch item by item after confirmation, leaving a stale item as it was', async () => {
     const f = await simpleFixture();
     const first = await f.create('甲'), second = await f.create('乙');
-    const pending = await commands().prepare(f.manager, 'work.batch_update_issues', { items: [
-      { issueId: first.id, changes: { version: first.rowVersion, priority: 'high' } },
-      { issueId: second.id, changes: { version: second.rowVersion, priority: 'high' } },
-    ] }, agent());
-    expect(pending.summary).toBe('批量修改 2 个工作项：「甲」、「乙」');
+    const items = (a: IssueView, b: IssueView) => [
+      { issueId: a.id, version: a.rowVersion, changes: { priority: 'high' } },
+      { issueId: b.id, version: b.rowVersion, changes: { priority: 'high' } },
+    ];
+    await expect(commands().execute(f.manager, 'work.batch_update_issues', { items: items(first, second) }, agent()))
+      .rejects.toMatchObject({ code: 'COMMAND_CONFIRMATION_REQUIRED' });
+    const pending = await commands().prepare(f.manager, 'work.batch_update_issues', { items: items(first, second) }, agent());
+    expect(pending.summary).toBe('批量修改 2 个工作项：「甲」、「乙」。逐项生效，失败的项保持原状');
 
     await work().updateIssue(f.manager, second.id, { version: second.rowVersion, title: '乙（人工改过）' });
-    await expect(commands().confirm(f.manager, pending.id)).rejects.toMatchObject({ code: 'ISSUE_VERSION_CONFLICT' });
-    expect(await work().getIssue(f.manager, first.id)).toMatchObject({ priority: 'medium', rowVersion: first.rowVersion });
-    expect((await commands().listActivities(f.manager)).find(item => item.id === pending.id)).toMatchObject({ status: 'pending' });
-    await commands().reject(f.manager, pending.id);
+    const { result, activity } = await commands().confirm<IssueBatchResult>(f.manager, pending.id);
+    expect(result).toMatchObject({ succeeded: 1, failed: 1, items: [
+      { issueId: first.id, ok: true, issue: { priority: 'high' } },
+      { issueId: second.id, ok: false, error: { code: 'ISSUE_VERSION_CONFLICT' } },
+    ] });
+    expect(activity).toMatchObject({ status: 'executed', summary: '批量修改 2 个工作项：1 项成功，1 项未成功' });
+    expect(await work().getIssue(f.manager, second.id)).toMatchObject({ priority: 'medium', title: '乙（人工改过）' });
+    const [event] = await runtime.db.select().from(domainEvents).where(and(eq(domainEvents.type, 'work.update_issue'), sql`${domainEvents.subject}->>'id' = ${first.id}`));
+    expect(event).toMatchObject({ via: 'ui', payload: { batchActivityId: activity.id, confirmedAgentAction: true } });
+  });
 
-    const current = await work().getIssue(f.manager, second.id);
-    const retry = await commands().prepare(f.manager, 'work.batch_update_issues', { items: [
-      { issueId: first.id, changes: { version: first.rowVersion, priority: 'high' } },
-      { issueId: second.id, changes: { version: current.rowVersion, priority: 'high' } },
-    ] }, agent());
-    const { result } = await commands().confirm<IssueView[]>(f.manager, retry.id);
-    expect(result.map(issue => issue.priority)).toEqual(['high', 'high']);
+  it('limits an Agent batch to 20 items and still asks for confirmation, while the UI runs up to 100 directly', async () => {
+    const f = await simpleFixture();
+    const created: IssueView[] = [];
+    for (let index = 0; index < 21; index += 1) created.push(await f.create(`事项 ${index + 1}`));
+    const items = created.map(issue => ({ issueId: issue.id, version: issue.rowVersion, changes: { priority: 'low' } }));
+    await expect(commands().prepare(f.manager, 'work.batch_update_issues', { items }, agent())).rejects.toMatchObject({ code: 'BATCH_TOO_LARGE' });
+    const pending = await commands().prepare(f.manager, 'work.batch_update_issues', { items: items.slice(0, 20) }, agent());
+    expect(pending).toMatchObject({ status: 'pending' });
+    expect(await work().getIssue(f.manager, created[0]!.id)).toMatchObject({ priority: 'medium' });
+    await commands().reject(f.manager, pending.id);
+    const tooMany = Array.from({ length: 101 }, () => ({ issueId: randomUUID(), version: 1, changes: { priority: 'low' } }));
+    await expect(commands().execute(f.manager, 'work.batch_update_issues', { items: tooMany }, { kind: 'ui' })).rejects.toThrow();
+  });
+
+  it('changes 50 items from the UI with one activity and one domain event per item', async () => {
+    const f = await simpleFixture();
+    const created: IssueView[] = [];
+    for (let index = 0; index < 50; index += 1) created.push(await f.create(`批量 ${index + 1}`));
+    const tagged = await work().updateIssue(f.manager, created[0]!.id, { version: created[0]!.rowVersion, labels: ['旧标签', '保留'] });
+    created[0] = tagged;
+    const { result, activity } = await commands().execute<IssueBatchResult>(f.manager, 'work.batch_update_issues', {
+      items: created.map(issue => ({ issueId: issue.id, version: issue.rowVersion, changes: { priority: 'high' }, addLabels: ['新标签'], removeLabels: ['旧标签'] })),
+    }, { kind: 'ui' });
+    expect(result).toMatchObject({ succeeded: 50, failed: 0 });
+    expect(activity).toMatchObject({ command: 'work.batch_update_issues', via: 'ui', summary: '批量修改 50 个工作项：50 项成功' });
+    expect(await work().getIssue(f.manager, created[0]!.id)).toMatchObject({ priority: 'high', labels: ['保留', '新标签'] });
+    expect(await work().getIssue(f.manager, created[1]!.id)).toMatchObject({ priority: 'high', labels: ['新标签'] });
+
+    const records = await runtime.pool.query<{ subject: { id: string }; summary: string; command: string }>(
+      "select subject, summary, command from command_activities where tenant_id=$1 and command='work.update_issue'", [f.manager.tenantId],
+    );
+    expect(records.rows).toHaveLength(50);
+    expect(new Set(records.rows.map(row => row.subject.id))).toEqual(new Set(created.map(issue => issue.id)));
+    expect(records.rows.find(row => row.subject.id === created[1]!.id)?.summary).toBe('批量修改工作项「批量 2」的 优先级、标签');
+    const events = await runtime.db.select().from(domainEvents).where(and(eq(domainEvents.tenantId, f.manager.tenantId), eq(domainEvents.type, 'work.update_issue')));
+    expect(events).toHaveLength(50);
+    expect(await runtime.db.select().from(domainEvents).where(and(eq(domainEvents.tenantId, f.manager.tenantId), eq(domainEvents.type, 'work.batch_update_issues')))).toEqual([]);
+  });
+
+  it('moves several items through their gates one by one, leaving the blocked one where it was with its reasons', async () => {
+    const f = await simpleFixture();
+    const started: IssueView[] = [];
+    for (const title of ['甲', '乙', '丙']) {
+      const issue = await f.create(title);
+      const assigned = await work().assignSimpleIssue(f.manager, issue.id, { version: issue.rowVersion, personId: f.member.personId, reason: '负责' });
+      const accepted = await work().respondToIssue(f.member, assigned.id, { version: assigned.rowVersion, response: 'accept', note: '' });
+      started.push(await work().transitionIssue(f.member, accepted.id, { version: accepted.rowVersion, status: 'active' }));
+    }
+    started[1] = await work().blockIssue(f.member, started[1]!.id, { version: started[1]!.rowVersion, reason: '等待确认' });
+    const { result } = await commands().execute<IssueBatchResult>(f.member, 'work.batch_update_issues', {
+      items: started.map(issue => ({ issueId: issue.id, version: issue.rowVersion, transition: { status: 'done' } })),
+    }, { kind: 'ui' });
+    expect(result).toMatchObject({ succeeded: 2, failed: 1, items: [
+      { ok: true, issue: { status: 'done' } },
+      { ok: false, error: { code: 'TRANSITION_BLOCKED', blockers: [expect.objectContaining({ code: 'ISSUE_BLOCKED' })] } },
+      { ok: true, issue: { status: 'done' } },
+    ] });
+    expect(await work().getIssue(f.member, started[1]!.id)).toMatchObject({ status: 'active', rowVersion: started[1]!.rowVersion });
+  });
+
+  it('refuses a member item by item when the batch changes fields only a manager may change', async () => {
+    const f = await simpleFixture();
+    const own = await f.create('成员的');
+    const assigned = await work().assignSimpleIssue(f.manager, own.id, { version: own.rowVersion, personId: f.member.personId, reason: '负责' });
+    const mine = await work().respondToIssue(f.member, assigned.id, { version: assigned.rowVersion, response: 'accept', note: '' });
+    const others = await f.create('他人的');
+    const { result } = await commands().execute<IssueBatchResult>(f.member, 'work.batch_update_issues', { items: [
+      { issueId: mine.id, version: mine.rowVersion, transition: { status: 'active' } },
+      { issueId: others.id, version: others.rowVersion, changes: { priority: 'urgent' } },
+    ] }, { kind: 'ui' });
+    expect(result).toMatchObject({ succeeded: 1, failed: 1, items: [
+      { issueId: mine.id, ok: true, issue: { status: 'active' } },
+      { issueId: others.id, ok: false, error: { code: 'MANAGER_ROLE_REQUIRED' } },
+    ] });
+    expect(await work().getIssue(f.manager, others.id)).toMatchObject({ priority: 'medium', rowVersion: others.rowVersion });
+  });
+
+  it('adds and takes off labels without touching the others, and refuses an item that would carry more than ten', () => {
+    expect(mergeLabels(['前端', '紧急'], ['后端', '前端'], ['紧急'])).toEqual(['前端', '后端']);
+    expect(mergeLabels(['Bug'], ['bug'], [])).toEqual(['Bug']);
+    expect(mergeLabels(['甲'], ['乙'], ['乙'])).toEqual(['甲']);
+    expect(() => mergeLabels(Array.from({ length: 10 }, (_, index) => `标签${index}`), ['第十一'], [])).toThrow(expect.objectContaining({ code: 'ISSUE_LABELS_TOO_MANY' }));
   });
 
   it('puts an item under a parent and, on undo, back under the one it had while nothing changed since', async () => {

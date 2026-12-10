@@ -13,14 +13,21 @@ import {
   setIssueParentInputSchema,
   simpleIssueAssignmentInputSchema,
   transitionInputSchema,
+  issueBatchInputSchema,
+  ISSUE_BATCH_AGENT_LIMIT,
+  type Actor,
+  type IssueBatchItemResult,
+  type IssueBatchResult,
+  type issueBatchItemSchema,
   type IssueView,
+  type TransitionBlocker,
   type ResourceRef,
   type ThreadCommentView,
 } from '@yfp/contracts';
 import type { Runtime } from '@yfp/database';
 import { z } from 'zod';
 import type { CollaborationService } from './collaboration.js';
-import type { CommandDefinition } from './commands.js';
+import type { CommandDefinition, CommandOutcomeItem } from './commands.js';
 import { DomainError } from './errors.js';
 import { tenantTransaction } from './tenant-transaction.js';
 import type { WorkService } from './work.js';
@@ -38,10 +45,7 @@ export const claimIssueCommandInput = z.object({ issueId: id, claim: claimIssueI
 export const sendBackIssueCommandInput = z.object({ issueId: id, sendBack: sendBackIssueInputSchema }).strict();
 export const reorderIssueCommandInput = z.object({ issueId: id, place: reorderIssueInputSchema }).strict();
 export const assignSimpleIssueCommandInput = z.object({ issueId: id, assignment: simpleIssueAssignmentInputSchema }).strict();
-export const batchUpdateIssuesCommandInput = z.object({
-  items: z.array(z.object({ issueId: id, changes: issueUpdateInputSchema }).strict()).min(1).max(20)
-    .refine(items => new Set(items.map(item => item.issueId)).size === items.length, '同一工作项不能重复出现'),
-}).strict();
+export const batchUpdateIssuesCommandInput = issueBatchInputSchema;
 export const setParentCommandInput = z.object({ issueId: id, parent: setIssueParentInputSchema }).strict();
 export const splitIssueCommandInput = z.object({
   parentId: id,
@@ -287,30 +291,50 @@ export function createWorkCommands(runtime: Runtime, work: WorkService, collabor
     },
   };
 
-  const batchUpdateIssues: CommandDefinition<z.output<typeof batchUpdateIssuesCommandInput>, IssueView[]> = {
+  // Each item on its own, in its own transaction: an item that fails stays as it was and the others still change.
+  // The UI runs it directly with up to ISSUE_BATCH_LIMIT items; the Agent prepares at most ISSUE_BATCH_AGENT_LIMIT for confirmation.
+  const batchUpdateIssues: CommandDefinition<z.output<typeof batchUpdateIssuesCommandInput>, IssueBatchResult> = {
     name: 'work.batch_update_issues',
     owner: 'work',
     risk: 'confirm',
     input: batchUpdateIssuesCommandInput,
     async preview(actor, input) {
+      if (input.items.length > ISSUE_BATCH_AGENT_LIMIT) {
+        throw new DomainError(409, 'BATCH_TOO_LARGE', `经由 Agent 的批量操作每次最多 ${ISSUE_BATCH_AGENT_LIMIT} 项`);
+      }
       const issues = await Promise.all(input.items.map(item => work.getIssue(actor, item.issueId)));
       const projectIds = new Set(issues.map(issue => issue.projectId));
       if (projectIds.size !== 1) throw new DomainError(409, 'BATCH_SCOPE_MIXED', '批量修改只能针对同一项目的工作项');
-      const stale = issues.find((issue, index) => issue.rowVersion !== input.items[index]!.changes.version);
+      const stale = issues.find((issue, index) => issue.rowVersion !== input.items[index]!.version);
       if (stale) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', `工作项「${stale.title}」已变更，请刷新后重试`);
-      return { subject: projectRef(issues[0]!.projectId), summary: batchSummary(issues) };
+      const moves = input.items.some(item => item.transition);
+      return {
+        subject: projectRef(issues[0]!.projectId),
+        summary: `${batchSummary(issues, moves)}${moves ? '。逐项检查流转条件，未满足的项保持原状' : '。逐项生效，失败的项保持原状'}`,
+      };
     },
-    async execute(actor, input) {
-      // All or nothing: nested service transactions reuse this one.
-      const updated = await tenantTransaction(runtime, actor, 'work', 'work.batch_update_issues', async () => {
-        const results: IssueView[] = [];
-        for (const item of input.items) results.push(await work.updateIssue(actor, item.issueId, item.changes));
-        if (new Set(results.map(issue => issue.projectId)).size !== 1) {
-          throw new DomainError(409, 'BATCH_SCOPE_MIXED', '批量修改只能针对同一项目的工作项');
+    async execute(actor, input, via) {
+      const run = via.kind === 'agent' ? via.run : undefined;
+      const results: IssueBatchItemResult[] = [];
+      const records: CommandOutcomeItem[] = [];
+      for (const item of input.items) {
+        try {
+          const { issue, command, summary } = await applyBatchItem(runtime, work, actor, item, run);
+          results.push({ issueId: item.issueId, ok: true, issue });
+          records.push({ command, subject: issueRef(issue.id), summary });
+        } catch (error) {
+          results.push({ issueId: item.issueId, ok: false, error: batchItemError(error) });
         }
-        return results;
-      });
-      return { result: updated, subject: projectRef(updated[0]!.projectId), summary: batchSummary(updated) };
+      }
+      const changed = results.flatMap(result => result.ok ? [result.issue] : []);
+      const succeeded = changed.length, failed = results.length - succeeded;
+      const moves = input.items.some(item => item.transition);
+      return {
+        result: { items: results, succeeded, failed },
+        subject: changed[0] ? projectRef(changed[0].projectId) : issueRef(input.items[0]!.issueId),
+        summary: `${moves ? '批量流转' : '批量修改'} ${results.length} 个工作项：${succeeded} 项成功${failed ? `，${failed} 项未成功` : ''}`,
+        items: records,
+      };
     },
   };
 
@@ -361,7 +385,77 @@ function splitSummary(parent: Pick<IssueView, 'title'>, titles: readonly string[
   return `在「${parent.title}」下拆出 ${titles.length} 个子项：${shown}${titles.length > 3 ? ' 等' : ''}`;
 }
 
-function batchSummary(issues: readonly IssueView[]): string {
+function batchSummary(issues: readonly IssueView[], moves = false): string {
   const titles = issues.slice(0, 3).map(issue => `「${issue.title}」`).join('、');
-  return `批量修改 ${issues.length} 个工作项：${titles}${issues.length > 3 ? ' 等' : ''}`;
+  return `${moves ? '批量流转' : '批量修改'} ${issues.length} 个工作项：${titles}${issues.length > 3 ? ' 等' : ''}`;
+}
+
+type BatchItem = z.output<typeof issueBatchItemSchema>;
+
+const batchFieldNames: Record<keyof NonNullable<BatchItem['changes']>, string> = {
+  title: '标题', body: '描述', acceptance: '验收标准', priority: '优先级', kind: '类型', severity: '严重程度', estimateHours: '估算',
+  targetDate: '目标日期', reviewerId: '评审人', testerId: '测试人', acceptorId: '验收人', releaserId: '发布人', moduleId: '模块',
+  milestoneId: '里程碑', labels: '标签',
+};
+
+/**
+ * One item of a batch. An edit runs in one transaction (parent first, as the tree lock must come before row locks;
+ * then fields and labels; then the status within the stage); a move to another stage is a transition of its own.
+ */
+async function applyBatchItem(
+  runtime: Runtime, work: WorkService, actor: Actor, item: BatchItem, run: { id: string; token: string } | undefined,
+): Promise<{ issue: IssueView; command: string; summary: string }> {
+  if (item.transition) {
+    const issue = await work.transitionIssue(actor, item.issueId, { version: item.version, ...item.transition }, run);
+    return { issue, command: 'work.transition_issue', summary: `批量流转：将工作项「${issue.title}」改为「${issue.statusName}」` };
+  }
+  return tenantTransaction(runtime, actor, 'work', 'work.batch_update_issues.item', async () => {
+    let current = await work.getIssue(actor, item.issueId);
+    if (current.rowVersion !== item.version) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '工作项已被其他操作更新，请刷新后重试');
+    const changed: string[] = [];
+    if (item.parentId !== undefined && item.parentId !== current.parentId) {
+      current = await work.setParent(actor, item.issueId, { version: current.rowVersion, parentId: item.parentId });
+      changed.push('父项');
+    }
+    const fields = Object.fromEntries(Object.entries(item.changes ?? {}).filter(([, value]) => value !== undefined)) as NonNullable<BatchItem['changes']>;
+    if (item.addLabels || item.removeLabels) {
+      const labels = mergeLabels(current.labels, item.addLabels ?? [], item.removeLabels ?? []);
+      if (labels.length !== current.labels.length || labels.some((label, index) => label !== current.labels[index])) fields.labels = labels;
+    }
+    const names = (Object.keys(fields) as Array<keyof typeof fields>).map(field => batchFieldNames[field]);
+    if (names.length > 0) {
+      current = await work.updateIssue(actor, item.issueId, { version: current.rowVersion, ...fields });
+      changed.push(...names);
+    }
+    if (item.statusId !== undefined && item.statusId !== current.statusId) {
+      current = await work.moveIssueStatus(actor, item.issueId, { version: current.rowVersion, statusId: item.statusId }, run);
+      changed.push('状态');
+    }
+    const command = names.length > 0 || changed.length === 0 ? 'work.update_issue' : changed[0] === '状态' ? 'work.move_issue_status' : 'work.set_parent';
+    return {
+      issue: current, command,
+      summary: changed.length > 0 ? `批量修改工作项「${current.title}」的 ${[...new Set(changed)].join('、')}` : `批量修改工作项「${current.title}」：无需改动`,
+    };
+  });
+}
+
+/** The item's labels with `add` put on and `remove` taken off (letter case aside), the rest kept in their order. */
+export function mergeLabels(current: readonly string[], add: readonly string[], remove: readonly string[]): string[] {
+  const removing = new Set(remove.map(label => label.trim().toLowerCase()));
+  const kept = current.filter(label => !removing.has(label.toLowerCase()));
+  for (const label of add.map(entry => entry.trim())) {
+    if (!removing.has(label.toLowerCase()) && !kept.some(entry => entry.toLowerCase() === label.toLowerCase())) kept.push(label);
+  }
+  if (kept.length > 10) throw new DomainError(409, 'ISSUE_LABELS_TOO_MANY', '每个工作项最多 10 个标签');
+  return kept;
+}
+
+/** Why an item of a batch was left as it was, in the form the UI shows (with the blockers of a refused transition). */
+function batchItemError(error: unknown): { code: string; message: string; blockers?: TransitionBlocker[] } {
+  if (error instanceof DomainError) {
+    const blockers = error.details?.blockers;
+    return { code: error.code, message: error.message, ...(Array.isArray(blockers) ? { blockers: blockers as TransitionBlocker[] } : {}) };
+  }
+  if (error instanceof z.ZodError) return { code: 'VALIDATION_FAILED', message: error.issues[0]?.message ?? '输入不正确' };
+  throw error;
 }

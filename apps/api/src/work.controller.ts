@@ -45,6 +45,7 @@ import {
   intakeInputSchema,
   intakeRejectInputSchema,
   issueInputSchema,
+  issueBatchInputSchema,
   issueRoleSchema,
   issueKindSchema,
   issueSeveritySchema,
@@ -853,6 +854,12 @@ export class WorkController {
       actor, idSchema.parse(issueId), decideCodeReviewSchema.parse(body),
     ));
   }
+  @Post('issues/batch')
+  @HttpCode(200)
+  batchUpdateIssues(@Req() request: Request, @Body() body: unknown) {
+    return this.uiCommand(request, 'work.batch_update_issues', issueBatchInputSchema.parse(body));
+  }
+
   @Get('issues/:issueId')
   getIssue(@Req() request: Request, @Param('issueId') issueId: unknown) {
     return this.work.getIssue(this.auth.requireActor(request), idSchema.parse(issueId));

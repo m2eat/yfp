@@ -4,6 +4,7 @@ import {
   issueKindSchema,
   issueSeveritySchema,
   handoffInputSchema,
+  ISSUE_BATCH_AGENT_LIMIT,
   personalWorkFocusSchema,
   personalWorkRelationSchema,
   idSchema,
@@ -139,8 +140,21 @@ const assignSimpleIssueToolInputSchema = z.object({
   personId: idSchema,
   reason: z.string().trim().min(1).max(2_000),
 }).strict();
+const batchLabelsSchema = z.array(z.string().trim().min(1).max(30)).min(1).max(10);
 const batchUpdateIssuesToolInputSchema = z.object({
-  items: z.array(updateIssueToolInputSchema).min(1).max(20),
+  items: z.array(agentIssueFieldsSchema.partial().extend({
+    issueId: idSchema,
+    version: z.number().int().positive().describe('最近读取到的工作项 version'),
+    addLabels: batchLabelsSchema.optional().describe('给工作项加上的标签，原有标签保留；不要与 labels 同时使用'),
+    removeLabels: batchLabelsSchema.optional().describe('从工作项去掉的标签，其他标签保留'),
+    parentId: idSchema.nullable().optional().describe('挂到同一项目的这个父项下；null 表示从父项下移出'),
+    statusId: idSchema.optional().describe('同一阶段中的另一个状态（来自 work_get_workflow）'),
+    transition: z.object({
+      status: z.enum(['backlog', 'active', 'review', 'done', 'cancelled']).describe('目标阶段'),
+      statusId: idSchema.optional().describe('目标阶段中的具体状态；不填则进入该阶段排第一的状态'),
+      handoff: agentHandoffSchema.optional(),
+    }).strict().optional().describe('流转到另一个阶段；不能与本项的其他修改同时使用。逐项检查门禁，未满足的项保持原状'),
+  }).strict()).min(1).max(ISSUE_BATCH_AGENT_LIMIT),
 }).strict();
 const commentIssueToolInputSchema = z.object({
   issueId: idSchema,
@@ -903,7 +917,7 @@ export function createWorkAgentContribution(
         risk: 'confirm',
         action: 'batch_update_issues',
         scopes: [PROJECT_SCOPE],
-        description: '为当前项目中多个工作项（最多 20 个）准备批量字段修改的待确认操作（仅项目负责人）；确认后要么全部生效、要么全部不生效。每项必须提供最近读取到的 version。',
+        description: '为当前项目中多个工作项（最多 20 个）准备批量修改或批量流转的待确认操作；不会立即生效，需用户确认。可改字段、加减标签（addLabels/removeLabels，不影响其他标签）、父项、同阶段内的状态，或用 transition 流转到另一阶段。确认后逐项执行：失败的项（无权限、版本已变、门禁未满足等）保持原状，其余照常生效，结果逐项列出原因；流转逐项检查门禁，请在告知用户时说明可能有部分项因门禁未满足而不流转。每项必须提供最近读取到的 version。',
         inputSchema: batchUpdateIssuesToolInputSchema,
         available: (actor, scope) => projectAvailable(work, actor, scope, true),
         execute: async (context, input) => {
@@ -912,7 +926,12 @@ export function createWorkAgentContribution(
           for (const item of items) await requireScopedIssue(work, context, data.projectId, item.issueId);
           await context.bindTarget(workResourceRef('project', data.projectId));
           return prepareAgentCommand(commands, context, 'work.batch_update_issues', {
-            items: items.map(({ issueId, version, ...changes }) => ({ issueId, changes: { version, ...changes } })),
+            items: items.map(({ issueId, version, addLabels, removeLabels, parentId, statusId, transition, ...changes }) => ({
+              issueId, version,
+              ...(Object.keys(changes).length > 0 ? { changes } : {}),
+              ...(addLabels ? { addLabels } : {}), ...(removeLabels ? { removeLabels } : {}),
+              ...(parentId !== undefined ? { parentId } : {}), ...(statusId ? { statusId } : {}), ...(transition ? { transition } : {}),
+            })),
           });
         },
       },

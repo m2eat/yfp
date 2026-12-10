@@ -4,7 +4,7 @@ import type { ResourceRef } from './resources.js';
 import type { TenantModuleAvailabilityView } from './tenant-modules.js';
 import type { IssueWorkflow, WorkScenario } from './work-scenarios.js';
 import { issuePrioritySchema, type IssuePriority } from './priorities.js';
-import { handoffInputSchema, type ProjectStatusColor } from './project-statuses.js';
+import { handoffInputSchema, type ProjectStatusColor, type TransitionBlocker } from './project-statuses.js';
 import { dutySchema, type Duty, type IssueRole } from './issue-roles.js';
 import { issueKindSchema, issueSeveritySchema, type IssueKind, type IssueSeverity } from './issue-kinds.js';
 export const idSchema = z.uuid();
@@ -53,14 +53,55 @@ export const issueInputSchema = z.object({
 }).strict();
 /** Puts an issue under another one of its project, or with `null` takes it out from under its parent. */
 export const setIssueParentInputSchema = z.object({ version: z.number().int().positive(), parentId: idSchema.nullable() }).strict();
-export const issueUpdateInputSchema = z.object({
-  version: z.number().int().positive(), title: text(200).min(1).optional(), body: text(12_000).optional(),
+const issueUpdateFieldsSchema = z.object({
+  title: text(200).min(1).optional(), body: text(12_000).optional(),
   acceptance: text(6_000).optional(), priority: issuePrioritySchema.optional(),
   kind: issueKindSchema.optional(), severity: issueSeveritySchema.optional(), estimateHours: hours.positive().nullable().optional(),
   targetDate: dateSchema.nullable().optional(), reviewerId: idSchema.nullable().optional(), testerId: idSchema.nullable().optional(),
   acceptorId: idSchema.nullable().optional(), releaserId: idSchema.nullable().optional(), moduleId: idSchema.nullable().optional(), milestoneId: idSchema.nullable().optional(),
   labels: issueLabelsSchema.optional(),
-}).strict().refine(input => Object.keys(input).length > 1, '请至少修改一个工作项字段');
+}).strict();
+export const issueUpdateInputSchema = issueUpdateFieldsSchema.extend({ version: z.number().int().positive() }).strict()
+  .refine(input => Object.keys(input).length > 1, '请至少修改一个工作项字段');
+
+/** At most this many work items in one batch from the UI; a batch the Agent prepares takes at most `ISSUE_BATCH_AGENT_LIMIT`. */
+export const ISSUE_BATCH_LIMIT = 100;
+export const ISSUE_BATCH_AGENT_LIMIT = 20;
+const batchLabels = z.array(text(30).min(1)).min(1).max(10);
+/**
+ * One work item's part of a batch, at the version last read. Either an edit — fields as on a single edit, labels added
+ * or taken off (the others stay), a new parent, another status of the item's stage — or a move to another stage.
+ */
+export const issueBatchItemSchema = z.object({
+  issueId: idSchema,
+  version: z.number().int().positive(),
+  changes: issueUpdateFieldsSchema.optional(),
+  addLabels: batchLabels.optional(),
+  removeLabels: batchLabels.optional(),
+  /** `null` takes the item out from under its parent. */
+  parentId: idSchema.nullable().optional(),
+  /** Another status of the stage the item is in. */
+  statusId: idSchema.optional(),
+  /** A move to another stage, checked against all its gates like a single transition. */
+  transition: z.object({
+    status: z.enum(['backlog', 'active', 'review', 'done', 'cancelled']),
+    statusId: idSchema.optional(),
+    handoff: handoffInputSchema.optional(),
+    cascadeChildren: z.boolean().optional(),
+  }).strict().optional(),
+}).strict()
+  .refine(item => item.changes !== undefined || item.addLabels !== undefined || item.removeLabels !== undefined || item.parentId !== undefined
+    || item.statusId !== undefined || item.transition !== undefined, '请至少修改一项')
+  .refine(item => !item.transition || (item.changes === undefined && item.addLabels === undefined && item.removeLabels === undefined
+    && item.parentId === undefined && item.statusId === undefined), '流转不能与其他修改放在同一项中')
+  .refine(item => !item.changes?.labels || (item.addLabels === undefined && item.removeLabels === undefined), '整体设置标签时不能同时加减标签')
+  .refine(item => !item.transition?.cascadeChildren || item.transition.status === 'cancelled', '只有取消时可以一并取消子项');
+export const issueBatchInputSchema = z.object({
+  items: z.array(issueBatchItemSchema).min(1).max(ISSUE_BATCH_LIMIT)
+    .refine(items => new Set(items.map(item => item.issueId)).size === items.length, '同一工作项不能重复出现'),
+}).strict();
+export type IssueBatchItemInput = z.input<typeof issueBatchItemSchema>;
+export type IssueBatchInput = z.input<typeof issueBatchInputSchema>;
 const issueBaseQuerySchema = z.object({
   mode: z.enum(['project', 'personal']).default('project'),
   includeDescendants: z.boolean().default(false),
@@ -454,6 +495,13 @@ export type WorkItemVersionView = {
   createdBy: string; approvedBy: string | null; approvedAt: string | null; createdAt: string; wasCurrent: boolean;
 };
 export type DependencySummary = { id: string; title: string; status: IssueStatus; kind: 'blocks' | 'relates' };
+/** How one item of a batch went: changed (with the item as it is now), or left as it was and why. */
+export type IssueBatchItemResult =
+  | { issueId: string; ok: true; issue: IssueView }
+  | { issueId: string; ok: false; error: { code: string; message: string; blockers?: TransitionBlocker[] } };
+/** Each item of a batch on its own: the ones that failed stay as they were, the others are changed. */
+export type IssueBatchResult = { items: IssueBatchItemResult[]; succeeded: number; failed: number };
+
 export type IssueView = {
   /** `number` is per project; `key` is the display key such as `PAY-12`. */
   number: number; key: string; moduleId: string | null; milestoneId: string | null; labels: string[];

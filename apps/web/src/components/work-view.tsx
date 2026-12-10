@@ -6,6 +6,7 @@ import { Avatar, Banner, Button, Checkbox, DatePicker, Dropdown, Form, Input, Pa
 import type { ColumnProps } from "@douyinfe/semi-ui/lib/es/table/interface";
 import { viewDateFieldLabels, viewDateFields, viewGroupLabels, viewGroups, viewSortLabels, viewSorts, type ViewColumn, type ViewDateField, type ViewGroup, type ViewSort, editableSwimlanes, swimlanes, type IssueUpdateInput, issueKindLabels, issueKinds, issueSeverities, swimlaneLabels, type IssueSeverity, type Swimlane, issuePriorities, issuePriorityLabels, issueStageLabels, type CardField, type IssueTransitionsView, type ProjectStatusColor, type ProjectWorkflowStatusView, type ProjectWorkflowView, type WorkScenarioField, type WorkSummaryView } from "@yfp/contracts";
 import { MoveMenu, useBoardMoves } from "@/components/board-moves";
+import { WorkBatchBar, WorkBatchOutcome, type BatchOutcome } from "@/components/work-batch";
 import { BoardSettingsDialog } from "@/components/board-settings";
 import { kindName, priorityName, severityName, useLabelLibrary, stageName, useBoardPreferences, useProjectWorkflow } from "@/lib/work-workflow";
 import { IconCalendarClock, IconChevronLeft, IconChevronRight, IconRefresh } from "@douyinfe/semi-icons";
@@ -287,7 +288,10 @@ export function workGroupOf(groupBy: ViewGroup, item: WorkItem, names: { modules
   }
 }
 
-export function WorkTable({ items, nested = false, includeDescendants, canSchedule, visibleFields, onOpenDetail, onSchedule, columns: chosen = null, groupBy = "none", names = {} }: {
+/** Which rows of a list are chosen for a batch; the list offers a check box per row and one for the whole page. */
+export type WorkSelection = { selected: ReadonlySet<string>; onChange: (next: Set<string>) => void };
+
+export function WorkTable({ items, nested = false, includeDescendants, canSchedule, visibleFields, onOpenDetail, onSchedule, columns: chosen = null, groupBy = "none", names = {}, selection }: {
   items: WorkItem[];
   nested?: boolean;
   includeDescendants: boolean;
@@ -299,8 +303,12 @@ export function WorkTable({ items, nested = false, includeDescendants, canSchedu
   columns?: ViewColumn[] | null;
   groupBy?: ViewGroup;
   names?: { modules?: Map<string, string>; milestones?: Map<string, string>; projects?: Map<string, string> };
+  selection?: WorkSelection;
 }) {
   const { workContext } = useWorkspace();
+  // Shift held on a check box chooses every row from the last one clicked to this one.
+  const shiftHeld = useRef(false);
+  const lastChosen = useRef<string | null>(null);
   const [compact, setCompact] = useState(() => window.innerWidth <= 620);
   useEffect(() => {
     const media = window.matchMedia("(max-width: 620px)");
@@ -333,7 +341,31 @@ export function WorkTable({ items, nested = false, includeDescendants, canSchedu
     project: { dataIndex: "projectId", title: "所属项目", width: 160, render: (_value: unknown, item: WorkItem) => projectNames.get(item.projectId) ?? "—" },
     updated: { dataIndex: "updatedAt", title: "更新时间", width: 150, render: (_value: unknown, item: WorkItem) => formatDateTime(item.updatedAt) },
   }), [names.milestones, names.modules, projectNames]);
+  const selectColumn = useMemo<ColumnProps<WorkItem> | null>(() => {
+    if (!selection) return null;
+    const { selected, onChange } = selection;
+    const chosenOnPage = rows.filter(item => selected.has(item.id)).length;
+    const toggle = (item: WorkItem, checked: boolean) => {
+      const next = new Set(selected);
+      const from = lastChosen.current ? rows.findIndex(row => row.id === lastChosen.current) : -1;
+      const to = rows.findIndex(row => row.id === item.id);
+      const range = shiftHeld.current && from >= 0 ? rows.slice(Math.min(from, to), Math.max(from, to) + 1) : [item];
+      for (const row of range) if (checked) next.add(row.id); else next.delete(row.id);
+      lastChosen.current = item.id;
+      onChange(next);
+    };
+    return {
+      key: "select",
+      width: 44,
+      title: <Checkbox aria-label="全选当前页" checked={rows.length > 0 && chosenOnPage === rows.length} indeterminate={chosenOnPage > 0 && chosenOnPage < rows.length}
+        onChange={event => onChange(event.target.checked ? new Set([...selected, ...rows.map(item => item.id)]) : new Set([...selected].filter(id => !rows.some(item => item.id === id))))} />,
+      render: (_value: unknown, item: WorkItem) => <span onClickCapture={event => { shiftHeld.current = event.shiftKey; }}>
+        <Checkbox aria-label={`选择 ${item.key}`} checked={selected.has(item.id)} onChange={event => toggle(item, Boolean(event.target.checked))} />
+      </span>,
+    };
+  }, [rows, selection]);
   const columns = useMemo<ColumnProps<WorkItem>[]>(() => [
+    ...(selectColumn ? [selectColumn] : []),
     {
       dataIndex: "title",
       title: "标题",
@@ -355,8 +387,8 @@ export function WorkTable({ items, nested = false, includeDescendants, canSchedu
         ...(includeDescendants ? [columnFor.project] : []),
       ]),
     ...(canSchedule ? [{ title: "操作", width: 100, render: (_value: unknown, item: WorkItem) => item.workflow.preset === "strict" ? <Button icon={<IconCalendarClock />} onClick={() => onSchedule(item)} size="small" theme="borderless">安排</Button> : null }] : []),
-  ], [canSchedule, chosen, columnFor, depths, includeDescendants, items, onOpenDetail, onSchedule, visibleFields]);
-  const baseWidth = 280 + columns.slice(1).reduce((sum, column) => sum + Number(column.width ?? 120), 0);
+  ], [canSchedule, chosen, columnFor, depths, includeDescendants, items, onOpenDetail, onSchedule, selectColumn, visibleFields]);
+  const baseWidth = columns.reduce((sum, column) => sum + Number(column.width ?? 120), 0);
   if (compact) return <div className="work-compact-list">{rows.map(item => <section key={item.id}><ItemStatusTag item={item} /><WorkCard canSchedule={canSchedule} item={item} onOpenDetail={onOpenDetail} onSchedule={onSchedule} /></section>)}</div>;
   const lookup = { ...names, projects: projectNames };
   return <div className="work-view-table__scroll"><Table columns={columns} dataSource={rows} pagination={false} rowKey="id"
@@ -952,6 +984,14 @@ export function WorkSurface({ projectId, value, onChange, canUseManager, canIncl
     }
   }, [onChange, scheduled.data, value]);
 
+  // Chosen rows belong to the page they were chosen on; another page, filter or project starts afresh.
+  const [selected, setSelected] = useState<Set<string>>(() => new Set());
+  const [batchOutcome, setBatchOutcome] = useState<BatchOutcome | null>(null);
+  const pageKey = `${projectId}:${workFiltersKey(filters)}:${value.page}:${value.view}`;
+  useEffect(() => { setSelected(new Set()); }, [pageKey]);
+  const selectedItems = useMemo(() => (table.data?.items ?? []).filter(item => selected.has(item.id)), [selected, table.data]);
+  const selection = useMemo<WorkSelection>(() => ({ selected, onChange: setSelected }), [selected]);
+
   const updateFilters = useCallback((next: WorkFilters) => onChange({ ...value, ...next, page: 1 }), [onChange, value]);
   const schedule = useCallback((item: WorkItem) => onOpenDetail(item.id, { kind: "schedule", dates: item.plannedStart && item.plannedEnd ? { start: item.plannedStart, end: item.plannedEnd } : undefined }), [onOpenDetail]);
   const refresh = () => {
@@ -992,7 +1032,13 @@ export function WorkSurface({ projectId, value, onChange, canUseManager, canIncl
     </div>
     <FilterControls canIncludeDescendants={canIncludeDescendants} canUseManager={canUseManager} onChange={updateFilters} people={people} value={filters} workflow={workflow.data} />
     <div className="work-view-content">
-      {value.view === "table" ? table.isPending ? <LoadingPanel rows={5} /> : table.isError ? <ErrorPanel error={table.error} onRetry={() => table.refetch()} title="无法加载工作项列表" /> : <>{table.data.items.length === 0 ? <div className="work-empty">没有符合当前筛选条件的工作项。可清除筛选或改变范围。</div> : <WorkTable key={`${projectId}:${workFiltersKey(filters)}:${value.page}`} canSchedule={canSchedule} columns={value.columns} groupBy={value.groupBy} names={tableNames} nested={value.nested} includeDescendants={value.includeDescendants} items={table.data.items} onOpenDetail={onOpenDetail} onSchedule={schedule} visibleFields={visibleFields} />}{table.data.total > 0 ? <div className="work-pagination"><Pagination currentPage={value.page} onPageChange={page => onChange({ ...value, page })} pageSize={50} showQuickJumper showTotal total={table.data.total} /></div> : null}{table.data.items.length === 0 && table.data.total > 0 ? <Banner bordered description="当前页已超出可用范围；请返回最后一个有效页。" fullMode={false} title="当前页无结果" type="warning" /> : null}</> : null}
+      {value.view === "table" ? table.isPending ? <LoadingPanel rows={5} /> : table.isError ? <ErrorPanel error={table.error} onRetry={() => table.refetch()} title="无法加载工作项列表" /> : <>{table.data.items.length === 0 ? <div className="work-empty">没有符合当前筛选条件的工作项。可清除筛选或改变范围。</div> : <WorkTable key={`${projectId}:${workFiltersKey(filters)}:${value.page}`} selection={selection} canSchedule={canSchedule} columns={value.columns} groupBy={value.groupBy} names={tableNames} nested={value.nested} includeDescendants={value.includeDescendants} items={table.data.items} onOpenDetail={onOpenDetail} onSchedule={schedule} visibleFields={visibleFields} />}{table.data.total > 0 ? <div className="work-pagination"><Pagination currentPage={value.page} onPageChange={page => onChange({ ...value, page })} pageSize={50} showQuickJumper showTotal total={table.data.total} /></div> : null}{table.data.items.length === 0 && table.data.total > 0 ? <Banner bordered description="当前页已超出可用范围；请返回最后一个有效页。" fullMode={false} title="当前页无结果" type="warning" /> : null}</> : null}
+      {value.view === "table" && batchOutcome ? <WorkBatchOutcome onClose={() => setBatchOutcome(null)} outcome={batchOutcome} /> : null}
+      {value.view === "table" && selectedItems.length > 0 ? <WorkBatchBar items={selectedItems} onClear={() => setSelected(new Set())} onDone={(outcome, failedIds) => {
+        setBatchOutcome(outcome);
+        setSelected(new Set(failedIds));
+        invalidateWorkData(queryClient, projectId);
+      }} people={people} projectId={projectId} /> : null}
       {value.view === "board" ? <WorkBoard canSchedule={canSchedule} filters={filters} swimlaneOverride={value.swimlane} onLoadedItems={onLoadedItems} onOpenDetail={onOpenDetail} onSchedule={schedule} projectId={projectId} refreshNonce={refreshNonce + (boardRefresh.data ?? 0)} summary={summary.data} /> : null}
       {boardSettingsOpen && workflow.data && boardPreferences.data ? <BoardSettingsDialog onClose={() => setBoardSettingsOpen(false)} preferences={boardPreferences.data} projectId={projectId} workflow={workflow.data} /> : null}
       {value.view === "gantt" ? (

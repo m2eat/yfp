@@ -31,7 +31,15 @@ export type CommandOutcome<O> = {
   summary: string;
   /** Data the definition's undo needs; omitted when the change is not reversible. */
   undo?: Record<string, unknown>;
+  /**
+   * A batch's changes, one per item: each is recorded as its own activity and domain event (named after the
+   * single-item command it amounts to), so it can be found on the item and triggers what that command would.
+   * The batch's own activity is still recorded, but no domain event of its own.
+   */
+  items?: CommandOutcomeItem[];
 };
+
+export type CommandOutcomeItem = { command: string; subject: ResourceRef; summary: string };
 
 type CommandBase<I> = {
   name: string;
@@ -49,7 +57,10 @@ export type CommandDefinition<I = any, O = any> = CommandBase<I> & (
     undo?(actor: Actor, data: Record<string, unknown>): Promise<void>;
   }
   | {
-    /** Agent-prepared; changes nothing until the actor confirms, then runs with their current qualifications. */
+    /**
+     * Agent-prepared; changes nothing until the actor confirms, then runs with their current qualifications. The UI
+     * runs it straight away: confirming is what stands between the Agent and the change.
+     */
     risk: 'confirm';
     preview(actor: Actor, input: I): Promise<{ subject: ResourceRef; summary: string }>;
     execute(actor: Actor, input: I, via: CommandVia): Promise<CommandOutcome<O>>;
@@ -97,7 +108,8 @@ export class CommandBus {
           via: via.kind, runId: via.kind === 'agent' ? via.run.id : null,
           subject: outcome.subject, summary: outcome.summary, undo,
         }).returning();
-        if (!definition.quiet) await recordCommandEvent(tx, actor, name, via.kind, outcome, row!.id);
+        if (outcome.items) await this.recordItems(tx, actor, outcome.items, row!, via.kind, {});
+        else if (!definition.quiet) await recordCommandEvent(tx, actor, name, via.kind, outcome, row!.id);
         return { result: outcome.result, activity: await this.view(tx, actor, row!) };
       });
     });
@@ -141,7 +153,8 @@ export class CommandBus {
       const [row] = await tx.update(commandActivities).set({
         status: 'executed', subject: outcome.subject, summary: outcome.summary, input: null, decidedAt: new Date().toISOString(),
       }).where(eq(commandActivities.id, claimed.id)).returning();
-      await recordCommandEvent(tx, actor, claimed.command, 'ui', outcome, row!.id, { confirmedAgentAction: true });
+      if (outcome.items) await this.recordItems(tx, actor, outcome.items, row!, 'ui', { confirmedAgentAction: true });
+      else await recordCommandEvent(tx, actor, claimed.command, 'ui', outcome, row!.id, { confirmedAgentAction: true });
       return { result: outcome.result, activity: await this.view(tx, actor, row!) };
     });
   }
@@ -197,6 +210,20 @@ export class CommandBus {
     if (row.status !== 'pending') throw new DomainError(409, 'COMMAND_NOT_PENDING', '该操作已处理或正在执行');
     if (isExpired(row)) throw new DomainError(409, 'COMMAND_CONFIRMATION_EXPIRED', '该确认已过期，请让 Agent 重新准备');
     return row;
+  }
+
+  /** One executed activity and domain event per item of a batch, each pointing back to the batch's activity. */
+  private async recordItems(
+    tx: ModuleTransaction, actor: Actor, items: readonly CommandOutcomeItem[], batch: ActivityRow, via: 'ui' | 'agent', extra: Record<string, unknown>,
+  ): Promise<void> {
+    if (items.length === 0) return;
+    const rows = await tx.insert(commandActivities).values(items.map(item => ({
+      tenantId: actor.tenantId, actorId: actor.personId, command: item.command, via,
+      runId: via === 'agent' ? batch.runId : null, subject: item.subject, summary: item.summary, decidedAt: batch.decidedAt,
+    }))).returning();
+    for (const [index, item] of items.entries()) {
+      await recordCommandEvent(tx, actor, item.command, via, item, rows[index]!.id, { ...extra, batchActivityId: batch.id });
+    }
   }
 
   private definition(name: string): CommandDefinition {

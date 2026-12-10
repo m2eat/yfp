@@ -83,7 +83,7 @@ import type {
   WorkItemVersionView, MilestoneInput, MilestoneUpdateInput, MilestoneView, ProjectCandidateView, ProjectModuleInput, ProjectModuleUpdateInput, ProjectModuleView,
   BoardPreferencesView, IssuePriority, IssueTransitionsView, PersonalBoardPreferencesInput, ProjectCardFieldsInput, MoveIssueStatusInput, ReorderIssueInput, ProjectPriorityUpdateInput, ProjectStageUpdateInput, ProjectStatusArchiveInput, ProjectStatusCreateInput,
   ProjectStatusReorderInput, ProjectStatusRestoreInput, ProjectStatusUpdateInput, ProjectWorkflowView,
-  SavedViewView, ViewPinInput, ViewRunInput, ViewRunResult, ViewSaveInput, ViewSort, ViewUpdateInput, TransitionCheckView } from "@yfp/contracts";
+  SavedViewView, IssueBatchInput, IssueBatchResult, ViewPinInput, ViewRunInput, ViewRunResult, ViewSaveInput, ViewSort, ViewUpdateInput, TransitionCheckView } from "@yfp/contracts";
 
 import { request } from "@/lib/api";
 
@@ -298,6 +298,7 @@ export const workApi = {
   createIssue: (projectId: string, input: IssueCreateInput, csrfToken: string) => request<WorkItem>(`/projects/${projectId}/issues`, { method: "POST", csrfToken, body: input }),
   updateIssue: (issueId: string, input: IssueUpdateInput, csrfToken: string) => request<WorkItem>(`/issues/${issueId}`, { method: "PUT", csrfToken, body: input }),
   transitionIssue: (issueId: string, input: IssueTransitionInput, csrfToken: string) => request<WorkItem>(`/issues/${issueId}/transition`, { method: "POST", csrfToken, body: input }),
+  batchUpdateIssues: (input: IssueBatchInput, csrfToken: string) => request<IssueBatchResult>("/issues/batch", { method: "POST", csrfToken, body: input }),
   issueTransitions: (issueId: string) => request<IssueTransitionsView>(`/issues/${issueId}/transitions`),
   checkTransition: (issueId: string, target: { status?: string; statusId?: string }) => request<TransitionCheckView>(`/issues/${issueId}/transition-check?${new URLSearchParams(target as Record<string, string>).toString()}`),
   moveIssueStatus: (issueId: string, input: MoveIssueStatusInput, csrfToken: string) => request<WorkItem>(`/issues/${issueId}/move-status`, { method: "POST", csrfToken, body: input }),

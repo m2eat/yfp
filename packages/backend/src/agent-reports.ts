@@ -13,24 +13,24 @@ import {
 } from '@yfp/contracts';
 import type { AgentContribution, AgentToolContext } from './agent-contributions.js';
 import { DomainError } from './errors.js';
-import type { CommandBus } from './commands.js';
+import type { CommandBus, CommandToolCall } from './commands.js';
 import type { ReportService } from './reports.js';
 
-const CONTRACT_VERSION = 1;
-const PERSONAL_SCOPE = 'identity.personal';
-const TEAM_SCOPE = 'reports.team';
-const MAX_TEAM_REPORTS = 50;
+export const CONTRACT_VERSION = 1;
+export const PERSONAL_SCOPE = 'identity.personal';
+export const TEAM_SCOPE = 'reports.team';
+export const MAX_TEAM_REPORTS = 50;
 
-const emptyInputSchema = z.object({}).strict();
-const listMyReportsInputSchema = z.object({
+export const emptyInputSchema = z.object({}).strict();
+export const listMyReportsInputSchema = z.object({
   kind: reportKindSchema.optional(),
   date: z.iso.date().optional(),
   page: z.number().int().positive().optional(),
 }).strict();
-const reportIdInputSchema = z.object({ reportId: idSchema }).strict();
+export const reportIdInputSchema = z.object({ reportId: idSchema }).strict();
 const prepareDraftInputSchema = z.object({ kind: reportKindSchema, date: z.iso.date() }).strict();
 const writeDraftInputSchema = updateReportSchema.extend({ reportId: idSchema }).strict();
-const listTeamReportsInputSchema = z.object({ page: z.number().int().positive().default(1) }).strict();
+export const listTeamReportsInputSchema = z.object({ page: z.number().int().positive().default(1) }).strict();
 const reportSourceDataSchema = z.object({
   contentHash: z.string().regex(/^[a-f0-9]{64}$/),
   revision: z.number().int().nonnegative().optional(),
@@ -49,13 +49,13 @@ function hasScope(scope: AssistantScope, owner: string, type: string): boolean {
   return scope.owner === owner && scope.type === type && scope.contractVersion === CONTRACT_VERSION;
 }
 
-function requirePersonalScope(scope: AssistantScope): void {
+export function requirePersonalScope(scope: AssistantScope): void {
   if (!hasScope(scope, 'identity', 'personal') || !personalAssistantScopeDataSchema.safeParse(scope.data).success) {
     throw new DomainError(403, 'REPORT_SCOPE_DENIED', '个人报告工具只能在当前认证用户的个人助手范围中使用');
   }
 }
 
-function requireTeamScope(scope: AssistantScope) {
+export function requireTeamScope(scope: AssistantScope) {
   if (!hasScope(scope, 'reports', 'team')) {
     throw new DomainError(403, 'REPORT_SCOPE_DENIED', '团队报告工具只能在固定团队报告范围中使用');
   }
@@ -70,7 +70,7 @@ function reportArtifactRef(reportId: string): ResourceRef {
   return { owner: 'reports', type: 'report', id: reportId, contractVersion: CONTRACT_VERSION };
 }
 
-function reportSource(report: ReportDetailView): AssistantSourceRef {
+export function reportSource(report: ReportDetailView): AssistantSourceRef {
   const content = report.draft ?? report.revisions.find(revision => revision.revision === report.currentRevision);
   if (!content) {
     throw new DomainError(409, 'REPORT_SOURCE_MISSING', '报告当前正文不可用，不能作为助手来源');
@@ -130,23 +130,23 @@ async function resolveTeamScope(reports: ReportService, actor: Actor, inputData:
   };
 }
 
-async function recordReportContent(context: AgentToolContext, report: ReportDetailView): Promise<void> {
+export async function recordReportContent(context: Pick<CommandToolCall, 'recordSources'>, report: ReportDetailView): Promise<void> {
   await context.recordSources([reportSource(report)]);
 }
 
-async function recordTeamReportContents(
-  context: AgentToolContext,
+export async function recordTeamReportContents(
+  context: Pick<CommandToolCall, 'recordSources'>,
   rows: Array<{ report: { id: string; content: { contentHash: string; revision: number; references: Array<{ id: string; available: boolean }> } } | null }>,
 ): Promise<void> {
   const sources = rows.flatMap(row => row.report ? [teamReportSource(row.report)] : []);
   if (sources.length) await context.recordSources(sources);
 }
 
-async function personalAvailable(scope: AssistantScope): Promise<boolean> {
+export async function personalAvailable(scope: AssistantScope): Promise<boolean> {
   return hasScope(scope, 'identity', 'personal') && personalAssistantScopeDataSchema.safeParse(scope.data).success;
 }
 
-async function teamAvailable(reports: ReportService, actor: Actor, scope: AssistantScope): Promise<boolean> {
+export async function teamAvailable(reports: ReportService, actor: Actor, scope: AssistantScope): Promise<boolean> {
   try {
     const data = requireTeamScope(scope);
     await reports.requireTeamReader(actor, data.teamId);
@@ -191,64 +191,10 @@ export function createReportsAgentContribution(reports: ReportService, commands?
         instruction: '汇总当前团队已提交报告的要点：共性进展、主要风险、需要负责人决策的事项，并注明未提交的成员。',
       },
     ],
+    // Reading reports is generated from report-queries.ts. These stay hand-written: saving a draft is the author's
+    // private working copy, deliberately not a command activity (nothing to confirm or undo), and the nudge first
+    // works out who is still missing and answers without preparing anything when nobody is.
     tools: [
-      {
-        name: 'reports_get_context',
-        contractVersion: CONTRACT_VERSION,
-        action: 'read_context',
-        scopes: [PERSONAL_SCOPE],
-        description: '读取当前用户的报告时区、日期、可选项目和报告接收人。草稿仅本人可见，提交只能在报告页面完成。',
-        inputSchema: emptyInputSchema,
-        available: async (_actor, scope) => personalAvailable(scope),
-        execute: async (context) => {
-          requirePersonalScope(context.scope);
-          await context.checkpoint();
-          const result = await reports.context(context.actor);
-          await context.recordSources(result.projects.map(project => ({
-            owner: 'work', type: 'project', id: project.id, contractVersion: 1, data: {},
-          })));
-          await context.checkpoint();
-          return result;
-        },
-      },
-      {
-        name: 'reports_list_my_reports',
-        contractVersion: CONTRACT_VERSION,
-        action: 'list_personal_reports',
-        scopes: [PERSONAL_SCOPE],
-        description: '分页读取当前认证用户的日报、周报和月报；未提交不表示没有工作。',
-        inputSchema: listMyReportsInputSchema,
-        available: async (_actor, scope) => personalAvailable(scope),
-        execute: async (context, input) => {
-          requirePersonalScope(context.scope);
-          const parsed = input as z.infer<typeof listMyReportsInputSchema>;
-          await context.checkpoint();
-          const result = await reports.listMine(context.actor, { ...parsed, page: parsed.page ?? 1, pageSize: 20 });
-          await context.checkpoint();
-          return result;
-        },
-      },
-      {
-        name: 'reports_read_my_report',
-        contractVersion: CONTRACT_VERSION,
-        action: 'read_personal_report',
-        scopes: [PERSONAL_SCOPE],
-        description: '读取本人的报告、草稿版本和可用成果引用；草稿不能说成已提交。',
-        inputSchema: reportIdInputSchema,
-        available: async (_actor, scope) => personalAvailable(scope),
-        execute: async (context, input) => {
-          requirePersonalScope(context.scope);
-          const { reportId } = input as z.infer<typeof reportIdInputSchema>;
-          await context.checkpoint();
-          const report = await reports.getReport(context.actor, reportId);
-          if (report.authorId !== context.actor.personId) {
-            throw new DomainError(403, 'REPORT_SCOPE_DENIED', '个人助手只能读取本人的报告');
-          }
-          await recordReportContent(context, report);
-          await context.checkpoint();
-          return report;
-        },
-      },
       {
         name: 'reports_prepare_draft',
         contractVersion: CONTRACT_VERSION,
@@ -289,57 +235,6 @@ export function createReportsAgentContribution(reports: ReportService, commands?
           return { ...report, reviewUrl: `/reports?report=${encodeURIComponent(report.id)}`, requiresAuthorConfirmation: true };
         },
       },
-      {
-        name: 'reports_get_team_context',
-        contractVersion: CONTRACT_VERSION,
-        action: 'read_team_context',
-        scopes: [TEAM_SCOPE],
-        description: '读取本次固定的团队、报告类型、归一化周期和人员过滤；工具不能更换范围。',
-        inputSchema: emptyInputSchema,
-        available: (actor, scope) => teamAvailable(reports, actor, scope),
-        execute: async (context) => {
-          const scope = requireTeamScope(context.scope);
-          await context.checkpoint();
-          await reports.requireTeamReader(context.actor, scope.teamId);
-          const { timezone, today } = await reports.context(context.actor);
-          await context.checkpoint();
-          return {
-            scope: {
-              owner: 'reports',
-              type: 'team',
-              contractVersion: CONTRACT_VERSION,
-              data: { ...scope, personId: scope.personId ?? null },
-            },
-            timezone,
-            today,
-          };
-        },
-      },
-      {
-        name: 'reports_list_team_reports',
-        contractVersion: CONTRACT_VERSION,
-        action: 'list_team_reports',
-        scopes: [TEAM_SCOPE],
-        description: '分页读取固定团队、周期和人员范围内的已提交报告正文与提交状态；不读取任何草稿。',
-        inputSchema: listTeamReportsInputSchema,
-        available: (actor, scope) => teamAvailable(reports, actor, scope),
-        execute: async (context, input) => {
-          const scope = requireTeamScope(context.scope);
-          const { page } = input as z.infer<typeof listTeamReportsInputSchema>;
-          await context.checkpoint();
-          const result = await reports.listTeam(context.actor, {
-            teamId: scope.teamId,
-            kind: scope.reportKind,
-            date: scope.date,
-            ...(scope.personId ? { personId: scope.personId } : {}),
-            page,
-            pageSize: MAX_TEAM_REPORTS,
-          });
-          await recordTeamReportContents(context, result.rows);
-          await context.checkpoint();
-          return result;
-        },
-      },
       ...(commands ? [{
         name: 'reports_nudge_missing',
         contractVersion: CONTRACT_VERSION,
@@ -367,40 +262,6 @@ export function createReportsAgentContribution(reports: ReportService, commands?
           };
         },
       }] : []),
-      {
-        name: 'reports_read_team_report',
-        contractVersion: CONTRACT_VERSION,
-        action: 'read_team_report',
-        scopes: [TEAM_SCOPE],
-        description: '读取固定分析范围内的一份已提交报告；不能读取草稿、其他周期、其他团队或范围外人员。',
-        inputSchema: reportIdInputSchema,
-        available: (actor, scope) => teamAvailable(reports, actor, scope),
-        execute: async (context, input) => {
-          const scope = requireTeamScope(context.scope);
-          const { reportId } = input as z.infer<typeof reportIdInputSchema>;
-          await context.checkpoint();
-          const report = await reports.getReport(context.actor, reportId);
-          if (report.legacy || report.status !== 'submitted' || report.kind !== scope.reportKind
-            || report.periodStart !== scope.date || (scope.personId && scope.personId !== report.authorId)) {
-            throw new DomainError(403, 'REPORT_SCOPE_DENIED', '报告不属于本次固定分析范围');
-          }
-          const result = await reports.listTeam(context.actor, {
-            teamId: scope.teamId,
-            kind: scope.reportKind,
-            date: scope.date,
-            personId: report.authorId,
-            page: 1,
-            pageSize: MAX_TEAM_REPORTS,
-          });
-          const row = result.rows.find(candidate => candidate.report?.id === reportId);
-          if (!row?.report) {
-            throw new DomainError(403, 'REPORT_SCOPE_DENIED', '报告不属于当前团队的授权范围');
-          }
-          await recordTeamReportContents(context, [row]);
-          await context.checkpoint();
-          return row.report;
-        },
-      },
     ],
     authorizeSource: async (actor, ref) => {
       requireReportRef(ref);

@@ -9,7 +9,7 @@ import {
 import type { Actor, AutomationDryRunStep, AutomationInput, AutomationRunStep, IssueView } from '@yfp/contracts';
 import { createBackend, type BackendAssembly } from '../src/modules.js';
 import type { DomainEvent } from '../src/domain-events.js';
-import { automationAgentTools } from '../src/agent-automations.js';
+import { commandAgentTools } from '../src/command-tools.js';
 import type { AgentToolContext } from '../src/agent-contributions.js';
 import { organizationAdminGrant, projectGrant } from '../../../test/authorization-fixtures.js';
 import { clearTestModuleState } from './module-fixtures.js';
@@ -270,7 +270,7 @@ describe('automation dry run', () => {
 });
 
 describe('agent_explain_automation', () => {
-  const explainTool = () => automationAgentTools(service(), commands()).find(tool => tool.name === 'agent_explain_automation')!;
+  const explainTool = () => commandAgentTools(commands(), 'agent').find(tool => tool.name === 'agent_explain_automation')!;
   const call = (actor: Actor, input: unknown) => explainTool().execute({ actor, checkpoint: async () => {} } as unknown as AgentToolContext, input) as Promise<{
     reasons: Array<{ code: string; message: string }>; recentRuns: Array<{ status: string }>; dryRun: { verdict: string } | null;
   }>;

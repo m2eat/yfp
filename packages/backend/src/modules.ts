@@ -13,18 +13,21 @@ import {
 import {
   AgentContributionRegistry,
   createIdentityAgentContribution,
+  createIdentityQueries,
   type AgentContribution,
-  type AgentToolDefinition,
 } from './agent-contributions.js';
 import { MentionSearchService } from './mention-search.js';
 import { AgentService } from './agent.js';
 import { AgentManagementService } from './agent-management.js';
 import { createWorkManagementCheckingContribution } from './agent-management-work.js';
-import { createManagementAgentContribution } from './agent-management-contribution.js';
+import { createManagementAgentContribution, createManagementQueries } from './agent-management-contribution.js';
 import { AuthService } from './auth.js';
 import { CommandBus } from './commands.js';
 import { createWorkCommands } from './work-commands.js';
 import { createViewCommands } from './view-commands.js';
+import { createWorkQueries } from './work-queries.js';
+import { createReportQueries } from './report-queries.js';
+import { CommandToolCatalog } from './command-tool-catalog.js';
 import { ViewService } from './views.js';
 import { CollaborationService } from './collaboration.js';
 import { DirectoryService } from './directory.js';
@@ -65,7 +68,7 @@ import { createCollaborationResourceContribution } from './collaboration-resourc
 import { createWorkNotificationSourceOwner, createCollaborationNotificationSourceOwner } from './notification-source-owners.js';
 import { createReportNotificationSourceOwner } from './report-notifications.js';
 import { createAutomationNotificationSourceOwner } from './automation-notifications.js';
-import { automationAgentTools, createAutomationCommands } from './agent-automations.js';
+import { createAutomationCommands } from './agent-automations.js';
 import { AgentFileService, createAgentFileContribution } from './agent-files.js';
 import { createFeishuAgentContribution, createFeishuCommands } from './feishu-agent.js';
 import { FeishuDocumentArchiver, type FeishuDocumentArchive } from './feishu-document-archive.js';
@@ -73,11 +76,9 @@ import { FeishuDocumentMetadataResolver } from './feishu-document-metadata.js';
 
 
 /** Adds tools to a contribution, for an owner whose tools come from more than one service. */
-function withAgentTools(contribution: AgentContribution, tools: readonly AgentToolDefinition[]): AgentContribution {
-  return { ...contribution, tools: [...contribution.tools, ...tools] };
-}
-
 export type BackendServices = {
+  /** Command-generated tools for external channels (F1.5's MCP server). */
+  commandTools: CommandToolCatalog;
   auth: AuthService;
   authorization: AuthorizationService;
   tenantModules: TenantModuleService;
@@ -358,12 +359,16 @@ export function createBackend(runtime: Runtime, options: BackendOptions = {}): B
   agent.onRunSettled(feishuBot.onRunSettled);
   const dailyDigest = new DailyDigestService(runtime, work, commands, notifications, agentPolicy);
   commands.register(createWorkCommands(runtime, work, collaboration));
+  commands.register(createWorkQueries(work));
   const views = new ViewService(runtime, work);
-  commands.register(createViewCommands(views));
+  commands.register(createViewCommands(views, work));
   automations.attach({ commands, views });
   commands.register(createReportCommands(reports, reportNotifications));
+  commands.register(createReportQueries(reports));
   commands.register(createFeishuCommands(options.feishuDocumentArchive ?? new FeishuDocumentArchiver(new FeishuDocumentMetadataResolver(runtime))));
   commands.register(createAutomationCommands(automations));
+  commands.register(createManagementQueries(management));
+  commands.register(createIdentityQueries(runtime, organizationDirectory));
   const auth = new AuthService(runtime);
   auth.setAccess(access, agentPolicy);
   Object.assign(services, {
@@ -389,6 +394,7 @@ export function createBackend(runtime: Runtime, options: BackendOptions = {}): B
     reports, reportNotifications, agent, management, commands, feishuBot, dailyDigest,
     agentFiles: new AgentFileService(runtime),
     views,
+    commandTools: new CommandToolCatalog(commands, agentRegistry, agentPolicy),
   } satisfies BackendServices);
 
   externalOperations.setOutcomeProjector('notification_delivery', notifications.settleExternalOperation);
@@ -408,14 +414,16 @@ export function createBackend(runtime: Runtime, options: BackendOptions = {}): B
   notifications.sealSourceOwners();
 
   const agentContributions = [
-    createIdentityAgentContribution(runtime, organizationDirectory),
-    createWorkAgentContribution(runtime, work, commands, collaboration, views),
+    createIdentityAgentContribution(runtime),
+    createWorkAgentContribution(runtime, work, commands, collaboration),
     createReportsAgentContribution(reports, commands),
     createManagementAgentContribution(management),
-    createFeishuAgentContribution(commands),
-    // The Agent module's own tools: generated files, and the person's automations.
-    withAgentTools(createAgentFileContribution(get('agentFiles')), automationAgentTools(automations, commands)),
+    createFeishuAgentContribution(),
+    // The Agent module's own hand-written tools (generated files); its automation tools come from the commands.
+    createAgentFileContribution(get('agentFiles')),
   ];
+  // Every command that declares a tool becomes one, in the contribution its tool name's prefix names (F1.4).
+  agentRegistry.useCommandTools(commands);
   for (const contribution of options.extendAgent?.(agentContributions, get) ?? agentContributions) agentRegistry.register(contribution);
   agentRegistry.seal();
 

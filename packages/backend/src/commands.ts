@@ -1,4 +1,4 @@
-import type { Actor, CommandActivityView, ResourceRef } from '@yfp/contracts';
+import type { Actor, AgentRiskLevel, AssistantScope, AssistantSourceRef, CommandActivityView, ResourceRef } from '@yfp/contracts';
 import { commandActivities, type Runtime } from '@yfp/database';
 import { and, desc, eq, sql } from 'drizzle-orm';
 import type { z } from 'zod';
@@ -47,16 +47,87 @@ export type CommandOutcome<O> = {
 
 export type CommandOutcomeItem = { command: string; subject: ResourceRef; summary: string; eventPayload?: Record<string, unknown> };
 
-type CommandBase<I> = {
+/**
+ * What a tool call has besides its input: the person, the assistant scope it runs in, and the run's hooks. The Agent
+ * passes its run context; another channel (MCP, F1.5) passes its own equivalent.
+ */
+export type CommandToolCall = {
+  actor: Actor;
+  scope: AssistantScope;
+  /** How the command is attributed; prepared confirmations and undo belong to this run. */
+  via: Extract<CommandVia, { kind: 'agent' }>;
+  checkpoint(): Promise<void>;
+  emit(type: string, payload: Record<string, unknown>): Promise<void>;
+  /** Evidence the answer rests on, re-authorized before it reaches the model again. */
+  recordSources(refs: AssistantSourceRef[]): Promise<void>;
+  /** Fixes the resource the run is about to change; refused when the scope may not change it. */
+  bindTarget(ref: ResourceRef): Promise<void>;
+};
+
+/** The executed activity as a tool reports it back. */
+export type CommandToolActivity = { id: string; summary: string; undoable: boolean };
+
+/** A tool input mapped onto its command, and how to answer once the command has run. */
+export type CommandToolBinding<O> = {
+  /** The command's input; the bus parses it against the command's schema as for any other caller. */
+  input: unknown;
+  /**
+   * Shapes what the tool returns (and records sources) after the command ran: `activity` is null for a read.
+   * Without it a read returns its result and a direct command `{ result, activity }`.
+   */
+  finish?(result: O, activity: CommandToolActivity | null): Promise<unknown>;
+};
+
+/**
+ * How a command is offered as a tool to the built-in Agent and other channels. The tool is named `<owner>_<verb>`;
+ * its owner prefix is the Agent contribution it belongs to and the domain Agent policy filters by.
+ */
+export type CommandTool<O = any, T = any> = {
+  name: string;
+  /** Stable action recorded in capability snapshots; defaults to the name without its owner prefix. */
+  action?: string;
+  /** What the model (or an external client) is told the tool does. */
+  description: string;
+  /** Qualified assistant scopes (`work.project`, `identity.personal`, …) the tool is offered in. */
+  scopes: readonly string[];
+  /**
+   * Risk shown to policy and clients. Derived from the command — read, direct, or confirm (a confirm command, or a
+   * direct one the Agent always has confirmed) — and only declared when a direct command is confirmed for this tool's
+   * inputs alone, such as terminating through a transition.
+   */
+  risk?: AgentRiskLevel;
+  /** Input the model fills in; defaults to the command's own input. */
+  input?: z.ZodType<T>;
+  /** Whether the person may use the tool in this scope now; defaults to always. */
+  available?(actor: Actor, scope: AssistantScope): Promise<boolean>;
+  /** Checks the call against its scope and maps the tool input onto the command's; defaults to passing it through. */
+  bind?(call: CommandToolCall, input: T): Promise<CommandToolBinding<O>>;
+  /** A transition: unmet gates come back as `status: 'blocked'` with every blocker instead of an error. */
+  blocked?: boolean;
+  /** Overrides the note (and whether the expiry is shown) on the awaiting-confirmation answer. */
+  pending?: { note: string; expiresAt?: boolean };
+};
+
+type CommandBase<I, O> = {
   name: string;
   owner: string;
   input: z.ZodType<I>;
   /** Housekeeping no subscriber needs, such as manual ordering: recorded as an activity but never as a domain event. */
   quiet?: boolean;
+  /** The command offered as one or more tools; the registry is where every generated tool comes from (F1.4). */
+  tool?: CommandTool<O> | readonly CommandTool<O>[];
 };
 
 /** One named business operation shared by the UI and Agent tools (ADR 0001). */
-export type CommandDefinition<I = any, O = any> = CommandBase<I> & (
+export type CommandDefinition<I = any, O = any> = CommandBase<I, O> & (
+  | {
+    /**
+     * A query: reads current facts with the actor's own access. Never records an activity, needs no confirmation and
+     * has nothing to undo; it exists so the query can be offered as a tool like any other command.
+     */
+    risk: 'read';
+    execute(actor: Actor, input: I): Promise<O>;
+  }
   | {
     risk: 'direct';
     execute(actor: Actor, input: I, via: CommandVia): Promise<CommandOutcome<O>>;
@@ -103,12 +174,32 @@ export class CommandBus {
     return this.definition(name).risk;
   }
 
+  /** Every registered command, in registration order. */
+  list(): CommandDefinition[] {
+    return [...this.definitions.values()];
+  }
+
+  /** Whether the Agent must have this input confirmed rather than run it: a confirm command, or a direct one it marks. */
+  requiresConfirmation(name: string, rawInput: unknown): boolean {
+    const definition = this.definition(name);
+    if (definition.risk === 'read') return false;
+    return definition.risk === 'confirm' || agentConfirms(definition, definition.input.parse(rawInput));
+  }
+
+  /** Runs a read command: nothing is recorded, confirmed or undoable. */
+  async query<O = unknown>(actor: Actor, name: string, rawInput: unknown): Promise<O> {
+    const definition = this.definition(name);
+    if (definition.risk !== 'read') throw new DomainError(409, 'COMMAND_NOT_QUERY', `命令 ${name} 会修改数据，不能作为查询执行`);
+    return definition.execute(actor, definition.input.parse(rawInput)) as Promise<O>;
+  }
+
   /**
    * Runs a direct command, then records its activity right after the business write commits. Commands may perform
    * work that must stay outside SQL transactions (e.g. code-platform refresh), so the bus does not hold one.
    */
   async execute<O = unknown>(actor: Actor, name: string, rawInput: unknown, via: CommandVia): Promise<{ result: O; activity: CommandActivityView }> {
     const definition = this.definition(name);
+    if (definition.risk === 'read') throw new DomainError(409, 'COMMAND_IS_QUERY', `命令 ${name} 是查询，没有可记录的执行`);
     const input = definition.input.parse(rawInput);
     if (via.kind === 'agent' && (definition.risk !== 'direct' || agentConfirms(definition, input))) {
       throw new DomainError(409, 'COMMAND_CONFIRMATION_REQUIRED', '该操作需要用户确认后才能执行');
@@ -136,7 +227,9 @@ export class CommandBus {
   async prepare(actor: Actor, name: string, rawInput: unknown, via: Extract<CommandVia, { kind: 'agent' }>): Promise<CommandActivityView> {
     const definition = this.definition(name);
     const input = definition.input.parse(rawInput) as Record<string, unknown>;
-    if (definition.risk !== 'confirm' && !agentConfirms(definition, input)) throw new DomainError(409, 'COMMAND_NOT_CONFIRMABLE', '该操作无需确认，应直接执行');
+    if (definition.risk === 'read' || (definition.risk !== 'confirm' && !agentConfirms(definition, input))) {
+      throw new DomainError(409, 'COMMAND_NOT_CONFIRMABLE', '该操作无需确认，应直接执行');
+    }
     const preview = definition.risk === 'confirm' ? await definition.preview(actor, input) : await definition.agentConfirm!.preview(actor, input);
     return tenantTransaction(this.runtime, actor, definition.owner, `command.${name}.prepare`, async tx => {
       const [row] = await tx.insert(commandActivities).values({
@@ -156,7 +249,7 @@ export class CommandBus {
       return updated!;
     });
     const definition = this.definition(claimed.command);
-    if (definition.risk !== 'confirm' && !definition.agentConfirm) throw new DomainError(409, 'COMMAND_NOT_CONFIRMABLE', '该操作无需确认');
+    if (definition.risk === 'read' || (definition.risk !== 'confirm' && !definition.agentConfirm)) throw new DomainError(409, 'COMMAND_NOT_CONFIRMABLE', '该操作无需确认');
     let outcome: CommandOutcome<O>;
     try {
       outcome = await withTenantInvocation(this.runtime, actor, definition.owner, `command.${claimed.command}.confirm`,

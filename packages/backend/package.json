@@ -175,6 +175,10 @@
     "./daily-digest": {
       "types": "./dist/daily-digest.d.ts",
       "default": "./dist/daily-digest.js"
+    },
+    "./command-tool-catalog": {
+      "types": "./dist/command-tool-catalog.d.ts",
+      "default": "./dist/command-tool-catalog.js"
     }
   },
   "scripts": {

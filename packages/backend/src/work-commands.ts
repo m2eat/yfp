@@ -48,6 +48,35 @@ import type { CommandDefinition, CommandOutcomeItem } from './commands.js';
 import { DomainError } from './errors.js';
 import { tenantTransaction } from './tenant-transaction.js';
 import type { WorkService } from './work.js';
+import {
+  assignSimpleIssueToolInputSchema,
+  batchUpdateIssuesToolInputSchema,
+  bindProjectWrite,
+  commentIssueToolInputSchema,
+  CONTRACT_VERSION,
+  copyIssueToolInputSchema,
+  createIssueToolInputSchema,
+  freezeIssueToolInputSchema,
+  issueAnswer,
+  issueVersionToolInputSchema,
+  messagePeopleToolInputSchema,
+  moveIssueStatusToolInputSchema,
+  nudgeHandlerToolInputSchema,
+  ownIssueAvailable,
+  ownIssueUpdateInputSchema,
+  projectAvailable,
+  PROJECT_SCOPE,
+  recordIssueResults,
+  requireScopedIssue,
+  requireToolProject,
+  restoreIssueToolInputSchema,
+  sendBackToolInputSchema,
+  setDependenciesToolInputSchema,
+  setParentToolInputSchema,
+  terminateIssueToolInputSchema,
+  updateIssueToolInputSchema,
+  workResourceRef,
+} from './work-tools.js';
 
 const id = z.uuid();
 const editableIssueFields = [
@@ -127,6 +156,23 @@ export function createWorkCommands(runtime: Runtime, work: WorkService, collabor
     owner: 'work',
     risk: 'direct',
     input: createIssueCommandInput,
+    tool: {
+      name: 'work_create_issue',
+      action: 'create_issue',
+      scopes: [PROJECT_SCOPE],
+      description: '在当前固定项目中直接创建一个工作项，项目负责人和项目成员都可以使用。创建后立即生效并记入活动流，用户可撤销。不能指定负责人，分派另行处理。项目成员新建的工作项进入待分诊，由项目负责人安排；成员只能把评审、测试、验收、发布等角色填为自己或留空。',
+      input: createIssueToolInputSchema,
+      available: (actor, scope) => projectAvailable(work, actor, scope, false),
+      async bind(call, parsed: z.infer<typeof createIssueToolInputSchema>) {
+        const { data, authorization } = await requireToolProject(work, call, false);
+        const scenario = await work.getScenario(call.actor, data.projectId);
+        await call.bindTarget(workResourceRef('project', data.projectId));
+        return {
+          input: { projectId: data.projectId, issue: { ...parsed, scenarioVersion: scenario.version } },
+          finish: issueAnswer(work, call, { manager: authorization.membership.role === 'manager' }),
+        };
+      },
+    },
     async execute(actor, input) {
       const issue = await work.createIssue(actor, input.projectId, input.issue);
       return {
@@ -150,6 +196,18 @@ export function createWorkCommands(runtime: Runtime, work: WorkService, collabor
     owner: 'work',
     risk: 'direct',
     input: updateIssueCommandInput,
+    tool: {
+      name: 'work_update_issue',
+      action: 'update_issue',
+      scopes: [PROJECT_SCOPE],
+      description: '直接修改当前项目中一个工作项的标题、描述、验收标准、优先级、类型、估算、目标日期或所属模块（仅项目负责人）；必须提供最近读取到的 version。不改负责人和承诺日期。',
+      input: updateIssueToolInputSchema,
+      available: (actor, scope) => projectAvailable(work, actor, scope, true),
+      async bind(call, { issueId, version, ...changes }: z.infer<typeof updateIssueToolInputSchema>) {
+        await bindProjectWrite(work, call, true, [issueId]);
+        return { input: { issueId, changes: { version, ...changes } }, finish: issueAnswer(work, call, { manager: true }) };
+      },
+    },
     async execute(actor, input) {
       const before = await work.getIssue(actor, input.issueId);
       const updated = await work.updateIssue(actor, input.issueId, input.changes);
@@ -174,6 +232,55 @@ export function createWorkCommands(runtime: Runtime, work: WorkService, collabor
     owner: 'work',
     risk: 'direct',
     input: transitionIssueCommandInput,
+    tool: [{
+      name: 'work_update_own_issue',
+      action: 'update_own_issue',
+      scopes: [PROJECT_SCOPE],
+      description: '仅更新本人已确认负责的任务执行阶段：简洁协作可开始或完成，严格事项可开始或提交审核；项目负责人只能用 backlog 完成分诊。可同时指定目标阶段中的具体状态。服务端按每项固定流程拒绝越权转换；门禁条件未满足时不执行，返回 status: blocked 与全部 blockers（可先用 work_check_transition 检查）。',
+      input: ownIssueUpdateInputSchema,
+      available: (actor, scope) => ownIssueAvailable(work, actor, scope),
+      blocked: true,
+      async bind(call, parsed: z.infer<typeof ownIssueUpdateInputSchema>) {
+        const { data, authorization } = await requireToolProject(work, call, false);
+        const manager = authorization.membership.role === 'manager';
+        if (parsed.status === 'backlog' && !manager) {
+          throw new DomainError(403, 'MANAGER_ROLE_REQUIRED', '仅项目负责人可以完成分诊');
+        }
+        if (parsed.status !== 'backlog' && manager) {
+          throw new DomainError(403, 'WORK_SCOPE_DENIED', '项目负责人只能用此工具完成分诊；其他流转由负责执行的成员进行');
+        }
+        await requireScopedIssue(work, call, data.projectId, parsed.issueId);
+        await call.bindTarget(workResourceRef('project', data.projectId));
+        return {
+          input: {
+            issueId: parsed.issueId, transition: {
+              version: parsed.version, status: parsed.status, ...(parsed.statusId ? { statusId: parsed.statusId } : {}), ...(parsed.handoff ? { handoff: parsed.handoff } : {}),
+            },
+          },
+          finish: issueAnswer(work, call, {}),
+        };
+      },
+    }, {
+      name: 'work_terminate_issue',
+      action: 'terminate_issue',
+      // Terminating is the transition the Agent always has confirmed (see agentConfirm.when).
+      risk: 'confirm',
+      scopes: [PROJECT_SCOPE],
+      description: '为当前项目中的一个未结束工作项准备“终止”（进入已取消阶段）的待确认操作（仅项目负责人）；不会立即生效，需用户确认。必须给出原因：duplicate 重复、wont_do 不做、cannot_reproduce 无法复现、superseded 被替代、other 其他（须写说明）。终止的工作项不计入吞吐和延期，出现在“终止池”，之后可用 work_restore_issue 恢复。',
+      input: terminateIssueToolInputSchema,
+      available: (actor, scope) => projectAvailable(work, actor, scope, true),
+      async bind(call, parsed: z.infer<typeof terminateIssueToolInputSchema>) {
+        await bindProjectWrite(work, call, true, [parsed.issueId]);
+        return {
+          input: {
+            issueId: parsed.issueId, transition: {
+              version: parsed.version, status: 'cancelled', cancellation: parsed.cancellation,
+              ...(parsed.statusId ? { statusId: parsed.statusId } : {}), ...(parsed.cascadeChildren ? { cascadeChildren: true } : {}),
+            },
+          },
+        };
+      },
+    }],
     agentConfirm: {
       when: input => input.transition.status === 'cancelled',
       async preview(actor, input) {
@@ -198,6 +305,18 @@ export function createWorkCommands(runtime: Runtime, work: WorkService, collabor
     owner: 'work',
     risk: 'direct',
     input: reopenIssueCommandInput,
+    tool: {
+      name: 'work_restore_issue',
+      action: 'restore_issue',
+      scopes: [PROJECT_SCOPE],
+      description: '把已终止（已取消）或已完成的工作项恢复到“待规划”阶段的默认状态（仅项目负责人），清空负责人与排期；必须说明原因。不可撤销，执行前请向用户确认。',
+      input: restoreIssueToolInputSchema,
+      available: (actor, scope) => projectAvailable(work, actor, scope, true),
+      async bind(call, parsed: z.infer<typeof restoreIssueToolInputSchema>) {
+        await bindProjectWrite(work, call, true, [parsed.issueId]);
+        return { input: { issueId: parsed.issueId, reopen: { version: parsed.version, reason: parsed.reason } }, finish: issueAnswer(work, call, { manager: true }) };
+      },
+    },
     async execute(actor, input) {
       const before = await work.getIssue(actor, input.issueId);
       const issue = await work.reopenIssue(actor, input.issueId, input.reopen);
@@ -214,6 +333,18 @@ export function createWorkCommands(runtime: Runtime, work: WorkService, collabor
     owner: 'work',
     risk: 'direct',
     input: freezeIssueCommandInput,
+    tool: {
+      name: 'work_freeze_issue',
+      action: 'freeze_issue',
+      scopes: [PROJECT_SCOPE],
+      description: '为当前项目中的一个工作项准备“冻结”的待确认操作（仅项目负责人）；需用户确认后生效。冻结后工作项仍可见，但除评论和解冻外的修改都会被拒绝（ISSUE_FROZEN）。须给出原因。',
+      input: freezeIssueToolInputSchema,
+      available: (actor, scope) => projectAvailable(work, actor, scope, true),
+      async bind(call, parsed: z.infer<typeof freezeIssueToolInputSchema>) {
+        await bindProjectWrite(work, call, true, [parsed.issueId]);
+        return { input: { issueId: parsed.issueId, freeze: { version: parsed.version, reason: parsed.reason } } };
+      },
+    },
     agentConfirm: {
       async preview(actor, input) {
         const issue = await work.getIssue(actor, input.issueId);
@@ -241,6 +372,18 @@ export function createWorkCommands(runtime: Runtime, work: WorkService, collabor
     owner: 'work',
     risk: 'direct',
     input: unfreezeIssueCommandInput,
+    tool: {
+      name: 'work_unfreeze_issue',
+      action: 'unfreeze_issue',
+      scopes: [PROJECT_SCOPE],
+      description: '解冻当前项目中一个已冻结的工作项（仅项目负责人），之后可以照常修改。可撤销。',
+      input: issueVersionToolInputSchema,
+      available: (actor, scope) => projectAvailable(work, actor, scope, true),
+      async bind(call, parsed: z.infer<typeof issueVersionToolInputSchema>) {
+        await bindProjectWrite(work, call, true, [parsed.issueId]);
+        return { input: { issueId: parsed.issueId, unfreeze: { version: parsed.version } }, finish: issueAnswer(work, call, { manager: true }) };
+      },
+    },
     async execute(actor, input) {
       const before = await work.getIssue(actor, input.issueId);
       const issue = await work.unfreezeIssue(actor, input.issueId, input.unfreeze);
@@ -261,6 +404,24 @@ export function createWorkCommands(runtime: Runtime, work: WorkService, collabor
     owner: 'work',
     risk: 'direct',
     input: copyIssueCommandInput,
+    tool: {
+      name: 'work_copy_issue',
+      action: 'copy_issue',
+      scopes: [PROJECT_SCOPE],
+      description: '复制当前项目中的一个工作项：复制标题、描述、验收标准、类型、优先级、标签和模块，放在同一父项下；不复制人员、日期和历史。可选同时复制未取消的子项并保持层级。建单规则同 work_create_issue（成员复制的进入待分诊）。可撤销（撤销即终止副本）。',
+      input: copyIssueToolInputSchema,
+      available: (actor, scope) => projectAvailable(work, actor, scope, false),
+      async bind(call, parsed: z.infer<typeof copyIssueToolInputSchema>) {
+        const { authorization } = await bindProjectWrite(work, call, false, [parsed.issueId]);
+        return {
+          input: { issueId: parsed.issueId, copy: { ...(parsed.title ? { title: parsed.title } : {}), includeChildren: parsed.includeChildren ?? false } },
+          finish: async (result, activity) => {
+            await recordIssueResults(call, work, [result.issue], { manager: authorization.membership.role === 'manager' });
+            return { ...result.issue, copiedChildren: result.childCount, activity };
+          },
+        };
+      },
+    },
     async execute(actor, input) {
       const source = await work.getIssue(actor, input.issueId);
       const copied = await work.copyIssue(actor, input.issueId, input.copy);
@@ -307,6 +468,18 @@ export function createWorkCommands(runtime: Runtime, work: WorkService, collabor
     owner: 'work',
     risk: 'direct',
     input: nudgeHandlerCommandInput,
+    tool: {
+      name: 'work_nudge_handler',
+      action: 'nudge_handler',
+      scopes: [PROJECT_SCOPE],
+      description: '以用户本人名义催办工作项的当前处理人（没有处理人时为负责人），通过站内和飞书通知，附上一句话。同一人对同一工作项 24 小时内只能催一次（ISSUE_NUDGE_TOO_SOON）。消息发出后不能撤回：请先替用户起草 message（简短、礼貌、说清需要什么），给用户看过并同意后再调用。',
+      input: nudgeHandlerToolInputSchema,
+      available: (actor, scope) => projectAvailable(work, actor, scope, false),
+      async bind(call, parsed: z.infer<typeof nudgeHandlerToolInputSchema>) {
+        await bindProjectWrite(work, call, false, [parsed.issueId]);
+        return { input: { issueId: parsed.issueId, nudge: { message: parsed.message ?? '' } }, finish: async (nudge, activity) => ({ nudge, activity }) };
+      },
+    },
     async execute(actor, input) {
       const issue = await work.getIssue(actor, input.issueId);
       const nudge = await work.nudgeHandler(actor, input.issueId, input.nudge);
@@ -323,6 +496,18 @@ export function createWorkCommands(runtime: Runtime, work: WorkService, collabor
     owner: 'work',
     risk: 'direct',
     input: setParentCommandInput,
+    tool: {
+      name: 'work_set_parent',
+      action: 'set_parent',
+      scopes: [PROJECT_SCOPE],
+      description: '把工作项挂到同项目另一工作项下，parentId 为 null 则移出（仅项目负责人）。不能成环，最多 3 层。可撤销。',
+      input: setParentToolInputSchema,
+      available: (actor, scope) => projectAvailable(work, actor, scope, true),
+      async bind(call, parsed: z.infer<typeof setParentToolInputSchema>) {
+        await bindProjectWrite(work, call, true, [parsed.issueId, parsed.parentId]);
+        return { input: { issueId: parsed.issueId, parent: { version: parsed.version, parentId: parsed.parentId } }, finish: issueAnswer(work, call, { manager: true }) };
+      },
+    },
     async execute(actor, input) {
       const before = await work.getIssue(actor, input.issueId);
       const moved = await work.setParent(actor, input.issueId, input.parent);
@@ -368,6 +553,26 @@ export function createWorkCommands(runtime: Runtime, work: WorkService, collabor
     owner: 'work',
     risk: 'direct',
     input: moveIssueStatusCommandInput,
+    tool: {
+      name: 'work_move_issue_status',
+      action: 'move_issue_status',
+      scopes: [PROJECT_SCOPE],
+      description: '把工作项移到同一阶段内的另一个状态（如进行中阶段内从“开发中”移到“测试中”），不改变阶段；跨阶段请用对应的流转工具。当前处理人（没有处理人时为负责人）或项目负责人可移动进行中的工作，已结束工作的状态（结论）只有项目负责人能改。目标状态有移交要求时（见 work_get_transitions 的 handoff、requiresNote、entryFields）须提供 handoff。移交给他人前请先向用户确认人选。条件未满足时不执行，返回 status: blocked 与全部 blockers。可撤销。',
+      input: moveIssueStatusToolInputSchema,
+      available: (actor, scope) => projectAvailable(work, actor, scope, false),
+      blocked: true,
+      async bind(call, parsed: z.infer<typeof moveIssueStatusToolInputSchema>) {
+        await bindProjectWrite(work, call, false, [parsed.issueId]);
+        return {
+          input: {
+            issueId: parsed.issueId, move: {
+              version: parsed.version, statusId: parsed.statusId, ...(parsed.note ? { note: parsed.note } : {}), ...(parsed.handoff ? { handoff: parsed.handoff } : {}),
+            },
+          },
+          finish: issueAnswer(work, call, {}),
+        };
+      },
+    },
     async execute(actor, input, via) {
       const before = await work.getIssue(actor, input.issueId);
       const moved = await work.moveIssueStatus(
@@ -393,6 +598,18 @@ export function createWorkCommands(runtime: Runtime, work: WorkService, collabor
     owner: 'work',
     risk: 'direct',
     input: claimIssueCommandInput,
+    tool: {
+      name: 'work_claim_issue',
+      action: 'claim_issue',
+      scopes: [PROJECT_SCOPE],
+      description: '以用户本人认领一个待认领的工作项（awaitingClaim 为 true）：用户须有该状态处理角色对应的职责，认领后成为该角色的人和当前处理人。可撤销。',
+      input: issueVersionToolInputSchema,
+      available: (actor, scope) => projectAvailable(work, actor, scope, false),
+      async bind(call, parsed: z.infer<typeof issueVersionToolInputSchema>) {
+        await bindProjectWrite(work, call, false, [parsed.issueId]);
+        return { input: { issueId: parsed.issueId, claim: { version: parsed.version } }, finish: issueAnswer(work, call, {}) };
+      },
+    },
     async execute(actor, input, via) {
       const issue = await work.claimIssue(actor, input.issueId, input.claim, via.kind === 'agent' ? via.run : undefined);
       return { result: issue, subject: issueRef(issue.id), summary: `认领工作项「${issue.title}」`, undo: { issueId: issue.id, rowVersion: issue.rowVersion } };
@@ -409,6 +626,18 @@ export function createWorkCommands(runtime: Runtime, work: WorkService, collabor
     owner: 'work',
     risk: 'direct',
     input: sendBackIssueCommandInput,
+    tool: {
+      name: 'work_send_back_issue',
+      action: 'send_back_issue',
+      scopes: [PROJECT_SCOPE],
+      description: '把工作项打回到它进入当前状态之前的状态（见 work_get_transitions 的 sendBack），由那里的处理人重新处理；必须给出原因，并计入打回次数。只能在同一阶段内打回，或从待验收打回进行中。当前处理人或项目负责人可以打回。不可撤销，执行前请向用户确认原因。',
+      input: sendBackToolInputSchema,
+      available: (actor, scope) => projectAvailable(work, actor, scope, false),
+      async bind(call, parsed: z.infer<typeof sendBackToolInputSchema>) {
+        await bindProjectWrite(work, call, false, [parsed.issueId]);
+        return { input: { issueId: parsed.issueId, sendBack: { version: parsed.version, reason: parsed.reason } }, finish: issueAnswer(work, call, {}) };
+      },
+    },
     async execute(actor, input, via) {
       const issue = await work.sendBackIssue(actor, input.issueId, input.sendBack, via.kind === 'agent' ? via.run : undefined);
       return { result: issue, subject: issueRef(issue.id), summary: `将工作项「${issue.title}」打回到「${issue.statusName}」` };
@@ -437,6 +666,21 @@ export function createWorkCommands(runtime: Runtime, work: WorkService, collabor
     owner: 'collaboration',
     risk: 'direct',
     input: publishCommentCommandInput,
+    tool: {
+      name: 'work_comment_issue',
+      action: 'comment_issue',
+      scopes: [PROJECT_SCOPE],
+      description: '以当前用户身份在当前项目的一个工作项下发表 Markdown 评论；发表后立即可见，用户可撤销最近一次 Agent 操作。',
+      input: commentIssueToolInputSchema,
+      available: (actor, scope) => projectAvailable(work, actor, scope, false),
+      async bind(call, parsed: z.infer<typeof commentIssueToolInputSchema>) {
+        await bindProjectWrite(work, call, false, [parsed.issueId]);
+        return {
+          input: { resource: { owner: 'work', type: 'issue', id: parsed.issueId, contractVersion: CONTRACT_VERSION }, content: { version: 2, markdown: parsed.markdown } },
+          finish: async (comment, activity) => ({ commentId: comment.id, activity }),
+        };
+      },
+    },
     async execute(actor, input) {
       const comment = await collaboration.publishComment(actor, input.resource, createThreadCommentInputSchema.parse({
         content: input.content, parentId: input.parentId, idempotencyKey: input.idempotencyKey ?? randomUUID(),
@@ -462,6 +706,18 @@ export function createWorkCommands(runtime: Runtime, work: WorkService, collabor
     owner: 'work',
     risk: 'confirm',
     input: assignSimpleIssueCommandInput,
+    tool: {
+      name: 'work_assign_simple_issue',
+      action: 'assign_simple_issue',
+      scopes: [PROJECT_SCOPE],
+      description: '为简洁协作的工作项准备“分派给某位成员”的待确认操作（仅项目负责人）；不会立即生效，需用户确认。严格安排的工作项请改用提案。personId 必须来自候选人工具。',
+      input: assignSimpleIssueToolInputSchema,
+      available: (actor, scope) => projectAvailable(work, actor, scope, true),
+      async bind(call, { issueId, ...assignment }: z.infer<typeof assignSimpleIssueToolInputSchema>) {
+        await bindProjectWrite(work, call, true, [issueId]);
+        return { input: { issueId, assignment } };
+      },
+    },
     async preview(actor, input) {
       const issue = await work.getIssue(actor, input.issueId);
       if (issue.workflow.preset !== 'simple') throw new DomainError(409, 'STRICT_ASSIGNMENT_REQUIRED', '严格安排必须通过容量提案及批准，不能直接分派');
@@ -483,6 +739,27 @@ export function createWorkCommands(runtime: Runtime, work: WorkService, collabor
     owner: 'work',
     risk: 'confirm',
     input: batchUpdateIssuesCommandInput,
+    tool: {
+      name: 'work_batch_update_issues',
+      action: 'batch_update_issues',
+      scopes: [PROJECT_SCOPE],
+      description: '为当前项目中多个工作项（最多 20 个）准备批量修改或批量流转的待确认操作；不会立即生效，需用户确认。可改字段、加减标签（addLabels/removeLabels，不影响其他标签）、父项、同阶段内的状态，或用 transition 流转到另一阶段。确认后逐项执行：失败的项（无权限、版本已变、门禁未满足等）保持原状，其余照常生效，结果逐项列出原因；流转逐项检查门禁，请在告知用户时说明可能有部分项因门禁未满足而不流转。每项必须提供最近读取到的 version。',
+      input: batchUpdateIssuesToolInputSchema,
+      available: (actor, scope) => projectAvailable(work, actor, scope, true),
+      async bind(call, { items }: z.infer<typeof batchUpdateIssuesToolInputSchema>) {
+        await bindProjectWrite(work, call, true, items.map(item => item.issueId));
+        return {
+          input: {
+            items: items.map(({ issueId, version, addLabels, removeLabels, parentId, statusId, transition, ...changes }) => ({
+              issueId, version,
+              ...(Object.keys(changes).length > 0 ? { changes } : {}),
+              ...(addLabels ? { addLabels } : {}), ...(removeLabels ? { removeLabels } : {}),
+              ...(parentId !== undefined ? { parentId } : {}), ...(statusId ? { statusId } : {}), ...(transition ? { transition } : {}),
+            })),
+          },
+        };
+      },
+    },
     async preview(actor, input) {
       if (input.items.length > ISSUE_BATCH_AGENT_LIMIT) {
         throw new DomainError(409, 'BATCH_TOO_LARGE', `经由 Agent 的批量操作每次最多 ${ISSUE_BATCH_AGENT_LIMIT} 项`);
@@ -528,6 +805,18 @@ export function createWorkCommands(runtime: Runtime, work: WorkService, collabor
     owner: 'work',
     risk: 'confirm',
     input: setDependenciesCommandInput,
+    tool: {
+      name: 'work_set_dependencies',
+      action: 'set_dependencies',
+      scopes: [PROJECT_SCOPE],
+      description: '为当前项目中的一个工作项准备“设置依赖”的待确认操作（仅项目负责人）：给出完整依赖列表，替换现有依赖；需用户确认后生效。',
+      input: setDependenciesToolInputSchema,
+      available: (actor, scope) => projectAvailable(work, actor, scope, true),
+      async bind(call, { issueId, version, dependencies }: z.infer<typeof setDependenciesToolInputSchema>) {
+        await bindProjectWrite(work, call, true, [issueId]);
+        return { input: { issueId, dependencies: { version, dependencies } } };
+      },
+    },
     async preview(actor, input) {
       const issue = await work.getIssue(actor, input.issueId);
       if (issue.rowVersion !== input.dependencies.version) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '工作项已变更，请刷新后重试');
@@ -548,6 +837,18 @@ export function createWorkCommands(runtime: Runtime, work: WorkService, collabor
     owner: 'work',
     risk: 'confirm',
     input: messagePeopleCommandInput,
+    tool: {
+      name: 'work_message_people',
+      action: 'message_people',
+      scopes: [PROJECT_SCOPE],
+      description: '就当前项目中的一个工作项，以用户本人名义给指定项目成员发站内与飞书消息；准备后需用户确认才发送。适合提醒、请求协助或同步进展。',
+      input: messagePeopleToolInputSchema,
+      available: (actor, scope) => projectAvailable(work, actor, scope, false),
+      async bind(call, { issueId, personIds, message }: z.infer<typeof messagePeopleToolInputSchema>) {
+        await bindProjectWrite(work, call, false, [issueId]);
+        return { input: { issueId, personIds, message } };
+      },
+    },
     async preview(actor, input) {
       const issue = await work.getIssue(actor, input.issueId);
       const people = new Map((await work.listPeople(actor, issue.projectId)).map(person => [person.id, person.name]));

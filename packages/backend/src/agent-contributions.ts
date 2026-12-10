@@ -22,6 +22,8 @@ import { people, type Runtime } from '@yfp/database';
 import { and, eq } from 'drizzle-orm';
 import { z } from 'zod';
 import { zodPiTool } from './agent-context.js';
+import { commandAgentTools, commandToolEntries } from './command-tools.js';
+import type { CommandBus, CommandDefinition } from './commands.js';
 import { DomainError } from './errors.js';
 import type { AgentRiskLevel } from '@yfp/contracts';
 import type { OrganizationDirectoryService } from './org-directory.js';
@@ -137,6 +139,7 @@ export type AgentToolGate = (actor: Actor) => Promise<(owner: string, definition
 
 export class AgentContributionRegistry {
   private toolGate: AgentToolGate | null = null;
+  private commandBus: CommandBus | null = null;
   private readonly registered = new Map<string, AgentContribution>();
   private readonly contributions = new Map<string, AgentContribution>();
   private readonly scopes = new Map<string, { owner: string; definition: AgentScopeDefinition }>();
@@ -157,8 +160,18 @@ export class AgentContributionRegistry {
     this.registered.set(contribution.owner, contribution);
   }
 
+  /**
+   * Generates tools from the commands that declare one, at seal time, into the contribution their name's prefix names.
+   * Commands registered before sealing (including by `extendAgent`) become tools with no further code.
+   */
+  useCommandTools(commands: CommandBus): void {
+    if (this.sealed) throw registryError('registry_sealed', 'Agent contributions are sealed.');
+    this.commandBus = commands;
+  }
+
   seal(): void {
     if (this.sealed) throw registryError('registry_sealed', 'Agent contributions are already sealed.');
+    const generated = this.commandBus ? this.generatedTools(this.commandBus) : new Map<string, AgentToolDefinition[]>();
     const scopes = new Map<string, { owner: string; definition: AgentScopeDefinition }>();
     const tools = new Map<string, { owner: string; definition: AgentToolDefinition }>();
     const skills = new Map<string, { owner: string; definition: AgentSkillDefinition }>();
@@ -172,7 +185,7 @@ export class AgentContributionRegistry {
         claim(scopes, key, contribution.owner, 'scope');
         scopes.set(key, { owner: contribution.owner, definition });
       }
-      for (const definition of contribution.tools) {
+      for (const definition of [...contribution.tools, ...generated.get(contribution.owner) ?? []]) {
         claim(tools, definition.name, contribution.owner, 'tool');
         tools.set(definition.name, { owner: contribution.owner, definition });
       }
@@ -224,6 +237,18 @@ export class AgentContributionRegistry {
     this.sealed = true;
   }
 
+  private generatedTools(commands: CommandBus): Map<string, AgentToolDefinition[]> {
+    const byOwner = new Map<string, AgentToolDefinition[]>();
+    for (const owner of new Set(commandToolEntries(commands).map(entry => entry.owner))) {
+      // Like a hand-written tool, a generated one goes with its contribution: no contribution, no tool.
+      if (!this.registered.has(owner)) continue;
+      const definitions = commandAgentTools(commands, owner);
+      for (const definition of definitions) validateTool(owner, definition);
+      byOwner.set(owner, definitions);
+    }
+    return byOwner;
+  }
+
   async resolveScope(actor: Actor, input: AssistantScopeInput): Promise<AgentScopeResolution> {
     const parsed = assistantScopeInputSchema.parse(input);
     const definition = this.scopeDefinition(parsed);
@@ -260,6 +285,12 @@ export class AgentContributionRegistry {
         available: enabledOwners.has(owner),
       })),
     };
+  }
+
+  /** Every sealed tool with its owner, in registration order: what the snapshot test and external catalogues read. */
+  catalog(): Array<{ owner: string; definition: AgentToolDefinition }> {
+    this.assertSealed();
+    return [...this.toolDefinitions.values()];
   }
 
   setToolGate(gate: AgentToolGate): void {
@@ -557,58 +588,70 @@ async function resolvePerson(directory: OrganizationDirectoryService, actor: Act
   throw new DomainError(400, 'PERSON_AMBIGUOUS', matches.length === 0 ? `可见范围内没有名为“${input.name}”的人员` : `有 ${matches.length} 位名为“${input.name}”的人员，请改用 personId`);
 }
 
-function identityTools(runtime: Runtime, directory: OrganizationDirectoryService): AgentToolDefinition[] {
+const profileInput = personRefSchema;
+type PersonRef = z.output<typeof personRefSchema>;
+
+/**
+ * Reading the organisation directory as read commands (F1.4), offered as tools in every scope to active people: a
+ * person's profile and reporting chain (by id, unique name, or the actor), and finding people by position or skill.
+ */
+export function createIdentityQueries(runtime: Runtime, directory: OrganizationDirectoryService): CommandDefinition[] {
   const available = async (actor: Actor) => {
     await requireActiveActor(runtime, actor);
     return true;
   };
-  return [
-    {
+  // Answers once the read is back, behind the run's checkpoint like any other read.
+  const checked = (call: { checkpoint(): Promise<void> }) => async <T>(result: T) => {
+    await call.checkpoint();
+    return result;
+  };
+  const profile: CommandDefinition<PersonRef, Awaited<ReturnType<OrganizationDirectoryService['profile']>>> = {
+    name: 'identity.get_person_profile',
+    owner: 'identity',
+    risk: 'read',
+    input: profileInput,
+    execute: async (actor, input) => directory.profile(actor, await resolvePerson(directory, actor, input)),
+    tool: {
       name: 'identity_get_person_profile',
-      contractVersion: supportedContractVersion,
-      action: 'get_person_profile',
       scopes: IDENTITY_TOOL_SCOPES,
       description: '读取可见人员的组织资料：部门、岗位、职级、直属上级、技能与熟练度。不填参数时读取本人。',
-      inputSchema: personRefSchema,
       available,
-      execute: async (context, input) => {
-        const profile = await directory.profile(context.actor, await resolvePerson(directory, context.actor, personRefSchema.parse(input)));
-        await context.checkpoint();
-        return profile;
-      },
+      bind: async (call, input) => ({ input, finish: checked(call) }),
     },
-    {
+  };
+  const chain: CommandDefinition<PersonRef, Awaited<ReturnType<OrganizationDirectoryService['reportingChain']>>> = {
+    name: 'identity.get_reporting_chain',
+    owner: 'identity',
+    risk: 'read',
+    input: profileInput,
+    execute: async (actor, input) => directory.reportingChain(actor, await resolvePerson(directory, actor, input)),
+    tool: {
       name: 'identity_get_reporting_chain',
-      contractVersion: supportedContractVersion,
-      action: 'get_reporting_chain',
       scopes: IDENTITY_TOOL_SCOPES,
       description: '读取可见人员的汇报链：从直属上级一路向上，以及其直属下属。用于风险升级、周报流转与“我的团队”。',
-      inputSchema: personRefSchema,
       available,
-      execute: async (context, input) => {
-        const chain = await directory.reportingChain(context.actor, await resolvePerson(directory, context.actor, personRefSchema.parse(input)));
-        await context.checkpoint();
-        return chain;
-      },
+      bind: async (call, input) => ({ input, finish: checked(call) }),
     },
-    {
+  };
+  const list: CommandDefinition<z.output<typeof listPeopleToolSchema>, Awaited<ReturnType<OrganizationDirectoryService['listPeople']>>> = {
+    name: 'identity.list_people',
+    owner: 'identity',
+    risk: 'read',
+    input: listPeopleToolSchema,
+    execute: (actor, input) => directory.listPeople(actor, input),
+    tool: {
       name: 'identity_list_people',
-      contractVersion: supportedContractVersion,
-      action: 'list_people',
       scopes: IDENTITY_TOOL_SCOPES,
       description: '在可见范围内按岗位、技能（可限定熟练度）、部门或姓名查找在职人员，最多 50 人。可见范围为本人汇报线与所在项目成员；组织管理员可见全员。',
-      inputSchema: listPeopleToolSchema,
       available,
-      execute: async (context, input) => {
-        const people = await directory.listPeople(context.actor, listPeopleToolSchema.parse(input));
-        await context.checkpoint();
-        return people;
-      },
+      bind: async (call, input) => ({ input, finish: checked(call) }),
     },
-  ];
+  };
+  return [profile, chain, list];
 }
 
-export function createIdentityAgentContribution(runtime: Runtime, directory?: OrganizationDirectoryService): AgentContribution {
+/** The personal scope. The identity tools come from createIdentityQueries through the command registry. */
+export function createIdentityAgentContribution(runtime: Runtime): AgentContribution {
   const scope = async (actor: Actor): Promise<AgentScopeResolution> => {
     await requireActiveActor(runtime, actor);
     return {
@@ -637,7 +680,7 @@ export function createIdentityAgentContribution(runtime: Runtime, directory?: Or
       },
     }],
     skills: [],
-    tools: directory ? identityTools(runtime, directory) : [],
+    tools: [],
   };
 }
 
@@ -678,21 +721,7 @@ function validateContribution(contribution: AgentContribution): void {
 
   const toolNames = new Set<string>();
   for (const definition of contribution.tools) {
-    const ownerPrefix = `${contribution.owner}_`;
-    if (!definition || !toolNamePattern.test(definition.name) || !definition.name.startsWith(ownerPrefix)
-      || !nonEmpty(definition.action) || !nonEmpty(definition.description) || definition.contractVersion !== supportedContractVersion
-      || !Array.isArray(definition.scopes) || definition.scopes.length === 0 || new Set(definition.scopes).size !== definition.scopes.length
-      || !isSchema(definition.inputSchema) || typeof definition.available !== 'function' || typeof definition.execute !== 'function') {
-      throw registryError(definition?.contractVersion !== supportedContractVersion ? 'unsupported_contract' : 'invalid_contribution', `Invalid tool in "${contribution.owner}".`);
-    }
-    if (definition.scopes.some((scope: string) => !qualifiedScope(scope))) {
-      throw registryError('invalid_contribution', `Tool "${definition.name}" has an invalid scope declaration.`);
-    }
-    try {
-      schemaHash(definition.inputSchema);
-    } catch {
-      throw registryError('invalid_contribution', `Tool "${definition.name}" has a non-serializable input schema.`);
-    }
+    validateTool(contribution.owner, definition);
     if (toolNames.has(definition.name)) throw registryError('duplicate_contribution', `Duplicate tool "${definition.name}".`);
     toolNames.add(definition.name);
   }
@@ -727,6 +756,24 @@ function validateContribution(contribution: AgentContribution): void {
     }
     if (taskTypes.has(definition.type)) throw registryError('duplicate_contribution', `Duplicate task "${qualified(contribution.owner, definition.type)}".`);
     taskTypes.add(definition.type);
+  }
+}
+
+function validateTool(owner: string, definition: AgentToolDefinition): void {
+  const ownerPrefix = `${owner}_`;
+  if (!definition || !toolNamePattern.test(definition.name) || !definition.name.startsWith(ownerPrefix)
+    || !nonEmpty(definition.action) || !nonEmpty(definition.description) || definition.contractVersion !== supportedContractVersion
+    || !Array.isArray(definition.scopes) || definition.scopes.length === 0 || new Set(definition.scopes).size !== definition.scopes.length
+    || !isSchema(definition.inputSchema) || typeof definition.available !== 'function' || typeof definition.execute !== 'function') {
+    throw registryError(definition?.contractVersion !== supportedContractVersion ? 'unsupported_contract' : 'invalid_contribution', `Invalid tool in "${owner}".`);
+  }
+  if (definition.scopes.some((scope: string) => !qualifiedScope(scope))) {
+    throw registryError('invalid_contribution', `Tool "${definition.name}" has an invalid scope declaration.`);
+  }
+  try {
+    schemaHash(definition.inputSchema);
+  } catch {
+    throw registryError('invalid_contribution', `Tool "${definition.name}" has a non-serializable input schema.`);
   }
 }
 

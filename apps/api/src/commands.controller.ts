@@ -40,4 +40,17 @@ export class CommandsController {
   undo(@Req() request: Request, @Param('activityId') activityId: unknown) {
     return this.commands.undo(this.auth.requireActor(request), idSchema.parse(activityId));
   }
+
+  /** What one Agent run (its id is the change set's) or one MCP tool call changed, and whether it can be undone as a whole. */
+  @Get('change-sets/:changeSetId')
+  changeSet(@Req() request: Request, @Param('changeSetId') changeSetId: unknown) {
+    return this.commands.getChangeSet(this.auth.requireActor(request), idSchema.parse(changeSetId));
+  }
+
+  /** Undoes the person's latest change set in reverse order, stopping at the first change that cannot be undone. */
+  @Post('change-sets/:changeSetId/undo')
+  @HttpCode(200)
+  undoChangeSet(@Req() request: Request, @Param('changeSetId') changeSetId: unknown) {
+    return this.commands.undoChangeSet(this.auth.requireActor(request), idSchema.parse(changeSetId));
+  }
 }

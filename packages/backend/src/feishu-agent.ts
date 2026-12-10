@@ -19,6 +19,7 @@ export function createFeishuCommands(archive: FeishuDocumentArchive): CommandDef
     name: 'feishu.archive_document',
     owner: 'feishu',
     risk: 'confirm',
+    irreversible: '飞书文档已经创建，不会撤回',
     input: archiveInput,
     tool: {
       name: 'feishu_archive_document',

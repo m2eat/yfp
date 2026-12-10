@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
-import { closeRuntime, createRuntime, domainEvents, memberships, people, projects, roleGrants, teams, tenants, type Runtime } from '@yfp/database';
+import { closeRuntime, commandActivities, createRuntime, domainEvents, memberships, people, projects, roleGrants, teams, tenants, type Runtime } from '@yfp/database';
 import { and, eq, sql } from 'drizzle-orm';
 import { workScenarioDefaults, type Actor, type IssueBatchResult, type IssueView, type ProjectWorkflowView, type ThreadCommentView } from '@yfp/contracts';
 import { mergeLabels } from '../src/work-commands.js';
@@ -463,3 +463,178 @@ describe('confirmation commands', () => {
   });
 });
 
+
+describe('change sets', () => {
+  /** A second project manager, "someone else" who changes things after the Agent did. */
+  async function otherManager(f: { projectId: string; manager: Actor }): Promise<Actor> {
+    const other = { tenantId: f.manager.tenantId, personId: randomUUID() };
+    await runtime.db.insert(people).values({ id: other.personId, tenantId: other.tenantId, name: '另一位负责人' });
+    await runtime.db.insert(memberships).values({ tenantId: other.tenantId, projectId: f.projectId, personId: other.personId, duties: ['executor'] });
+    await runtime.db.insert(roleGrants).values(projectGrant(other.tenantId, other.personId, f.projectId, 'manager'));
+    return other;
+  }
+
+  /** One Agent turn: three children under a parent, then a field of the parent changed. */
+  async function turn(f: { projectId: string; manager: Actor }) {
+    const { result: parent } = await createIssue(f.manager, f.projectId, '父项', { kind: 'ui' });
+    const via = agent();
+    const children: IssueView[] = [];
+    for (const title of ['子项一', '子项二', '子项三']) {
+      children.push((await commands().execute<IssueView>(f.manager, 'work.create_issue', { projectId: f.projectId, issue: { title, parentId: parent.id } }, via)).result);
+    }
+    await commands().execute<IssueView>(f.manager, 'work.update_issue', { issueId: parent.id, changes: { version: parent.rowVersion, title: '父项（Agent 改名）' } }, via);
+    return { parent, children, changeSetId: via.run.id };
+  }
+
+  it('undoes a whole turn in reverse order, showing each change before and after', async () => {
+    const f = await fixture();
+    const { parent, children, changeSetId } = await turn(f);
+
+    const view = await commands().getChangeSet(f.manager, changeSetId);
+    expect(view).toMatchObject({ id: changeSetId, undoable: true, undoBlockedReason: null, undo: null });
+    expect(view.activities.map(activity => activity.summary)).toEqual([
+      '创建工作项「子项一」', '创建工作项「子项二」', '创建工作项「子项三」', '修改工作项「父项（Agent 改名）」的 title',
+    ]);
+    expect(view.activities.every(activity => activity.changeSetId === changeSetId)).toBe(true);
+    expect(view.activities[0]!.changes).toEqual([
+      { label: '新建工作项', before: null, after: `${children[0]!.key}「子项一」` },
+      { label: '父项', before: null, after: `${parent.key}「父项」` },
+    ]);
+    expect(view.activities[3]!.changes).toEqual([{ label: '标题', before: '父项', after: '父项（Agent 改名）' }]);
+
+    const result = await commands().undoChangeSet(f.manager, changeSetId);
+    expect(result).toMatchObject({ changeSetId, completed: true, failed: null, remaining: [], skipped: [] });
+    expect(result.undone.map(entry => entry.summary)).toEqual([
+      '修改工作项「父项（Agent 改名）」的 title', '创建工作项「子项三」', '创建工作项「子项二」', '创建工作项「子项一」',
+    ]);
+    expect(await work().getIssue(f.manager, parent.id)).toMatchObject({ title: '父项', children: { total: 3, closed: 3 } });
+    for (const child of children) expect(await work().getIssue(f.manager, child.id)).toMatchObject({ status: 'cancelled' });
+
+    // Undone once: a second request is refused, and the set shows how it went.
+    await expect(commands().undoChangeSet(f.manager, changeSetId)).rejects.toMatchObject({ code: 'COMMAND_CHANGE_SET_ALREADY_UNDONE' });
+    const after = await commands().getChangeSet(f.manager, changeSetId);
+    expect(after).toMatchObject({ undoable: false, undoBlockedReason: '这一轮变更已经撤销过', undo: { completed: true } });
+    expect(after.activities.every(activity => activity.undoneAt !== null)).toBe(true);
+  });
+
+  it('stops at an item someone else changed afterwards, keeping what was already undone', async () => {
+    const f = await fixture();
+    const { parent, children, changeSetId } = await turn(f);
+    const other = await otherManager(f);
+    const second = children[1]!;
+    await work().updateIssue(other, second.id, { version: second.rowVersion, title: '子项二（他人改过）' });
+
+    const result = await commands().undoChangeSet(f.manager, changeSetId);
+    expect(result.completed).toBe(false);
+    expect(result.undone.map(entry => entry.summary)).toEqual(['修改工作项「父项（Agent 改名）」的 title', '创建工作项「子项三」']);
+    expect(result.failed).toMatchObject({ summary: '创建工作项「子项二」', code: 'COMMAND_UNDO_STALE', reason: '该工作项在 Agent 操作之后已被修改，不能撤销' });
+    expect(result.remaining).toEqual([{ activityId: expect.any(String), summary: '创建工作项「子项一」', reason: '前面一项未能撤销，已停止' }]);
+
+    expect(await work().getIssue(f.manager, parent.id)).toMatchObject({ title: '父项' });
+    expect(await work().getIssue(f.manager, children[2]!.id)).toMatchObject({ status: 'cancelled' });
+    expect(await work().getIssue(f.manager, second.id)).toMatchObject({ title: '子项二（他人改过）' });
+    expect((await work().getIssue(f.manager, second.id)).status).not.toBe('cancelled');
+    expect((await work().getIssue(f.manager, children[0]!.id)).status).not.toBe('cancelled');
+    await expect(commands().undoChangeSet(f.manager, changeSetId)).rejects.toMatchObject({ code: 'COMMAND_CHANGE_SET_ALREADY_UNDONE' });
+    expect((await commands().getChangeSet(f.manager, changeSetId)).undo).toMatchObject({ completed: false, failed: { code: 'COMMAND_UNDO_STALE' } });
+  });
+
+  it('skips and lists what cannot be undone: a restore, a confirmed action, one already undone', async () => {
+    const f = await simpleFixture();
+    const cancelled = await f.create('已终止');
+    await work().transitionIssue(f.manager, cancelled.id, { version: cancelled.rowVersion, status: 'cancelled', cancellation: { reason: 'wont_do' } });
+    const toAssign = await f.create('待分派');
+    const via = agent();
+    const { activity: created } = await commands().execute<IssueView>(f.manager, 'work.create_issue', {
+      projectId: f.projectId, issue: { title: '本轮新建', scenarioVersion: toAssign.workflow.scenarioVersion },
+    }, via);
+    const current = await work().getIssue(f.manager, cancelled.id);
+    await commands().execute(f.manager, 'work.reopen_issue', { issueId: cancelled.id, reopen: { version: current.rowVersion, reason: '还要做' } }, via);
+    const pending = await commands().prepare(f.manager, 'work.assign_simple_issue', {
+      issueId: toAssign.id, assignment: { version: toAssign.rowVersion, personId: f.member.personId, reason: '安排' },
+    }, via);
+    await commands().confirm(f.manager, pending.id);
+    const { activity: comment } = await commands().execute(f.manager, 'collaboration.publish_comment', {
+      resource: { owner: 'work', type: 'issue', id: toAssign.id, contractVersion: 1 }, content: { version: 2, markdown: '已安排' },
+    }, via);
+    // The latest single action can still be undone on its own.
+    await commands().undo(f.manager, comment.id);
+
+    const result = await commands().undoChangeSet(f.manager, via.run.id);
+    expect(result).toMatchObject({ completed: true, failed: null, remaining: [] });
+    expect(result.undone.map(entry => entry.activityId)).toEqual([created.id]);
+    expect(result.skipped.map(entry => entry.reason)).toEqual([
+      '已经单独撤销过', '经你确认后执行的操作不支持撤销', '恢复或重新打开工作项不支持撤销',
+    ]);
+    expect(await work().getIssue(f.manager, toAssign.id)).toMatchObject({ assigneeId: f.member.personId });
+    expect((await work().getIssue(f.manager, cancelled.id)).status).not.toBe('cancelled');
+  });
+
+  it('undoes only the person’s own latest change set, and nothing twice when asked at once', async () => {
+    const f = await fixture();
+    const first = agent(), second = agent();
+    await commands().execute(f.manager, 'work.create_issue', { projectId: f.projectId, issue: { title: '较早一轮' } }, first);
+    const { activity } = await commands().execute(f.manager, 'work.create_issue', { projectId: f.projectId, issue: { title: '最近一轮' } }, second);
+
+    await expect(commands().undoChangeSet(f.manager, first.run.id)).rejects.toMatchObject({ code: 'COMMAND_UNDO_NOT_LATEST' });
+    expect(await commands().getChangeSet(f.manager, first.run.id)).toMatchObject({
+      undoable: false, undoBlockedReason: '只能撤销你最近一轮由 Agent（含外部 Agent）执行的变更，之后已有新的变更',
+    });
+    const stranger = await otherManager(f);
+    await expect(commands().undoChangeSet(stranger, second.run.id)).rejects.toMatchObject({ code: 'COMMAND_CHANGE_SET_NOT_FOUND' });
+    expect((await commands().getChangeSet(stranger, second.run.id)).activities).toEqual([]);
+    // A UI change belongs to no change set.
+    expect((await createIssue(f.manager, f.projectId, '界面创建', { kind: 'ui' })).activity.changeSetId).toBeNull();
+
+    const outcomes = await Promise.allSettled([commands().undoChangeSet(f.manager, second.run.id), commands().undoChangeSet(f.manager, second.run.id)]);
+    expect(outcomes.filter(outcome => outcome.status === 'fulfilled')).toHaveLength(1);
+    expect(outcomes.find(outcome => outcome.status === 'rejected')).toMatchObject({ reason: { code: 'COMMAND_CHANGE_SET_ALREADY_UNDONE' } });
+    const [row] = await runtime.db.select().from(commandActivities).where(eq(commandActivities.id, activity.id));
+    expect(row!.undoneAt).not.toBeNull();
+  });
+
+  it('makes each MCP tool call a change set of its own', async () => {
+    const f = await fixture();
+    const mcp = () => ({ kind: 'mcp' as const, client: { tokenId: randomUUID(), name: 'Claude Code' }, changeSetId: randomUUID() });
+    const firstCall = mcp(), secondCall = mcp();
+    const { result: issue, activity: created } = await commands().execute<IssueView>(f.manager, 'work.create_issue', { projectId: f.projectId, issue: { title: '外部 Agent 新建' } }, firstCall);
+    const { activity: updated } = await commands().execute(f.manager, 'work.update_issue', { issueId: issue.id, changes: { version: issue.rowVersion, priority: 'high' } }, secondCall);
+    expect([created.changeSetId, updated.changeSetId]).toEqual([firstCall.changeSetId, secondCall.changeSetId]);
+
+    await expect(commands().undoChangeSet(f.manager, firstCall.changeSetId)).rejects.toMatchObject({ code: 'COMMAND_UNDO_NOT_LATEST' });
+    const result = await commands().undoChangeSet(f.manager, secondCall.changeSetId);
+    expect(result).toMatchObject({ completed: true, undone: [{ activityId: updated.id }] });
+    expect(await work().getIssue(f.manager, issue.id)).toMatchObject({ priority: 'medium', status: issue.status });
+  });
+
+  it('keeps the items of a batch the Agent prepared in the turn’s change set', async () => {
+    const f = await simpleFixture();
+    const first = await f.create('甲'), second = await f.create('乙');
+    const via = agent();
+    const { activity: created } = await commands().execute<IssueView>(f.manager, 'work.create_issue', {
+      projectId: f.projectId, issue: { title: '本轮新建', scenarioVersion: first.workflow.scenarioVersion },
+    }, via);
+    const pending = await commands().prepare(f.manager, 'work.batch_update_issues', {
+      items: [first, second].map(issue => ({ issueId: issue.id, version: issue.rowVersion, changes: { priority: 'high' } })),
+    }, via);
+    await commands().confirm(f.manager, pending.id);
+
+    const view = await commands().getChangeSet(f.manager, via.run.id);
+    // Items of one batch are recorded together; their order among themselves is not kept.
+    expect(view.activities.map(activity => [activity.summary, activity.batchActivityId]).slice(0, 2)).toEqual([
+      ['创建工作项「本轮新建」', null],
+      ['批量修改 2 个工作项：2 项成功', null],
+    ]);
+    const items = view.activities.slice(2);
+    expect(items.map(activity => activity.summary).sort()).toEqual(['批量修改工作项「乙」的 优先级', '批量修改工作项「甲」的 优先级']);
+    expect(items.every(activity => activity.batchActivityId === pending.id && activity.changeSetId === via.run.id)).toBe(true);
+    expect(items[0]!.changes).toEqual([{ label: '优先级', before: first.priorityLabel, after: expect.any(String) }]);
+    expect(items[0]!.changes[0]!.after).not.toBe(first.priorityLabel);
+
+    const result = await commands().undoChangeSet(f.manager, via.run.id);
+    expect(result.undone.map(entry => entry.activityId)).toEqual([created.id]);
+    expect(result.skipped.map(entry => entry.reason)).toEqual([
+      '属于批量操作中的一项，批量操作不支持撤销', '属于批量操作中的一项，批量操作不支持撤销', '经你确认后执行的操作不支持撤销',
+    ]);
+  });
+});

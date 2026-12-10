@@ -40,6 +40,7 @@ import {
   type TransitionBlocker,
   type ResourceRef,
   type ThreadCommentView,
+  type ActivityChange,
 } from '@yfp/contracts';
 import type { Runtime } from '@yfp/database';
 import { z } from 'zod';
@@ -177,7 +178,7 @@ export function createWorkCommands(runtime: Runtime, work: WorkService, collabor
       const issue = await work.createIssue(actor, input.projectId, input.issue);
       return {
         result: issue, subject: issueRef(issue.id), summary: `创建工作项「${issue.title}」`,
-        undo: { issueId: issue.id, rowVersion: issue.rowVersion },
+        undo: { issueId: issue.id, rowVersion: issue.rowVersion }, changes: createdIssueChanges(issue),
       };
     },
     async undo(actor, data) {
@@ -216,6 +217,7 @@ export function createWorkCommands(runtime: Runtime, work: WorkService, collabor
         result: updated, subject: issueRef(updated.id), summary: `修改工作项「${updated.title}」的 ${changed.join('、')}`,
         eventPayload: { changedFields: changedIssueFields(before, updated) },
         undo: { issueId: updated.id, rowVersion: updated.rowVersion, previous: Object.fromEntries(changed.map(field => [field, before[field]])) },
+        changes: await issueChanges(work, actor, before, updated),
       };
     },
     async undo(actor, data) {
@@ -231,6 +233,7 @@ export function createWorkCommands(runtime: Runtime, work: WorkService, collabor
     name: 'work.transition_issue',
     owner: 'work',
     risk: 'direct',
+    irreversible: '流转记录了实际开始或完成，不支持撤销',
     input: transitionIssueCommandInput,
     tool: [{
       name: 'work_update_own_issue',
@@ -290,12 +293,16 @@ export function createWorkCommands(runtime: Runtime, work: WorkService, collabor
       },
     },
     async execute(actor, input, via) {
+      const before = await work.getIssue(actor, input.issueId);
       const issue = await work.transitionIssue(
         actor, input.issueId, input.transition, via.kind === 'agent' ? via.run : undefined, via.kind === 'automation' || via.kind === 'mcp' ? via.kind : undefined,
       );
       const cascade = input.transition.cascadeChildren ? '，并取消其未结束的子项' : '';
       const why = input.transition.status === 'cancelled' ? cancellationText(input.transition.cancellation) : '';
-      return { result: issue, subject: issueRef(issue.id), summary: `将工作项「${issue.title}」改为「${issue.statusName}」${why}${cascade}` };
+      return {
+        result: issue, subject: issueRef(issue.id), summary: `将工作项「${issue.title}」改为「${issue.statusName}」${why}${cascade}`,
+        changes: [{ label: '状态', before: before.statusName, after: issue.statusName }],
+      };
     },
   };
 
@@ -304,6 +311,7 @@ export function createWorkCommands(runtime: Runtime, work: WorkService, collabor
     name: 'work.reopen_issue',
     owner: 'work',
     risk: 'direct',
+    irreversible: '恢复或重新打开工作项不支持撤销',
     input: reopenIssueCommandInput,
     tool: {
       name: 'work_restore_issue',
@@ -323,6 +331,7 @@ export function createWorkCommands(runtime: Runtime, work: WorkService, collabor
       return {
         result: issue, subject: issueRef(issue.id),
         summary: `${before.status === 'cancelled' ? '恢复' : '重新打开'}工作项「${issue.title}」到「${issue.statusName}」：${input.reopen.reason.slice(0, 80)}`,
+        changes: [{ label: '状态', before: before.statusName, after: issue.statusName }],
       };
     },
   };
@@ -357,7 +366,7 @@ export function createWorkCommands(runtime: Runtime, work: WorkService, collabor
       const issue = await work.freezeIssue(actor, input.issueId, input.freeze);
       return {
         result: issue, subject: issueRef(issue.id), summary: `冻结工作项「${issue.title}」：${input.freeze.reason.slice(0, 80)}`,
-        undo: { issueId: issue.id, rowVersion: issue.rowVersion },
+        undo: { issueId: issue.id, rowVersion: issue.rowVersion }, changes: [{ label: '冻结', before: '未冻结', after: '已冻结' }],
       };
     },
     async undo(actor, data) {
@@ -390,6 +399,7 @@ export function createWorkCommands(runtime: Runtime, work: WorkService, collabor
       return {
         result: issue, subject: issueRef(issue.id), summary: `解冻工作项「${issue.title}」`,
         undo: { issueId: issue.id, rowVersion: issue.rowVersion, reason: before.frozen?.reason ?? '恢复冻结' },
+        changes: [{ label: '冻结', before: '已冻结', after: '未冻结' }],
       };
     },
     async undo(actor, data) {
@@ -429,6 +439,7 @@ export function createWorkCommands(runtime: Runtime, work: WorkService, collabor
         result: copied, subject: issueRef(copied.issueId),
         summary: `从 ${source.key}「${source.title}」复制出 ${copied.key}「${copied.title}」${copied.childCount ? `，连同 ${copied.childCount} 个子项` : ''}`,
         undo: { issueId: copied.issueId, rowVersion: copied.issue.rowVersion },
+        changes: [...createdIssueChanges(copied.issue), ...(copied.childCount ? [{ label: '复制的子项', before: null, after: `${copied.childCount} 个` }] : [])],
       };
     },
     async undo(actor, data) {
@@ -467,6 +478,7 @@ export function createWorkCommands(runtime: Runtime, work: WorkService, collabor
     name: 'work.nudge_handler',
     owner: 'work',
     risk: 'direct',
+    irreversible: '催办消息已经发出，不能撤回',
     input: nudgeHandlerCommandInput,
     tool: {
       name: 'work_nudge_handler',
@@ -515,6 +527,7 @@ export function createWorkCommands(runtime: Runtime, work: WorkService, collabor
         result: moved, subject: issueRef(moved.id),
         summary: moved.parent ? `把工作项「${moved.title}」挂到「${moved.parent.title}」下` : `把工作项「${moved.title}」从「${before.parent?.title ?? '父项'}」下移出`,
         undo: { issueId: moved.id, rowVersion: moved.rowVersion, previousParentId: before.parentId },
+        changes: [{ label: '父项', before: parentText(before), after: parentText(moved) }],
       };
     },
     async undo(actor, data) {
@@ -582,6 +595,7 @@ export function createWorkCommands(runtime: Runtime, work: WorkService, collabor
       return {
         result: moved, subject: issueRef(moved.id), summary: `将工作项「${moved.title}」移到「${target?.name ?? moved.status}」`,
         undo: { issueId: moved.id, rowVersion: moved.rowVersion, previousStatusId: before.statusId },
+        changes: [{ label: '状态', before: before.statusName, after: target?.name ?? moved.statusName }],
       };
     },
     async undo(actor, data) {
@@ -612,7 +626,10 @@ export function createWorkCommands(runtime: Runtime, work: WorkService, collabor
     },
     async execute(actor, input, via) {
       const issue = await work.claimIssue(actor, input.issueId, input.claim, via.kind === 'agent' ? via.run : undefined);
-      return { result: issue, subject: issueRef(issue.id), summary: `认领工作项「${issue.title}」`, undo: { issueId: issue.id, rowVersion: issue.rowVersion } };
+      return {
+        result: issue, subject: issueRef(issue.id), summary: `认领工作项「${issue.title}」`, undo: { issueId: issue.id, rowVersion: issue.rowVersion },
+        changes: [{ label: '处理人', before: '待认领', after: issue.handler?.name ?? null }],
+      };
     },
     async undo(actor, data) {
       const { issueId, rowVersion } = z.object({ issueId: id, rowVersion: z.number().int().positive() }).parse(data);
@@ -625,6 +642,7 @@ export function createWorkCommands(runtime: Runtime, work: WorkService, collabor
     name: 'work.send_back_issue',
     owner: 'work',
     risk: 'direct',
+    irreversible: '打回计入工作项的历史，不支持撤销',
     input: sendBackIssueCommandInput,
     tool: {
       name: 'work_send_back_issue',
@@ -688,6 +706,7 @@ export function createWorkCommands(runtime: Runtime, work: WorkService, collabor
       return {
         result: comment, subject: input.resource, summary: input.parentId ? '回复评论' : '发表评论',
         undo: { commentId: comment.id, revision: comment.revision },
+        changes: [{ label: input.parentId ? '回复' : '评论', before: null, after: excerpt(input.content.markdown) }],
       };
     },
     async undo(actor, data) {
@@ -781,9 +800,9 @@ export function createWorkCommands(runtime: Runtime, work: WorkService, collabor
       const records: CommandOutcomeItem[] = [];
       for (const item of input.items) {
         try {
-          const { issue, command, summary, eventPayload } = await applyBatchItem(runtime, work, actor, item, run);
+          const { issue, command, summary, eventPayload, changes } = await applyBatchItem(runtime, work, actor, item, run);
           results.push({ issueId: item.issueId, ok: true, issue });
-          records.push({ command, subject: issueRef(issue.id), summary, ...(eventPayload ? { eventPayload } : {}) });
+          records.push({ command, subject: issueRef(issue.id), summary, changes, ...(eventPayload ? { eventPayload } : {}) });
         } catch (error) {
           results.push({ issueId: item.issueId, ok: false, error: batchItemError(error) });
         }
@@ -980,10 +999,14 @@ const batchFieldNames: Record<keyof NonNullable<BatchItem['changes']>, string> =
  */
 async function applyBatchItem(
   runtime: Runtime, work: WorkService, actor: Actor, item: BatchItem, run: { id: string; token: string } | undefined,
-): Promise<{ issue: IssueView; command: string; summary: string; eventPayload?: Record<string, unknown> }> {
+): Promise<{ issue: IssueView; command: string; summary: string; eventPayload?: Record<string, unknown>; changes: ActivityChange[] }> {
   if (item.transition) {
+    const before = await work.getIssue(actor, item.issueId);
     const issue = await work.transitionIssue(actor, item.issueId, { version: item.version, ...item.transition }, run);
-    return { issue, command: 'work.transition_issue', summary: `批量流转：将工作项「${issue.title}」改为「${issue.statusName}」` };
+    return {
+      issue, command: 'work.transition_issue', summary: `批量流转：将工作项「${issue.title}」改为「${issue.statusName}」`,
+      changes: [{ label: '状态', before: before.statusName, after: issue.statusName }],
+    };
   }
   return tenantTransaction(runtime, actor, 'work', 'work.batch_update_issues.item', async () => {
     let current = await work.getIssue(actor, item.issueId);
@@ -1011,13 +1034,70 @@ async function applyBatchItem(
     const command = names.length > 0 || changed.length === 0 ? 'work.update_issue' : changed[0] === '状态' ? 'work.move_issue_status' : 'work.set_parent';
     return {
       issue: current, command, eventPayload: command === 'work.update_issue' ? { changedFields: changedIssueFields(before, current) } : undefined,
+      changes: await issueChanges(work, actor, before, current),
       summary: changed.length > 0 ? `批量修改工作项「${current.title}」的 ${[...new Set(changed)].join('、')}` : `批量修改工作项「${current.title}」：无需改动`,
     };
   });
 }
 
+/** Longer text (a description, a comment) shown in a change as one shortened line. */
+function excerpt(value: string): string | null {
+  const text = value.replace(/\s+/g, ' ').trim();
+  if (!text) return null;
+  return text.length > 80 ? `${text.slice(0, 80)}…` : text;
+}
+
+function parentText(issue: Pick<IssueView, 'parent'>): string | null {
+  return issue.parent ? `${issue.parent.key}「${issue.parent.title}」` : null;
+}
+
+function createdIssueChanges(issue: IssueView): ActivityChange[] {
+  return [
+    { label: '新建工作项', before: null, after: `${issue.key}「${issue.title}」` },
+    ...(issue.parent ? [{ label: '父项', before: null, after: parentText(issue) }] : []),
+  ];
+}
+
+/**
+ * What changed between two versions of a work item, as the person saw them: parent, status and each edited field,
+ * with people, modules and milestones by name. Names come from the project the person just changed, read with their
+ * own access; a name that can no longer be found shows as such rather than as an id.
+ */
+async function issueChanges(work: WorkService, actor: Actor, before: IssueView, after: IssueView): Promise<ActivityChange[]> {
+  const changes: ActivityChange[] = [];
+  if (before.parentId !== after.parentId) changes.push({ label: '父项', before: parentText(before), after: parentText(after) });
+  if (before.statusId !== after.statusId) changes.push({ label: '状态', before: before.statusName, after: after.statusName });
+  const lookups = new Map<string, Promise<Map<string, string>>>();
+  const named = async (kind: 'people' | 'modules' | 'milestones', id: string | null): Promise<string | null> => {
+    if (!id) return null;
+    if (!lookups.has(kind)) {
+      const load = kind === 'people' ? work.listPeople(actor, after.projectId) : kind === 'modules' ? work.listModules(actor, after.projectId) : work.listMilestones(actor, after.projectId);
+      lookups.set(kind, load.then(rows => new Map(rows.map(row => [row.id, row.name] as const))).catch(() => new Map()));
+    }
+    return (await lookups.get(kind)!).get(id) ?? '（已无法显示）';
+  };
+  const display = async (field: typeof editableIssueFields[number], issue: IssueView): Promise<string | null> => {
+    switch (field) {
+      case 'body': case 'acceptance': return excerpt(issue[field]);
+      case 'priority': return issue.priorityLabel;
+      case 'kind': return issue.kindLabel;
+      case 'severity': return issue.severityLabel;
+      case 'estimateHours': return issue.estimateHours === null ? null : `${issue.estimateHours} 小时`;
+      case 'reviewerId': case 'testerId': case 'acceptorId': case 'releaserId': return named('people', issue[field]);
+      case 'moduleId': return named('modules', issue.moduleId);
+      case 'milestoneId': return named('milestones', issue.milestoneId);
+      case 'labels': return issue.labels.length > 0 ? issue.labels.join('、') : null;
+      default: return issue[field];
+    }
+  };
+  for (const field of changedIssueFields(before, after)) {
+    changes.push({ label: batchFieldNames[field], before: await display(field, before), after: await display(field, after) });
+  }
+  return changes;
+}
+
 /** The editable fields whose values differ between two versions of a work item, for `field_changed` automations. */
-export function changedIssueFields(before: IssueView, after: IssueView): string[] {
+export function changedIssueFields(before: IssueView, after: IssueView): Array<typeof editableIssueFields[number]> {
   return editableIssueFields.filter(field => JSON.stringify(before[field] ?? null) !== JSON.stringify(after[field] ?? null));
 }
 

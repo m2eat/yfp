@@ -216,10 +216,16 @@ describe('MCP server', () => {
     expect(JSON.stringify(moved.value)).toContain(target.id);
 
     // Recorded as through MCP with the client's name, and undoable on the Web like the Agent's latest action.
-    const activities = await web<Array<{ id: string; command: string; via: string; client: string | null; undoable: boolean }>>(f.manager, 'GET', '/activities?limit=10');
+    const activities = await web<Array<{ id: string; command: string; via: string; client: string | null; undoable: boolean; changeSetId: string }>>(f.manager, 'GET', '/activities?limit=10');
     const move = activities.body.find(activity => activity.command === 'work.move_issue_status')!;
     expect(move).toMatchObject({ via: 'mcp', client: 'Claude Code write', undoable: true });
     expect(activities.body.find(activity => activity.command === 'work.create_issue')).toMatchObject({ via: 'mcp', client: 'Claude Code write', undoable: false });
+    // Each tool call is a change set of its own: the move's set holds the move alone and can be undone as a whole.
+    const createdActivity = activities.body.find(activity => activity.command === 'work.create_issue')!;
+    const moveSet = await web<{ undoable: boolean; activities: Array<{ id: string }> }>(f.manager, 'GET', `/change-sets/${move.changeSetId}`);
+    expect(moveSet.body).toMatchObject({ undoable: true, activities: [{ id: move.id }] });
+    expect(createdActivity.changeSetId).not.toBe(move.changeSetId);
+    expect((await web(f.manager, 'POST', `/change-sets/${createdActivity.changeSetId}/undo`)).status).toBe(409);
     expect((await web(f.manager, 'POST', `/activities/${move.id}/undo`)).status).toBe(200);
     expect((await web<{ statusId: string }>(f.manager, 'GET', `/issues/${issueId}`)).body.statusId).toBe(issue.body.statusId);
 

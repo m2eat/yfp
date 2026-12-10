@@ -1,6 +1,6 @@
 import { sql } from 'drizzle-orm';
-import { check, foreignKey, index, jsonb, pgTable, text, timestamp, uuid } from 'drizzle-orm/pg-core';
-import type { CommandActivityStatus, CommandVia, ResourceRef } from '@yfp/contracts';
+import { check, foreignKey, index, jsonb, pgTable, primaryKey, text, timestamp, uuid } from 'drizzle-orm/pg-core';
+import type { ActivityChange, ChangeSetUndoResult, CommandActivityStatus, CommandVia, ResourceRef } from '@yfp/contracts';
 import { people } from './schema.js';
 
 /** One executed command and how to undo it; written in the same transaction as the business change. */
@@ -15,6 +15,15 @@ export const commandActivities = pgTable('command_activities', {
   /** The external client (MCP, F1.5) and the access token it called with. */
   clientName: text('client_name'),
   accessTokenId: uuid('access_token_id'),
+  /**
+   * The change set the activity belongs to (F2.1): an Agent run (its id) or one MCP tool call; a batch's items share
+   * their batch's. Null for the person's own UI changes and automations, which are never undone as a set.
+   */
+  changeSetId: uuid('change_set_id'),
+  /** The batch activity an item of a batch was recorded under. */
+  batchActivityId: uuid('batch_activity_id'),
+  /** What the command changed, field by field, as the actor saw it then; empty when only the summary says it. */
+  changes: jsonb().$type<ActivityChange[]>(),
   subject: jsonb().$type<ResourceRef>().notNull(),
   summary: text().notNull(),
   undo: jsonb().$type<Record<string, unknown>>(),
@@ -31,7 +40,27 @@ export const commandActivities = pgTable('command_activities', {
   check('command_activity_undo', sql`${t.undoneAt} is null or ${t.undo} is not null`),
   check('command_activity_status', sql`${t.status} in ('executed','pending','confirming','rejected','expired')`),
   check('command_activity_pending', sql`${t.status} not in ('pending','confirming') or (${t.input} is not null and ${t.expiresAt} is not null)`),
+  check('command_activity_change_set', sql`${t.changeSetId} is null or ${t.via} in ('agent','mcp') or ${t.batchActivityId} is not null`),
   index('command_activities_actor_idx').on(t.tenantId, t.actorId, t.createdAt),
+  index('command_activities_change_set_idx').on(t.tenantId, t.changeSetId),
   /** An item's operation history (`subject` names the item). */
   index('command_activities_subject_idx').on(t.tenantId, sql`(${t.subject}->>'type')`, sql`(${t.subject}->>'id')`),
+]);
+
+/**
+ * A change set being, or having been, undone as a whole (F2.1). The row is the claim: inserting it is what stops the
+ * same set from being undone twice, and it keeps the outcome to show again later.
+ */
+export const commandChangeSetUndos = pgTable('command_change_set_undos', {
+  tenantId: uuid('tenant_id').notNull(),
+  changeSetId: uuid('change_set_id').notNull(),
+  actorId: uuid('actor_id').notNull(),
+  status: text().$type<'undoing' | 'finished'>().notNull().default('undoing'),
+  result: jsonb().$type<ChangeSetUndoResult>(),
+  createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' }).notNull().defaultNow(),
+  finishedAt: timestamp('finished_at', { withTimezone: true, mode: 'string' }),
+}, t => [
+  primaryKey({ columns: [t.tenantId, t.changeSetId] }),
+  check('command_change_set_undo_status', sql`${t.status} in ('undoing','finished')`),
+  check('command_change_set_undo_result', sql`(${t.status} = 'finished') = (${t.result} is not null and ${t.finishedAt} is not null)`),
 ]);

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { ZodError } from 'zod';
 import type { AssistantScope, ProjectView } from '@yfp/contracts';
 import { mcpToolCalls, type Runtime } from '@yfp/database';
@@ -119,8 +120,9 @@ export class McpService {
       const policy = await this.policy.effective(principal.actor);
       if (policy.blockedReason) throw new DomainError(429, 'AGENT_QUOTA_EXHAUSTED', policy.blockedReason);
     }
+    // MCP has no turns, so each call is a change set of its own (F2.1).
     const result = await this.catalog.callTool(principal.actor, 'mcp', scope, name, args, {
-      via: { kind: 'mcp', client: { tokenId: principal.tokenId, name: principal.clientName } },
+      via: { kind: 'mcp', client: { tokenId: principal.tokenId, name: principal.clientName }, changeSetId: randomUUID() },
     });
     await this.record(principal, name, tool.risk);
     return this.withConfirmLink(result);

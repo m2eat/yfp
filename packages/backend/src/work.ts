@@ -241,6 +241,8 @@ import {
   type IssueNudgeStatusView,
   type IssueUnfreezeInput,
   type IssueWatchView,
+  issueWatchRoles,
+  type IssueWatchRole,
 } from '@yfp/contracts';
 import {
   allocations,
@@ -288,6 +290,7 @@ import { recordDomainEvent } from './domain-events.js';
 import { advanceAuthorizationVersion } from './grants.js';
 import {
   assertModuleTransaction,
+  beforeCommit,
   captureModuleInvocationSource,
   moduleReadDatabase,
   tenantTransaction,
@@ -600,8 +603,19 @@ function assertHandlerRoleFits(stage: IssueStatus, role: IssueRole | null): void
 /** Role capabilities as the access service resolves them; work only asks, it does not own them. */
 export type CapabilityReader = { hasCapability(actor: Actor, capability: AccessCapability, db?: Runtime['db'] | ModuleTransaction): Promise<boolean> };
 
+type IssueRoleField = 'ownerId' | 'assigneeId' | 'reviewerId' | 'testerId' | 'acceptorId' | 'releaserId' | 'handlerId';
+const issueRoleFields: Record<IssueWatchRole, IssueRoleField> = {
+  creator: 'ownerId', assignee: 'assigneeId', reviewer: 'reviewerId', tester: 'testerId', acceptor: 'acceptorId', releaser: 'releaserId', handler: 'handlerId',
+};
+/** Who holds `role` on the issue now. */
+function issueRoleHolder(issue: Pick<IssueRecord, IssueRoleField>, role: IssueWatchRole): string | null {
+  return issue[issueRoleFields[role]];
+}
+
 export class WorkService {
   private managementScanScheduler: ManagementEventScanScheduler | null = null;
+  /** Per transaction and issue, who has been sent a notice about it; their watch notice is left out. */
+  private readonly toldInTransaction = new WeakMap<Transaction, Map<string, Set<string>>>();
   private capabilities: CapabilityReader | null = null;
 
   constructor(
@@ -2632,8 +2646,9 @@ export class WorkService {
   }
 
   /**
-   * Starts (`true`) or stops (`false`) the actor watching the issue, or with `null` goes back to watching only as its
-   * creator, assignee or handler. Returns what the actor's own choice was before, for undo. Frozen work may be watched.
+   * Starts (`true`) or stops (`false`) the actor watching the issue, or with `null` goes back to watching only while
+   * holding a role on it. Someone holding a role who watches again goes back to watching because of the role, not by
+   * choice, so they stop once replaced. Returns what the actor's own choice was before, for undo. Frozen work may be watched.
    */
   async setIssueWatch(actor: Actor, issueId: string, watching: boolean | null): Promise<{ view: IssueWatchView; previous: boolean | null }> {
     await this.getIssue(actor, issueId);
@@ -2642,7 +2657,9 @@ export class WorkService {
       if (!issue) throw new DomainError(404, 'ISSUE_NOT_FOUND', '工作项不存在');
       const where = and(eq(issueWatchers.tenantId, actor.tenantId), eq(issueWatchers.issueId, issueId), eq(issueWatchers.personId, actor.personId));
       const [current] = await tx.select({ watching: issueWatchers.watching }).from(issueWatchers).where(where).for('update');
-      if (watching === null) await tx.delete(issueWatchers).where(where);
+      // Watching again while holding a role only takes back the opt-out: once replaced in the role, they stop watching.
+      const holdsRole = issueWatchRoles.some(role => issueRoleHolder(issue, role) === actor.personId);
+      if (watching === null || (watching && holdsRole)) await tx.delete(issueWatchers).where(where);
       else {
         await tx.insert(issueWatchers).values({ tenantId: actor.tenantId, issueId, personId: actor.personId, watching })
           .onConflictDoUpdate({ target: [issueWatchers.tenantId, issueWatchers.issueId, issueWatchers.personId], set: { watching, updatedAt: new Date().toISOString() } });
@@ -2653,9 +2670,11 @@ export class WorkService {
 
   private async issueWatchView(tx: Transaction, actor: Actor, issue: IssueRecord): Promise<IssueWatchView> {
     const watchers = await this.issueWatcherIds(tx, issue);
-    const implicit = ([['creator', issue.ownerId], ['assignee', issue.assigneeId], ['handler', issue.handlerId]] as const)
-      .filter(([, personId]) => personId === actor.personId).map(([role]) => role);
-    return { issueId: issue.id, watching: watchers.includes(actor.personId), implicit, watcherCount: watchers.length };
+    const implicit = issueWatchRoles.filter(role => issueRoleHolder(issue, role) === actor.personId);
+    const [own] = await tx.select({ watching: issueWatchers.watching }).from(issueWatchers).where(and(
+      eq(issueWatchers.tenantId, issue.tenantId), eq(issueWatchers.issueId, issue.id), eq(issueWatchers.personId, actor.personId),
+    ));
+    return { issueId: issue.id, watching: watchers.includes(actor.personId), implicit, choice: own?.watching ?? null, watcherCount: watchers.length };
   }
 
   /**
@@ -4569,10 +4588,11 @@ export class WorkService {
     }
   }
 
-  /** Records a status change of `after`, or its first status when `before` is null; a save that kept the status records nothing. */
   /**
    * Records a status change of `after`, or its first status when `before` is null; a save that kept the status records
-   * nothing. Everyone watching the issue hears of the change, except the actor and a new handler, who is told apart.
+   * nothing. Everyone watching the issue hears of the change, except the actor and whoever the same change already told
+   * about this issue by another notice (a new handler, the reviewer asked to review, …): the watch notice goes out just
+   * before the transaction commits, once every other notice is known.
    */
   private async recordStatusChange(
     tx: Transaction, actor: Actor, before: Pick<IssueRecord, 'statusId' | 'status' | 'handlerId'> | null, after: IssueRecord,
@@ -4593,22 +4613,25 @@ export class WorkService {
       .where(and(eq(projectStatuses.tenantId, after.tenantId), inArray(projectStatuses.id, [before.statusId, after.statusId])));
     const name = (id: string) => names.find(status => status.id === id)?.name ?? '';
     const why = cancelReason ? `，原因：${issueCancelReasonLabels[cancelReason]}` : '';
-    await this.notifyWatchers(tx, actor, after, {
-      kind: 'issue_watch_status', eventKey: `issue:${after.id}:watch-status:${after.rowVersion}`,
-      message: `你关注的 ${after.key} ${after.title} 从「${name(before.statusId)}」变为「${name(after.statusId)}」${why}${note ? `。说明：${note}` : ''}`.slice(0, 2000),
-      skip: after.handlerId !== before.handlerId && after.handlerId ? [after.handlerId] : [],
+    const message = `你关注的 ${after.key} ${after.title} 从「${name(before.statusId)}」变为「${name(after.statusId)}」${why}${note ? `。说明：${note}` : ''}`.slice(0, 2000);
+    const eventKey = `issue:${after.id}:watch-status:${after.rowVersion}`;
+    beforeCommit(tx, async () => {
+      // Read again at commit: a later step of the same change may have swapped people on the item.
+      const [current] = await tx.select().from(issues).where(and(eq(issues.tenantId, after.tenantId), eq(issues.id, after.id)));
+      if (current) await this.notifyWatchers(tx, actor, current, { kind: 'issue_watch_status', eventKey, message, skip: [] });
     });
   }
 
   /**
-   * Who watches the issue: the people who chose to, and its creator, assignee and current handler unless they chose
-   * not to.
+   * Who watches the issue: the people who chose to, and whoever holds a role on it now (creator, assignee, reviewer,
+   * tester, acceptor, releaser, current handler) unless they chose not to. Someone replaced in a role stops watching
+   * unless they chose to watch.
    */
-  async issueWatcherIds(db: Executor, issue: Pick<IssueRecord, 'tenantId' | 'id' | 'ownerId' | 'assigneeId' | 'handlerId'>): Promise<string[]> {
+  async issueWatcherIds(db: Executor, issue: Pick<IssueRecord, 'tenantId' | 'id' | IssueRoleField>): Promise<string[]> {
     const rows = await db.select({ personId: issueWatchers.personId, watching: issueWatchers.watching }).from(issueWatchers)
       .where(and(eq(issueWatchers.tenantId, issue.tenantId), eq(issueWatchers.issueId, issue.id)));
     const optedOut = new Set(rows.filter(row => !row.watching).map(row => row.personId));
-    const watchers = new Set([issue.ownerId, issue.assigneeId, issue.handlerId].filter((id): id is string => id !== null && !optedOut.has(id)));
+    const watchers = new Set(issueWatchRoles.map(role => issueRoleHolder(issue, role)).filter((id): id is string => id !== null && !optedOut.has(id)));
     for (const row of rows) if (row.watching) watchers.add(row.personId);
     return [...watchers];
   }
@@ -4621,7 +4644,7 @@ export class WorkService {
     tx: Transaction, actor: Actor, issue: IssueRecord, notice: { kind: string; eventKey: string; message: string; skip: string[] },
   ): Promise<void> {
     if (!this.notifications) return;
-    const skip = new Set([actor.personId, ...notice.skip]);
+    const skip = new Set([actor.personId, ...notice.skip, ...(this.toldInTransaction.get(tx)?.get(issue.id) ?? [])]);
     const candidates = (await this.issueWatcherIds(tx, issue)).filter(personId => !skip.has(personId));
     const readers = await this.issueReaders(tx, actor.tenantId, issue.projectId, candidates);
     if (readers.length === 0) return;
@@ -5038,6 +5061,14 @@ export class WorkService {
       throw new DomainError(503, 'NOTIFICATION_SERVICE_UNAVAILABLE', '工作模块尚未连接通知投递服务。');
     }
     await this.notifications.enqueueEvent(tx, input);
+    // Remembers who heard about the issue in this transaction, so its watch notice leaves them out.
+    if (input.source.resource.owner === 'work' && input.source.resource.type === 'issue') {
+      const byIssue = this.toldInTransaction.get(tx) ?? new Map<string, Set<string>>();
+      this.toldInTransaction.set(tx, byIssue);
+      const told = byIssue.get(input.source.resource.id) ?? new Set<string>();
+      byIssue.set(input.source.resource.id, told);
+      for (const personId of input.personIds) told.add(personId);
+    }
     // The same moment as a domain event (`work.assignment_pending`, `work.issue_blocked`, …) for other subscribers.
     await recordDomainEvent(tx, {
       tenantId: input.actor.tenantId, type: `work.${input.kind}`, actorId: input.actor.personId, via: 'system',

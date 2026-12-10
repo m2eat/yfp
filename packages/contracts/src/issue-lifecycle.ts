@@ -32,11 +32,20 @@ export const issueCopyInputSchema = z.object({
 export type IssueCopyInput = z.input<typeof issueCopyInputSchema>;
 export type IssueCopyResult = { sourceId: string; issueId: string; key: string; title: string; childCount: number };
 
-/** Whether the viewer watches the work item, and why: by choice, or as its creator, assignee or handler. */
+/** The roles on a work item whose holder watches it without asking, in the order they are shown. */
+export const issueWatchRoles = ['creator', 'assignee', 'reviewer', 'tester', 'acceptor', 'releaser', 'handler'] as const;
+export type IssueWatchRole = typeof issueWatchRoles[number];
+export const issueWatchRoleLabels: Record<IssueWatchRole, string> = {
+  creator: '创建人', assignee: '负责人', reviewer: '评审人', tester: '测试人', acceptor: '验收人', releaser: '发布人', handler: '当前处理人',
+};
+
+/** Whether the viewer watches the work item, and why: by choice, or because they hold a role on it. */
 export type IssueWatchView = {
   issueId: string; watching: boolean;
-  /** The viewer is the creator, assignee or current handler: they watch unless they opted out. */
-  implicit: Array<'creator' | 'assignee' | 'handler'>;
+  /** The roles the viewer holds on the item now: they watch because of them unless they opted out. */
+  implicit: IssueWatchRole[];
+  /** The viewer's own choice: `true` watches, `false` opted out, `null` none (roles alone decide). */
+  choice: boolean | null;
   watcherCount: number;
 };
 

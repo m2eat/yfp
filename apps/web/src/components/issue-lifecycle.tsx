@@ -3,6 +3,8 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Banner, Button, Form, Modal, Toast } from "@douyinfe/semi-ui";
 import { IconAlarm, IconBell, IconBellStroked } from "@douyinfe/semi-icons";
 
+import { issueWatchRoleLabels, type IssueWatchView } from "@yfp/contracts";
+
 import { useWorkspace } from "@/components/workspace";
 import { useWorkspacePanel } from "@/components/workspace-panel";
 import { invalidateWorkData } from "@/components/work-view";
@@ -16,7 +18,17 @@ function errorText(error: unknown, fallback: string): string {
 
 const dialogWidth = "min(480px, calc(100vw - 32px))";
 
-/** Watch or stop watching the work item; the creator, assignee and handler watch until they choose not to. */
+/** Why the viewer watches, or could watch again, in a line for the button's hint. */
+function watchHint(view: IssueWatchView | undefined): string {
+  if (!view) return "";
+  const roles = view.implicit.map(role => issueWatchRoleLabels[role]).join("、");
+  if (view.watching) {
+    return roles && view.choice !== true ? `因你是${roles}而自动关注，状态变化和新评论会通知你。点击取消关注` : "状态变化和新评论会通知你。点击取消关注";
+  }
+  return roles ? `你是${roles}，已取消关注。点击重新关注` : "关注后收到状态变化和新评论的通知";
+}
+
+/** Watch or stop watching the work item; whoever holds a role on it watches until they choose not to. */
 export function WatchButton({ item }: { item: WorkItem }) {
   const { session } = useWorkspace();
   const queryClient = useQueryClient();
@@ -25,14 +37,13 @@ export function WatchButton({ item }: { item: WorkItem }) {
     mutationFn: (watching: boolean) => workApi.setIssueWatch(item.id, watching, session.csrfToken),
     onSuccess: view => {
       queryClient.setQueryData(["issue-watch", item.id, item.rowVersion], view);
-      Toast.success(view.watching ? "已关注，状态变化和新评论会通知你" : "已取消关注");
+      Toast.success(view.watching ? "已关注，状态变化和新评论会通知你" : view.implicit.length ? "已取消关注，之后不再通知你，可随时重新关注" : "已取消关注");
     },
     onError: error => Toast.error(errorText(error, "操作没有成功，请稍后重试")),
   });
   const view = watch.data?.issueId === item.id ? watch.data : undefined;
   const watching = view?.watching ?? false;
-  const why = view?.implicit.length ? `你是${view.implicit.map(role => ({ creator: "创建人", assignee: "负责人", handler: "当前处理人" })[role]).join("、")}，默认关注` : undefined;
-  const title = watching ? `取消关注${why ? `（${why}）` : ""}` : "关注后收到状态变化和新评论的通知";
+  const title = watchHint(view);
   return <Button aria-pressed={watching} disabled={!view} icon={watching ? <IconBell /> : <IconBellStroked />} loading={toggle.isPending}
     onClick={() => toggle.mutate(!watching)} size="small" theme={watching ? "light" : "borderless"} title={title}>
     {watching ? "已关注" : "关注"}{view && view.watcherCount > 0 ? ` · ${view.watcherCount}` : ""}

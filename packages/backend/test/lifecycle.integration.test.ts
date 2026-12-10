@@ -1,12 +1,16 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
-import { closeRuntime, createRuntime, memberships, notifications, people, projects, roleGrants, teams, tenants, type Runtime } from '@yfp/database';
+import {
+  closeRuntime, createRuntime, issues, memberships, moduleJobs, notificationDeliveries, notifications, people, projects, roleGrants, teams, tenants,
+  type Runtime,
+} from '@yfp/database';
 import { and, eq } from 'drizzle-orm';
 import {
   transitionInputSchema, workScenarioDefaults,
   type Actor, type IssueBatchResult, type IssueCopyResult, type IssueNudgeResult, type IssueView, type IssueWatchView,
 } from '@yfp/contracts';
 import { createBackend, type BackendAssembly } from '../src/modules.js';
+import { NotificationPreferenceService } from '../src/notification-preferences.js';
 import { projectGrant } from '../../../test/authorization-fixtures.js';
 import { clearTestModuleState } from './module-fixtures.js';
 
@@ -15,7 +19,7 @@ let backend: BackendAssembly;
 const fixtureTenants = new Set<string>();
 const cleanupTables = [
   'command_activities', 'collaboration_audit_events', 'thread_comment_revisions', 'thread_subscriptions', 'thread_comments', 'threads',
-  'notification_deliveries', 'notifications', 'plan_changes', 'audit_events', 'issue_dependencies', 'issues', 'role_grants', 'memberships', 'projects', 'people', 'teams',
+  'notification_deliveries', 'notifications', 'notification_preferences', 'issue_watchers', 'plan_changes', 'audit_events', 'issue_dependencies', 'issues', 'role_grants', 'memberships', 'projects', 'people', 'teams',
 ];
 
 beforeAll(async () => {
@@ -61,6 +65,15 @@ async function fixture() {
 
 async function noticesFor(actor: Actor, kind: string) {
   return runtime.db.select().from(notifications).where(and(eq(notifications.tenantId, actor.tenantId), eq(notifications.personId, actor.personId), eq(notifications.kind, kind)));
+}
+
+/** The Feishu deliveries queued for the person's notices of `kind`, with when their job may run. */
+async function feishuFor(actor: Actor, kind: string) {
+  return runtime.db.select({ eventKey: notificationDeliveries.eventKey, status: notificationDeliveries.status, availableAt: moduleJobs.availableAt })
+    .from(notificationDeliveries)
+    .innerJoin(notifications, eq(notifications.id, notificationDeliveries.notificationId))
+    .leftJoin(moduleJobs, eq(moduleJobs.id, notificationDeliveries.jobId))
+    .where(and(eq(notificationDeliveries.tenantId, actor.tenantId), eq(notificationDeliveries.targetPersonId, actor.personId), eq(notifications.kind, kind)));
 }
 
 describe('termination', () => {
@@ -242,6 +255,101 @@ describe('watching', () => {
     expect((await noticesFor(f.member, 'issue_watch_status')).map(row => row.message).join()).toContain('成员自己的');
     await work().setIssueWatch(f.member, own.id, false);
     expect(await work().getIssueWatch(f.member, own.id)).toMatchObject({ watching: false, implicit: ['creator'] });
+  });
+});
+
+describe('watching by role', () => {
+  /** HH:MM in Shanghai, `offset` minutes from now. */
+  const shanghai = (offset: number) => new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+    .format(new Date(Date.now() + offset * 60_000));
+
+  it('has everyone holding a role watch, in the inbox and on Feishu, once per change, until replaced or opted out', async () => {
+    const f = await fixture();
+    const person = async (name: string, duties: Array<'reviewer' | 'tester' | 'acceptor' | 'releaser'>): Promise<Actor> => {
+      const actor = { tenantId: f.tenantId, personId: randomUUID() };
+      await runtime.db.insert(people).values({ id: actor.personId, tenantId: f.tenantId, name });
+      await runtime.db.insert(memberships).values({ tenantId: f.tenantId, projectId: f.projectId, personId: actor.personId, duties });
+      await runtime.db.insert(roleGrants).values(projectGrant(f.tenantId, actor.personId, f.projectId, 'member'));
+      return actor;
+    };
+    const reviewer = await person('评审人', ['reviewer']), tester = await person('测试人', ['tester']);
+    const acceptor = await person('验收人', ['acceptor']), releaser = await person('发布人', ['releaser']);
+    const newReviewer = await person('新评审人', ['reviewer']);
+    const roles = [reviewer, tester, acceptor, releaser];
+    // The releaser's quiet hours are now: their Feishu copy waits until the window ends; the inbox does not.
+    await new NotificationPreferenceService(runtime).update(releaser, {
+      version: 0, feishuEnabled: true, quietHours: { start: shanghai(-60), end: shanghai(60) }, mutedKinds: [],
+    });
+
+    const issue = await f.create('多角色工作项', {
+      reviewerId: reviewer.personId, testerId: tester.personId, acceptorId: acceptor.personId, releaserId: releaser.personId,
+    });
+    expect(await work().getIssueWatch(reviewer, issue.id)).toEqual({ issueId: issue.id, watching: true, implicit: ['reviewer'], choice: null, watcherCount: 5 });
+    expect(await work().getIssueWatch(acceptor, issue.id)).toMatchObject({ watching: true, implicit: ['acceptor'] });
+    expect(await work().getIssueWatch(f.member, issue.id)).toMatchObject({ watching: false, implicit: [], choice: null });
+
+    // A status change reaches every role holder in the inbox and as one queued Feishu message each.
+    const planned = (await work().getWorkflow(f.manager, f.projectId)).statuses.find(status => status.stage === 'planned')!;
+    await runtime.db.update(issues).set({ assigneeId: f.member.personId, assignmentStatus: 'accepted', status: 'planned', statusId: planned.id }).where(eq(issues.id, issue.id));
+    const started = await work().transitionIssue(f.member, issue.id, { version: issue.rowVersion, status: 'active' });
+    for (const actor of roles) {
+      expect(await noticesFor(actor, 'issue_watch_status')).toHaveLength(1);
+      expect(await feishuFor(actor, 'issue_watch_status')).toEqual([expect.objectContaining({ eventKey: `issue:${issue.id}:watch-status:${started.rowVersion}`, status: 'queued' })]);
+    }
+    const [quiet] = await feishuFor(releaser, 'issue_watch_status');
+    expect(new Date(quiet!.availableAt!).getTime()).toBeGreaterThan(Date.now() + 30 * 60_000);
+    expect(new Date((await feishuFor(tester, 'issue_watch_status'))[0]!.availableAt!).getTime()).toBeLessThanOrEqual(Date.now());
+    // The creator hears of it too; the assignee who made the change does not.
+    expect(await noticesFor(f.manager, 'issue_watch_status')).toHaveLength(1);
+    expect(await noticesFor(f.member, 'issue_watch_status')).toEqual([]);
+
+    // So does a comment.
+    const resource = { owner: 'work', type: 'issue', id: issue.id, contractVersion: 1 };
+    await commands().execute(f.manager, 'collaboration.publish_comment', { resource, content: { version: 2, markdown: '大家看一下' } }, ui);
+    for (const actor of roles) {
+      expect(await noticesFor(actor, 'issue_watch_comment')).toHaveLength(1);
+      expect(await feishuFor(actor, 'issue_watch_comment')).toHaveLength(1);
+    }
+
+    // Submitting for review tells the reviewer and the acceptor as such, not a second time as watchers.
+    const review = await work().transitionIssue(f.member, issue.id, { version: started.rowVersion, status: 'review' });
+    for (const actor of [reviewer, acceptor]) {
+      expect(await noticesFor(actor, 'issue_review_pending')).toHaveLength(1);
+      expect((await noticesFor(actor, 'issue_watch_status')).filter(row => row.eventKey.endsWith(`:${review.rowVersion}`))).toEqual([]);
+      expect((await feishuFor(actor, 'issue_watch_status')).filter(row => row.eventKey.endsWith(`:${review.rowVersion}`))).toEqual([]);
+    }
+    expect((await noticesFor(tester, 'issue_watch_status')).filter(row => row.eventKey.endsWith(`:${review.rowVersion}`))).toHaveLength(1);
+    // The member who submitted is the assignee: as the actor they are not told of their own change.
+    expect((await noticesFor(f.member, 'issue_watch_status')).filter(row => row.eventKey.endsWith(`:${review.rowVersion}`))).toEqual([]);
+
+    // A new reviewer watches from now on; the one replaced stops, unless they chose to watch.
+    const swapped = await work().updateIssue(f.manager, issue.id, { version: review.rowVersion, reviewerId: newReviewer.personId });
+    expect(await work().getIssueWatch(reviewer, issue.id)).toMatchObject({ watching: false, implicit: [] });
+    expect(await work().getIssueWatch(newReviewer, issue.id)).toMatchObject({ watching: true, implicit: ['reviewer'] });
+    // The tester opts out, and the acceptor opts out and back in.
+    await commands().execute(tester, 'work.unwatch_issue', { issueId: issue.id }, ui);
+    expect(await work().getIssueWatch(tester, issue.id)).toMatchObject({ watching: false, implicit: ['tester'], choice: false });
+    await work().setIssueWatch(acceptor, issue.id, false);
+    // In review the acceptor also handles the item.
+    expect((await work().setIssueWatch(acceptor, issue.id, true)).view).toMatchObject({ watching: true, implicit: ['acceptor', 'handler'], choice: null });
+
+    const returned = await work().returnIssue(f.manager, issue.id, { version: swapped.rowVersion, reason: '补充测试' });
+    const latest = (actor: Actor) => noticesFor(actor, 'issue_watch_status').then(rows => rows.filter(row => row.eventKey.endsWith(`:${returned.rowVersion}`)));
+    expect(await latest(newReviewer)).toHaveLength(1);
+    expect(await latest(acceptor)).toHaveLength(1);
+    expect(await latest(reviewer)).toEqual([]);
+    expect(await latest(tester)).toEqual([]);
+    // The assignee hears that the work came back once, as such.
+    expect(await noticesFor(f.member, 'issue_returned')).toHaveLength(1);
+    expect(await latest(f.member)).toEqual([]);
+
+    // Someone without a role who chooses to watch does so by choice.
+    await work().setIssueWatch(reviewer, issue.id, true);
+    expect(await work().getIssueWatch(reviewer, issue.id)).toMatchObject({ watching: true, implicit: [], choice: true });
+    await commands().execute(f.manager, 'collaboration.publish_comment', { resource, content: { version: 2, markdown: '再看看' } }, ui);
+    expect(await noticesFor(reviewer, 'issue_watch_comment')).toHaveLength(2);
+    expect(await noticesFor(tester, 'issue_watch_comment')).toHaveLength(1);
+    expect(await feishuFor(tester, 'issue_watch_comment')).toHaveLength(1);
   });
 });
 

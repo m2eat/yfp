@@ -1116,7 +1116,7 @@ export function createWorkAgentContribution(
         risk: 'direct',
         action: 'watch_issue',
         scopes: [PROJECT_SCOPE],
-        description: '以用户本人关注或取消关注一个工作项。关注后会收到它的状态变化和新评论通知；创建人、负责人、当前处理人默认关注，也可以取消。可撤销。',
+        description: '以用户本人关注或取消关注一个工作项。关注后会收到它的状态变化和新评论通知；工作项上的创建人、负责人、评审人、测试人、验收人、发布人和当前处理人自动关注，也可以取消。可撤销。',
         inputSchema: watchIssueToolInputSchema,
         available: (actor, scope) => projectAvailable(work, actor, scope, false),
         execute: async (context, input) => {

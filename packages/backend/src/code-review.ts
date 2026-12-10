@@ -33,6 +33,7 @@ import {
   type LinkCodePullInput,
   type UnlinkCodePullInput,
   type UpdateCodeConnectionInput,
+  type ProjectOverviewPull,
 } from '@yfp/contracts';
 import {
   auditEvents,
@@ -43,6 +44,7 @@ import {
   codePlatformInstances,
   codePullEvents,
   codePullLinks,
+  codePullRequests,
   codeRepositories,
   codeRepositoryAssignments,
   codeReviewDecisions,
@@ -581,6 +583,39 @@ async function commitRefs(db: Database, actor: Actor, issue: Issue): Promise<{ v
     author: ref.authorLogin ?? ref.authorName, authorPersonId: ref.authorPersonId, committedAt: ref.committedAt,
   }));
   return { visible, restricted: rows.length - visible.length };
+}
+
+/**
+ * PRs merged since `since` into the repositories the project reads through an enabled connection, newest first. As
+ * with commits, a PR's title, branch and author show only to an explicit reader of one of its repository's connections
+ * who is a current member of the project; the rest are only counted (ADR 0002 §6).
+ */
+export async function recentMergedPulls(
+  runtime: Runtime, actor: Actor, projectId: string, since: string, limit = 20,
+): Promise<{ items: ProjectOverviewPull[]; restricted: number }> {
+  const db = moduleReadDatabase(runtime);
+  const connections = await db.select({ repositoryId: codeConnections.repositoryId, readerIds: codeConnections.readerIds }).from(codeConnections)
+    .where(and(eq(codeConnections.tenantId, actor.tenantId), eq(codeConnections.projectId, projectId), eq(codeConnections.enabled, true)));
+  if (connections.length === 0) return { items: [], restricted: 0 };
+  const repositoryIds = [...new Set(connections.map(row => row.repositoryId))];
+  const member = await currentProjectMember(db, actor, projectId);
+  const readable = new Set(member ? connections.filter(row => row.readerIds.includes(actor.personId)).map(row => row.repositoryId) : []);
+  const rows = await db.select({ pull: codePullRequests, repository: codeRepositories.name }).from(codePullRequests)
+    .innerJoin(codeRepositories, and(eq(codeRepositories.tenantId, codePullRequests.tenantId), eq(codeRepositories.id, codePullRequests.repositoryId)))
+    .where(and(
+      eq(codePullRequests.tenantId, actor.tenantId),
+      inArray(codePullRequests.repositoryId, repositoryIds),
+      eq(codePullRequests.state, 'merged'),
+      sql`${codePullRequests.mergedAt} >= ${since}::timestamptz`,
+    ))
+    .orderBy(desc(codePullRequests.mergedAt), desc(codePullRequests.id));
+  const visible = rows.filter(row => readable.has(row.pull.repositoryId));
+  return {
+    items: visible.slice(0, limit).map(({ pull, repository }) => ({
+      id: pull.id, repository, number: pull.number, title: pull.title, url: pull.url, author: pull.authorLogin, mergedAt: pull.mergedAt!,
+    })),
+    restricted: rows.length - visible.length,
+  };
 }
 
 /** Each PR's timeline, oldest first, keeping its latest `maxTimelineEvents` steps. */

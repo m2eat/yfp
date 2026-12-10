@@ -80,6 +80,7 @@ const ReviewPage = lazy(() => import("@/pages/workbench-page").then(module => ({
 const ProjectsPage = lazy(() => import("@/pages/projects-page").then(module => ({ default: module.ProjectsPage })));
 const ProjectPage = lazy(() => import("@/pages/projects-page").then(module => ({ default: module.ProjectPage })));
 const ProjectManagePage = lazy(() => import("@/pages/projects-page").then(module => ({ default: module.ProjectManagePage })));
+const ProjectMilestonesPage = lazy(() => import("@/pages/projects-page").then(module => ({ default: module.ProjectMilestonesPage })));
 const ViewsPage = lazy(() => import("@/pages/views-page").then(module => ({ default: module.ViewsPage })));
 const TasksPage = lazy(() => import("@/pages/tasks-page").then(module => ({ default: module.TasksPage })));
 const TaskDetailPage = lazy(() => import("@/pages/tasks-page").then(module => ({ default: module.TaskDetailPage })));
@@ -129,6 +130,7 @@ const routes = [
   { id: "work.projects", owner: "work", order: 30, path: "/projects", workspaceContent: true, render: () => <ProjectsPage /> },
   { id: "work.project", owner: "work", order: 40, path: "/projects/:projectId", workspaceContent: true, render: () => <ProjectPage /> },
   { id: "work.project-manage", owner: "work", order: 50, path: "/projects/:projectId/manage", workspaceContent: true, render: () => <ProjectManagePage /> },
+  { id: "work.project-milestones", owner: "work", order: 55, path: "/projects/:projectId/milestones", workspaceContent: true, render: () => <ProjectMilestonesPage /> },
   { id: "work.requirements", owner: "work", order: 60, path: "/requirements", render: () => <RequirementLinkRedirect /> },
   { id: "work.requirement", owner: "work", order: 70, path: "/requirements/:requirementId", render: () => <RequirementLinkRedirect /> },
   { id: "work.review", owner: "work", order: 80, path: "/review", guard: "manager", workspaceContent: true, render: () => <ReviewPage /> },

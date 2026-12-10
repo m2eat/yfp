@@ -173,6 +173,7 @@ import {
   flowMetricsQuerySchema,
   type FlowMetricsQuery,
   type FlowMetricsView,
+  type ProjectOverviewView,
   projectStatusRuleDeleteInputSchema,
   projectStatusRuleInputSchema,
   projectStatusRuleReorderInputSchema,
@@ -320,6 +321,7 @@ import type {
   NotificationTarget,
 } from './notification-source-owners.js';
 import { queryWorkAnalysis } from './work-analysis.js';
+import { queryProjectOverview, type ProjectOverviewDecisionReader } from './project-overview.js';
 import { previewPlanBaseline, approvePlanBaseline, listPlanBaselines, comparePlanBaseline, recordPlanChange } from './plan-baseline.js';
 import {
   checkCodeConnection as checkCodeConnectionCommand,
@@ -617,6 +619,7 @@ export class WorkService {
   /** Per transaction and issue, who has been sent a notice about it; their watch notice is left out. */
   private readonly toldInTransaction = new WeakMap<Transaction, Map<string, Set<string>>>();
   private capabilities: CapabilityReader | null = null;
+  private overviewDecisions: ProjectOverviewDecisionReader | null = null;
 
   constructor(
     private readonly runtime: Runtime,
@@ -629,6 +632,16 @@ export class WorkService {
 
   setCapabilityReader(reader: CapabilityReader): void {
     this.capabilities = reader;
+  }
+
+  /** Where the project overview reads decision items from; without one, managers see that section as unavailable. */
+  setOverviewDecisionReader(reader: ProjectOverviewDecisionReader): void {
+    this.overviewDecisions = reader;
+  }
+
+  /** The project at a glance; see `queryProjectOverview`. */
+  projectOverview(actor: Actor, projectId: string, now?: Date): Promise<ProjectOverviewView> {
+    return queryProjectOverview(this.runtime, this, this.overviewDecisions, actor, projectId, now);
   }
 
   /** Whether the actor holds the role capability; false until the access service is wired in. */

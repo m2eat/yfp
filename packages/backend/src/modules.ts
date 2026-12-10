@@ -348,6 +348,7 @@ export function createBackend(runtime: Runtime, options: BackendOptions = {}): B
     }),
   });
   work.setManagementScanScheduler(management);
+  work.setOverviewDecisionReader(management);
   reports.setManagementScanScheduler(management);
   management.setNotificationPreviewer(notifications);
   const commands = new CommandBus(runtime);

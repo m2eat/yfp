@@ -192,7 +192,7 @@ function WorkspaceProvider({ session, onRefreshSession, children }: {
   }, [workAvailable, workContextQuery.refetch]);
 
   const isPersonalHome = location.pathname === "/" || location.pathname === "/workbench" || location.pathname === "/reports";
-  const detailProject = /^\/projects\/([^/]+)(?:\/manage)?$/.exec(location.pathname)?.[1];
+  const detailProject = /^\/projects\/([^/]+)(?:\/manage|\/milestones)?$/.exec(location.pathname)?.[1];
   const detailIssueId = /^\/tasks\/([^/]+)$/.exec(location.pathname)?.[1];
   const detailIssue = useQuery({
     queryKey: ["issue", detailIssueId],
@@ -249,6 +249,8 @@ function WorkspaceProvider({ session, onRefreshSession, children }: {
       pathname = `/projects/${encodeURIComponent(id)}/manage`;
       const tab = searchParams.get("tab");
       if (tab) next.set("tab", tab);
+    } else if (/^\/projects\/[^/]+\/milestones$/.test(path)) {
+      pathname = `/projects/${encodeURIComponent(id)}/milestones`;
     }
     navigate({ pathname, search: next.toString() });
   }, [location.pathname, searchParams, navigate]);
@@ -407,11 +409,13 @@ function WorkspaceHeader() {
   const contextProjectId = project?.id ?? projectLineage.at(-1)?.id ?? rootProject?.id ?? null;
   const taskSection = pathname.startsWith("/tasks") || pathname === "/review" || pathname === "/proposals";
   const memberSection = pathname.endsWith("/manage");
+  const milestoneSection = pathname.endsWith("/milestones");
   // A breadcrumb step keeps the section you are in, so climbing to a parent project shows the same kind of page for it.
   const scopeHref = (id: string) => {
     if (!workContext?.projects.some(item => item.id === id)) return `/projects/${encodeURIComponent(id)}`;
     if (taskSection) return projectHref("/tasks", id);
     if (memberSection) return `/projects/${encodeURIComponent(id)}/manage${location.search}`;
+    if (milestoneSection) return `/projects/${encodeURIComponent(id)}/milestones`;
     return `/projects/${encodeURIComponent(id)}`;
   };
   const projectTree = useQuery({
@@ -467,8 +471,9 @@ function WorkspaceHeader() {
         {project?.archived ? <Tag size="small" color="grey">已归档 · 只读</Tag> : null}
       </nav>
       {contextProjectId ? <nav className="workspace-context-tabs" aria-label="项目工作区">
-        <Link aria-current={!taskSection && !memberSection && pathname !== "/people" ? "page" : undefined} to={overviewHref}>概览</Link>
+        <Link aria-current={!taskSection && !memberSection && !milestoneSection && pathname !== "/people" ? "page" : undefined} to={overviewHref}>概览</Link>
         {project ? <Link aria-current={taskSection ? "page" : undefined} to={projectHref("/tasks", project.id)}>工作项</Link> : null}
+        {project ? <Link aria-current={milestoneSection ? "page" : undefined} to={`/projects/${encodeURIComponent(project.id)}/milestones`}>里程碑</Link> : null}
         <Link aria-current={memberSection ? "page" : undefined} to={`/projects/${encodeURIComponent(contextProjectId)}/manage?tab=members`}>成员与设置</Link>
       </nav> : null}
     </div> : null}

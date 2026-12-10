@@ -470,6 +470,11 @@ export class WorkController {
     return this.work.listLabels(this.auth.requireActor(request), idSchema.parse(projectId));
   }
 
+  @Get('projects/:projectId/overview')
+  overview(@Req() request: Request, @Param('projectId') projectId: unknown) {
+    return this.work.projectOverview(this.auth.requireActor(request), idSchema.parse(projectId));
+  }
+
   @Get('projects/:projectId/flow')
   flowMetrics(@Req() request: Request, @Param('projectId') projectId: unknown, @Query() query: Record<string, unknown>) {
     requireAllowedQueryKeys(query, { weeks: true });

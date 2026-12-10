@@ -11,6 +11,7 @@ import type {
   CodeLinkPreviewInput,
   ClaimIssueInput,
   FlowMetricsView,
+  ProjectOverviewView,
   ProjectHandlerRuleInput,
   ProjectHandlerRuleUpdateInput,
   ProjectStatusRuleDeleteInput,
@@ -351,6 +352,7 @@ export const workApi = {
   candidates: (projectId: string, issueId: string, duty: Duty = "executor") =>
     request<ProjectCandidateView[]>(`/projects/${projectId}/candidates?issueId=${encodeURIComponent(issueId)}&duty=${duty}`),
   labels: (projectId: string) => request<Array<{ label: string; count: number; color: ProjectStatusColor; description: string }>>(`/projects/${projectId}/labels`),
+  projectOverview: (projectId: string) => request<ProjectOverviewView>(`/projects/${projectId}/overview`),
   flowMetrics: (projectId: string, weeks: number) => request<FlowMetricsView>(`/projects/${projectId}/flow?weeks=${weeks}`),
   labelLibrary: (projectId: string) => request<ProjectLabelLibraryView>(`/projects/${projectId}/label-library`),
   createLabel: (projectId: string, input: ProjectLabelCreateInput, csrfToken: string) =>

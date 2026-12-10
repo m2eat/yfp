@@ -43,6 +43,7 @@ const toolLabels: Record<string, string> = {
   work_list_issues: '查询工作项',
   work_list_modules: '查看项目模块',
   work_list_milestones: '查看里程碑',
+  work_get_project_overview: '查看项目概览',
   work_get_code_review: '查看代码评审',
   work_set_dependencies: '准备设置依赖',
   work_message_people: '准备发送消息',

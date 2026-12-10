@@ -201,6 +201,15 @@ describe('session and work context HTTP boundary', () => {
     expect(await actions.json()).toEqual([]);
   });
 
+  it('serves a member the project overview without the manager-only sections, and refuses a project they cannot read', async () => {
+    const fixture = await scopedFixture();
+    const response = await fetch(`${origin}/api/v1/projects/${fixture.authorizedProjectId}/overview`, { headers: { cookie: fixture.cookie } });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ projectId: fixture.authorizedProjectId, viewer: { manager: false }, decisions: null, capacity: null, stages: { total: 0 } });
+    const sibling = await fetch(`${origin}/api/v1/projects/${fixture.siblingProjectId}/overview`, { headers: { cookie: fixture.cookie } });
+    expect(sibling.status).toBe(403);
+  });
+
   it('drops revoked and expired scope immediately and refuses an inactive identity', async () => {
     const fixture = await scopedFixture();
     expect((await workContext(fixture)).projects.map(project => project.id)).toEqual([fixture.authorizedProjectId]);

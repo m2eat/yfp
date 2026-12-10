@@ -18,6 +18,7 @@ import { ProjectModulesPanel } from "@/components/project-modules";
 import { ProjectWorkflowPanel } from "@/components/project-workflow";
 import { ProjectLabelsPanel } from "@/components/project-labels";
 import { ProjectMilestonesPanel } from "@/components/project-milestones";
+import { ProjectOverviewPanel } from "@/components/project-overview";
 import "@/pages/projects-page.css";
 
 
@@ -1163,7 +1164,6 @@ const projectManageTabs = {
   members: true,
   duties: true,
   modules: true,
-  milestones: true,
   workflow: true,
   labels: true,
   integrations: true,
@@ -1264,6 +1264,7 @@ export function ProjectsPage() {
       title={rootProject.name}
     />
     {rootProject.archived ? <Banner bordered closeIcon={null} description="归档项目只读；恢复和项目资料维护仍在项目管理中执行。" fullMode={false} title="项目已归档" type="warning" /> : null}
+    {canUseRootBusiness ? <ProjectOverviewPanel projectId={rootProject.id} /> : null}
     <section className="project-children-section" aria-labelledby="root-project-children">
       <div className="project-children-section__header">
         <h2 id="root-project-children">子项目</h2>
@@ -1297,6 +1298,7 @@ export function ProjectPage() {
   });
 
   if (!projectId) return <ErrorPanel error={new Error("项目链接缺少项目标识。")} title="无法打开项目" />;
+  if (legacyTab === "milestones") return <Navigate replace to={`/projects/${encodeURIComponent(projectId)}/milestones`} />;
   if (isProjectManageTab(legacyTab)) {
     return <Navigate replace to={`/projects/${encodeURIComponent(projectId)}/manage?tab=${legacyTab}`} />;
   }
@@ -1320,6 +1322,7 @@ export function ProjectPage() {
       title={project.name}
     />
     {project.archived ? <Banner bordered closeIcon={null} description="归档项目只读；恢复和项目资料维护请前往项目管理。" fullMode={false} title="项目已归档" type="warning" /> : null}
+    {canUseBusiness ? <ProjectOverviewPanel projectId={project.id} /> : null}
     <section className="project-children-section" aria-labelledby="project-children">
       <div className="project-children-section__header">
         <h2 id="project-children">子项目</h2>
@@ -1349,6 +1352,8 @@ export function ProjectManagePage() {
   });
 
   if (!projectId) return <ErrorPanel error={new Error("项目管理链接缺少项目标识。")} title="无法打开项目管理" />;
+  // Milestones moved to their own project tab.
+  if (requestedTab === "milestones") return <Navigate replace to={`/projects/${encodeURIComponent(projectId)}/milestones`} />;
   if (projectQuery.isPending) return <LoadingPanel rows={4} />;
   if (projectQuery.isError) return <ErrorPanel error={projectQuery.error} onRetry={() => projectQuery.refetch()} title="无法打开项目管理" />;
 
@@ -1424,9 +1429,6 @@ export function ProjectManagePage() {
         <Tabs.TabPane itemKey="duties" tab="职责">
           {activeTab === "duties" ? canViewMemberSettings ? <ProjectDutiesPanel project={project} /> : <EmptyPanel description="项目职责、接单意愿和后代范围只向拥有当前项目成员资格的人显示。" title="没有职责访问权限" /> : null}
         </Tabs.TabPane>
-        {canUseBusiness ? <Tabs.TabPane itemKey="milestones" tab="里程碑">
-          {activeTab === "milestones" ? <ProjectMilestonesPanel canManage={canManageBusiness} project={project} /> : null}
-        </Tabs.TabPane> : null}
         {canUseBusiness ? <Tabs.TabPane itemKey="workflow" tab="流程">
           {activeTab === "workflow" ? <ProjectWorkflowPanel project={project} /> : null}
         </Tabs.TabPane> : null}
@@ -1441,5 +1443,28 @@ export function ProjectManagePage() {
         </Tabs.TabPane> : null}
       </Tabs>
     </div>
+  </div>;
+}
+
+/** The project's milestones as a tab of its own: summary, roadmap and cards; managers of an open project edit them. */
+export function ProjectMilestonesPage() {
+  const { projectId } = useParams<{ projectId: string }>();
+  const { session } = useWorkspace();
+  const { projects: businessProjects } = useWorkContext();
+  const scope = scopeFor(session.tenant.id, session.person.id);
+  const projectQuery = useQuery({
+    queryKey: ["project", ...scope, projectId],
+    queryFn: () => api.project(projectId as string),
+    enabled: Boolean(projectId),
+  });
+  if (!projectId) return <ErrorPanel error={new Error("里程碑链接缺少项目标识。")} title="无法打开里程碑" />;
+  if (projectQuery.isPending) return <LoadingPanel rows={4} />;
+  if (projectQuery.isError) return <ErrorPanel error={projectQuery.error} onRetry={() => projectQuery.refetch()} title="无法打开里程碑" />;
+  const project = withBusinessScope(projectQuery.data, businessProjects);
+  return <div className="page-layout">
+    <PageHeader description="按关联工作项的完成情况跟踪里程碑进度与风险。" title={`${project.name} · 里程碑`} />
+    {project.role === null
+      ? <EmptyPanel description="里程碑只向项目成员显示。" title="没有访问权限" />
+      : <ProjectMilestonesPanel canManage={project.role === "manager" && !project.archived} project={project} />}
   </div>;
 }

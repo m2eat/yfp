@@ -255,6 +255,7 @@ async function cleanupTenant(tenantId: string): Promise<void> {
     'capacity_windows',
     'work_intakes',
     'issues',
+    'milestones',
     'role_grants',
     'memberships',
     'audit_events',
@@ -670,6 +671,27 @@ describe('Pi-backed persistent agent runtime', () => {
       },
     });
     expect(result.timeline.stages).toHaveLength(7);
+  });
+
+  it('reads the project overview, the same data the overview page shows', async () => {
+    const f = await fixture();
+    const backend = createBackend(runtime);
+    const agent = backend.get('agent');
+    const work = backend.get('work');
+    const dueDate = new Date(Date.now() + 5 * 86_400_000).toISOString().slice(0, 10);
+    const milestone = await work.createMilestone(f.manager, f.projectId, { name: '灰度', description: '', dueDate });
+    await work.createIssue(f.manager, f.projectId, { title: '灰度开关', milestoneId: milestone.id });
+    const session = await agent.createSession(f.manager, { scope: workScope(f.projectId), title: '站会' });
+    provider.queueToolCall('work_get_project_overview', {});
+    provider.queueText('一切正常。');
+    const submitted = await agent.sendMessage(f.manager, session.id, { content: '项目现在怎么样？', clientMessageId: randomUUID(), expectedScopeVersion: session.scopeVersion });
+    await runAgentJob(agent, submitted.run.id);
+    await expect(agent.getRun(f.manager, submitted.run.id)).resolves.toMatchObject({ status: 'succeeded' });
+    const result = latestToolResult(provider.requests.at(-1)!) as Record<string, unknown>;
+    // Everything but the moment it was read.
+    const { asOf: _asOf, flow: { to: _to, ...flow }, recent: { since: _since, ...recent }, ...page } = await work.projectOverview(f.manager, f.projectId);
+    expect(result).toMatchObject({ ...page, flow, recent });
+    expect(result).toMatchObject({ viewer: { manager: true }, stages: { open: 1 }, milestones: { items: [{ id: milestone.id, totalIssues: 1 }] }, decisions: { total: 0 } });
   });
 
   it('lists personal work with its bucket, due date and blocked mark, and one bucket on request', async () => {

@@ -1399,6 +1399,22 @@ export function createWorkAgentContribution(
         },
       },
       {
+        name: 'work_get_project_overview',
+        contractVersion: CONTRACT_VERSION,
+        action: 'read_project_overview',
+        scopes: [PROJECT_SCOPE],
+        description: '读取当前固定项目的概览，与项目“概览”页一致，适合站会和周报：各阶段数量与延期数；近 4 周每周完成数与周期时间（秒）；30 天内到期及已过期未达成的里程碑，含进度与偏差（past_due 截止已过未达成，late_work 有未结束工作计划结束晚于截止）；超出在制品上限的状态；最近 7 天合并的 PR 与完成的工作项；可读取的直接子项目。待处理事项（按类别计数与最重要的 5 条）和本周过载的人只对项目负责人返回，其他人为 null，原因见 restrictions。没有仓库读取权限的 PR 只计数（restricted），不要猜测其内容。',
+        inputSchema: emptyInputSchema,
+        available: (actor, scope) => projectAvailable(work, actor, scope, false),
+        execute: async context => {
+          const { data, authorization } = await requireToolProject(work, context, false);
+          const overview = await work.projectOverview(context.actor, data.projectId);
+          await context.recordSources([projectSource(authorization.project, { manager: false })]);
+          await context.checkpoint();
+          return overview;
+        },
+      },
+      {
         name: 'work_list_labels',
         contractVersion: CONTRACT_VERSION,
         action: 'list_project_labels',

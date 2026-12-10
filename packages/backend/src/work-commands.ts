@@ -156,6 +156,7 @@ export function createWorkCommands(runtime: Runtime, work: WorkService, collabor
       const changed = editableIssueFields.filter(field => input.changes[field] !== undefined);
       return {
         result: updated, subject: issueRef(updated.id), summary: `修改工作项「${updated.title}」的 ${changed.join('、')}`,
+        eventPayload: { changedFields: changedIssueFields(before, updated) },
         undo: { issueId: updated.id, rowVersion: updated.rowVersion, previous: Object.fromEntries(changed.map(field => [field, before[field]])) },
       };
     },
@@ -503,9 +504,9 @@ export function createWorkCommands(runtime: Runtime, work: WorkService, collabor
       const records: CommandOutcomeItem[] = [];
       for (const item of input.items) {
         try {
-          const { issue, command, summary } = await applyBatchItem(runtime, work, actor, item, run);
+          const { issue, command, summary, eventPayload } = await applyBatchItem(runtime, work, actor, item, run);
           results.push({ issueId: item.issueId, ok: true, issue });
-          records.push({ command, subject: issueRef(issue.id), summary });
+          records.push({ command, subject: issueRef(issue.id), summary, ...(eventPayload ? { eventPayload } : {}) });
         } catch (error) {
           results.push({ issueId: item.issueId, ok: false, error: batchItemError(error) });
         }
@@ -678,13 +679,14 @@ const batchFieldNames: Record<keyof NonNullable<BatchItem['changes']>, string> =
  */
 async function applyBatchItem(
   runtime: Runtime, work: WorkService, actor: Actor, item: BatchItem, run: { id: string; token: string } | undefined,
-): Promise<{ issue: IssueView; command: string; summary: string }> {
+): Promise<{ issue: IssueView; command: string; summary: string; eventPayload?: Record<string, unknown> }> {
   if (item.transition) {
     const issue = await work.transitionIssue(actor, item.issueId, { version: item.version, ...item.transition }, run);
     return { issue, command: 'work.transition_issue', summary: `批量流转：将工作项「${issue.title}」改为「${issue.statusName}」` };
   }
   return tenantTransaction(runtime, actor, 'work', 'work.batch_update_issues.item', async () => {
     let current = await work.getIssue(actor, item.issueId);
+    const before = current;
     if (current.rowVersion !== item.version) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '工作项已被其他操作更新，请刷新后重试');
     const changed: string[] = [];
     if (item.parentId !== undefined && item.parentId !== current.parentId) {
@@ -707,10 +709,15 @@ async function applyBatchItem(
     }
     const command = names.length > 0 || changed.length === 0 ? 'work.update_issue' : changed[0] === '状态' ? 'work.move_issue_status' : 'work.set_parent';
     return {
-      issue: current, command,
+      issue: current, command, eventPayload: command === 'work.update_issue' ? { changedFields: changedIssueFields(before, current) } : undefined,
       summary: changed.length > 0 ? `批量修改工作项「${current.title}」的 ${[...new Set(changed)].join('、')}` : `批量修改工作项「${current.title}」：无需改动`,
     };
   });
+}
+
+/** The editable fields whose values differ between two versions of a work item, for `field_changed` automations. */
+export function changedIssueFields(before: IssueView, after: IssueView): string[] {
+  return editableIssueFields.filter(field => JSON.stringify(before[field] ?? null) !== JSON.stringify(after[field] ?? null));
 }
 
 /** The item's labels with `add` put on and `remove` taken off (letter case aside), the rest kept in their order. */

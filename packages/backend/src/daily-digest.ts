@@ -1,6 +1,6 @@
 import type { Actor, PersonalWorkBucket, PersonalWorkItemView } from '@yfp/contracts';
-import { externalIdentities, feishuDailyDigests, people, scheduledJobSettings, tenants, type Runtime } from '@yfp/database';
-import { and, eq } from 'drizzle-orm';
+import { automationDigestItems, externalIdentities, feishuDailyDigests, people, scheduledJobSettings, tenants, type Runtime } from '@yfp/database';
+import { and, asc, eq, gte, inArray, isNull } from 'drizzle-orm';
 import type { CommandBus } from './commands.js';
 import { authorizeExternalOperation, dispatchExternalOperation, type ExternalOperationProjection } from './external-operations.js';
 import { stringField } from './feishu-callback-auth.js';
@@ -15,8 +15,13 @@ export const DIGEST_HOUR = 9;
 /** Two hours tolerate a short worker outage without retrying all day. */
 export const DIGEST_WINDOW_HOURS = 2;
 const TITLES_PER_LINE = 3;
+/** Reminders listed one by one; any more are counted. */
+const REMINDER_LINES = 10;
+/** Reminders a digest never carried (the person was not reachable on Feishu) are dropped after this long. */
+const REMINDER_DAYS = 7;
 
-type Digest = { text: string | null; date: string };
+/** `reminderIds`: the automation reminders the text carries, marked as delivered once the digest goes out. */
+type Digest = { text: string | null; date: string; reminderIds?: string[] };
 type FeishuApp = { appId: string; tenantKey: string };
 
 /**
@@ -87,6 +92,13 @@ export class DailyDigestService {
         eq(feishuDailyDigests.tenantId, actor.tenantId), eq(feishuDailyDigests.personId, personId), eq(feishuDailyDigests.date, date),
       ));
       if (!row || row.status !== 'sending') return null;
+      // The reminders this digest carries are delivered with it, so tomorrow's does not repeat them.
+      if (inserted && digest.reminderIds?.length) {
+        await tx.update(automationDigestItems).set({ digestDate: date }).where(and(
+          eq(automationDigestItems.tenantId, actor.tenantId), eq(automationDigestItems.personId, personId),
+          inArray(automationDigestItems.id, digest.reminderIds), isNull(automationDigestItems.digestDate),
+        ));
+      }
       return authorizeExternalOperation(this.runtime, tx, {
         action: 'feishu.message.create',
         source: { kind: 'feishu_daily_digest', id: row.id },
@@ -127,6 +139,7 @@ export class DailyDigestService {
       ? this.work.queryPersonalWork(actor, { focus, page: 1, pageSize: TITLES_PER_LINE }).then(result => result.items)
       : Promise.resolve([])));
     const agentPending = (await this.commands.listActivities(actor, { limit: 100 })).filter(activity => activity.status === 'pending').length;
+    const reminders = await this.pendingReminders(actor, date);
     const inBucket = (bucket: PersonalWorkBucket) => buckets.items.filter(item => item.bucket === bucket);
     const bucketLines = [
       line('已延期', buckets.counts.overdue, inBucket('overdue')),
@@ -144,18 +157,33 @@ export class DailyDigestService {
       line('安排有冲突', summary.counts.conflicts, []),
       agentPending > 0 ? `· Agent 有 ${agentPending} 项操作等你确认（在首页处理）` : null,
     ].filter((value): value is string => value !== null);
-    if (actionLines.length === 0 && buckets.counts.total === 0) return { text: null, date };
+    const reminderLines = [
+      ...reminders.slice(0, REMINDER_LINES).map(reminder => `· ${reminder.message}`),
+      ...(reminders.length > REMINDER_LINES ? [`· 另有 ${reminders.length - REMINDER_LINES} 条提醒`] : []),
+    ];
+    if (actionLines.length === 0 && buckets.counts.total === 0 && reminderLines.length === 0) return { text: null, date };
     const policy = await this.agentPolicy?.effective(actor);
     const canReply = !policy || (policy.enabled && policy.channels.includes('feishu'));
     return {
       date,
       text: [
-        `${person?.name ?? ''}，早上好。与你相关的未结束工作 ${buckets.counts.total} 项：`,
+        buckets.counts.total > 0 ? `${person?.name ?? ''}，早上好。与你相关的未结束工作 ${buckets.counts.total} 项：` : `${person?.name ?? ''}，早上好。`,
         ...bucketLines,
         ...(actionLines.length > 0 ? ['需要你动手的：', ...actionLines] : []),
+        ...(reminderLines.length > 0 ? ['提醒：', ...reminderLines] : []),
         ...(canReply ? ['直接回复我，Agent 会接着帮你处理。'] : []),
       ].join('\n'),
+      reminderIds: reminders.map(reminder => reminder.id),
     };
+  }
+
+  /** Reminders automations held for the person and no digest has carried yet, oldest first. */
+  private async pendingReminders(actor: Actor, date: string): Promise<Array<{ id: string; message: string }>> {
+    const since = new Date(Date.parse(`${date}T00:00:00Z`) - REMINDER_DAYS * 86_400_000).toISOString();
+    return this.runtime.db.select({ id: automationDigestItems.id, message: automationDigestItems.message }).from(automationDigestItems).where(and(
+      eq(automationDigestItems.tenantId, actor.tenantId), eq(automationDigestItems.personId, actor.personId),
+      isNull(automationDigestItems.digestDate), gte(automationDigestItems.createdAt, since),
+    )).orderBy(asc(automationDigestItems.createdAt), asc(automationDigestItems.id)).limit(200);
   }
 
   private async openId(actor: Actor, app: FeishuApp): Promise<string | null> {

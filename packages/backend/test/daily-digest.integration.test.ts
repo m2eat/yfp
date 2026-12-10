@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { and, eq } from 'drizzle-orm';
 import {
-  closeRuntime, createRuntime, externalIdentities, scheduledJobSettings, feishuDailyDigests, issues, memberships, moduleJobs, people, projects, roleGrants, teams, tenants,
+  automationDigestItems, automations, closeRuntime, createRuntime, externalIdentities, scheduledJobSettings, feishuDailyDigests, issues, memberships, moduleJobs, people, projects, roleGrants, teams, tenants,
   type Runtime,
 } from '@yfp/database';
 import { createBackend, type BackendAssembly } from '../src/modules.js';
@@ -142,6 +142,37 @@ describe('daily digest', () => {
     expect(text.indexOf('已延期')).toBeLessThan(text.indexOf('需要你动手的：'));
     const rows = await runtime.db.select().from(feishuDailyDigests).where(eq(feishuDailyDigests.tenantId, f.tenantId));
     expect(Object.fromEntries(rows.map(row => [row.personId, row.status]))).toEqual({ [f.manager]: 'sent', [f.idle]: 'skipped' });
+  });
+
+  it('carries the reminders automations held for the person in one message, once', async () => {
+    const f = await fixture();
+    const [project] = await runtime.db.select({ id: projects.id }).from(projects).where(eq(projects.tenantId, f.tenantId));
+    const work = await runtime.db.select({ id: issues.id }).from(issues).where(eq(issues.tenantId, f.tenantId)).orderBy(issues.title);
+    const [rule] = await runtime.db.insert(automations).values({
+      tenantId: f.tenantId, ownerId: f.manager, projectId: project!.id, name: '截止提醒',
+      trigger: { kind: 'due', basis: 'committedDueAt', statusId: null, stage: null, offsetDays: -1, repeatEveryDays: null, skipNonWorkingDays: true },
+      conditions: { labels: [], priorities: [], kinds: [], severities: [], viewId: null, fields: [] },
+      actions: [{ kind: 'notify', roles: ['handler'], message: '快到期了', digest: true }],
+    }).returning();
+    await runtime.db.insert(automationDigestItems).values(work.slice(0, 2).map((item, index) => ({
+      tenantId: f.tenantId, personId: f.idle, automationId: rule!.id, issueId: item.id, sourceKey: `due:${index}`, message: `截止提醒：快到期了（第 ${index + 1} 项）`,
+    })));
+    protocol.plan('POST', '/open-apis/im/v1/messages', { body: { code: 0, data: { message_id: 'om_reminders' } } });
+    await digest.enqueueScheduled(morning);
+    await runModuleJobForTest(runtime, 'daily-digest', { personId: f.idle, date: '2026-11-06' }, () => digest.processDigest(), backend);
+
+    // Someone with no open work still hears their reminders, both in the one message of the day.
+    expect(sentTexts()).toHaveLength(1);
+    const lines = sentTexts()[0]!.split('\n');
+    expect(lines.slice(0, 2)).toEqual(['空闲同事，早上好。', '提醒：']);
+    expect(lines.slice(2, 4).sort()).toEqual(['· 截止提醒：快到期了（第 1 项）', '· 截止提醒：快到期了（第 2 项）']);
+    const held = await runtime.db.select({ digestDate: automationDigestItems.digestDate }).from(automationDigestItems).where(eq(automationDigestItems.personId, f.idle));
+    expect(held.map(item => item.digestDate)).toEqual(['2026-11-06', '2026-11-06']);
+
+    // The next day's digest does not repeat them; with nothing else to tell, it stays silent.
+    await digest.enqueueScheduled(new Date(morning.getTime() + 86_400_000));
+    await runModuleJobForTest(runtime, 'daily-digest', { personId: f.idle, date: '2026-11-07' }, () => digest.processDigest(), backend);
+    expect(sentTexts()).toHaveLength(1);
   });
 
   it('tells the open work by bucket against the digest day, with titles for the near buckets and blocked marks', async () => {

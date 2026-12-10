@@ -1,4 +1,5 @@
 import {
+  automations,
   commandActivities,
   externalOperations,
   externalOperationReceipts,
@@ -26,4 +27,6 @@ export async function clearTestModuleState(db: Executor, tenantId: string): Prom
   await db.delete(moduleJobs).where(eq(moduleJobs.tenantId, tenantId));
   await db.delete(moduleInvocations).where(eq(moduleInvocations.tenantId, tenantId));
   await db.delete(commandActivities).where(eq(commandActivities.tenantId, tenantId));
+  // New projects come with preset automations, which hold on to the project and its lead.
+  await db.delete(automations).where(eq(automations.tenantId, tenantId));
 }

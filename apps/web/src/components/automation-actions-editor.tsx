@@ -50,7 +50,7 @@ type References = ReturnType<typeof useAutomationReferences>;
 /** A new action of the kind with its fields at their starting values. */
 export function blankAction(kind: AutomationAction["kind"]): ActionDraft {
   switch (kind) {
-    case "notify": return { kind, roles: ["assignee"], message: "" };
+    case "notify": return { kind, roles: ["handler"], message: "", digest: false };
     case "agent": return { kind, prompt: "", budgetUsd: null };
     case "set_field": return { kind, field: "priority", value: "high" };
     case "labels": return { kind, add: [], remove: [] };
@@ -74,6 +74,13 @@ function ActionFields({ action, onChange, references, timed, projectId }: {
       return <>
         <Select aria-label="通知谁" multiple onChange={(value) => onChange({ ...action, roles: value as typeof action.roles })} optionList={Object.entries(automationRecipientRoleLabels).map(([value, label]) => ({ value, label }))} placeholder="通知谁" style={{ width: "100%" }} value={action.roles} />
         <Input aria-label="通知内容" maxLength={500} onChange={(message) => onChange({ ...action, message })} placeholder="通知内容" value={action.message} />
+        <label className="automation-action__switch">
+          <Switch checked={Boolean(action.digest)} onChange={(digest) => onChange({ ...action, digest })} size="small" />
+          汇总到晨间摘要
+        </label>
+        <p className="automation-action__hint">{action.digest
+          ? "不单独发送，合并进收件人的下一份晨间摘要，一人一天一条。晨间摘要经飞书发送，未绑定飞书的人收不到。"
+          : "立即发送站内通知，并按收件人的设置经飞书发送。"}</p>
       </>;
     case "agent":
       return <>

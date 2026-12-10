@@ -3,6 +3,8 @@ import {
   AUTOMATION_CRON_MIN_INTERVAL_MINUTES,
   AUTOMATION_MAX_ACTIONS,
   automationActionSchema,
+  describeDueTrigger,
+  describeFieldChangedTrigger,
   automationConditionsSchema,
   automationEventOptions,
   describeAutomationAction,
@@ -24,13 +26,15 @@ export const CREATE_AUTOMATION_COMMAND = 'agent.create_automation';
 
 const weekdayNames = ['', '一', '二', '三', '四', '五', '六', '日'];
 
-export function describeTrigger(trigger: AutomationTrigger, timeZone: string): string {
+export function describeTrigger(trigger: AutomationTrigger, timeZone: string, names: ReadonlyMap<string, string> = new Map()): string {
   switch (trigger.kind) {
     case 'schedule': return `${trigger.weekdays.length === 7 ? '每天' : `每周${trigger.weekdays.map(day => weekdayNames[day]).join('、')}`} ${trigger.time}`;
     case 'monthly': return `每月 ${trigger.days.join('、')} 日 ${trigger.time}`;
     case 'once': return `单次 ${new Intl.DateTimeFormat('zh-CN', { timeZone, dateStyle: 'medium', timeStyle: 'short' }).format(new Date(trigger.at))}`;
     case 'cron': return `Cron「${trigger.expression}」`;
     case 'event': return `当${trigger.types.map(type => automationEventOptions.find(option => option.value === type)?.label ?? type).join('、')}时`;
+    case 'due': return describeDueTrigger(trigger, id => names.get(id));
+    case 'field_changed': return describeFieldChangedTrigger(trigger.fields);
   }
 }
 
@@ -56,7 +60,7 @@ export function createAutomationCommands(automations: AutomationService): Comman
       const names = await automations.referenceNames(actor, checked.parsed);
       return {
         subject: { owner: 'agent', type: 'automation-draft', id: actor.personId, contractVersion: CONTRACT_VERSION },
-        summary: `创建自动化「${input.name}」：${describeTrigger(input.trigger, checked.timeZone)}，${describeActions(checked.parsed.actions, names)}${input.enabled ? '' : '（先不启用）'}`.slice(0, 500),
+        summary: `创建自动化「${input.name}」：${describeTrigger(input.trigger, checked.timeZone, names)}，${describeActions(checked.parsed.actions, names)}${input.enabled ? '' : '（先不启用）'}`.slice(0, 500),
       };
     },
     async execute(actor, input) {
@@ -115,7 +119,7 @@ export function automationAgentTools(automations: AutomationService, commands: C
       risk: 'confirm',
       action: 'prepare_create_automation',
       scopes: [...SCOPES],
-      description: `为用户准备定时或事件触发的自动化，用户确认后才创建（不要说已创建）。时间按组织时区；weekdays 1 为周一；once.at 带时区偏移；cron 5 段且间隔≥${AUTOMATION_CRON_MIN_INTERVAL_MINUTES}分钟。actions 1–${AUTOMATION_MAX_ACTIONS} 个按序执行：set_field、labels、assign_role、transition（需 projectId，statusId 取自项目流程）、notify 只用于 event；定时只能 agent、create_issue（需 projectId）、webhook；agent 至多一个且放最后。create_issue 标题可用 {{key}}、{{title}}。事件如 ${automationEventOptions.slice(0, 5).map(option => option.value).join('、')}。`,
+      description: `为用户准备定时、事件或工作项时间触发的自动化，用户确认后才创建（不要说已创建）。时间按组织时区；weekdays 1 为周一；once.at 带时区偏移；cron 5 段且间隔≥${AUTOMATION_CRON_MIN_INTERVAL_MINUTES}分钟。actions 1–${AUTOMATION_MAX_ACTIONS} 个按序执行：set_field、labels、assign_role、transition（需 projectId，statusId 取自项目流程）、notify（digest:true 汇总进晨间摘要）只用于工作项触发；工作项触发有 event、field_changed（fields 为字段名）和 due（需 projectId；basis 为 committedDueAt/targetDate/plannedEnd/milestoneDue/stay，offsetDays 负数为提前，repeatEveryDays 重复直到结束，skipNonWorkingDays 跳过周末；stay 需 statusId 或 stage）；定时只能 agent、create_issue（需 projectId）、webhook；agent 至多一个且放最后。create_issue 标题可用 {{key}}、{{title}}。事件如 ${automationEventOptions.slice(0, 5).map(option => option.value).join('、')}。`,
       inputSchema: prepareInputSchema,
       available: allowed,
       execute: async (context: AgentToolContext, input: unknown) => {

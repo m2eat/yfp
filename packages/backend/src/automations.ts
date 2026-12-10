@@ -25,9 +25,15 @@ import {
   type AutomationInput,
   type AutomationTrigger,
   type AutomationView,
+  type AutomationDueTrigger,
 } from '@yfp/contracts';
-import { agentRunLinks, agentSessions, auditEvents, automationRuns, automations, issues, people, projects, runs, tenants, type Runtime } from '@yfp/database';
-import { and, desc, eq, gte, inArray, lt, lte, or, sql } from 'drizzle-orm';
+import {
+  agentRunLinks, agentSessions, auditEvents, automationDigestItems, automationDueFirings, automationRuns, automations, issueStatusChanges, issues, milestones,
+  people, projects, runs, tenants, type Runtime,
+} from '@yfp/database';
+import { and, desc, eq, gte, inArray, isNotNull, isNull, lt, lte, max, notInArray, or, sql } from 'drizzle-orm';
+import { basisWindow, dueMoment, DUE_FIRE_HOUR, localHour } from './automation-due.js';
+import { addDays, localDate } from './personal-work-buckets.js';
 import type { AccessService } from './access.js';
 import type { AgentPolicyService } from './agent-policy.js';
 import type { AgentService, SettledRun } from './agent.js';
@@ -49,6 +55,10 @@ import type { WorkService } from './work.js';
 /** Per-person and per-automation limits that keep rules from flooding people or budgets. */
 const MAX_PER_OWNER = 20;
 const MAX_RUNS_PER_DAY = 50;
+/** A work-item time trigger runs once per work item, so a busy project needs more runs a day than a scheduled rule. */
+const MAX_DUE_RUNS_PER_DAY = 500;
+/** Work items one time-trigger rule looks at per scan. */
+const DUE_SCAN_LIMIT = 5000;
 const MAX_FAILURES = 5;
 const RUN_PAGE_SIZE = 20;
 /** Due rules handled per minute; any left over run on the next wake. */
@@ -58,6 +68,14 @@ const USAGE_DAYS = 30;
 const AUTOMATION_NOTICE = 'work.automation_notice';
 
 type Row = typeof automations.$inferSelect;
+type IssueRow = typeof issues.$inferSelect;
+/** The work item a work-item time trigger fired for, and the moment it fired at. */
+type DueCause = { issueId: string; issueKey: string; fireKey: string };
+/**
+ * What an action is about: the work item, the occasion (an event's id or a time trigger's moment, for keeping notices
+ * and digest reminders to one per occasion), who caused it, and whether the owner is left out of digest reminders.
+ */
+type ActionSource = { issueId: string | null; sourceKey: string; actorId: string | null; excludeOwner: boolean };
 
 export { nextScheduledRun } from './automation-schedule.js';
 
@@ -91,9 +109,10 @@ export class AutomationService {
   }
 
   /** Names of the statuses, people, modules, milestones and webhooks a rule's actions name, for describing it. */
-  async referenceNames(actor: Actor, input: Pick<ParsedAutomationInput, 'actions' | 'projectId'>): Promise<Map<string, string>> {
+  async referenceNames(actor: Actor, input: Pick<ParsedAutomationInput, 'actions' | 'projectId'> & { trigger?: AutomationTrigger }): Promise<Map<string, string>> {
     const names = new Map<string, string>();
-    const kinds = new Set(input.actions.map(action => action.kind === 'set_field' ? action.field : action.kind));
+    const kinds = new Set<string>(input.actions.map(action => action.kind === 'set_field' ? action.field : action.kind));
+    if (input.trigger?.kind === 'due' && input.trigger.statusId) kinds.add('transition');
     if (input.projectId) {
       const projectId = input.projectId;
       if (kinds.has('transition')) for (const status of await this.deps.work.listStatuses(actor, projectId)) names.set(status.id, status.name);
@@ -137,8 +156,8 @@ export class AutomationService {
     const parsed = automationInputSchema.parse(input);
     await this.assertAllowed(actor, parsed);
     const [{ count }] = await this.runtime.db.select({ count: sql<number>`count(*)` }).from(automations)
-      .where(and(eq(automations.tenantId, actor.tenantId), eq(automations.ownerId, actor.personId))) as [{ count: number }];
-    if (Number(count) >= MAX_PER_OWNER) throw new DomainError(409, 'AUTOMATION_LIMIT', `每人最多 ${MAX_PER_OWNER} 条自动化`);
+      .where(and(eq(automations.tenantId, actor.tenantId), eq(automations.ownerId, actor.personId), isNull(automations.preset))) as [{ count: number }];
+    if (Number(count) >= MAX_PER_OWNER) throw new DomainError(409, 'AUTOMATION_LIMIT', `每人最多 ${MAX_PER_OWNER} 条自动化（新项目预置的规则不计入）`);
     return { parsed, nextRunAt: await this.nextRun(actor.tenantId, parsed.trigger, parsed.enabled), timeZone: await this.timeZone(actor.tenantId) };
   }
 
@@ -181,6 +200,9 @@ export class AutomationService {
     const [row] = await this.runtime.db.select().from(automations)
       .where(and(eq(automations.tenantId, actor.tenantId), eq(automations.id, id), eq(automations.ownerId, actor.personId)));
     if (!row) throw new DomainError(404, 'AUTOMATION_NOT_FOUND', '自动化不存在');
+    if (row.trigger.kind === 'due' || row.trigger.kind === 'field_changed') {
+      throw new DomainError(409, 'AUTOMATION_NEEDS_ISSUE', '该自动化按工作项触发，不能手动运行');
+    }
     if (!automationRunsWithoutIssue(row.actions)) throw new DomainError(409, 'AUTOMATION_NEEDS_EVENT', '该自动化的动作要作用于触发它的工作项，只能由工作项事件触发，不能手动运行');
     if (row.lockedBy) throw new DomainError(409, 'AUTOMATION_LOCKED', '该自动化已被管理员停用，不能运行');
     const reason = await this.ineligibility(actor, row);
@@ -271,13 +293,123 @@ export class AutomationService {
     return true;
   }
 
+  /**
+   * Fires work-item time triggers that have come due (hourly): for each enabled rule, each unfinished work item of its
+   * project whose moment is today, once. Rules saved later act on existing work items too, from the next scan on.
+   */
+  async runDueTriggers(now = new Date()): Promise<number> {
+    const rules = await this.runtime.db.select().from(automations).where(and(
+      eq(automations.enabled, true), sql`${automations.trigger}->>'kind' = 'due'`,
+    )).orderBy(automations.createdAt, automations.id);
+    const zones = new Map<string, string>();
+    let fired = 0;
+    const errors: string[] = [];
+    for (const row of rules) {
+      try {
+        if (!zones.has(row.tenantId)) zones.set(row.tenantId, await this.timeZone(row.tenantId));
+        fired += await this.fireDue(row, now, zones.get(row.tenantId)!);
+      } catch (error) {
+        errors.push(`「${row.name}」${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+    if (errors.length > 0) throw new Error(`${errors.length} 条时间触发规则出错：${errors.slice(0, 3).join('；')}`.slice(0, 1000));
+    return fired;
+  }
+
+  /** One rule's work items due today; returns how many it ran for. */
+  private async fireDue(row: Row, now: Date, timeZone: string): Promise<number> {
+    const trigger = row.trigger;
+    if (trigger.kind !== 'due' || !row.projectId || localHour(now, timeZone) < DUE_FIRE_HOUR) return 0;
+    const today = localDate(now, timeZone);
+    const due = (await this.dueCandidates(row.tenantId, row.projectId, trigger, today, timeZone)).flatMap(({ issue, basis }) => {
+      const moment = dueMoment(trigger, basis, today);
+      return moment ? [{ issue, fireKey: `${basis}:${moment}` }] : [];
+    });
+    if (due.length === 0) return 0;
+    const firedBefore = new Set((await this.runtime.db.select({ issueId: automationDueFirings.issueId, fireKey: automationDueFirings.fireKey }).from(automationDueFirings)
+      .where(and(eq(automationDueFirings.automationId, row.id), inArray(automationDueFirings.issueId, due.map(item => item.issue.id)))))
+      .map(firing => `${firing.issueId}|${firing.fireKey}`));
+    let fired = 0;
+    for (const { issue, fireKey } of due) {
+      if (firedBefore.has(`${issue.id}|${fireKey}`)) continue;
+      // Conditions are judged when the moment comes; one that does not hold yet may still hold later the same day.
+      const qualifies = await this.issueQualifies(row, issue);
+      if (qualifies === false) continue;
+      // Claimed before running, so overlapping scans fire each moment once.
+      const [claimed] = await this.runtime.db.insert(automationDueFirings).values({ tenantId: row.tenantId, automationId: row.id, issueId: issue.id, fireKey })
+        .onConflictDoNothing().returning({ id: automationDueFirings.id });
+      if (!claimed) continue;
+      if (typeof qualifies === 'string') {
+        await this.runtime.db.insert(automationRuns).values({
+          tenantId: row.tenantId, automationId: row.id, trigger: 'schedule', status: 'skipped', detail: `${issue.key}：${qualifies}`.slice(0, 2000),
+        });
+        continue;
+      }
+      await this.execute(row, 'schedule', null, { issueId: issue.id, issueKey: issue.key, fireKey });
+      fired += 1;
+      // A run can pause the rule (its owner lost the right to run it, or it kept failing): stop there.
+      const [current] = await this.runtime.db.select({ enabled: automations.enabled }).from(automations).where(eq(automations.id, row.id));
+      if (!current?.enabled) break;
+    }
+    return fired;
+  }
+
+  /** Unfinished work items of the project with the rule's basis date, near enough to come due today, and that date. */
+  private async dueCandidates(
+    tenantId: string, projectId: string, trigger: AutomationDueTrigger, today: string, timeZone: string,
+  ): Promise<Array<{ issue: IssueRow; basis: string }>> {
+    const db = this.runtime.db;
+    const open = and(eq(issues.tenantId, tenantId), eq(issues.projectId, projectId), notInArray(issues.status, ['done', 'cancelled']));
+    const window = basisWindow(trigger, today);
+    const within = (column: typeof issues.targetDate | typeof issues.plannedEnd | typeof milestones.dueDate) => and(
+      isNotNull(column), lte(column, window.to), window.from ? gte(column, window.from) : undefined,
+    );
+    switch (trigger.basis) {
+      case 'targetDate':
+      case 'plannedEnd': {
+        const column = trigger.basis === 'targetDate' ? issues.targetDate : issues.plannedEnd;
+        const rows = await db.select().from(issues).where(and(open, within(column))).limit(DUE_SCAN_LIMIT);
+        return rows.map(issue => ({ issue, basis: issue[trigger.basis as 'targetDate' | 'plannedEnd']! }));
+      }
+      case 'committedDueAt': {
+        // An instant, read as a date in the organization's time zone; a day either side covers every offset from UTC.
+        const rows = await db.select().from(issues).where(and(
+          open, isNotNull(issues.committedDueAt), lt(issues.committedDueAt, `${addDays(window.to, 2)}T00:00:00Z`),
+          window.from ? gte(issues.committedDueAt, `${addDays(window.from, -1)}T00:00:00Z`) : undefined,
+        )).limit(DUE_SCAN_LIMIT);
+        return rows.map(issue => ({ issue, basis: localDate(instant(issue.committedDueAt!), timeZone) }));
+      }
+      case 'milestoneDue': {
+        const rows = await db.select({ issue: issues, basis: milestones.dueDate }).from(issues)
+          .innerJoin(milestones, and(eq(milestones.tenantId, issues.tenantId), eq(milestones.id, issues.milestoneId), eq(milestones.status, 'open')))
+          .where(and(open, within(milestones.dueDate))).limit(DUE_SCAN_LIMIT);
+        return rows;
+      }
+      case 'stay': {
+        const rows = await db.select().from(issues).where(and(
+          open, trigger.statusId ? eq(issues.statusId, trigger.statusId) : eq(issues.status, trigger.stage!),
+        )).limit(DUE_SCAN_LIMIT);
+        if (rows.length === 0) return [];
+        // The last time it came into the status, or into the stage from another stage; its creation when unrecorded.
+        const entries = await db.select({ issueId: issueStatusChanges.issueId, at: max(issueStatusChanges.createdAt) }).from(issueStatusChanges).where(and(
+          eq(issueStatusChanges.tenantId, tenantId), inArray(issueStatusChanges.issueId, rows.map(issue => issue.id)),
+          trigger.statusId ? eq(issueStatusChanges.toStatusId, trigger.statusId)
+            : and(eq(issueStatusChanges.toStage, trigger.stage!), sql`${issueStatusChanges.fromStage} is distinct from ${trigger.stage}`),
+        )).groupBy(issueStatusChanges.issueId);
+        const enteredAt = new Map(entries.map(entry => [entry.issueId, entry.at]));
+        return rows.map(issue => ({ issue, basis: localDate(instant(enteredAt.get(issue.id) ?? issue.createdAt), timeZone) }));
+      }
+    }
+  }
+
   private async onEvent(event: DomainEvent): Promise<void> {
     if (event.type === AUTOMATION_NOTICE) return;
     const candidates = await this.runtime.db.select().from(automations).where(and(
-      eq(automations.tenantId, event.tenantId), eq(automations.enabled, true), sql`${automations.trigger}->>'kind' = 'event'`,
+      eq(automations.tenantId, event.tenantId), eq(automations.enabled, true), sql`${automations.trigger}->>'kind' in ('event', 'field_changed')`,
     ));
     for (const row of candidates) {
-      if (row.trigger.kind !== 'event' || !eventMatches(row.trigger.types, event.type)) continue;
+      const trigger = row.trigger;
+      if (trigger.kind === 'event' ? !eventMatches(trigger.types, event.type) : trigger.kind !== 'field_changed' || !fieldsChanged(trigger.fields, event)) continue;
       // Event automations run once per event, even when the dispatcher retries it.
       const [seen] = await this.runtime.db.select({ id: automationRuns.id }).from(automationRuns)
         .where(and(eq(automationRuns.automationId, row.id), eq(automationRuns.eventId, event.id)));
@@ -303,6 +435,11 @@ export class AutomationService {
     if (!isIssue) return row.projectId === null && row.actions.every(action => action.kind === 'agent' || action.kind === 'webhook');
     const [issue] = await this.runtime.db.select().from(issues).where(and(eq(issues.tenantId, event.tenantId), eq(issues.id, event.subject.id)));
     if (!issue) return false;
+    return this.issueQualifies(row, issue);
+  }
+
+  /** The rule's project, its filters and its view, on a work item as it is now. */
+  private async issueQualifies(row: Row, issue: IssueRow): Promise<boolean | string> {
     if (row.projectId && issue.projectId !== row.projectId) return false;
     const conditions = storedConditions(row);
     if (conditions.labels.length > 0 && !conditions.labels.some(label => issue.labels.includes(label))) return false;
@@ -327,10 +464,12 @@ export class AutomationService {
    * Runs the rule's actions one after another as its owner; the first that fails stops the rest. A rule reacting to a
    * change automations made AUTOMATION_MAX_CHAIN_DEPTH steps down a chain stops instead, so rules cannot loop.
    */
-  private async execute(row: Row, trigger: 'schedule' | 'event' | 'manual', event: DomainEvent | null): Promise<void> {
+  private async execute(row: Row, trigger: 'schedule' | 'event' | 'manual', event: DomainEvent | null, due: DueCause | null = null): Promise<void> {
     const owner: Actor = { tenantId: row.tenantId, personId: row.ownerId };
+    // A time trigger's runs say which work item each was for.
+    const about = due ? `${due.issueKey}：` : '';
     const record = (status: 'running' | 'succeeded' | 'failed' | 'skipped', detail: string, runId: string | null = null) => this.runtime.db.insert(automationRuns).values({
-      tenantId: row.tenantId, automationId: row.id, trigger, eventId: event?.id ?? null, runId, status, detail: detail.slice(0, 2000),
+      tenantId: row.tenantId, automationId: row.id, trigger, eventId: event?.id ?? null, runId, status, detail: `${about}${detail}`.slice(0, 2000),
     });
     // The owner's standing is checked on every run, not only when the rule was saved.
     const ineligible = await this.ineligibility(owner, row);
@@ -348,8 +487,9 @@ export class AutomationService {
     const dayStart = new Date(Date.now() - 24 * 60 * 60_000).toISOString();
     const [{ count }] = await this.runtime.db.select({ count: sql<number>`count(*)` }).from(automationRuns)
       .where(and(eq(automationRuns.automationId, row.id), gte(automationRuns.startedAt, dayStart), sql`${automationRuns.status} <> 'skipped'`)) as [{ count: number }];
-    if (Number(count) >= MAX_RUNS_PER_DAY) {
-      await record('skipped', `24 小时内已运行 ${MAX_RUNS_PER_DAY} 次，暂不再运行`);
+    const dailyLimit = due ? MAX_DUE_RUNS_PER_DAY : MAX_RUNS_PER_DAY;
+    if (Number(count) >= dailyLimit) {
+      await record('skipped', `24 小时内已运行 ${dailyLimit} 次，暂不再运行`);
       return;
     }
     // Skipped, not paused: it runs again by itself once older runs leave the 30-day window.
@@ -358,14 +498,22 @@ export class AutomationService {
       await record('skipped', `${overBudget}，暂不运行`);
       return;
     }
-    const issueId = event && event.subject.owner === 'work' && event.subject.type === 'issue' ? event.subject.id : null;
+    const issueId = due?.issueId ?? (event && event.subject.owner === 'work' && event.subject.type === 'issue' ? event.subject.id : null);
+    const source: ActionSource = {
+      issueId,
+      sourceKey: due ? `due:${due.issueId}:${due.fireKey}` : event ? String(event.id) : `manual:${randomUUID()}`,
+      actorId: event?.actorId ?? null,
+      // Notices never go to the person who caused them, the owner here; a reminder on the clock held for the digest
+      // reaches the owner too when a role names them (a project's lead hears of overdue work in their own project).
+      excludeOwner: !due,
+    };
     const outcomes: string[] = [];
     let runId: string | null = null;
     let failure: unknown = null;
     for (const action of row.actions) {
       try {
         // Every event the action leads to carries this rule and its depth, so a chain of rules can be cut off.
-        const outcome = await withAutomationCause({ automationId: row.id, depth: depth + 1 }, () => this.runAction(owner, row, action, event, issueId));
+        const outcome = await withAutomationCause({ automationId: row.id, depth: depth + 1 }, () => this.runAction(owner, row, action, event, source, due));
         if (typeof outcome === 'string') outcomes.push(outcome);
         else {
           runId = outcome.runId;
@@ -392,8 +540,9 @@ export class AutomationService {
 
   /** One action of a rule, as its owner; returns what it did, or the Agent run it started. */
   private async runAction(
-    owner: Actor, row: Row, action: AutomationAction, event: DomainEvent | null, issueId: string | null,
+    owner: Actor, row: Row, action: AutomationAction, event: DomainEvent | null, source: ActionSource, due: DueCause | null,
   ): Promise<string | { runId: string }> {
+    const issueId = source.issueId;
     const via = { kind: 'automation' as const, automationId: row.id };
     const commands = () => {
       if (!this.commands) throw new Error('Automation commands are not attached');
@@ -404,8 +553,8 @@ export class AutomationService {
       return this.deps.work.getIssue(owner, issueId);
     };
     switch (action.kind) {
-      case 'notify': return this.notify(owner, row, action, event);
-      case 'agent': return { runId: await this.runAgent(owner, row, action, event) };
+      case 'notify': return this.notify(owner, row, action, source);
+      case 'agent': return { runId: await this.runAgent(owner, row, action, event, due) };
       case 'webhook': {
         const issue = issueId ? await this.deps.work.getIssue(owner, issueId) : null;
         return this.deps.outboundWebhooks.sendAutomation(row.tenantId, action.webhookId, {
@@ -500,18 +649,20 @@ export class AutomationService {
     }).where(and(eq(automations.id, automationId), eq(automations.enabled, true)));
   }
 
-  private async notify(owner: Actor, row: Row, action: Extract<AutomationAction, { kind: 'notify' }>, event: DomainEvent | null): Promise<string> {
-    if (!event || event.subject.type !== 'issue') return '没有可通知的工作项';
+  private async notify(owner: Actor, row: Row, action: Extract<AutomationAction, { kind: 'notify' }>, source: ActionSource): Promise<string> {
+    const issueId = source.issueId;
+    if (!issueId) return '没有可通知的工作项';
     const recipients = (await resolveRecipients(this.runtime.db, {
-      tenantId: row.tenantId, issueId: event.subject.id, actorId: event.actorId,
-    }, action.roles)).filter(id => id !== row.ownerId);
+      tenantId: row.tenantId, issueId, actorId: source.actorId,
+    }, action.roles)).filter(id => (action.digest && !source.excludeOwner) || id !== row.ownerId);
     if (recipients.length === 0) return '没有符合角色的在职收件人';
     // Each recipient must be able to see the work item; people outside the project are skipped, not fatal.
     let sent = 0;
     let skipped = 0;
     for (const personId of recipients) {
       try {
-        await this.deps.work.notifyAutomation(owner, event.subject.id, [personId], `${row.name}：${action.message}`, `automation:${row.id}:${event.id}`);
+        if (action.digest) await this.holdForDigest(row, personId, issueId, source.sourceKey, `${row.name}：${action.message}`);
+        else await this.deps.work.notifyAutomation(owner, issueId, [personId], `${row.name}：${action.message}`, `automation:${row.id}:${source.sourceKey}`);
         sent += 1;
       } catch (error) {
         if (!(error instanceof DomainError) || error.status >= 500) throw error;
@@ -519,15 +670,29 @@ export class AutomationService {
       }
     }
     if (sent === 0) throw new DomainError(409, 'AUTOMATION_NO_RECIPIENT', `${skipped} 位收件人无权查看该工作项，未发送`);
-    return skipped > 0 ? `已通知 ${sent} 人，${skipped} 人无权查看已跳过` : `已通知 ${sent} 人`;
+    const done = action.digest ? `已加入 ${sent} 人的晨间摘要` : `已通知 ${sent} 人`;
+    return skipped > 0 ? `${done}，${skipped} 人无权查看已跳过` : done;
   }
 
-  private async runAgent(owner: Actor, row: Row, action: Extract<AutomationAction, { kind: 'agent' }>, event: DomainEvent | null): Promise<string> {
+  /**
+   * Keeps a reminder for the person's next morning digest instead of messaging them now; once per rule, person and
+   * occasion. Refused, like a notice, when the person cannot see the work item.
+   */
+  private async holdForDigest(row: Row, personId: string, issueId: string, sourceKey: string, message: string): Promise<void> {
+    const issue = await this.deps.work.getIssue({ tenantId: row.tenantId, personId }, issueId);
+    await this.runtime.db.insert(automationDigestItems).values({
+      tenantId: row.tenantId, personId, automationId: row.id, issueId, sourceKey: sourceKey.slice(0, 300),
+      message: `${message}（${issue.key} ${issue.title}）`.slice(0, 1000),
+    }).onConflictDoNothing();
+  }
+
+  private async runAgent(owner: Actor, row: Row, action: Extract<AutomationAction, { kind: 'agent' }>, event: DomainEvent | null, due: DueCause | null): Promise<string> {
     const policy = await this.deps.agentPolicy.effective(owner);
     if (!policy.allowAutomation) throw new DomainError(403, 'AUTOMATION_NOT_ALLOWED', '你的 Agent 策略不允许自动化运行 Agent 任务');
     const sessionId = await this.ensureSession(owner, row);
     const [session] = await this.runtime.db.select({ scopeVersion: agentSessions.scopeVersion }).from(agentSessions).where(eq(agentSessions.id, sessionId));
-    const context = event ? `\n\n（由事件 ${event.type} 触发，对象 ${event.subject.type} ${event.subject.id}）` : '';
+    const context = event ? `\n\n（由事件 ${event.type} 触发，对象 ${event.subject.type} ${event.subject.id}）`
+      : due ? `\n\n（由工作项 ${due.issueKey} 的时间触发，工作项 id ${due.issueId}）` : '';
     const submitted = await this.deps.agent.sendMessage(owner, sessionId, {
       content: `${action.prompt}${context}`, clientMessageId: randomUUID(), expectedScopeVersion: session?.scopeVersion ?? 1,
     }, { channel: 'web' });
@@ -714,6 +879,12 @@ export class AutomationService {
         if (!(await webhooks()).some(hook => hook.id === action.webhookId)) throw invalid(index, '出站 Webhook 不存在或已停用');
       }
     }
+    const trigger = input.trigger;
+    if (trigger.kind === 'due' && trigger.statusId) {
+      const status = projectId ? (await statuses()).find(candidate => candidate.id === trigger.statusId && !candidate.archived) : undefined;
+      if (!status) throw new DomainError(400, 'AUTOMATION_TRIGGER_INVALID', '停留的状态不属于所选项目或已停用');
+      if (status.stage === 'done' || status.stage === 'cancelled') throw new DomainError(400, 'AUTOMATION_TRIGGER_INVALID', '已结束的工作不会再提醒，请选择未结束阶段的状态');
+    }
     if (input.conditions.viewId) {
       if (!this.views) throw new Error('Automation views are not attached');
       try {
@@ -790,7 +961,7 @@ export class AutomationService {
       id: row.id, name: row.name, projectId: row.projectId, projectName,
       trigger: row.trigger, conditions: storedConditions(row), actions: row.actions, enabled: row.enabled, pausedReason: row.pausedReason,
       nextRunAt: row.nextRunAt, lastRunAt: row.lastRunAt, failures: row.failures, version: row.rowVersion, sessionId: row.sessionId,
-      runs: recent, locked: row.lockedBy !== null, usage30d: usage ?? { runs: 0, costUsd: 0 },
+      runs: recent, locked: row.lockedBy !== null, preset: row.preset, usage30d: usage ?? { runs: 0, costUsd: 0 },
     };
   }
 }
@@ -851,4 +1022,17 @@ function stepsDetail(actions: readonly AutomationAction[], outcomes: readonly st
     if (index >= outcomes.length) return `${label}：未执行`;
     return `${label}：${failed && index === outcomes.length - 1 ? `失败，${outcomes[index]}` : outcomes[index]}`;
   }).join('\n');
+}
+
+/** Whether a work-item update changed one of the watched fields; older events without the list never match. */
+function fieldsChanged(fields: readonly string[], event: DomainEvent): boolean {
+  if (event.type !== 'work.update_issue') return false;
+  const changed = event.payload.changedFields;
+  return Array.isArray(changed) && changed.some(field => typeof field === 'string' && fields.includes(field));
+}
+
+/** A timestamp as Postgres writes it (`2026-12-14 09:00:00+00`) or as ISO, as a Date. */
+function instant(value: string): Date {
+  const iso = value.includes('T') ? value : value.replace(' ', 'T').replace(/([+-]\d\d)$/, '$1:00');
+  return new Date(iso);
 }

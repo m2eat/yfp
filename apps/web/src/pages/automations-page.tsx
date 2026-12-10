@@ -4,8 +4,11 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { IconDelete, IconEditStroked, IconPlay, IconPlus } from "@douyinfe/semi-icons";
 import { Banner, Button, Form, Modal, Popconfirm, Switch, Tag, Toast } from "@douyinfe/semi-ui";
 import {
-  AUTOMATION_CRON_MIN_INTERVAL_MINUTES, automationRunsWithoutIssue, automationTemplates, issueKindLabels, issueKinds, issuePriorities, issuePriorityLabels, issueSeverities, issueSeverityLabels,
-  type AutomationInput, type AutomationTrigger, type AutomationView, type IssueKind, type IssuePriority, type IssueSeverity,
+  AUTOMATION_CRON_MIN_INTERVAL_MINUTES, automationDueBases, automationDueBasisLabels, automationRunsWithoutIssue, automationStayStages, automationTemplates,
+  automationWatchedFieldLabels, automationWatchedFields, describeDueTrigger, isTimedTrigger, issueKindLabels, issueKinds, issuePriorities, issuePriorityLabels,
+  issueSeverities, issueSeverityLabels, issueStageLabels,
+  type AutomationDueBasis, type AutomationInput, type AutomationTrigger, type AutomationView, type AutomationWatchedField, type IssueKind, type IssuePriority,
+  type IssueSeverity,
 } from "@yfp/contracts";
 
 import { useWorkspace } from "@/components/workspace";
@@ -20,12 +23,35 @@ import "@/pages/automations-page.css";
 
 const triggerKindOptions: Array<{ value: AutomationTrigger["kind"]; label: string }> = [
   { value: "schedule", label: "每周" }, { value: "monthly", label: "每月" }, { value: "once", label: "单次" }, { value: "cron", label: "Cron" }, { value: "event", label: "事件" },
+  { value: "due", label: "工作项时间" }, { value: "field_changed", label: "字段变更" },
 ];
+type DueDirection = "before" | "on" | "after";
+const dueDirectionOptions: Array<{ value: DueDirection; label: string }> = [{ value: "before", label: "之前" }, { value: "on", label: "当天" }, { value: "after", label: "之后" }];
 
 type FormValues = {
   name?: string; projectId?: string; triggerKind?: AutomationTrigger["kind"]; time?: string; weekdays?: number[]; monthDays?: number[]; onceAt?: Date; cronExpression?: string; eventTypes?: string[];
   labels?: string[]; priorities?: IssuePriority[]; kinds?: IssueKind[]; severities?: IssueSeverity[]; viewId?: string;
+  dueBasis?: AutomationDueBasis; dueStay?: string; dueDirection?: DueDirection; dueDays?: number; dueRepeat?: boolean; dueRepeatDays?: number; dueSkip?: boolean;
+  changedFields?: AutomationWatchedField[];
 };
+
+/** A stay is in a status (its id) or a stage (`stage:<stage>`), one select for both. */
+const stagePrefix = "stage:";
+
+/** The `due` trigger the form's fields describe. */
+function dueTriggerOf(values: FormValues): Extract<AutomationTrigger, { kind: "due" }> {
+  const basis = values.dueBasis ?? "committedDueAt";
+  const days = Math.max(0, Math.round(Number(values.dueDays ?? 0)));
+  const stay = basis === "stay" ? values.dueStay ?? "" : "";
+  return {
+    kind: "due", basis,
+    statusId: stay && !stay.startsWith(stagePrefix) ? stay : null,
+    stage: stay.startsWith(stagePrefix) ? stay.slice(stagePrefix.length) as (typeof automationStayStages)[number] : null,
+    offsetDays: basis === "stay" ? days : values.dueDirection === "on" ? 0 : values.dueDirection === "before" ? -days : days,
+    repeatEveryDays: values.dueRepeat ? Math.max(1, Math.round(Number(values.dueRepeatDays ?? 1))) : null,
+    skipNonWorkingDays: Boolean(values.dueSkip),
+  };
+}
 
 /** What the dialog edits: the form's fields, plus the actions and field comparisons kept beside it. */
 type Draft = { values: FormValues; actions: ActionDraft[]; fields: FieldConditionDraft[]; needs: Array<"project" | "status"> };
@@ -44,6 +70,14 @@ function toDraft(input: AutomationInput | AutomationView, needs: Draft["needs"] 
       onceAt: trigger.kind === "once" ? new Date(trigger.at) : undefined,
       cronExpression: trigger.kind === "cron" ? trigger.expression : "0 9 * * 1-5",
       eventTypes: trigger.kind === "event" ? trigger.types : [],
+      dueBasis: trigger.kind === "due" ? trigger.basis : "committedDueAt",
+      dueStay: trigger.kind === "due" ? trigger.statusId ?? (trigger.stage ? `${stagePrefix}${trigger.stage}` : "") : "",
+      dueDirection: trigger.kind === "due" ? (trigger.offsetDays ?? 0) === 0 ? "on" : (trigger.offsetDays ?? 0) < 0 ? "before" : "after" : "before",
+      dueDays: trigger.kind === "due" ? Math.abs(trigger.offsetDays ?? 0) || 1 : 1,
+      dueRepeat: trigger.kind === "due" ? Boolean(trigger.repeatEveryDays) : false,
+      dueRepeatDays: trigger.kind === "due" ? trigger.repeatEveryDays ?? 2 : 2,
+      dueSkip: trigger.kind === "due" ? Boolean(trigger.skipNonWorkingDays) : true,
+      changedFields: trigger.kind === "field_changed" ? trigger.fields : [],
       labels: input.conditions?.labels ?? [],
       priorities: input.conditions?.priorities ?? [],
       kinds: input.conditions?.kinds ?? [],
@@ -58,12 +92,14 @@ function toDraft(input: AutomationInput | AutomationView, needs: Draft["needs"] 
 
 function toInput(values: FormValues, actions: ActionDraft[], fields: FieldConditionDraft[]): AutomationInput {
   const time = String(values.time ?? "09:00").slice(0, 5);
-  const trigger: AutomationTrigger = values.triggerKind === "event" ? { kind: "event", types: values.eventTypes ?? [] }
+  const trigger: AutomationTrigger = values.triggerKind === "due" ? dueTriggerOf(values)
+    : values.triggerKind === "field_changed" ? { kind: "field_changed", fields: values.changedFields ?? [] }
+    : values.triggerKind === "event" ? { kind: "event", types: values.eventTypes ?? [] }
     : values.triggerKind === "monthly" ? { kind: "monthly", time, days: values.monthDays ?? [] }
       : values.triggerKind === "once" ? { kind: "once", at: values.onceAt ? new Date(values.onceAt).toISOString() : "" }
         : values.triggerKind === "cron" ? { kind: "cron", expression: String(values.cronExpression ?? "").trim().replace(/\s+/g, " ") }
           : { kind: "schedule", time, weekdays: values.weekdays ?? [] };
-  const event = trigger.kind === "event";
+  const event = !isTimedTrigger(trigger);
   return {
     name: String(values.name ?? "").trim(),
     projectId: values.projectId ? values.projectId : null,
@@ -85,6 +121,8 @@ function trimAction(action: ActionDraft): ActionDraft {
 
 /** What the person still has to choose before saving, in words; null when nothing is missing. */
 function missingChoice(values: FormValues, actions: ActionDraft[], fields: FieldConditionDraft[]): string | null {
+  if (values.triggerKind === "due" && !values.projectId) return "请选择项目范围：按工作项时间触发的规则只看所选项目的工作项。";
+  if (values.triggerKind === "due" && values.dueBasis === "stay" && !values.dueStay) return "请选择停留的状态或阶段。";
   const needsProject = actions.some((action) => action.kind === "transition" || (action.kind === "create_issue" && values.triggerKind !== "event"))
     || fields.some((field) => field.field === "statusId");
   if (needsProject && !values.projectId) return "请选择项目范围：所选的动作或条件要用到项目里的状态。";
@@ -92,6 +130,32 @@ function missingChoice(values: FormValues, actions: ActionDraft[], fields: Field
   const index = actions.findIndex((action) => (action.kind === "transition" && !action.statusId) || (action.kind === "webhook" && !action.webhookId)
     || (action.kind === "assign_role" && !action.useDefaultRule && !action.personId));
   return index >= 0 ? `第 ${index + 1} 个动作还没有选好目标。` : null;
+}
+
+/** The fields of a work-item time trigger, with the trigger in plain words as they are filled in. */
+function DueTriggerFields({ values, statusOptions, names }: {
+  values: FormValues; statusOptions: Array<{ value: string; label: string; stage: string }>; names: ReadonlyMap<string, string>;
+}) {
+  const stay = values.dueBasis === "stay";
+  const stayOptions = [
+    ...automationStayStages.map((stage) => ({ value: `${stagePrefix}${stage}`, label: `「${issueStageLabels[stage]}」阶段的任一状态` })),
+    // Ended work never fires, so the statuses of the done and cancelled stages are not offered.
+    ...statusOptions.filter((status) => (automationStayStages as readonly string[]).includes(status.stage)).map(({ value, label }) => ({ value, label })),
+  ];
+  return <>
+    <div className="grid gap-4 sm:grid-cols-2">
+      <Form.Select field="dueBasis" label="按哪个时间" optionList={automationDueBases.map((basis) => ({ value: basis, label: automationDueBasisLabels[basis] }))} style={{ width: "100%" }} />
+      {stay ? <Form.Select extraText="工作项离开后不再提醒；重新进入时从进入那天重新计算。" field="dueStay" filter label="停留在" optionList={stayOptions} placeholder="选择状态或阶段" style={{ width: "100%" }} />
+        : <Form.RadioGroup field="dueDirection" label="时点" options={dueDirectionOptions} type="button" />}
+    </div>
+    <div className="grid gap-4 sm:grid-cols-3">
+      {stay || values.dueDirection !== "on" ? <Form.InputNumber field="dueDays" label={stay ? "停留满（天）" : "相差（天）"} max={stay ? 365 : values.dueDirection === "before" ? 60 : 365} min={1} precision={0} rules={[{ required: true, message: "请填写天数。" }]} style={{ width: "100%" }} /> : null}
+      <Form.Switch extraText="直到工作项结束" field="dueRepeat" label="之后重复提醒" />
+      {values.dueRepeat ? <Form.InputNumber field="dueRepeatDays" label="每隔（天）" max={60} min={1} precision={0} style={{ width: "100%" }} /> : null}
+    </div>
+    <Form.Switch extraText="按工作日（周一至周五）计算天数，提醒不会落在周末；暂不区分法定节假日。" field="dueSkip" label="跳过周末" />
+    <Banner bordered closeIcon={null} description={`${describeDueTrigger(dueTriggerOf(values), (id) => names.get(id))}。每小时检查一次，每天 8:00 起触发，同一工作项的同一时点只触发一次；工作项结束后不再触发。`} fullMode={false} type="info" />
+  </>;
 }
 
 function AutomationForm({ draft, saving, error, onCancel, onSubmit }: {
@@ -111,14 +175,18 @@ function AutomationForm({ draft, saving, error, onCancel, onSubmit }: {
     if (!reason) onSubmit(toInput(values, actions, fields));
   }} onSubmitFail={focusFirstInvalidField} onValueChange={(values) => setProjectId(values.projectId ?? "")}>
     {({ formState }) => {
-      const event = formState.values?.triggerKind === "event";
+      const kind = formState.values?.triggerKind;
+      // Triggers about a work item: its filters apply and every action can act on it.
+      const event = kind === "event" || kind === "due" || kind === "field_changed";
       return <>
         {draft.needs.length > 0 ? <Banner bordered closeIcon={null} description={draft.needs.includes("status") ? "这个模板需要你选择项目范围，并在“字段比较”中选择要进入的状态。" : "这个模板需要你选择项目范围。"} fullMode={false} type="info" /> : null}
         <Form.Input field="name" label="名称" maxLength={80} rules={[{ required: true, message: "请输入名称。" }]} />
         <Form.Select field="projectId" label="项目范围" optionList={projectOptions} style={{ width: "100%" }} />
         <Form.RadioGroup field="triggerKind" label="触发方式" options={triggerKindOptions} type="button" />
+        {kind === "due" ? <DueTriggerFields names={references.names} statusOptions={references.statusOptions} values={formState.values ?? {}} /> : null}
+        {kind === "field_changed" ? <Form.Select extraText="有人修改所选字段中的任意一个时触发（含批量修改）。" field="changedFields" label="字段" multiple optionList={automationWatchedFields.map((field) => ({ value: field, label: automationWatchedFieldLabels[field] }))} rules={[{ required: true, message: "至少选择一个字段。" }]} style={{ width: "100%" }} /> : null}
         {event ? <>
-          <Form.Select allowCreate field="eventTypes" filter label="事件" multiple optionList={eventOptions} rules={[{ required: true, message: "至少选择一个事件。" }]} style={{ width: "100%" }} />
+          {kind === "event" ? <Form.Select allowCreate field="eventTypes" filter label="事件" multiple optionList={eventOptions} rules={[{ required: true, message: "至少选择一个事件。" }]} style={{ width: "100%" }} /> : null}
           <div className="grid gap-4 sm:grid-cols-2">
             <Form.Select allowCreate extraText="仅对工作项事件生效，留空表示不限。" field="labels" filter label="限定标签" multiple optionList={[]} style={{ width: "100%" }} />
             <Form.Select field="priorities" label="限定优先级" multiple optionList={issuePriorities.map(value => ({ value, label: issuePriorityLabels[value] }))} style={{ width: "100%" }} />
@@ -206,15 +274,16 @@ function AutomationCard({ automation }: { automation: AutomationView }) {
       <div>
         <strong>{automation.name}</strong>
         <div className="automation-card__meta">
-          <Tag size="small">{triggerText(automation.trigger)}</Tag>
+          <Tag size="small">{triggerText(automation.trigger, names)}</Tag>
           {automation.projectName ? <Tag color="blue" size="small" type="ghost">{automation.projectName}</Tag> : null}
+          {automation.preset ? <Tag color="grey" size="small" type="ghost">项目预置</Tag> : null}
           {automation.nextRunAt && automation.enabled ? <span>下次 {formatDateTime(automation.nextRunAt)}</span> : null}
           {!automation.enabled && automation.trigger.kind === "once" && automation.lastRunAt ? <span>已运行</span> : null}
           <span style={usage.reached ? { color: "var(--semi-color-warning)" } : undefined}>{usage.text}</span>
         </div>
       </div>
       <div className="automation-card__actions">
-        {automationRunsWithoutIssue(automation.actions) ? <Button aria-label="立即运行" disabled={automation.locked || usage.reached} icon={<IconPlay />} loading={run.isPending} onClick={() => run.mutate()} size="small" theme="borderless" /> : null}
+        {isTimedTrigger(automation.trigger) || (automation.trigger.kind === "event" && automationRunsWithoutIssue(automation.actions)) ? <Button aria-label="立即运行" disabled={automation.locked || usage.reached} icon={<IconPlay />} loading={run.isPending} onClick={() => run.mutate()} size="small" theme="borderless" /> : null}
         <AutomationDialog automation={automation} />
         <Popconfirm content="删除后不再运行，运行记录一并删除。" onConfirm={() => remove.mutate()} title="删除该自动化？">
           <Button aria-label="删除" icon={<IconDelete />} size="small" theme="borderless" type="danger" />
@@ -242,7 +311,7 @@ export function AutomationsPage() {
   const canCreate = session.capabilities.includes("automation.create");
   const items = useMemo(() => automations.data ?? [], [automations.data]);
   return <div className="page-layout page-layout--narrow automations-page">
-    <PageHeader actions={canCreate ? <AutomationDialog /> : undefined} description="定时或在事件发生时，以你的身份按顺序执行动作：改字段、加标签、指定角色人员、流转、新建工作项、调用 Webhook、通知或交给 Agent；所有操作遵守你的权限、门禁与 Agent 策略。" title="自动化" />
+    <PageHeader actions={canCreate ? <AutomationDialog /> : undefined} description="定时、在事件发生时，或按工作项的截止和停留时间，以你的身份按顺序执行动作：改字段、加标签、指定角色人员、流转、新建工作项、调用 Webhook、通知或交给 Agent；所有操作遵守你的权限、门禁与 Agent 策略。" title="自动化" />
     {!canCreate ? <Banner bordered closeIcon={null} description="你的角色尚未开通“创建自动化”能力，可联系组织管理员在「访问授权 → 角色与能力」中开通。" fullMode={false} title="暂不能创建自动化" type="info" /> : null}
     {automations.isPending ? <LoadingPanel rows={3} /> : automations.isError ? <ErrorPanel error={automations.error} onRetry={() => automations.refetch()} title="无法加载自动化" />
       : items.length === 0 ? <EmptyPanel description={canCreate ? "例如每周一让 Agent 梳理本周计划，或工作项被阻塞时通知项目负责人。" : "开通能力后即可创建。"} title="还没有自动化" />

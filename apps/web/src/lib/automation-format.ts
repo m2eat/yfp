@@ -1,4 +1,4 @@
-import { automationEventOptions, automationRecipientRoleLabels, describeAutomationAction, type AutomationAction, type AutomationTrigger, type AutomationView } from "@yfp/contracts";
+import { automationEventOptions, automationRecipientRoleLabels, describeAutomationAction, describeDueTrigger, describeFieldChangedTrigger, type AutomationAction, type AutomationTrigger, type AutomationView } from "@yfp/contracts";
 
 import { formatDateTime } from "@/lib/format";
 
@@ -10,7 +10,9 @@ export const weekdayNames = ["", "一", "二", "三", "四", "五", "六", "日"
 export const roleLabels: Record<string, string> = automationRecipientRoleLabels;
 export const eventOptions = automationEventOptions.map((option) => ({ ...option }));
 
-export function triggerText(trigger: AutomationTrigger) {
+export function triggerText(trigger: AutomationTrigger, names: ReadonlyMap<string, string> = new Map()) {
+  if (trigger.kind === "due") return describeDueTrigger(trigger, (id) => names.get(id));
+  if (trigger.kind === "field_changed") return describeFieldChangedTrigger(trigger.fields);
   if (trigger.kind === "schedule") {
     const days = trigger.weekdays.length === 7 ? "每天" : `每周${trigger.weekdays.map((day) => weekdayNames[day]).join("、")}`;
     return `${days} ${trigger.time}`;

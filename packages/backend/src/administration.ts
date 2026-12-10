@@ -44,8 +44,11 @@ import {
   type TeamInput,
   type TeamUpdateInput,
   type TeamView,
+  automationInputSchema,
+  projectPresetAutomations,
 } from '@yfp/contracts';
 import {
+  automations,
   auditEvents,
   baselineItems,
   departments,
@@ -359,6 +362,15 @@ export class AdministrationService {
       await tx.insert(projectStageSettings).values((['review', 'done'] as const).map(stage => ({
         tenantId: actor.tenantId, projectId: project!.id, stage, gates: { childrenClosed: true, linkedBugsClosed: true },
       })));
+      // New projects start with due-date reminders. Automations belong to a person, so the project's lead owns them and
+      // they run with the lead's rights; existing projects are left without them.
+      await tx.insert(automations).values(projectPresetAutomations.map(({ preset, automation }) => {
+        const parsed = automationInputSchema.parse({ ...automation, projectId: project!.id });
+        return {
+          tenantId: actor.tenantId, ownerId: project!.leadId!, projectId: project!.id, preset, name: parsed.name,
+          trigger: parsed.trigger, conditions: parsed.conditions, actions: parsed.actions, enabled: true,
+        };
+      }));
       const [membership] = await tx.insert(memberships).values({
         tenantId: actor.tenantId,
         projectId: project.id,

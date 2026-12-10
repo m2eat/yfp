@@ -11,14 +11,14 @@ async function recordCommandEvent(
   actor: Actor,
   command: string,
   via: CommandVia['kind'],
-  outcome: { subject: ResourceRef; summary: string },
+  outcome: { subject: ResourceRef; summary: string; eventPayload?: Record<string, unknown> },
   activityId: string,
   extra: Record<string, unknown> = {},
 ): Promise<void> {
   await recordDomainEvent(tx, {
     tenantId: actor.tenantId, type: command, actorId: actor.personId, via,
     subject: { owner: outcome.subject.owner, type: outcome.subject.type, id: outcome.subject.id },
-    payload: { summary: outcome.summary, activityId, ...extra },
+    payload: { ...outcome.eventPayload, summary: outcome.summary, activityId, ...extra },
   });
 }
 import { tenantTransaction, withTenantInvocation, type ModuleTransaction } from './tenant-transaction.js';
@@ -35,6 +35,8 @@ export type CommandOutcome<O> = {
   summary: string;
   /** Data the definition's undo needs; omitted when the change is not reversible. */
   undo?: Record<string, unknown>;
+  /** Facts subscribers need beyond the summary, carried in the domain event, such as which fields an update changed. */
+  eventPayload?: Record<string, unknown>;
   /**
    * A batch's changes, one per item: each is recorded as its own activity and domain event (named after the
    * single-item command it amounts to), so it can be found on the item and triggers what that command would.
@@ -43,7 +45,7 @@ export type CommandOutcome<O> = {
   items?: CommandOutcomeItem[];
 };
 
-export type CommandOutcomeItem = { command: string; subject: ResourceRef; summary: string };
+export type CommandOutcomeItem = { command: string; subject: ResourceRef; summary: string; eventPayload?: Record<string, unknown> };
 
 type CommandBase<I> = {
   name: string;

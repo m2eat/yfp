@@ -293,7 +293,8 @@ describe('deterministic automation actions', () => {
     });
     // Earlier clients may still send one `action`; it is saved as a list.
     const saved = await service().create(f.manager, { name: '旧客户端', trigger: { kind: 'event', types: ['work.issue_blocked'] }, action: { kind: 'notify', roles: ['assignee'], message: 'm' } });
-    expect(saved.actions).toEqual([{ kind: 'notify', roles: ['assignee'], message: 'm' }]);
+    // Notices sent straight away unless asked to wait for the morning digest (F1.2).
+    expect(saved.actions).toEqual([{ kind: 'notify', roles: ['assignee'], message: 'm', digest: false }]);
   });
 
   it('lets a scheduled rule only create work, call webhooks or run the Agent, and runs it by hand', async () => {

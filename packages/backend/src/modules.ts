@@ -426,6 +426,9 @@ export function createBackend(runtime: Runtime, options: BackendOptions = {}): B
     jobWorker('automations', async () => {}, {
       enqueueScheduled: async () => `运行 ${await automations.runDue()} 条到期规则`,
     }),
+    jobWorker('automation-due', async () => {}, {
+      enqueueScheduled: async now => `触发 ${await automations.runDueTriggers(now)} 次工作项时间规则`,
+    }),
     jobWorker('code-poll', async () => {}, {
       enqueueScheduled: async () => `刷新 ${await codeWebhooks.poll()} 个 PR，同步 ${await codeRepositorySync.sync()} 个仓库`,
     }),

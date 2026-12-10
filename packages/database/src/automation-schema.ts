@@ -3,7 +3,7 @@ import { bigint, boolean, check, foreignKey, index, integer, jsonb, pgTable, tex
 import type { AutomationAction, AutomationConditions, AutomationTrigger } from '@yfp/contracts';
 import { people, projects } from './schema.js';
 
-/** A rule that runs as its owner: a trigger (schedule or events), optional conditions and one action. */
+/** A rule that runs as its owner: a trigger (schedule or events), optional conditions and one to five actions run in order. */
 export const automations = pgTable('automations', {
   id: uuid().defaultRandom().primaryKey(),
   tenantId: uuid('tenant_id').notNull(),
@@ -12,7 +12,7 @@ export const automations = pgTable('automations', {
   projectId: uuid('project_id'),
   trigger: jsonb().$type<AutomationTrigger>().notNull(),
   conditions: jsonb().$type<AutomationConditions>().notNull(),
-  action: jsonb().$type<AutomationAction>().notNull(),
+  actions: jsonb().$type<AutomationAction[]>().notNull(),
   enabled: boolean().notNull().default(true),
   pausedReason: text('paused_reason'),
   /** The administrator who stopped this automation; while set, its owner cannot turn it back on. */
@@ -30,6 +30,7 @@ export const automations = pgTable('automations', {
   foreignKey({ columns: [table.tenantId, table.lockedBy], foreignColumns: [people.tenantId, people.id] }),
   index('automations_due_idx').on(table.enabled, table.nextRunAt),
   index('automations_owner_idx').on(table.tenantId, table.ownerId),
+  check('automations_actions', sql`jsonb_typeof(${table.actions}) = 'array' and jsonb_array_length(${table.actions}) between 1 and 5`),
 ]);
 
 export const automationRuns = pgTable('automation_runs', {

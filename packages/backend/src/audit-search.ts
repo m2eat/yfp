@@ -17,7 +17,7 @@ export type AuditQuery = z.input<typeof auditQuerySchema>;
 export type AuditEntryView = {
   id: string; at: string; actorId: string; actorName: string;
   source: 'audit' | 'command'; action: string; summary: string;
-  via: 'ui' | 'agent' | null; runId: string | null; entityId: string | null; details: Record<string, unknown>;
+  via: 'ui' | 'agent' | 'automation' | null; runId: string | null; entityId: string | null; details: Record<string, unknown>;
 };
 
 /**

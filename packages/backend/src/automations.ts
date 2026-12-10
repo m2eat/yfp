@@ -1,7 +1,18 @@
 import { randomUUID } from 'node:crypto';
 import {
+  AUTOMATION_MAX_CHAIN_DEPTH,
+  automationActionKindLabels,
   automationAdminActionSchema,
+  automationConditionsSchema,
   automationInputSchema,
+  automationSetFieldLabels,
+  issueRoleLabels,
+  automationRunsWithoutIssue,
+  type AutomationAction,
+  type AutomationConditions,
+  type AutomationFieldCondition,
+  type IssueView,
+  type ParsedAutomationInput,
   automationRunQuerySchema,
   automationUpdateInputSchema,
   isTimedTrigger,
@@ -20,7 +31,12 @@ import { and, desc, eq, gte, inArray, lt, lte, or, sql } from 'drizzle-orm';
 import type { AccessService } from './access.js';
 import type { AgentPolicyService } from './agent-policy.js';
 import type { AgentService, SettledRun } from './agent.js';
-import type { DomainEvent, DomainEventSubscriber } from './domain-events.js';
+import { automationDepth, withAutomationCause, type DomainEvent, type DomainEventSubscriber } from './domain-events.js';
+import type { CommandBus } from './commands.js';
+import type { OutboundWebhookService } from './outbound-webhooks.js';
+import type { ViewService } from './views.js';
+import { mergeLabels } from './work-commands.js';
+import { z } from 'zod';
 import { automationNotificationSource } from './automation-notifications.js';
 import type { NotificationService } from './notifications.js';
 import { assertTimedTrigger, nextTriggerRun } from './automation-schedule.js';
@@ -55,6 +71,7 @@ export type AutomationDependencies = {
   access: AccessService;
   agentPolicy: AgentPolicyService;
   notifications: Pick<NotificationService, 'enqueueEvent'>;
+  outboundWebhooks: Pick<OutboundWebhookService, 'sendAutomation' | 'options'>;
 };
 
 /**
@@ -62,7 +79,36 @@ export type AutomationDependencies = {
  * domain events. Everything they do goes through the same permission, policy and confirmation rules as the owner.
  */
 export class AutomationService {
+  private commands: CommandBus | null = null;
+  private views: ViewService | null = null;
+
   constructor(private readonly runtime: Runtime, private readonly deps: AutomationDependencies) {}
+
+  /** The command bus and views, made after automations: every change an action makes goes through the bus. */
+  attach(parts: { commands: CommandBus; views: ViewService }): void {
+    this.commands = parts.commands;
+    this.views = parts.views;
+  }
+
+  /** Names of the statuses, people, modules, milestones and webhooks a rule's actions name, for describing it. */
+  async referenceNames(actor: Actor, input: Pick<ParsedAutomationInput, 'actions' | 'projectId'>): Promise<Map<string, string>> {
+    const names = new Map<string, string>();
+    const kinds = new Set(input.actions.map(action => action.kind === 'set_field' ? action.field : action.kind));
+    if (input.projectId) {
+      const projectId = input.projectId;
+      if (kinds.has('transition')) for (const status of await this.deps.work.listStatuses(actor, projectId)) names.set(status.id, status.name);
+      if (kinds.has('assign_role')) for (const person of await this.deps.work.listPeople(actor, projectId)) names.set(person.id, person.name);
+      if (kinds.has('moduleId')) for (const module of await this.deps.work.listModules(actor, projectId)) names.set(module.id, module.name);
+      if (kinds.has('milestoneId')) for (const milestone of await this.deps.work.listMilestones(actor, projectId)) names.set(milestone.id, milestone.name);
+    }
+    if (kinds.has('webhook')) for (const hook of await this.deps.outboundWebhooks.options(actor)) names.set(hook.id, hook.name);
+    return names;
+  }
+
+  /** Outbound webhooks an automation can call, by name. */
+  webhookOptions(actor: Actor): Promise<Array<{ id: string; name: string }>> {
+    return this.deps.outboundWebhooks.options(actor);
+  }
 
   subscriber(): DomainEventSubscriber {
     return { name: 'automations', types: ['*'], handle: event => this.onEvent(event) };
@@ -80,14 +126,14 @@ export class AutomationService {
     const { parsed, nextRunAt } = await this.check(actor, input);
     const [row] = await this.runtime.db.insert(automations).values({
       tenantId: actor.tenantId, ownerId: actor.personId, name: parsed.name, projectId: parsed.projectId,
-      trigger: parsed.trigger, conditions: parsed.conditions, action: parsed.action, enabled: parsed.enabled,
+      trigger: parsed.trigger, conditions: parsed.conditions, actions: parsed.actions, enabled: parsed.enabled,
       nextRunAt,
     }).returning();
     return this.view(row!);
   }
 
   /** Everything `create` checks, without saving: for previews the person confirms, such as one the Agent prepared. */
-  async check(actor: Actor, input: AutomationInput): Promise<{ parsed: ReturnType<typeof automationInputSchema.parse>; nextRunAt: string | null; timeZone: string }> {
+  async check(actor: Actor, input: AutomationInput): Promise<{ parsed: ParsedAutomationInput; nextRunAt: string | null; timeZone: string }> {
     const parsed = automationInputSchema.parse(input);
     await this.assertAllowed(actor, parsed);
     const [{ count }] = await this.runtime.db.select({ count: sql<number>`count(*)` }).from(automations)
@@ -115,7 +161,7 @@ export class AutomationService {
     if (current?.lockedBy && automation.enabled) throw new DomainError(409, 'AUTOMATION_LOCKED', '该自动化已被管理员停用，需管理员解除后才能启用');
     const [row] = await this.runtime.db.update(automations).set({
       name: automation.name, projectId: automation.projectId, trigger: automation.trigger, conditions: automation.conditions,
-      action: automation.action, enabled: automation.enabled, pausedReason: current?.lockedBy ? current.pausedReason : null, failures: 0,
+      actions: automation.actions, enabled: automation.enabled, pausedReason: current?.lockedBy ? current.pausedReason : null, failures: 0,
       nextRunAt: await this.nextRun(actor.tenantId, automation.trigger, automation.enabled),
       rowVersion: sql`${automations.rowVersion} + 1`,
     }).where(and(
@@ -130,12 +176,12 @@ export class AutomationService {
       .where(and(eq(automations.tenantId, actor.tenantId), eq(automations.id, id), eq(automations.ownerId, actor.personId)));
   }
 
-  /** Runs a scheduled automation now (event automations need an event). */
+  /** Runs an automation now, when none of its actions needs a work item an event is about. */
   async runNow(actor: Actor, id: string): Promise<AutomationView> {
     const [row] = await this.runtime.db.select().from(automations)
       .where(and(eq(automations.tenantId, actor.tenantId), eq(automations.id, id), eq(automations.ownerId, actor.personId)));
     if (!row) throw new DomainError(404, 'AUTOMATION_NOT_FOUND', '自动化不存在');
-    if (row.action.kind !== 'agent') throw new DomainError(409, 'AUTOMATION_NEEDS_EVENT', '按角色通知需由工作项事件触发，不能手动运行');
+    if (!automationRunsWithoutIssue(row.actions)) throw new DomainError(409, 'AUTOMATION_NEEDS_EVENT', '该自动化的动作要作用于触发它的工作项，只能由工作项事件触发，不能手动运行');
     if (row.lockedBy) throw new DomainError(409, 'AUTOMATION_LOCKED', '该自动化已被管理员停用，不能运行');
     const reason = await this.ineligibility(actor, row);
     if (reason) throw new DomainError(403, 'AUTOMATION_OWNER_INELIGIBLE', reason);
@@ -153,7 +199,12 @@ export class AutomationService {
     const detail = run.status === 'succeeded'
       ? `Agent 已完成${run.resultText?.trim() ? `：${run.resultText.trim()}` : ''}`
       : run.status === 'failed' ? `Agent 运行失败：${run.error ?? '未知原因'}` : 'Agent 运行已取消';
-    const [settled] = await this.runtime.db.update(automationRuns).set({ status: run.status, detail: detail.slice(0, 2000) })
+    // Several actions: the Agent's line of the steps takes the outcome; the Agent alone: the outcome is the detail.
+    const marker = agentRunMarker(run.id);
+    const [settled] = await this.runtime.db.update(automationRuns).set({
+      status: run.status,
+      detail: sql`left(case when position(${marker} in ${automationRuns.detail}) > 0 then replace(${automationRuns.detail}, ${marker}, ${detail}) else ${detail} end, 2000)`,
+    })
       .where(and(eq(automationRuns.tenantId, run.tenantId), eq(automationRuns.runId, run.id), eq(automationRuns.status, 'running')))
       .returning({ automationId: automationRuns.automationId });
     if (!settled) return;
@@ -221,7 +272,7 @@ export class AutomationService {
   }
 
   private async onEvent(event: DomainEvent): Promise<void> {
-    if (event.type === AUTOMATION_NOTICE || event.via === 'automation') return;
+    if (event.type === AUTOMATION_NOTICE) return;
     const candidates = await this.runtime.db.select().from(automations).where(and(
       eq(automations.tenantId, event.tenantId), eq(automations.enabled, true), sql`${automations.trigger}->>'kind' = 'event'`,
     ));
@@ -231,27 +282,51 @@ export class AutomationService {
       const [seen] = await this.runtime.db.select({ id: automationRuns.id }).from(automationRuns)
         .where(and(eq(automationRuns.automationId, row.id), eq(automationRuns.eventId, event.id)));
       if (seen) continue;
-      if (!await this.eventQualifies(row, event)) continue;
+      const qualifies = await this.eventQualifies(row, event);
+      if (qualifies === false) continue;
+      if (typeof qualifies === 'string') {
+        await this.runtime.db.insert(automationRuns).values({
+          tenantId: row.tenantId, automationId: row.id, trigger: 'event', eventId: event.id, status: 'skipped', detail: qualifies.slice(0, 2000),
+        });
+        continue;
+      }
       await this.execute(row, 'event', event);
     }
   }
 
-  /** Project and work-item filters for events about a work item; other events only match project-less rules. */
-  private async eventQualifies(row: Row, event: DomainEvent): Promise<boolean> {
+  /**
+   * Project and work-item filters for events about a work item; other events only match project-less rules whose
+   * actions need no work item. A reason instead of false when the rule cannot be judged (its view is gone, say).
+   */
+  private async eventQualifies(row: Row, event: DomainEvent): Promise<boolean | string> {
     const isIssue = event.subject.owner === 'work' && event.subject.type === 'issue';
-    if (!isIssue) return row.projectId === null && row.action.kind === 'agent';
+    if (!isIssue) return row.projectId === null && row.actions.every(action => action.kind === 'agent' || action.kind === 'webhook');
     const [issue] = await this.runtime.db.select().from(issues).where(and(eq(issues.tenantId, event.tenantId), eq(issues.id, event.subject.id)));
     if (!issue) return false;
     if (row.projectId && issue.projectId !== row.projectId) return false;
-    if (row.conditions.labels.length > 0 && !row.conditions.labels.some(label => issue.labels.includes(label))) return false;
-    if (row.conditions.priorities.length > 0 && !row.conditions.priorities.includes(issue.priority)) return false;
-    const kinds = row.conditions.kinds ?? [];
-    if (kinds.length > 0 && !kinds.includes(issue.kind)) return false;
-    const severities = row.conditions.severities ?? [];
-    if (severities.length > 0 && !(issue.severity && severities.includes(issue.severity))) return false;
+    const conditions = storedConditions(row);
+    if (conditions.labels.length > 0 && !conditions.labels.some(label => issue.labels.includes(label))) return false;
+    if (conditions.priorities.length > 0 && !conditions.priorities.includes(issue.priority)) return false;
+    if (conditions.kinds.length > 0 && !conditions.kinds.includes(issue.kind)) return false;
+    if (conditions.severities.length > 0 && !(issue.severity && conditions.severities.includes(issue.severity))) return false;
+    if (!conditions.fields.every(condition => fieldConditionHolds(condition, issue))) return false;
+    if (conditions.viewId) {
+      if (!this.views) throw new Error('Automation views are not attached');
+      const owner: Actor = { tenantId: row.tenantId, personId: row.ownerId };
+      try {
+        return await this.views.matches(owner, conditions.viewId, issue);
+      } catch (error) {
+        if (error instanceof DomainError && error.status < 500) return `条件中的视图无法读取（${error.message}），未运行`;
+        throw error;
+      }
+    }
     return true;
   }
 
+  /**
+   * Runs the rule's actions one after another as its owner; the first that fails stops the rest. A rule reacting to a
+   * change automations made AUTOMATION_MAX_CHAIN_DEPTH steps down a chain stops instead, so rules cannot loop.
+   */
   private async execute(row: Row, trigger: 'schedule' | 'event' | 'manual', event: DomainEvent | null): Promise<void> {
     const owner: Actor = { tenantId: row.tenantId, personId: row.ownerId };
     const record = (status: 'running' | 'succeeded' | 'failed' | 'skipped', detail: string, runId: string | null = null) => this.runtime.db.insert(automationRuns).values({
@@ -263,6 +338,11 @@ export class AutomationService {
       await record('skipped', `${ineligible}，已暂停`);
       await this.runtime.db.update(automations).set({ enabled: false, pausedReason: `${ineligible}，已自动暂停`.slice(0, 500) })
         .where(eq(automations.id, row.id));
+      return;
+    }
+    const depth = event ? automationDepth(event) : 0;
+    if (depth >= AUTOMATION_MAX_CHAIN_DEPTH) {
+      await record('skipped', `触发它的变更已是自动化连锁引起的第 ${depth} 层，达到上限 ${AUTOMATION_MAX_CHAIN_DEPTH} 层，已停止，以免规则互相触发形成循环`);
       return;
     }
     const dayStart = new Date(Date.now() - 24 * 60 * 60_000).toISOString();
@@ -278,23 +358,125 @@ export class AutomationService {
       await record('skipped', `${overBudget}，暂不运行`);
       return;
     }
-    try {
-      if (row.action.kind === 'notify') {
-        await record('succeeded', await this.notify(owner, row, event));
-        await this.runtime.db.update(automations).set({ lastRunAt: new Date().toISOString(), failures: 0 }).where(eq(automations.id, row.id));
-      } else {
-        // The outcome is known only when the run settles; see onRunSettled.
-        const runId = await this.runAgent(owner, row, event);
-        await record('running', `已启动 Agent 运行 ${runId}`, runId);
-        await this.runtime.db.update(automations).set({ lastRunAt: new Date().toISOString() }).where(eq(automations.id, row.id));
+    const issueId = event && event.subject.owner === 'work' && event.subject.type === 'issue' ? event.subject.id : null;
+    const outcomes: string[] = [];
+    let runId: string | null = null;
+    let failure: unknown = null;
+    for (const action of row.actions) {
+      try {
+        // Every event the action leads to carries this rule and its depth, so a chain of rules can be cut off.
+        const outcome = await withAutomationCause({ automationId: row.id, depth: depth + 1 }, () => this.runAction(owner, row, action, event, issueId));
+        if (typeof outcome === 'string') outcomes.push(outcome);
+        else {
+          runId = outcome.runId;
+          outcomes.push(agentRunMarker(outcome.runId));
+        }
+      } catch (error) {
+        failure = error;
+        outcomes.push(failureText(error));
+        break;
       }
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      await record('failed', message);
-      await this.runtime.db.update(automations).set({ lastRunAt: new Date().toISOString() }).where(eq(automations.id, row.id));
-      await this.recordFailure(row.id, message);
-      if (!(error instanceof DomainError)) throw error;
     }
+    const detail = stepsDetail(row.actions, outcomes, failure !== null);
+    await this.runtime.db.update(automations).set({ lastRunAt: new Date().toISOString(), ...(failure || runId ? {} : { failures: 0 }) })
+      .where(eq(automations.id, row.id));
+    if (failure) {
+      await record('failed', detail);
+      await this.recordFailure(row.id, failureText(failure));
+      if (!(failure instanceof DomainError) && !(failure instanceof z.ZodError)) throw failure;
+      return;
+    }
+    // With an Agent task the outcome is known only when its run settles; see onRunSettled.
+    await record(runId ? 'running' : 'succeeded', detail, runId);
+  }
+
+  /** One action of a rule, as its owner; returns what it did, or the Agent run it started. */
+  private async runAction(
+    owner: Actor, row: Row, action: AutomationAction, event: DomainEvent | null, issueId: string | null,
+  ): Promise<string | { runId: string }> {
+    const via = { kind: 'automation' as const, automationId: row.id };
+    const commands = () => {
+      if (!this.commands) throw new Error('Automation commands are not attached');
+      return this.commands;
+    };
+    const needIssue = () => {
+      if (!issueId) throw new DomainError(409, 'AUTOMATION_NO_ISSUE', '没有触发它的工作项，无法执行该动作');
+      return this.deps.work.getIssue(owner, issueId);
+    };
+    switch (action.kind) {
+      case 'notify': return this.notify(owner, row, action, event);
+      case 'agent': return { runId: await this.runAgent(owner, row, action, event) };
+      case 'webhook': {
+        const issue = issueId ? await this.deps.work.getIssue(owner, issueId) : null;
+        return this.deps.outboundWebhooks.sendAutomation(row.tenantId, action.webhookId, {
+          automation: { id: row.id, name: row.name },
+          event: event ? { id: event.id, type: event.type, subject: event.subject } : null,
+          issue: issue ? { id: issue.id, key: issue.key, title: issue.title, projectId: issue.projectId, stage: issue.status, statusId: issue.statusId, status: issue.statusName } : null,
+        });
+      }
+      case 'create_issue': {
+        const trigger = issueId ? await this.deps.work.getIssue(owner, issueId) : null;
+        if (action.asChild && !trigger) throw new DomainError(409, 'AUTOMATION_NO_ISSUE', '没有触发它的工作项，不能作为子项新建');
+        const projectId = action.asChild ? trigger!.projectId : row.projectId ?? trigger?.projectId;
+        if (!projectId) throw new DomainError(409, 'AUTOMATION_PROJECT_REQUIRED', '不知道在哪个项目新建，请为自动化选择项目范围');
+        const fill = (template: string) => template.replaceAll('{{key}}', trigger?.key ?? '').replaceAll('{{title}}', trigger?.title ?? '').trim();
+        const title = fill(action.title).slice(0, 200) || action.title;
+        const { result } = await commands().execute<IssueView>(owner, 'work.create_issue', {
+          projectId,
+          issue: {
+            title, body: fill(action.body).slice(0, 12_000), kind: action.issueKind, priority: action.priority, labels: action.labels,
+            parentId: action.asChild ? trigger!.id : null,
+          },
+        }, via);
+        return `已新建 ${result.key}「${result.title}」${action.asChild ? `，作为 ${trigger!.key} 的子项` : ''}`;
+      }
+      case 'set_field': {
+        const issue = await needIssue();
+        const label = automationSetFieldLabels[action.field];
+        if (issue[action.field] === action.value) return `${label}已是目标值，无需改动`;
+        await commands().execute(owner, 'work.update_issue', { issueId: issue.id, changes: { version: issue.rowVersion, [action.field]: action.value } }, via);
+        return `已修改${label}`;
+      }
+      case 'labels': {
+        const issue = await needIssue();
+        const labels = mergeLabels(issue.labels, action.add, action.remove);
+        if (labels.length === issue.labels.length && labels.every((label, index) => label === issue.labels[index])) return '标签已符合，无需改动';
+        await commands().execute(owner, 'work.update_issue', { issueId: issue.id, changes: { version: issue.rowVersion, labels } }, via);
+        return [action.add.length ? `加上 ${action.add.join('、')}` : '', action.remove.length ? `去掉 ${action.remove.join('、')}` : ''].filter(Boolean).join('，');
+      }
+      case 'assign_role': {
+        const issue = await needIssue();
+        const field = `${action.role}Id` as const;
+        const personId = action.useDefaultRule ? await this.deps.work.defaultRolePerson(owner, issue.id, action.role) : action.personId;
+        if (!personId) throw new DomainError(409, 'AUTOMATION_NO_DEFAULT_HANDLER', `默认处理人规则没有为该工作项找到合适的${issueRoleLabels[action.role]}`);
+        const name = await this.personName(owner.tenantId, personId);
+        if (issue[field] === personId) return `${issueRoleLabels[action.role]}已是${name}，无需改动`;
+        await commands().execute(owner, 'work.update_issue', { issueId: issue.id, changes: { version: issue.rowVersion, [field]: personId } }, via);
+        return `已把${issueRoleLabels[action.role]}设为${name}`;
+      }
+      case 'transition': {
+        const issue = await needIssue();
+        if (issue.statusId === action.statusId) return `已在「${issue.statusName}」，无需流转`;
+        const target = (await this.deps.work.listStatuses(owner, issue.projectId)).find(status => status.id === action.statusId);
+        if (!target || target.archived) throw new DomainError(409, 'AUTOMATION_TRANSITION_TARGET_MISSING', '目标状态已不存在或已停用');
+        const note = action.note ?? `由自动化「${row.name}」流转`;
+        if (target.stage === issue.status) {
+          await commands().execute(owner, 'work.move_issue_status', { issueId: issue.id, move: { version: issue.rowVersion, statusId: target.id, note } }, via);
+        } else if (target.stage === 'backlog' || target.stage === 'active' || target.stage === 'review' || target.stage === 'done') {
+          await commands().execute(owner, 'work.transition_issue', {
+            issueId: issue.id, transition: { version: issue.rowVersion, status: target.stage, statusId: target.id, handoff: { note } },
+          }, via);
+        } else {
+          throw new DomainError(409, 'AUTOMATION_TRANSITION_TARGET_INVALID', `自动化不能把工作项流转到「${target.name}」`);
+        }
+        return `已从「${issue.statusName}」流转到「${target.name}」`;
+      }
+    }
+  }
+
+  private async personName(tenantId: string, personId: string): Promise<string> {
+    const [person] = await this.runtime.db.select({ name: people.name }).from(people).where(and(eq(people.tenantId, tenantId), eq(people.id, personId)));
+    return person?.name ?? '指定的人';
   }
 
   /**
@@ -302,9 +484,10 @@ export class AutomationService {
    * already in progress can take it past the cap.
    */
   private async budgetReached(row: Row): Promise<string | null> {
-    if (row.action.kind !== 'agent' || row.action.budgetUsd == null) return null;
+    const agent = agentAction(row.actions);
+    if (agent?.budgetUsd == null) return null;
     const spent = (await this.usage([row.id])).get(row.id)?.costUsd ?? 0;
-    return spent >= row.action.budgetUsd ? `近 30 天费用 $${spent.toFixed(2)} 已达上限 $${row.action.budgetUsd.toFixed(2)}` : null;
+    return spent >= agent.budgetUsd ? `近 30 天费用 $${spent.toFixed(2)} 已达上限 $${agent.budgetUsd.toFixed(2)}` : null;
   }
 
   /** Counts one more consecutive failure and pauses the automation when it reaches the limit. */
@@ -317,18 +500,18 @@ export class AutomationService {
     }).where(and(eq(automations.id, automationId), eq(automations.enabled, true)));
   }
 
-  private async notify(owner: Actor, row: Row, event: DomainEvent | null): Promise<string> {
-    if (row.action.kind !== 'notify' || !event || event.subject.type !== 'issue') return '没有可通知的工作项';
+  private async notify(owner: Actor, row: Row, action: Extract<AutomationAction, { kind: 'notify' }>, event: DomainEvent | null): Promise<string> {
+    if (!event || event.subject.type !== 'issue') return '没有可通知的工作项';
     const recipients = (await resolveRecipients(this.runtime.db, {
       tenantId: row.tenantId, issueId: event.subject.id, actorId: event.actorId,
-    }, row.action.roles)).filter(id => id !== row.ownerId);
+    }, action.roles)).filter(id => id !== row.ownerId);
     if (recipients.length === 0) return '没有符合角色的在职收件人';
     // Each recipient must be able to see the work item; people outside the project are skipped, not fatal.
     let sent = 0;
     let skipped = 0;
     for (const personId of recipients) {
       try {
-        await this.deps.work.notifyAutomation(owner, event.subject.id, [personId], `${row.name}：${row.action.message}`, `automation:${row.id}:${event.id}`);
+        await this.deps.work.notifyAutomation(owner, event.subject.id, [personId], `${row.name}：${action.message}`, `automation:${row.id}:${event.id}`);
         sent += 1;
       } catch (error) {
         if (!(error instanceof DomainError) || error.status >= 500) throw error;
@@ -339,15 +522,14 @@ export class AutomationService {
     return skipped > 0 ? `已通知 ${sent} 人，${skipped} 人无权查看已跳过` : `已通知 ${sent} 人`;
   }
 
-  private async runAgent(owner: Actor, row: Row, event: DomainEvent | null): Promise<string> {
-    if (row.action.kind !== 'agent') throw new Error('Not an Agent automation');
+  private async runAgent(owner: Actor, row: Row, action: Extract<AutomationAction, { kind: 'agent' }>, event: DomainEvent | null): Promise<string> {
     const policy = await this.deps.agentPolicy.effective(owner);
     if (!policy.allowAutomation) throw new DomainError(403, 'AUTOMATION_NOT_ALLOWED', '你的 Agent 策略不允许自动化运行 Agent 任务');
     const sessionId = await this.ensureSession(owner, row);
     const [session] = await this.runtime.db.select({ scopeVersion: agentSessions.scopeVersion }).from(agentSessions).where(eq(agentSessions.id, sessionId));
     const context = event ? `\n\n（由事件 ${event.type} 触发，对象 ${event.subject.type} ${event.subject.id}）` : '';
     const submitted = await this.deps.agent.sendMessage(owner, sessionId, {
-      content: `${row.action.prompt}${context}`, clientMessageId: randomUUID(), expectedScopeVersion: session?.scopeVersion ?? 1,
+      content: `${action.prompt}${context}`, clientMessageId: randomUUID(), expectedScopeVersion: session?.scopeVersion ?? 1,
     }, { channel: 'web' });
     return submitted.run.id;
   }
@@ -370,11 +552,11 @@ export class AutomationService {
    * Why `owner` may not run an automation like `rule` any more, or null when they may: they must still be active,
    * hold the automation capability, be allowed Agent automations (for Agent tasks) and see the rule's project.
    */
-  private async ineligibility(owner: Actor, rule: Pick<Row, 'action' | 'projectId'>): Promise<string | null> {
+  private async ineligibility(owner: Actor, rule: Pick<Row, 'actions' | 'projectId'>): Promise<string | null> {
     const [person] = await this.runtime.db.select({ active: people.active }).from(people).where(and(eq(people.tenantId, owner.tenantId), eq(people.id, owner.personId)));
     if (!person?.active) return '所有者已停用';
     if (!await this.deps.access.hasCapability(owner, 'automation.create')) return '所有者已没有“创建自动化”能力';
-    if (rule.action.kind === 'agent' && !(await this.deps.agentPolicy.effective(owner)).allowAutomation) return '所有者的 Agent 策略已不允许自动化';
+    if (agentAction(rule.actions) && !(await this.deps.agentPolicy.effective(owner)).allowAutomation) return '所有者的 Agent 策略已不允许自动化';
     if (rule.projectId) {
       try {
         await this.deps.work.requireProject(owner, rule.projectId);
@@ -489,16 +671,58 @@ export class AutomationService {
     if (!await hasOrganizationAdmin(this.runtime.db, actor)) throw new DomainError(403, 'ORG_ADMIN_REQUIRED', '该操作需要组织管理员权限');
   }
 
-  private async assertAllowed(actor: Actor, input: ReturnType<typeof automationInputSchema.parse>): Promise<void> {
+  private async assertAllowed(actor: Actor, input: ParsedAutomationInput): Promise<void> {
     const [person] = await this.runtime.db.select({ active: people.active }).from(people).where(and(eq(people.tenantId, actor.tenantId), eq(people.id, actor.personId)));
     if (!person?.active) throw new DomainError(403, 'ACTOR_INACTIVE', '当前身份无效或已停用');
     if (!await this.deps.access.hasCapability(actor, 'automation.create')) {
       throw new DomainError(403, 'CAPABILITY_REQUIRED', '需要“创建自动化”能力，请联系管理员');
     }
-    if (input.action.kind === 'agent' && !(await this.deps.agentPolicy.effective(actor)).allowAutomation) {
+    if (agentAction(input.actions) && !(await this.deps.agentPolicy.effective(actor)).allowAutomation) {
       throw new DomainError(403, 'AUTOMATION_NOT_ALLOWED', '你的 Agent 策略不允许创建 Agent 自动化');
     }
     if (input.projectId) await this.deps.work.requireProject(actor, input.projectId);
+    await this.assertReferences(actor, input);
+  }
+
+  /** What the actions and conditions name must exist now and, for project-bound ones, belong to the rule's project. */
+  private async assertReferences(actor: Actor, input: ParsedAutomationInput): Promise<void> {
+    const invalid = (index: number, message: string) => new DomainError(400, 'AUTOMATION_ACTION_INVALID', `第 ${index + 1} 个动作：${message}`);
+    const projectId = input.projectId;
+    const once = <T>(load: () => Promise<T>) => {
+      let value: Promise<T> | null = null;
+      return () => (value ??= load());
+    };
+    const statuses = once(() => this.deps.work.listStatuses(actor, projectId!));
+    const modules = once(() => this.deps.work.listModules(actor, projectId!));
+    const milestones = once(() => this.deps.work.listMilestones(actor, projectId!));
+    const members = once(() => this.deps.work.listPeople(actor, projectId!));
+    const webhooks = once(() => this.deps.outboundWebhooks.options(actor));
+    for (const [index, action] of input.actions.entries()) {
+      if (action.kind === 'transition') {
+        const target = (await statuses()).find(status => status.id === action.statusId && !status.archived);
+        if (!target) throw invalid(index, '目标状态不属于所选项目或已停用');
+        if (target.stage === 'triage' || target.stage === 'planned' || target.stage === 'cancelled') {
+          throw invalid(index, `不能流转到「${target.name}」：进入计划由安排决定，终止需要人填写原因`);
+        }
+      } else if (action.kind === 'set_field' && action.field === 'moduleId' && action.value) {
+        if (!(await modules()).some(module => module.id === action.value)) throw invalid(index, '模块不属于所选项目');
+      } else if (action.kind === 'set_field' && action.field === 'milestoneId' && action.value) {
+        if (!(await milestones()).some(milestone => milestone.id === action.value)) throw invalid(index, '里程碑不属于所选项目');
+      } else if (action.kind === 'assign_role' && action.personId && projectId) {
+        if (!(await members()).some(person => person.id === action.personId)) throw invalid(index, '指定的人不是所选项目的成员');
+      } else if (action.kind === 'webhook') {
+        if (!(await webhooks()).some(hook => hook.id === action.webhookId)) throw invalid(index, '出站 Webhook 不存在或已停用');
+      }
+    }
+    if (input.conditions.viewId) {
+      if (!this.views) throw new Error('Automation views are not attached');
+      try {
+        await this.views.get(actor, input.conditions.viewId);
+      } catch (error) {
+        if (error instanceof DomainError && error.status < 500) throw new DomainError(400, 'AUTOMATION_VIEW_INVALID', '条件中的视图不存在或你无权读取');
+        throw error;
+      }
+    }
   }
 
   /** Checks a timed trigger and returns when it next runs; null for event rules and rules that are off. */
@@ -564,7 +788,7 @@ export class AutomationService {
   private baseView(row: Row, projectName: string | null, recent: AutomationRunView[], usage?: AutomationUsageView): AutomationView {
     return {
       id: row.id, name: row.name, projectId: row.projectId, projectName,
-      trigger: row.trigger, conditions: row.conditions, action: row.action, enabled: row.enabled, pausedReason: row.pausedReason,
+      trigger: row.trigger, conditions: storedConditions(row), actions: row.actions, enabled: row.enabled, pausedReason: row.pausedReason,
       nextRunAt: row.nextRunAt, lastRunAt: row.lastRunAt, failures: row.failures, version: row.rowVersion, sessionId: row.sessionId,
       runs: recent, locked: row.lockedBy !== null, usage30d: usage ?? { runs: 0, costUsd: 0 },
     };
@@ -576,4 +800,55 @@ function runView(run: typeof automationRuns.$inferSelect, sessionId: string | nu
     id: run.id, trigger: run.trigger, status: run.status, detail: run.detail, sessionId, startedAt: run.startedAt,
     runId: run.runId, costUsd,
   };
+}
+
+/** Stored conditions read through the current schema, so conditions added later take their defaults. */
+function storedConditions(row: Pick<Row, 'conditions'>): AutomationConditions {
+  const parsed = automationConditionsSchema.safeParse(row.conditions ?? {});
+  return parsed.success ? parsed.data : { labels: [], priorities: [], kinds: [], severities: [], viewId: null, fields: [], ...(row.conditions as Partial<AutomationConditions>) };
+}
+
+function agentAction(actions: readonly AutomationAction[]): Extract<AutomationAction, { kind: 'agent' }> | null {
+  return actions.find((action): action is Extract<AutomationAction, { kind: 'agent' }> => action.kind === 'agent') ?? null;
+}
+
+/** Whether a comparison holds for the work item; ids and values compare as text, an empty field as null. */
+export function fieldConditionHolds(condition: AutomationFieldCondition, issue: typeof issues.$inferSelect): boolean {
+  const value = condition.field === 'stage' ? issue.status : issue[condition.field];
+  switch (condition.op) {
+    case 'eq': return value === condition.value;
+    case 'neq': return value !== condition.value;
+    case 'empty': return value === null || value === undefined;
+    case 'not_empty': return value !== null && value !== undefined;
+  }
+}
+
+/** Stands in for an Agent action's outcome in a run's detail until the run settles. */
+function agentRunMarker(runId: string): string {
+  return `已启动 Agent 运行 ${runId}`;
+}
+
+function failureText(error: unknown): string {
+  if (error instanceof DomainError) {
+    const blockers = error.details?.blockers;
+    if (Array.isArray(blockers) && blockers.length > 0) {
+      return `未满足流转条件：${(blockers as Array<{ message: string }>).map(blocker => blocker.message).join('；')}`;
+    }
+    return error.message;
+  }
+  if (error instanceof z.ZodError) return error.issues[0]?.message ?? '输入不正确';
+  return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * A run's detail: with one action, what it did or why it failed; with several, one numbered line per action, those
+ * after a failure marked as not run.
+ */
+function stepsDetail(actions: readonly AutomationAction[], outcomes: readonly string[], failed: boolean): string {
+  if (actions.length === 1) return outcomes[0] ?? '';
+  return actions.map((action, index) => {
+    const label = `${index + 1}. ${automationActionKindLabels[action.kind]}`;
+    if (index >= outcomes.length) return `${label}：未执行`;
+    return `${label}：${failed && index === outcomes.length - 1 ? `失败，${outcomes[index]}` : outcomes[index]}`;
+  }).join('\n');
 }

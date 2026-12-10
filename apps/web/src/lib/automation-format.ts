@@ -1,4 +1,4 @@
-import { automationEventOptions, type AutomationAction, type AutomationTrigger, type AutomationView } from "@yfp/contracts";
+import { automationEventOptions, automationRecipientRoleLabels, describeAutomationAction, type AutomationAction, type AutomationTrigger, type AutomationView } from "@yfp/contracts";
 
 import { formatDateTime } from "@/lib/format";
 
@@ -7,10 +7,7 @@ export const runStatus: Record<AutomationView["runs"][number]["status"], { label
   cancelled: { label: "已取消", color: "grey" }, skipped: { label: "跳过", color: "grey" },
 };
 export const weekdayNames = ["", "一", "二", "三", "四", "五", "六", "日"];
-export const roleLabels: Record<string, string> = {
-  assignee: "执行人", reviewer: "评审人", tester: "测试人", acceptor: "验收人", releaser: "发布人", creator: "创建人", project_lead: "项目负责人",
-  project_managers: "项目管理员", module_owner: "模块负责人", assignee_manager: "执行人的直属上级", actor_manager: "操作人的直属上级",
-};
+export const roleLabels: Record<string, string> = automationRecipientRoleLabels;
 export const eventOptions = automationEventOptions.map((option) => ({ ...option }));
 
 export function triggerText(trigger: AutomationTrigger) {
@@ -24,8 +21,10 @@ export function triggerText(trigger: AutomationTrigger) {
   return `事件：${trigger.types.map((type) => eventOptions.find((option) => option.value === type)?.label ?? type).join("、")}`;
 }
 
-export function actionText(action: AutomationAction) {
-  return action.kind === "agent" ? `Agent：${action.prompt}` : `通知${action.roles.map((role) => roleLabels[role] ?? role).join("、")}：${action.message}`;
+/** A rule's actions in plain words, numbered when there are several; `names` turns ids into names where known. */
+export function actionsText(actions: AutomationAction[], names: ReadonlyMap<string, string> = new Map()) {
+  const described = actions.map((action) => describeAutomationAction(action, (id) => names.get(id)));
+  return described.length === 1 ? described[0]! : described.map((text, index) => `${index + 1}. ${text}`).join("；");
 }
 
 /** Agent cost in US dollars; small amounts keep enough digits to be told apart. */
@@ -35,9 +34,10 @@ export function formatCost(value: number | null): string {
 }
 
 /** Runs and cost over the last 30 days, against the rule's cost cap when it has one. */
-export function usageText(automation: Pick<AutomationView, "usage30d" | "action">): { text: string; reached: boolean } {
+export function usageText(automation: Pick<AutomationView, "usage30d" | "actions">): { text: string; reached: boolean } {
   const { runs, costUsd } = automation.usage30d;
-  const budget = automation.action.kind === "agent" ? automation.action.budgetUsd ?? null : null;
+  const agent = automation.actions.find((action) => action.kind === "agent");
+  const budget = agent?.kind === "agent" ? agent.budgetUsd ?? null : null;
   if (budget === null) return { text: `近 30 天 ${runs} 次${costUsd > 0 ? ` · ${formatCost(costUsd)}` : ""}`, reached: false };
   const reached = costUsd >= budget;
   return { text: `近 30 天 ${runs} 次 · ${formatCost(costUsd)} / 上限 ${formatCost(budget)}${reached ? "（已达上限，暂停运行）" : ""}`, reached };

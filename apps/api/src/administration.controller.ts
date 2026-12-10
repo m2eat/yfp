@@ -221,6 +221,12 @@ export class AdministrationController {
     return this.automations.list(this.auth.requireActor(request));
   }
 
+  /** Outbound webhooks by name, for choosing one in an automation's actions. */
+  @Get('automations/webhook-options')
+  automationWebhookOptions(@Req() request: Request) {
+    return this.automations.webhookOptions(this.auth.requireActor(request));
+  }
+
   @Post('automations')
   createAutomation(@Req() request: Request, @Body() body: unknown) {
     return this.automations.create(this.auth.requireActor(request), automationInputSchema.parse(body));

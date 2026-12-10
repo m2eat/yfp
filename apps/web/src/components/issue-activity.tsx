@@ -44,7 +44,7 @@ export function IssueActivityLog({ issueId, version }: { issueId: string; versio
         <div className="issue-activity__head">
           <time dateTime={command.createdAt}>{formatDateTime(command.createdAt)}</time>
           <span>{command.actorName || "成员"}</span>
-          {command.via === "agent" ? <Tag size="small" type="light">由 Agent</Tag> : null}
+          {command.via === "agent" ? <Tag size="small" type="light">由 Agent</Tag> : command.via === "automation" ? <Tag size="small" type="light">自动化</Tag> : null}
           {command.undoneAt ? <Tag color="grey" size="small" type="light">已撤销</Tag> : null}
         </div>
         <div>{command.summary}</div>

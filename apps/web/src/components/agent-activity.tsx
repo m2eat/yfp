@@ -128,7 +128,7 @@ export function AgentActivityList({ csrfToken }: { csrfToken: string }) {
         const tag = statusTags[activity.status];
         return <li key={activity.id}>
           <div className="agent-activity-list__main">
-            <Tag color={activity.via === "agent" ? "violet" : "grey"} size="small">{activity.via === "agent" ? "Agent" : "手动"}</Tag>
+            <Tag color={activity.via === "agent" ? "violet" : "grey"} size="small">{activity.via === "agent" ? "Agent" : activity.via === "automation" ? "自动化" : "手动"}</Tag>
             <span className={activity.undoneAt ? "agent-activity-list__undone" : undefined}>{activity.summary}</span>
             {tag ? <Tag color={tag.color} size="small">{tag.label}</Tag> : null}
             {activity.undoneAt ? <Tag size="small">已撤销</Tag> : null}

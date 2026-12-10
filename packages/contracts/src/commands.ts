@@ -1,6 +1,6 @@
 import type { ResourceRef } from './resources.js';
 
-export type CommandVia = 'ui' | 'agent';
+export type CommandVia = 'ui' | 'agent' | 'automation';
 /** `pending` awaits the actor's confirmation; `confirming` is a claimed confirmation still executing. */
 export type CommandActivityStatus = 'executed' | 'pending' | 'confirming' | 'rejected' | 'expired';
 

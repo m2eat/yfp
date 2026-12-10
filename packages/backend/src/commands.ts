@@ -10,7 +10,7 @@ async function recordCommandEvent(
   tx: ModuleTransaction,
   actor: Actor,
   command: string,
-  via: 'ui' | 'agent',
+  via: CommandVia['kind'],
   outcome: { subject: ResourceRef; summary: string },
   activityId: string,
   extra: Record<string, unknown> = {},
@@ -23,7 +23,11 @@ async function recordCommandEvent(
 }
 import { tenantTransaction, withTenantInvocation, type ModuleTransaction } from './tenant-transaction.js';
 
-export type CommandVia = { kind: 'ui' } | { kind: 'agent'; run: { id: string; token: string } };
+/**
+ * Who asked for the command: a person in the UI, the Agent on their behalf, or one of their automations. An automation
+ * runs as its owner, with the owner's current qualifications, and only direct commands.
+ */
+export type CommandVia = { kind: 'ui' } | { kind: 'agent'; run: { id: string; token: string } } | { kind: 'automation'; automationId: string };
 
 export type CommandOutcome<O> = {
   result: O;
@@ -106,6 +110,9 @@ export class CommandBus {
     const input = definition.input.parse(rawInput);
     if (via.kind === 'agent' && (definition.risk !== 'direct' || agentConfirms(definition, input))) {
       throw new DomainError(409, 'COMMAND_CONFIRMATION_REQUIRED', '该操作需要用户确认后才能执行');
+    }
+    if (via.kind === 'automation' && definition.risk !== 'direct') {
+      throw new DomainError(409, 'COMMAND_CONFIRMATION_REQUIRED', '该操作需要用户确认，自动化不能执行');
     }
     return withTenantInvocation(this.runtime, actor, definition.owner, `command.${name}`, async () => {
       const outcome = await definition.execute(actor, input, via) as CommandOutcome<O>;
@@ -222,7 +229,7 @@ export class CommandBus {
 
   /** One executed activity and domain event per item of a batch, each pointing back to the batch's activity. */
   private async recordItems(
-    tx: ModuleTransaction, actor: Actor, items: readonly CommandOutcomeItem[], batch: ActivityRow, via: 'ui' | 'agent', extra: Record<string, unknown>,
+    tx: ModuleTransaction, actor: Actor, items: readonly CommandOutcomeItem[], batch: ActivityRow, via: CommandVia['kind'], extra: Record<string, unknown>,
   ): Promise<void> {
     if (items.length === 0) return;
     const rows = await tx.insert(commandActivities).values(items.map(item => ({

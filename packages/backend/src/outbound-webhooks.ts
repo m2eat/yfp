@@ -116,6 +116,39 @@ export class OutboundWebhookService {
     if (failures.length > 0) throw new Error(failures.join('; '));
   }
 
+  /** Enabled endpoints by name only, for anyone choosing one for an automation; the address and secret stay with administrators. */
+  async options(actor: Actor): Promise<Array<{ id: string; name: string }>> {
+    return this.runtime.db.select({ id: outboundWebhooks.id, name: outboundWebhooks.name }).from(outboundWebhooks)
+      .where(and(eq(outboundWebhooks.tenantId, actor.tenantId), eq(outboundWebhooks.enabled, true))).orderBy(outboundWebhooks.createdAt);
+  }
+
+  /**
+   * Posts an automation's message to one endpoint, signed like event deliveries (`x-yfp-event: automation.webhook`).
+   * Sent once, right away; a failure is the automation step's failure, recorded in its run, not retried.
+   */
+  async sendAutomation(tenantId: string, webhookId: string, payload: Record<string, unknown>): Promise<string> {
+    const [hook] = await this.runtime.db.select().from(outboundWebhooks)
+      .where(and(eq(outboundWebhooks.tenantId, tenantId), eq(outboundWebhooks.id, webhookId)));
+    if (!hook) throw new DomainError(404, 'OUTBOUND_WEBHOOK_NOT_FOUND', '出站 Webhook 不存在或已被删除');
+    if (!hook.enabled) throw new DomainError(409, 'OUTBOUND_WEBHOOK_DISABLED', `出站 Webhook「${hook.name}」已停用`);
+    const body = JSON.stringify({ type: 'automation.webhook', sentAt: new Date().toISOString(), ...payload });
+    let response: Response;
+    try {
+      response = await this.fetcher(hook.url, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json', 'user-agent': 'yfp-webhooks/1', 'x-yfp-event': 'automation.webhook',
+          'x-yfp-signature-256': outboundSignature(decryptCodePlatformCredential(hook.secretEncrypted), body),
+        },
+        body, redirect: 'manual', signal: AbortSignal.timeout(TIMEOUT_MS),
+      });
+    } catch (failure) {
+      throw new DomainError(502, 'OUTBOUND_WEBHOOK_FAILED', `调用「${hook.name}」失败：${failure instanceof Error ? failure.message.slice(0, 200) : '请求失败'}`);
+    }
+    if (response.status < 200 || response.status >= 300) throw new DomainError(502, 'OUTBOUND_WEBHOOK_FAILED', `调用「${hook.name}」失败：HTTP ${response.status}`);
+    return `已调用「${hook.name}」（HTTP ${response.status}）`;
+  }
+
   async list(actor: Actor): Promise<OutboundWebhookView[]> {
     await this.requireAdmin(actor);
     const hooks = await this.runtime.db.select().from(outboundWebhooks).where(eq(outboundWebhooks.tenantId, actor.tenantId))

@@ -182,6 +182,19 @@ export class ViewService {
     };
   }
 
+  /**
+   * Whether a work item is among a view's results for the viewer now, without running the whole view: the view's
+   * filters and the item's id in one count. A built-in view reads the item's own project.
+   */
+  async matches(actor: Actor, viewId: string, issue: { id: string; projectId: string }): Promise<boolean> {
+    const view = await this.get(actor, viewId);
+    const source = view.preset ? { projectIds: [issue.projectId], includeChildren: false } : view.source;
+    const { projectIds } = await this.readScopes(actor, source, await this.work.listProjects(actor));
+    if (!projectIds.includes(issue.projectId)) return false;
+    return this.work.issueMatchesQuery(actor, [issue.projectId], issueFiltersFromViewQuery(view.query, actor.personId), issue.id,
+      view.kind === 'fixed' ? view.fixedIssueIds : undefined);
+  }
+
   /** Each source project (and child, when asked) the viewer is a member of now, read in full; the rest are skipped. */
   private async readScopes(actor: Actor, source: ViewSource, visible: ProjectView[]) {
     const byId = new Map(visible.map(project => [project.id, project]));

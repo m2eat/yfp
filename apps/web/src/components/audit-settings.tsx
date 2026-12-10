@@ -44,7 +44,7 @@ export function AuditSettings() {
       columns={[
         { dataIndex: "at", render: (value: string) => formatDateTime(value), title: "时间", width: 160 },
         { dataIndex: "actorName", title: "人员", width: 110 },
-        { dataIndex: "source", render: (_value: string, row: AuditEntryView) => row.source === "command" ? <Tag color={row.via === "agent" ? "violet" : "blue"} size="small">{row.via === "agent" ? "Agent" : "界面"}</Tag> : <Tag size="small">管理</Tag>, title: "经由", width: 80 },
+        { dataIndex: "source", render: (_value: string, row: AuditEntryView) => row.source === "command" ? <Tag color={row.via === "agent" ? "violet" : row.via === "automation" ? "cyan" : "blue"} size="small">{row.via === "agent" ? "Agent" : row.via === "automation" ? "自动化" : "界面"}</Tag> : <Tag size="small">管理</Tag>, title: "经由", width: 80 },
         { dataIndex: "summary", render: (value: string, row: AuditEntryView) => <div className="audit-entry"><span>{row.source === "audit" ? auditActionLabel(row.action) : value}</span><code>{row.action}</code></div>, title: "操作" },
       ]}
       dataSource={entries.data}

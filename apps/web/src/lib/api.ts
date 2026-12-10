@@ -172,7 +172,7 @@ type OutboundWebhookInput = { name: string; url: string; eventTypes: string[]; e
 
 export type AuditEntryView = {
   id: string; at: string; actorId: string; actorName: string; source: "audit" | "command"; action: string; summary: string;
-  via: "ui" | "agent" | null; runId: string | null; entityId: string | null; details: Record<string, unknown>;
+  via: "ui" | "agent" | "automation" | null; runId: string | null; entityId: string | null; details: Record<string, unknown>;
 };
 
 export type IssueImportResult = {
@@ -233,6 +233,7 @@ export const api = {
   audit: (query: Record<string, string | number>) =>
     request<AuditEntryView[]>(`/admin/audit?${new URLSearchParams(Object.entries(query).map(([key, value]) => [key, String(value)])).toString()}`),
   automations: () => request<AutomationView[]>("/automations"),
+  automationWebhookOptions: () => request<Array<{ id: string; name: string }>>("/automations/webhook-options"),
   createAutomation: (csrfToken: string, input: AutomationInput) => write<AutomationView>("POST", "/automations", csrfToken, input),
   updateAutomation: (id: string, csrfToken: string, input: { version: number; automation: AutomationInput }) =>
     write<AutomationView>("PUT", `/automations/${id}`, csrfToken, input),

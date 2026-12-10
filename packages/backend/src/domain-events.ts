@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import {
   domainEventCursors,
   domainEventFailures,
@@ -34,10 +35,30 @@ export type DomainEventSubscriber = {
 const MAX_FAILURES = 5;
 const BATCH = 200;
 
+/** The automation whose action is running, and how many automation steps down the chain its changes are. */
+export type AutomationCause = { automationId: string; depth: number };
+const automationCauses = new AsyncLocalStorage<AutomationCause>();
+
+/**
+ * Runs an automation's action so that every event it records carries the automation and its depth in the chain
+ * (`payload.automation`), including events recorded deep inside services, such as notices a transition sends.
+ */
+export function withAutomationCause<T>(cause: AutomationCause, run: () => Promise<T>): Promise<T> {
+  return automationCauses.run(cause, run);
+}
+
+/** How many automation steps led to this event: 0 when a person, the Agent or a platform caused it. */
+export function automationDepth(event: Pick<DomainEvent, 'payload'>): number {
+  const cause = event.payload.automation as { depth?: unknown } | undefined;
+  return typeof cause?.depth === 'number' && Number.isInteger(cause.depth) && cause.depth > 0 ? cause.depth : 0;
+}
+
 /** Records a business fact in the caller's transaction, so it exists exactly when the change commits. */
 export async function recordDomainEvent(tx: Executor, event: DomainEventInput): Promise<void> {
+  const cause = automationCauses.getStore();
+  const payload = cause ? { ...event.payload, automation: { id: cause.automationId, depth: cause.depth } } : event.payload ?? {};
   await tx.insert(domainEvents).values({
-    tenantId: event.tenantId, type: event.type, subject: event.subject, actorId: event.actorId, via: event.via, payload: event.payload ?? {},
+    tenantId: event.tenantId, type: event.type, subject: event.subject, actorId: event.actorId, via: event.via, payload,
   });
 }
 

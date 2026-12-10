@@ -315,7 +315,7 @@ export function createBackend(runtime: Runtime, options: BackendOptions = {}): B
   const outboundWebhooks = new OutboundWebhookService(runtime);
   domainEvents.register(outboundWebhooks.subscriber());
   const agentPolicy = new AgentPolicyService(runtime, access);
-  const automations = new AutomationService(runtime, { work, agent, access, agentPolicy, notifications });
+  const automations = new AutomationService(runtime, { work, agent, access, agentPolicy, notifications, outboundWebhooks });
   domainEvents.register(automations.subscriber());
   agent.onRunSettled(automations.onRunSettled);
   agentRegistry.setToolGate(async actor => {
@@ -360,6 +360,7 @@ export function createBackend(runtime: Runtime, options: BackendOptions = {}): B
   commands.register(createWorkCommands(runtime, work, collaboration));
   const views = new ViewService(runtime, work);
   commands.register(createViewCommands(views));
+  automations.attach({ commands, views });
   commands.register(createReportCommands(reports, reportNotifications));
   commands.register(createFeishuCommands(options.feishuDocumentArchive ?? new FeishuDocumentArchiver(new FeishuDocumentMetadataResolver(runtime))));
   commands.register(createAutomationCommands(automations));

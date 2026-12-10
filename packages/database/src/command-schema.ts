@@ -23,7 +23,7 @@ export const commandActivities = pgTable('command_activities', {
   createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' }).notNull().defaultNow(),
 }, t => [
   foreignKey({ columns: [t.tenantId, t.actorId], foreignColumns: [people.tenantId, people.id] }),
-  check('command_activity_via', sql`(${t.via} = 'ui' and ${t.runId} is null) or (${t.via} = 'agent' and ${t.runId} is not null)`),
+  check('command_activity_via', sql`(${t.via} in ('ui','automation') and ${t.runId} is null) or (${t.via} = 'agent' and ${t.runId} is not null)`),
   check('command_activity_undo', sql`${t.undoneAt} is null or ${t.undo} is not null`),
   check('command_activity_status', sql`${t.status} in ('executed','pending','confirming','rejected','expired')`),
   check('command_activity_pending', sql`${t.status} not in ('pending','confirming') or (${t.input} is not null and ${t.expiresAt} is not null)`),

@@ -701,6 +701,13 @@
       "when": 1796885030601,
       "tag": "0099_f0_7_deliverable_slots",
       "breakpoints": true
+    },
+    {
+      "idx": 100,
+      "version": "7",
+      "when": 1796887027437,
+      "tag": "0100_f1_1_automation_actions",
+      "breakpoints": true
     }
   ]
 }

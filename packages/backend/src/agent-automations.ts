@@ -1,8 +1,11 @@
 import { z } from 'zod';
 import {
   AUTOMATION_CRON_MIN_INTERVAL_MINUTES,
+  AUTOMATION_MAX_ACTIONS,
   automationActionSchema,
+  automationConditionsSchema,
   automationEventOptions,
+  describeAutomationAction,
   automationInputSchema,
   automationTriggerSchema,
   type Actor,
@@ -20,10 +23,6 @@ const SCOPES = ['identity.personal'] as const;
 export const CREATE_AUTOMATION_COMMAND = 'agent.create_automation';
 
 const weekdayNames = ['', '一', '二', '三', '四', '五', '六', '日'];
-const roleNames: Record<string, string> = {
-  assignee: '执行人', reviewer: '评审人', tester: '测试人', acceptor: '验收人', releaser: '发布人', creator: '创建人', project_lead: '项目负责人',
-  project_managers: '项目管理员', module_owner: '模块负责人', assignee_manager: '执行人的直属上级', actor_manager: '操作人的直属上级',
-};
 
 export function describeTrigger(trigger: AutomationTrigger, timeZone: string): string {
   switch (trigger.kind) {
@@ -35,10 +34,10 @@ export function describeTrigger(trigger: AutomationTrigger, timeZone: string): s
   }
 }
 
-export function describeAction(action: AutomationAction): string {
-  if (action.kind === 'notify') return `通知${action.roles.map(role => roleNames[role] ?? role).join('、')}：${action.message}`;
-  const prompt = action.prompt.length > 80 ? `${action.prompt.slice(0, 80)}…` : action.prompt;
-  return `让 Agent 执行：${prompt}${action.budgetUsd ? `（近 30 天费用上限 $${action.budgetUsd}）` : ''}`;
+/** A rule's actions in order, in plain words; `names` turns ids the actions name into names. */
+export function describeActions(actions: readonly AutomationAction[], names: ReadonlyMap<string, string> = new Map()): string {
+  const described = actions.map(action => describeAutomationAction(action, id => names.get(id)));
+  return described.length === 1 ? described[0]! : described.map((text, index) => `${index + 1}. ${text}`).join('；');
 }
 
 function automationRef(id: string): ResourceRef {
@@ -54,9 +53,10 @@ export function createAutomationCommands(automations: AutomationService): Comman
     input: automationInputSchema,
     async preview(actor, input) {
       const checked = await automations.check(actor, input);
+      const names = await automations.referenceNames(actor, checked.parsed);
       return {
         subject: { owner: 'agent', type: 'automation-draft', id: actor.personId, contractVersion: CONTRACT_VERSION },
-        summary: `创建自动化「${input.name}」：${describeTrigger(input.trigger, checked.timeZone)}，${describeAction(input.action)}${input.enabled ? '' : '（先不启用）'}`.slice(0, 500),
+        summary: `创建自动化「${input.name}」：${describeTrigger(input.trigger, checked.timeZone)}，${describeActions(checked.parsed.actions, names)}${input.enabled ? '' : '（先不启用）'}`.slice(0, 500),
       };
     },
     async execute(actor, input) {
@@ -76,7 +76,8 @@ const prepareInputSchema = z.object({
   name: z.string().trim().min(1).max(80),
   projectId: z.uuid().optional().describe('只在该项目的事件上触发'),
   trigger: automationTriggerSchema,
-  action: automationActionSchema,
+  conditions: automationConditionsSchema.optional().describe('只对工作项事件生效：标签、优先级、类型、严重程度、视图 viewId、字段比较 fields'),
+  actions: z.array(automationActionSchema).min(1).max(AUTOMATION_MAX_ACTIONS).describe('按顺序执行，某个失败则停止后续'),
   enabled: z.boolean().default(true),
 }).strict();
 
@@ -102,7 +103,7 @@ export function automationAgentTools(automations: AutomationService, commands: C
         return {
           timeZone,
           items: items.map(item => ({
-            id: item.id, name: item.name, project: item.projectName, trigger: describeTrigger(item.trigger, timeZone), action: describeAction(item.action),
+            id: item.id, name: item.name, project: item.projectName, trigger: describeTrigger(item.trigger, timeZone), actions: describeActions(item.actions),
             enabled: item.enabled, locked: item.locked, pausedReason: item.pausedReason, nextRunAt: item.nextRunAt, costUsd30d: item.usage30d.costUsd,
           })),
         };
@@ -114,7 +115,7 @@ export function automationAgentTools(automations: AutomationService, commands: C
       risk: 'confirm',
       action: 'prepare_create_automation',
       scopes: [...SCOPES],
-      description: `为用户准备定时或事件触发的自动化，用户确认后才创建（不要说已创建）。时间按组织时区；weekdays 1 为周一；once.at 带时区偏移；cron 5 段且间隔≥${AUTOMATION_CRON_MIN_INTERVAL_MINUTES}分钟；notify 仅限 event；事件如 ${automationEventOptions.slice(0, 4).map(option => option.value).join('、')}。`,
+      description: `为用户准备定时或事件触发的自动化，用户确认后才创建（不要说已创建）。时间按组织时区；weekdays 1 为周一；once.at 带时区偏移；cron 5 段且间隔≥${AUTOMATION_CRON_MIN_INTERVAL_MINUTES}分钟。actions 1–${AUTOMATION_MAX_ACTIONS} 个按序执行：set_field、labels、assign_role、transition（需 projectId，statusId 取自项目流程）、notify 只用于 event；定时只能 agent、create_issue（需 projectId）、webhook；agent 至多一个且放最后。create_issue 标题可用 {{key}}、{{title}}。事件如 ${automationEventOptions.slice(0, 5).map(option => option.value).join('、')}。`,
       inputSchema: prepareInputSchema,
       available: allowed,
       execute: async (context: AgentToolContext, input: unknown) => {

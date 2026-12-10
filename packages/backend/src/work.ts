@@ -1347,6 +1347,39 @@ export class WorkService {
     return { total: Number(count?.total ?? 0), items: await this.toIssueViews(actor, rows, await this.authorizedProjectIds(actor)) };
   }
 
+  /**
+   * Whether one work item is among what a query over these projects finds: the query's filters plus the item's id, so
+   * a view condition costs one count instead of reading the view's results. The caller settles the reader's right.
+   */
+  async issueMatchesQuery(actor: Actor, projectIds: string[], input: Partial<IssueQuery>, issueId: string, fixedIssueIds?: string[]): Promise<boolean> {
+    if (projectIds.length === 0 || (fixedIssueIds && !fixedIssueIds.includes(issueId))) return false;
+    const parsed = issueQuerySchema.parse(input);
+    const [row] = await moduleReadDatabase(this.runtime).select({ total: sql<number>`count(*)` }).from(issues)
+      .where(and(this.issuePredicate(actor, projectIds, parsed), eq(issues.id, issueId)));
+    return Number(row?.total ?? 0) > 0;
+  }
+
+  /**
+   * Whom the project's default handler rules name for a role of the work item: rules of the item's own status first,
+   * then of the other statuses that role handles, in workflow order; null when none names someone who holds the duty.
+   */
+  async defaultRolePerson(actor: Actor, issueId: string, role: AppointedIssueRole): Promise<string | null> {
+    const issue = await this.getIssue(actor, issueId);
+    const db = moduleReadDatabase(this.runtime);
+    const [record] = await db.select().from(issues).where(and(eq(issues.tenantId, actor.tenantId), eq(issues.id, issue.id)));
+    if (!record) return null;
+    const statuses = await db.select({ id: projectStatuses.id }).from(projectStatuses).where(and(
+      eq(projectStatuses.tenantId, actor.tenantId), eq(projectStatuses.projectId, record.projectId), eq(projectStatuses.handlerRole, role),
+      eq(projectStatuses.archived, false),
+    )).orderBy(asc(projectStatuses.position));
+    const ordered = [...statuses.filter(status => status.id === record.statusId), ...statuses.filter(status => status.id !== record.statusId)];
+    for (const status of ordered) {
+      const person = await this.defaultHandler(db, record, status.id, role);
+      if (person) return person;
+    }
+    return null;
+  }
+
   /** The source projects and, with `includeChildren`, every project below them. */
   async expandProjectIds(actor: Actor, projectIds: string[], includeChildren: boolean): Promise<string[]> {
     if (!includeChildren) return [...new Set(projectIds)];

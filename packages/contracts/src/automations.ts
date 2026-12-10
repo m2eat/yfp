@@ -340,11 +340,76 @@ export type AutomationActionInput = z.input<typeof automationActionSchema>;
 export type AutomationInput = z.input<typeof automationInputSchema>;
 export type ParsedAutomationInput = z.output<typeof automationInputSchema>;
 
+/** How one action of a run went: done (also when nothing needed changing), failed, or not run. */
+export const automationStepResults = ['ok', 'failed', 'skipped'] as const;
+export type AutomationStepResult = typeof automationStepResults[number];
+/** A work item a step acted on or created, by id and number. */
+export type AutomationStepIssue = { id: string; key: string };
+/**
+ * One action of a run, in order (`index` from 1): what it did or why it failed or did not run, the work item it acted
+ * on or created, and, for a refused transition, every unmet condition.
+ */
+export type AutomationRunStep = {
+  index: number; kind: AutomationAction['kind']; result: AutomationStepResult; reason: string;
+  issue: AutomationStepIssue | null; blockers: Array<{ code: string; message: string }>;
+};
+
 export type AutomationRunView = {
   id: string; trigger: 'schedule' | 'event' | 'manual'; status: 'running' | 'succeeded' | 'failed' | 'cancelled' | 'skipped';
+  /** The run in words, as before steps were recorded; runs from before then have no steps. */
   detail: string; sessionId: string | null; startedAt: string;
   /** The Agent run it started, and what that run cost (null when unknown or no Agent run). */
   runId: string | null; costUsd: number | null;
+  steps: AutomationRunStep[];
+};
+
+/**
+ * A dry run: what a rule would do to one work item now, changing nothing. `automation` tries a draft (unsaved, or
+ * edits of a saved rule) instead of the saved rule. `issueId` is needed for rules about a work item; scheduled rules
+ * run without one.
+ */
+export const automationDryRunInputSchema = z.object({
+  issueId: z.uuid().nullable().default(null),
+  automation: z.unknown().optional(),
+}).strict();
+export type AutomationDryRunInput = z.input<typeof automationDryRunInputSchema>;
+
+/** One value an action would change, before and after, in words. */
+export type AutomationDryRunChange = { label: string; from: string | null; to: string | null };
+/** A step as it would go, with what it would change. Nothing is sent or run. */
+export type AutomationDryRunStep = AutomationRunStep & {
+  /** The action in plain words. */
+  description: string;
+  changes: AutomationDryRunChange[];
+  /** For a notice: who it would reach, and those it would skip because they cannot see the work item. */
+  recipients: Array<{ id: string; name: string; reachable: boolean }> | null;
+  /** For a webhook: the endpoint it would post to (name and host only). */
+  webhook: { name: string; host: string | null } | null;
+  /** For an Agent task: the start of its instruction; the model is not run. */
+  prompt: string | null;
+};
+/** A condition of the rule, judged on the work item as it is now. */
+export type AutomationDryRunCheck = { label: string; met: boolean; detail: string };
+export type AutomationDryRunView = {
+  automationId: string | null; name: string;
+  issue: { id: string; key: string; title: string } | null;
+  owner: { id: string; name: string };
+  /** Whether the owner may still run the rule; when not, a real run would pause it. */
+  eligibility: { ok: boolean; reason: string | null };
+  /**
+   * Whether the trigger is about this work item. For a work-item time trigger, the date it counts from and the next
+   * day it comes due (from 8:00), or why it never will.
+   */
+  trigger: { applies: boolean; detail: string; basisDate: string | null; nextDate: string | null };
+  conditions: AutomationDryRunCheck[];
+  conditionsMet: boolean;
+  /** Other reasons a run would be skipped now (daily limit, cost cap); empty when none. */
+  limits: string[];
+  /** Every action, as it would go if the rule ran now; after a failure the rest are not run. */
+  steps: AutomationDryRunStep[];
+  /** `run`: it would run and every step succeed; `fail`: it would run and a step fail; `skip`: it would not run. */
+  verdict: 'run' | 'fail' | 'skip';
+  summary: string;
 };
 export type AutomationRunPage = { items: AutomationRunView[]; nextCursor: string | null };
 export const automationRunStatuses = ['running', 'succeeded', 'failed', 'cancelled', 'skipped'] as const;
@@ -377,7 +442,8 @@ export type AdminAutomationView = Omit<AutomationView, 'runs' | 'sessionId'> & {
 };
 
 /**
- * Rules every new project starts with, owned by its lead: reminders that go into the morning digest, so nobody is
+ * Rules every new project starts with, owned by its lead (by its creator when the lead cannot reach the project, since
+ * naming a lead grants nothing): reminders that go into the morning digest, so nobody is
  * messaged one by one. Projects from before these presets do not get them.
  */
 export const projectPresetAutomations: Array<{ preset: string; automation: z.input<typeof automationInputSchema> }> = [

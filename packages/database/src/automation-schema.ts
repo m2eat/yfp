@@ -1,6 +1,6 @@
 import { sql } from 'drizzle-orm';
 import { bigint, boolean, check, date, foreignKey, index, integer, jsonb, pgTable, text, timestamp, unique, uuid } from 'drizzle-orm/pg-core';
-import type { AutomationAction, AutomationConditions, AutomationTrigger } from '@yfp/contracts';
+import type { AutomationAction, AutomationConditions, AutomationRunStep, AutomationTrigger } from '@yfp/contracts';
 import { issues, people, projects } from './schema.js';
 
 /** A rule that runs as its owner: a trigger (schedule or events), optional conditions and one to five actions run in order. */
@@ -45,6 +45,8 @@ export const automationRuns = pgTable('automation_runs', {
   runId: uuid('run_id'),
   status: text().$type<'running' | 'succeeded' | 'failed' | 'cancelled' | 'skipped'>().notNull(),
   detail: text().notNull().default(''),
+  /** Each action of the run in order: its result, why, the work item it acted on and a refused transition's conditions. */
+  steps: jsonb().$type<AutomationRunStep[]>().notNull().default(sql`'[]'::jsonb`),
   startedAt: timestamp('started_at', { withTimezone: true, mode: 'string' }).notNull().defaultNow(),
 }, table => [
   check('automation_runs_status', sql`${table.status} in ('running','succeeded','failed','cancelled','skipped')`),

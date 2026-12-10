@@ -57,6 +57,18 @@ export function dueMoment(trigger: Pick<AutomationDueTrigger, 'offsetDays' | 're
 }
 
 /**
+ * The first day on or after `from` a time trigger comes due for a basis date, or null when it never will again (its one
+ * day has passed, without a repeat). The same days as `dueMoment`.
+ */
+export function nextDueDate(trigger: Pick<AutomationDueTrigger, 'offsetDays' | 'repeatEveryDays' | 'skipNonWorkingDays'>, basis: string, from: string): string | null {
+  let moment = shiftDate(basis, trigger.offsetDays, trigger.skipNonWorkingDays);
+  if (moment >= from) return moment;
+  if (!trigger.repeatEveryDays) return null;
+  for (let step = 0; step < 5000 && moment < from; step += 1) moment = shiftDate(moment, trigger.repeatEveryDays, trigger.skipNonWorkingDays);
+  return moment >= from ? moment : null;
+}
+
+/**
  * How far from today a basis date can lie and still come due today, in calendar days, for narrowing the scan: a working
  * day is at most 3 calendar days (over a weekend), and the reminder of a move by 0 can step back 2.
  */

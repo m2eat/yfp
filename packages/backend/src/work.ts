@@ -2279,11 +2279,7 @@ export class WorkService {
       await this.requireWritableProject(actor, issue.projectId, true, tx);
       assertIssueNotFrozen(issue);
       if (issue.rowVersion !== parsed.version) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
-      await this.assertIssueRolesEligible(tx, actor.tenantId, issue.projectId, parsed);
-      if (parsed.priority && parsed.priority !== issue.priority) await this.assertPriorityEnabled(tx, actor.tenantId, issue.projectId, parsed.priority);
-      if (parsed.kind && parsed.kind !== issue.kind) await this.assertKindEnabled(tx, actor.tenantId, issue.projectId, parsed.kind);
-      if (parsed.moduleId && parsed.moduleId !== issue.moduleId) await this.requireActiveModule(tx, actor.tenantId, issue.projectId, parsed.moduleId);
-      if (parsed.milestoneId && parsed.milestoneId !== issue.milestoneId) await this.requireOpenMilestone(tx, actor.tenantId, issue.projectId, parsed.milestoneId);
+      await this.assertIssueValuesAllowed(tx, actor, issue, parsed);
       const [updated] = await tx.update(issues).set({
         moduleId: parsed.moduleId === undefined ? issue.moduleId : parsed.moduleId,
         milestoneId: parsed.milestoneId === undefined ? issue.milestoneId : parsed.milestoneId,
@@ -2315,6 +2311,32 @@ export class WorkService {
     });
     await this.requestManagementScan(actor, updatedIssue.projectId, `issue:${updatedIssue.id}:updated:${updatedIssue.rowVersion}`);
     return updatedIssue;
+  }
+
+  /** Whether the changed values are allowed now, as `updateIssue` checks them before writing. */
+  private async assertIssueValuesAllowed(tx: Transaction, actor: Actor, issue: IssueRecord, parsed: IssueUpdateInput): Promise<void> {
+    await this.assertIssueRolesEligible(tx, actor.tenantId, issue.projectId, parsed);
+    if (parsed.priority && parsed.priority !== issue.priority) await this.assertPriorityEnabled(tx, actor.tenantId, issue.projectId, parsed.priority);
+    if (parsed.kind && parsed.kind !== issue.kind) await this.assertKindEnabled(tx, actor.tenantId, issue.projectId, parsed.kind);
+    if (parsed.moduleId && parsed.moduleId !== issue.moduleId) await this.requireActiveModule(tx, actor.tenantId, issue.projectId, parsed.moduleId);
+    if (parsed.milestoneId && parsed.milestoneId !== issue.milestoneId) await this.requireOpenMilestone(tx, actor.tenantId, issue.projectId, parsed.milestoneId);
+  }
+
+  /**
+   * Throws what `updateIssue` would refuse the change for (who may make it, and its values), without the version check.
+   * Adding a free label writes it to the project's library, so callers that must change nothing run this in a
+   * transaction they roll back (an automation dry run does).
+   */
+  async checkIssueUpdate(actor: Actor, issueId: string, input: Omit<IssueUpdateInput, 'version'>): Promise<void> {
+    const parsed = issueUpdateInputSchema.parse({ ...input, version: 1 });
+    await tenantTransaction(this.runtime, actor, 'work', 'work.check_issue_update', async tx => {
+      const [issue] = await tx.select().from(issues).where(and(eq(issues.tenantId, actor.tenantId), eq(issues.id, issueId)));
+      if (!issue) throw new DomainError(404, 'ISSUE_NOT_FOUND', '任务不存在');
+      await this.requireWritableProject(actor, issue.projectId, true, tx);
+      assertIssueNotFrozen(issue);
+      await this.assertIssueValuesAllowed(tx, actor, issue, parsed);
+      if (parsed.labels) await this.resolveLabels(tx, actor.tenantId, issue.projectId, parsed.labels, issue.labels);
+    });
   }
 
   /**
@@ -2943,7 +2965,9 @@ export class WorkService {
    * now, as `checkTransition` judges it with nothing carried yet, so the entry note, fields and handler show as missing.
    * When the user may not make the move at all, `refusal` says why. Changes nothing; code evidence is as stored.
    */
-  async checkIssueTransition(actor: Actor, issueId: string, query: TransitionCheckQuery): Promise<TransitionCheckView> {
+  async checkIssueTransition(
+    actor: Actor, issueId: string, query: TransitionCheckQuery, carry?: { note: string; via: StatusChangeVia },
+  ): Promise<TransitionCheckView> {
     const parsed = transitionCheckQuerySchema.parse(query);
     await this.getIssue(actor, issueId);
     return tenantTransaction(this.runtime, actor, 'work', 'work.check_transition', async tx => {
@@ -2958,7 +2982,9 @@ export class WorkService {
       const refusal = denied !== null ? { code: deniedCode ?? 'ISSUE_UPDATE_DENIED', message: denied }
         : target.id === issue.statusId ? { code: 'STATUS_UNCHANGED', message: '工作项已处于该状态' }
           : reason !== null || action === null ? { code: 'TRANSITION_REFUSED', message: reason ?? '不能进行这个流转' } : null;
-      const check = await this.checkTransition(tx, actor, issue, { status: target, manager, input: { via: 'ui' }, storedEvidence: true });
+      // `carry`: what a move made elsewhere (an automation) would carry, judged as that move would be.
+      const input = carry ? { handoff: { note: carry.note }, note: carry.note, via: carry.via } : { via: 'ui' as const };
+      const check = await this.checkTransition(tx, actor, issue, { status: target, manager, input, storedEvidence: true });
       return {
         ...check, issueId: issue.id, version: issue.rowVersion, stage: target.stage, statusId: target.id, statusName: target.name, refusal,
         allowed: check.allowed && refusal === null,

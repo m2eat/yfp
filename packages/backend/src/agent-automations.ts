@@ -72,6 +72,10 @@ export function createAutomationCommands(automations: AutomationService): Comman
 }
 
 const listInputSchema = z.object({}).strict();
+const explainInputSchema = z.object({
+  automationId: z.uuid().describe('自动化 id，来自 agent_list_automations'),
+  issueId: z.uuid().optional().describe('想知道“为什么没对这条工作项触发或失败”时给出工作项 id'),
+}).strict();
 /**
  * What the Agent fills in. Kept smaller than the form's input, because every tool's schema is sent, and counted
  * against the context, on every run in these scopes.
@@ -110,6 +114,35 @@ export function automationAgentTools(automations: AutomationService, commands: C
             id: item.id, name: item.name, project: item.projectName, trigger: describeTrigger(item.trigger, timeZone), actions: describeActions(item.actions),
             enabled: item.enabled, locked: item.locked, pausedReason: item.pausedReason, nextRunAt: item.nextRunAt, costUsd30d: item.usage30d.costUsd,
           })),
+        };
+      },
+    },
+    {
+      name: 'agent_explain_automation',
+      contractVersion: CONTRACT_VERSION,
+      action: 'explain_automation',
+      scopes: [...SCOPES],
+      description: '只读：解释用户自己的某条自动化为什么没触发或为什么失败。依据规则状态（关闭、暂停、被管理员停用）、最近的运行记录（逐步结果与门禁原因），以及对指定工作项的试运行（触发是否适用、哪条条件不满足、哪一步会失败）。试运行不写数据、不发通知、不调 Webhook、不运行模型。按 reasons 逐条向用户说明，并给出可做的调整。',
+      inputSchema: explainInputSchema,
+      available: allowed,
+      execute: async (context: AgentToolContext, input: unknown) => {
+        const parsed = explainInputSchema.parse(input);
+        const explained = await automations.explain(context.actor, parsed.automationId, parsed.issueId ?? null);
+        await context.checkpoint();
+        const dryRun = explained.dryRun;
+        return {
+          automation: explained.automation,
+          reasons: explained.reasons,
+          recentRuns: explained.recentRuns.map(run => ({
+            startedAt: run.startedAt, status: run.status,
+            steps: run.steps.length > 0 ? run.steps.map(step => ({ index: step.index, kind: step.kind, result: step.result, reason: step.reason, issue: step.issue?.key ?? null, blockers: step.blockers.map(blocker => blocker.message) })) : undefined,
+            detail: run.steps.length > 0 ? undefined : run.detail,
+          })),
+          dryRun: dryRun ? {
+            verdict: dryRun.verdict, summary: dryRun.summary, issue: dryRun.issue?.key ?? null, trigger: dryRun.trigger,
+            unmetConditions: dryRun.conditions.filter(check => !check.met),
+            steps: dryRun.steps.map(step => ({ index: step.index, kind: step.kind, result: step.result, reason: step.reason, changes: step.changes, blockers: step.blockers.map(blocker => blocker.message) })),
+          } : null,
         };
       },
     },

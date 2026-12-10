@@ -249,16 +249,16 @@ describe('field change triggers', () => {
 });
 
 describe('preset rules of new projects', () => {
-  it('gives a new project the two reminders, owned by its lead and not counted toward their limit; existing projects get none', async () => {
+  it('gives a new project the two reminders, owned by its lead (here its creator) and not counted toward their limit; existing projects get none', async () => {
     const f = await fixture();
     expect(await runtime.db.select().from(automations).where(eq(automations.projectId, f.projectId))).toEqual([]);
     const created = await backend.get('administration').createProject(f.admin, {
-      teamId: f.teamId, parentId: null, name: '新项目', description: '', leadId: f.manager.personId,
+      teamId: f.teamId, parentId: null, name: '新项目', description: '',
     });
     const presets = await runtime.db.select().from(automations).where(eq(automations.projectId, created.id)).orderBy(asc(automations.name));
     expect(presets.map(row => ({ name: row.name, owner: row.ownerId, preset: row.preset, enabled: row.enabled }))).toEqual([
-      { name: '承诺截止前 1 天提醒处理人', owner: f.manager.personId, preset: 'committed-due-soon', enabled: true },
-      { name: '超期后每 2 天提醒处理人和项目负责人', owner: f.manager.personId, preset: 'committed-overdue', enabled: true },
+      { name: '承诺截止前 1 天提醒处理人', owner: f.admin.personId, preset: 'committed-due-soon', enabled: true },
+      { name: '超期后每 2 天提醒处理人和项目负责人', owner: f.admin.personId, preset: 'committed-overdue', enabled: true },
     ].sort((a, b) => a.name.localeCompare(b.name)));
     expect(presets.map(row => row.trigger)).toEqual(expect.arrayContaining([
       { kind: 'due', basis: 'committedDueAt', statusId: null, stage: null, offsetDays: -1, repeatEveryDays: null, skipNonWorkingDays: true },
@@ -266,16 +266,16 @@ describe('preset rules of new projects', () => {
     ]));
     expect(presets.every(row => row.actions.every(action => action.kind === 'notify' && action.digest))).toBe(true);
     // The lead still has their own 20.
-    const own = await service().list(f.manager);
+    const own = await service().list(f.admin);
     expect(own.map(view => view.name)).toEqual(expect.arrayContaining(presets.map(row => row.name)));
     expect(own.filter(view => view.preset).map(view => view.preset).sort()).toEqual(['committed-due-soon', 'committed-overdue']);
     for (let index = 0; index < 20; index += 1) {
-      await service().create(f.manager, {
-        name: `规则 ${index}`, projectId: f.projectId, trigger: { kind: 'event', types: ['work.create_issue'] }, actions: [{ kind: 'labels', add: ['新'] }],
+      await service().create(f.admin, {
+        name: `规则 ${index}`, projectId: created.id, trigger: { kind: 'event', types: ['work.create_issue'] }, actions: [{ kind: 'labels', add: ['新'] }],
       });
     }
-    await expect(service().create(f.manager, {
-      name: '第 21 条', projectId: f.projectId, trigger: { kind: 'event', types: ['work.create_issue'] }, actions: [{ kind: 'labels', add: ['新'] }],
+    await expect(service().create(f.admin, {
+      name: '第 21 条', projectId: created.id, trigger: { kind: 'event', types: ['work.create_issue'] }, actions: [{ kind: 'labels', add: ['新'] }],
     })).rejects.toMatchObject({ code: 'AUTOMATION_LIMIT' });
     await runtime.db.delete(automations).where(inArray(automations.id, presets.map(row => row.id)));
   });

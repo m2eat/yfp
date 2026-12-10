@@ -248,6 +248,20 @@ export class AdministrationController {
     return this.automations.runs(this.auth.requireActor(request), idSchema.parse(id), query);
   }
 
+  /** A dry run of a rule not saved yet, on one work item: nothing is written, sent or run. */
+  @Post('automations/dry-run')
+  @HttpCode(200)
+  dryRunDraftAutomation(@Req() request: Request, @Body() body: unknown) {
+    return this.automations.dryRun(this.auth.requireActor(request), null, body);
+  }
+
+  /** A dry run of a saved rule (or draft edits of it) on one work item: nothing is written, sent or run. */
+  @Post('automations/:id/dry-run')
+  @HttpCode(200)
+  dryRunAutomation(@Req() request: Request, @Param('id') id: unknown, @Body() body: unknown) {
+    return this.automations.dryRun(this.auth.requireActor(request), idSchema.parse(id), body);
+  }
+
   @Post('automations/:id/run')
   runAutomation(@Req() request: Request, @Param('id') id: unknown) {
     return this.automations.runNow(this.auth.requireActor(request), idSchema.parse(id));

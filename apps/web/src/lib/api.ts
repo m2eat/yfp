@@ -47,6 +47,7 @@ import type {
   AdminAutomationView, AdminManagementPolicyView,
   AutomationAdminAction,
   AutomationRunPage,
+  AutomationDryRunView,
   ScheduledJobSettingsInput,
   ScheduledJobView,
   AgentPolicyInput,
@@ -239,6 +240,9 @@ export const api = {
     write<AutomationView>("PUT", `/automations/${id}`, csrfToken, input),
   removeAutomation: (id: string, csrfToken: string) => request<void>(`/automations/${id}`, { method: "DELETE", csrfToken }),
   runAutomation: (id: string, csrfToken: string) => write<AutomationView>("POST", `/automations/${id}/run`, csrfToken),
+  /** What a rule (saved, or a draft when `id` is null or `automation` is given) would do to one work item; changes nothing. */
+  dryRunAutomation: (id: string | null, csrfToken: string, input: { issueId: string | null; automation?: AutomationInput }) =>
+    write<AutomationDryRunView>("POST", id ? `/automations/${id}/dry-run` : "/automations/dry-run", csrfToken, input),
   automationRuns: (id: string, query: { status?: string; cursor?: string }) => {
     const params = new URLSearchParams(Object.entries(query).filter((entry): entry is [string, string] => Boolean(entry[1])));
     return request<AutomationRunPage>(`/automations/${id}/runs${params.size > 0 ? `?${params}` : ""}`);

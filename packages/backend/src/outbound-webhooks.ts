@@ -122,6 +122,20 @@ export class OutboundWebhookService {
       .where(and(eq(outboundWebhooks.tenantId, actor.tenantId), eq(outboundWebhooks.enabled, true))).orderBy(outboundWebhooks.createdAt);
   }
 
+  /** Where an automation's webhook action would post, by name and host, without sending; null when it is gone. */
+  async automationTarget(tenantId: string, webhookId: string): Promise<{ name: string; host: string | null; enabled: boolean } | null> {
+    const [hook] = await this.runtime.db.select({ name: outboundWebhooks.name, url: outboundWebhooks.url, enabled: outboundWebhooks.enabled }).from(outboundWebhooks)
+      .where(and(eq(outboundWebhooks.tenantId, tenantId), eq(outboundWebhooks.id, webhookId)));
+    if (!hook) return null;
+    let host: string | null = null;
+    try {
+      host = new URL(hook.url).host;
+    } catch {
+      host = null;
+    }
+    return { name: hook.name, host, enabled: hook.enabled };
+  }
+
   /**
    * Posts an automation's message to one endpoint, signed like event deliveries (`x-yfp-event: automation.webhook`).
    * Sent once, right away; a failure is the automation step's failure, recorded in its run, not retried.

@@ -18,6 +18,7 @@ import { api } from "@/lib/api";
 import { formatDateTime } from "@/lib/format";
 import { focusFirstInvalidField, modalBodyStyle } from "@/lib/form";
 import { AutomationRunsDialog } from "@/components/automation-runs-dialog";
+import { AutomationDryRunPanel } from "@/components/automation-dry-run";
 import { actionsText, eventOptions, runStatus, triggerText, usageText, weekdayNames } from "@/lib/automation-format";
 import "@/pages/automations-page.css";
 
@@ -158,8 +159,10 @@ function DueTriggerFields({ values, statusOptions, names }: {
   </>;
 }
 
-function AutomationForm({ draft, saving, error, onCancel, onSubmit }: {
+function AutomationForm({ draft, saving, error, onCancel, onSubmit, automation }: {
   draft: Draft; saving: boolean; error: string | null; onCancel: () => void; onSubmit: (input: AutomationInput) => void;
+  /** The saved rule being edited, if any: a dry run then counts its own runs and keeps its on or off. */
+  automation?: AutomationView;
 }) {
   const { workContext } = useWorkspace();
   const projects = workContext?.projects ?? [];
@@ -208,6 +211,15 @@ function AutomationForm({ draft, saving, error, onCancel, onSubmit }: {
         <Form.Slot label="动作">
           <ActionListEditor actions={actions} onChange={setActions} projectId={projectId || null} timed={!event} />
         </Form.Slot>
+        <Form.Slot label="试运行">
+          <AutomationDryRunPanel automationId={automation?.id} buildInput={() => {
+            const values = formState.values ?? {};
+            const reason = missingChoice(values, actions, fields);
+            if (reason) throw new Error(reason);
+            const input = toInput(values, actions, fields);
+            return automation ? { ...input, enabled: automation.enabled } : input;
+          }} key={projectId} projectId={projectId || null} timed={!event} />
+        </Form.Slot>
         {missing ? <Banner bordered description={missing} fullMode={false} type="warning" /> : null}
         {error ? <Banner bordered description={error} fullMode={false} type="danger" /> : null}
         <div className="flex justify-end gap-2">
@@ -248,7 +260,7 @@ function AutomationDialog({ automation }: { automation?: AutomationView }) {
           <strong>{template.title}</strong><span>{template.description}</span>
         </button>)}
         <Button onClick={() => setDraft(toDraft(blank))} theme="borderless">从空白开始</Button>
-      </div> : <AutomationForm draft={draft} error={error} key={JSON.stringify(draft)} onCancel={() => setOpen(false)} onSubmit={(input) => { setError(null); save.mutate(input); }} saving={save.isPending} />}
+      </div> : <AutomationForm automation={automation} draft={draft} error={error} key={JSON.stringify(draft)} onCancel={() => setOpen(false)} onSubmit={(input) => { setError(null); save.mutate(input); }} saving={save.isPending} />}
     </Modal>
   </>;
 }
@@ -292,7 +304,10 @@ function AutomationCard({ automation }: { automation: AutomationView }) {
       </div>
     </header>
     <p className="automation-card__action">{actionsText(automation.actions, names)}</p>
-    {automation.pausedReason ? <Banner bordered closeIcon={null} description={automation.pausedReason} fullMode={false} type="warning" /> : null}
+    {automation.pausedReason ? <Banner bordered closeIcon={null} description={!automation.enabled && !automation.locked
+      ? <span className="flex flex-wrap items-center gap-2"><span>{automation.pausedReason}{automation.pausedReason.includes("自动暂停") ? "。原因消除后（例如重新获得项目权限）可以恢复。" : ""}</span>
+        <Button loading={toggle.isPending} onClick={() => toggle.mutate()} size="small">恢复运行</Button></span>
+      : automation.pausedReason} fullMode={false} type="warning" /> : null}
     {automation.runs.length > 0 ? <ul className="automation-card__runs">
       {automation.runs.slice(0, 5).map((runRow) => <li key={runRow.id}>
         <Tag color={runStatus[runRow.status].color} size="small">{runStatus[runRow.status].label}</Tag>

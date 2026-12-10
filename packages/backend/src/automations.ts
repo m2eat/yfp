@@ -3,7 +3,17 @@ import {
   AUTOMATION_MAX_CHAIN_DEPTH,
   automationActionKindLabels,
   automationAdminActionSchema,
+  automationConditionFieldLabels,
+  automationConditionOperatorLabels,
   automationConditionsSchema,
+  automationDryRunInputSchema,
+  automationDueBasisLabels,
+  automationRecipientRoleLabels,
+  describeAutomationAction,
+  issueKindLabels,
+  issuePriorityLabels,
+  issueSeverityLabels,
+  issueStageLabels,
   automationInputSchema,
   automationSetFieldLabels,
   issueRoleLabels,
@@ -26,13 +36,20 @@ import {
   type AutomationTrigger,
   type AutomationView,
   type AutomationDueTrigger,
+  type AutomationDryRunCheck,
+  type AutomationDryRunStep,
+  type AutomationDryRunView,
+  type AutomationRunStep,
+  type AutomationStepIssue,
 } from '@yfp/contracts';
 import {
   agentRunLinks, agentSessions, auditEvents, automationDigestItems, automationDueFirings, automationRuns, automations, issueStatusChanges, issues, milestones,
   people, projects, runs, tenants, type Runtime,
 } from '@yfp/database';
 import { and, desc, eq, gte, inArray, isNotNull, isNull, lt, lte, max, notInArray, or, sql } from 'drizzle-orm';
-import { basisWindow, dueMoment, DUE_FIRE_HOUR, localHour } from './automation-due.js';
+import { basisWindow, dueMoment, DUE_FIRE_HOUR, localHour, nextDueDate } from './automation-due.js';
+import { describeTrigger } from './agent-automations.js';
+import { transitionBlockedError } from './work.js';
 import { addDays, localDate } from './personal-work-buckets.js';
 import type { AccessService } from './access.js';
 import type { AgentPolicyService } from './agent-policy.js';
@@ -76,6 +93,16 @@ type DueCause = { issueId: string; issueKey: string; fireKey: string };
  * and digest reminders to one per occasion), who caused it, and whether the owner is left out of digest reminders.
  */
 type ActionSource = { issueId: string | null; sourceKey: string; actorId: string | null; excludeOwner: boolean };
+/** What one action did: its outcome in words, the work item it acted on or created (the trigger's when left out), or the Agent run it started. */
+type ActionOutcome = { text: string; issue?: AutomationStepIssue | null; runId?: string };
+/** The parts of a rule a dry run needs, from a saved rule or a draft. */
+type DryRule = Pick<Row, 'tenantId' | 'ownerId' | 'name' | 'projectId' | 'trigger' | 'conditions' | 'actions' | 'enabled' | 'lockedBy'> & { id: string | null };
+/** Thrown to roll back a dry run's transaction, carrying its result out. */
+class DryRunRollback {
+  constructor(readonly value: { conditions: AutomationDryRunCheck[]; steps: AutomationDryRunStep[] }) {}
+}
+const STEP_NOT_RUN = '前面的动作失败，未执行';
+const DRY_STEP_NOT_RUN = '前面的动作预计失败，不会执行';
 
 export { nextScheduledRun } from './automation-schedule.js';
 
@@ -89,7 +116,7 @@ export type AutomationDependencies = {
   access: AccessService;
   agentPolicy: AgentPolicyService;
   notifications: Pick<NotificationService, 'enqueueEvent'>;
-  outboundWebhooks: Pick<OutboundWebhookService, 'sendAutomation' | 'options'>;
+  outboundWebhooks: Pick<OutboundWebhookService, 'sendAutomation' | 'options' | 'automationTarget'>;
 };
 
 /**
@@ -228,8 +255,15 @@ export class AutomationService {
       detail: sql`left(case when position(${marker} in ${automationRuns.detail}) > 0 then replace(${automationRuns.detail}, ${marker}, ${detail}) else ${detail} end, 2000)`,
     })
       .where(and(eq(automationRuns.tenantId, run.tenantId), eq(automationRuns.runId, run.id), eq(automationRuns.status, 'running')))
-      .returning({ automationId: automationRuns.automationId });
+      .returning({ id: automationRuns.id, automationId: automationRuns.automationId, steps: automationRuns.steps });
     if (!settled) return;
+    // The Agent's step takes the outcome too.
+    if (settled.steps.some(step => step.kind === 'agent')) {
+      const result = run.status === 'succeeded' ? 'ok' as const : 'failed' as const;
+      await this.runtime.db.update(automationRuns).set({
+        steps: settled.steps.map(step => step.kind === 'agent' ? { ...step, result, reason: detail.slice(0, 1000) } : step),
+      }).where(eq(automationRuns.id, settled.id));
+    }
     if (run.status === 'succeeded') {
       await this.runtime.db.update(automations).set({ failures: 0 }).where(eq(automations.id, settled.automationId));
     } else if (run.status === 'failed') {
@@ -468,8 +502,8 @@ export class AutomationService {
     const owner: Actor = { tenantId: row.tenantId, personId: row.ownerId };
     // A time trigger's runs say which work item each was for.
     const about = due ? `${due.issueKey}：` : '';
-    const record = (status: 'running' | 'succeeded' | 'failed' | 'skipped', detail: string, runId: string | null = null) => this.runtime.db.insert(automationRuns).values({
-      tenantId: row.tenantId, automationId: row.id, trigger, eventId: event?.id ?? null, runId, status, detail: `${about}${detail}`.slice(0, 2000),
+    const record = (status: 'running' | 'succeeded' | 'failed' | 'skipped', detail: string, runId: string | null = null, steps: AutomationRunStep[] = []) => this.runtime.db.insert(automationRuns).values({
+      tenantId: row.tenantId, automationId: row.id, trigger, eventId: event?.id ?? null, runId, status, detail: `${about}${detail}`.slice(0, 2000), steps,
     });
     // The owner's standing is checked on every run, not only when the rule was saved.
     const ineligible = await this.ineligibility(owner, row);
@@ -484,12 +518,9 @@ export class AutomationService {
       await record('skipped', `触发它的变更已是自动化连锁引起的第 ${depth} 层，达到上限 ${AUTOMATION_MAX_CHAIN_DEPTH} 层，已停止，以免规则互相触发形成循环`);
       return;
     }
-    const dayStart = new Date(Date.now() - 24 * 60 * 60_000).toISOString();
-    const [{ count }] = await this.runtime.db.select({ count: sql<number>`count(*)` }).from(automationRuns)
-      .where(and(eq(automationRuns.automationId, row.id), gte(automationRuns.startedAt, dayStart), sql`${automationRuns.status} <> 'skipped'`)) as [{ count: number }];
-    const dailyLimit = due ? MAX_DUE_RUNS_PER_DAY : MAX_RUNS_PER_DAY;
-    if (Number(count) >= dailyLimit) {
-      await record('skipped', `24 小时内已运行 ${dailyLimit} 次，暂不再运行`);
+    const overLimit = await this.dailyLimitReached(row.id, due !== null);
+    if (overLimit) {
+      await record('skipped', `${overLimit}，暂不再运行`);
       return;
     }
     // Skipped, not paused: it runs again by itself once older runs leave the 30-day window.
@@ -507,41 +538,59 @@ export class AutomationService {
       // reaches the owner too when a role names them (a project's lead hears of overdue work in their own project).
       excludeOwner: !due,
     };
+    const subject = issueId ? await this.issueRef(row.tenantId, issueId) : null;
     const outcomes: string[] = [];
+    const steps: AutomationRunStep[] = [];
     let runId: string | null = null;
     let failure: unknown = null;
-    for (const action of row.actions) {
+    for (const [index, action] of row.actions.entries()) {
       try {
         // Every event the action leads to carries this rule and its depth, so a chain of rules can be cut off.
         const outcome = await withAutomationCause({ automationId: row.id, depth: depth + 1 }, () => this.runAction(owner, row, action, event, source, due));
-        if (typeof outcome === 'string') outcomes.push(outcome);
-        else {
-          runId = outcome.runId;
-          outcomes.push(agentRunMarker(outcome.runId));
-        }
+        const text = outcome.runId ? agentRunMarker(outcome.runId) : outcome.text;
+        if (outcome.runId) runId = outcome.runId;
+        outcomes.push(text);
+        steps.push(runStep(index, action, 'ok', text, outcome.issue === undefined ? subject : outcome.issue));
       } catch (error) {
         failure = error;
         outcomes.push(failureText(error));
+        steps.push(runStep(index, action, 'failed', failureText(error), subject, blockersOf(error)));
         break;
       }
     }
+    for (let index = steps.length; index < row.actions.length; index += 1) steps.push(runStep(index, row.actions[index]!, 'skipped', STEP_NOT_RUN, subject));
     const detail = stepsDetail(row.actions, outcomes, failure !== null);
     await this.runtime.db.update(automations).set({ lastRunAt: new Date().toISOString(), ...(failure || runId ? {} : { failures: 0 }) })
       .where(eq(automations.id, row.id));
     if (failure) {
-      await record('failed', detail);
+      await record('failed', detail, null, steps);
       await this.recordFailure(row.id, failureText(failure));
       if (!(failure instanceof DomainError) && !(failure instanceof z.ZodError)) throw failure;
       return;
     }
     // With an Agent task the outcome is known only when its run settles; see onRunSettled.
-    await record(runId ? 'running' : 'succeeded', detail, runId);
+    await record(runId ? 'running' : 'succeeded', detail, runId, steps);
+  }
+
+  /** Why the rule has run as often as it may in 24 hours, or null. */
+  private async dailyLimitReached(automationId: string, perIssue: boolean): Promise<string | null> {
+    const dayStart = new Date(Date.now() - 24 * 60 * 60_000).toISOString();
+    const [{ count }] = await this.runtime.db.select({ count: sql<number>`count(*)` }).from(automationRuns)
+      .where(and(eq(automationRuns.automationId, automationId), gte(automationRuns.startedAt, dayStart), sql`${automationRuns.status} <> 'skipped'`)) as [{ count: number }];
+    const dailyLimit = perIssue ? MAX_DUE_RUNS_PER_DAY : MAX_RUNS_PER_DAY;
+    return Number(count) >= dailyLimit ? `24 小时内已运行 ${dailyLimit} 次` : null;
+  }
+
+  /** A work item's id and number, for the steps of a run; null when it is gone. */
+  private async issueRef(tenantId: string, issueId: string): Promise<AutomationStepIssue | null> {
+    const [issue] = await this.runtime.db.select({ id: issues.id, key: issues.key }).from(issues).where(and(eq(issues.tenantId, tenantId), eq(issues.id, issueId)));
+    return issue ?? null;
   }
 
   /** One action of a rule, as its owner; returns what it did, or the Agent run it started. */
   private async runAction(
     owner: Actor, row: Row, action: AutomationAction, event: DomainEvent | null, source: ActionSource, due: DueCause | null,
-  ): Promise<string | { runId: string }> {
+  ): Promise<ActionOutcome> {
     const issueId = source.issueId;
     const via = { kind: 'automation' as const, automationId: row.id };
     const commands = () => {
@@ -553,15 +602,15 @@ export class AutomationService {
       return this.deps.work.getIssue(owner, issueId);
     };
     switch (action.kind) {
-      case 'notify': return this.notify(owner, row, action, source);
-      case 'agent': return { runId: await this.runAgent(owner, row, action, event, due) };
+      case 'notify': return { text: await this.notify(owner, row, action, source) };
+      case 'agent': return { text: '', runId: await this.runAgent(owner, row, action, event, due) };
       case 'webhook': {
         const issue = issueId ? await this.deps.work.getIssue(owner, issueId) : null;
-        return this.deps.outboundWebhooks.sendAutomation(row.tenantId, action.webhookId, {
+        return { text: await this.deps.outboundWebhooks.sendAutomation(row.tenantId, action.webhookId, {
           automation: { id: row.id, name: row.name },
           event: event ? { id: event.id, type: event.type, subject: event.subject } : null,
           issue: issue ? { id: issue.id, key: issue.key, title: issue.title, projectId: issue.projectId, stage: issue.status, statusId: issue.statusId, status: issue.statusName } : null,
-        });
+        }) };
       }
       case 'create_issue': {
         const trigger = issueId ? await this.deps.work.getIssue(owner, issueId) : null;
@@ -577,21 +626,21 @@ export class AutomationService {
             parentId: action.asChild ? trigger!.id : null,
           },
         }, via);
-        return `已新建 ${result.key}「${result.title}」${action.asChild ? `，作为 ${trigger!.key} 的子项` : ''}`;
+        return { text: `已新建 ${result.key}「${result.title}」${action.asChild ? `，作为 ${trigger!.key} 的子项` : ''}`, issue: { id: result.id, key: result.key } };
       }
       case 'set_field': {
         const issue = await needIssue();
         const label = automationSetFieldLabels[action.field];
-        if (issue[action.field] === action.value) return `${label}已是目标值，无需改动`;
+        if (issue[action.field] === action.value) return { text: `${label}已是目标值，无需改动` };
         await commands().execute(owner, 'work.update_issue', { issueId: issue.id, changes: { version: issue.rowVersion, [action.field]: action.value } }, via);
-        return `已修改${label}`;
+        return { text: `已修改${label}` };
       }
       case 'labels': {
         const issue = await needIssue();
         const labels = mergeLabels(issue.labels, action.add, action.remove);
-        if (labels.length === issue.labels.length && labels.every((label, index) => label === issue.labels[index])) return '标签已符合，无需改动';
+        if (sameLabels(labels, issue.labels)) return { text: '标签已符合，无需改动' };
         await commands().execute(owner, 'work.update_issue', { issueId: issue.id, changes: { version: issue.rowVersion, labels } }, via);
-        return [action.add.length ? `加上 ${action.add.join('、')}` : '', action.remove.length ? `去掉 ${action.remove.join('、')}` : ''].filter(Boolean).join('，');
+        return { text: labelsText(action, '加上', '去掉') };
       }
       case 'assign_role': {
         const issue = await needIssue();
@@ -599,13 +648,13 @@ export class AutomationService {
         const personId = action.useDefaultRule ? await this.deps.work.defaultRolePerson(owner, issue.id, action.role) : action.personId;
         if (!personId) throw new DomainError(409, 'AUTOMATION_NO_DEFAULT_HANDLER', `默认处理人规则没有为该工作项找到合适的${issueRoleLabels[action.role]}`);
         const name = await this.personName(owner.tenantId, personId);
-        if (issue[field] === personId) return `${issueRoleLabels[action.role]}已是${name}，无需改动`;
+        if (issue[field] === personId) return { text: `${issueRoleLabels[action.role]}已是${name}，无需改动` };
         await commands().execute(owner, 'work.update_issue', { issueId: issue.id, changes: { version: issue.rowVersion, [field]: personId } }, via);
-        return `已把${issueRoleLabels[action.role]}设为${name}`;
+        return { text: `已把${issueRoleLabels[action.role]}设为${name}` };
       }
       case 'transition': {
         const issue = await needIssue();
-        if (issue.statusId === action.statusId) return `已在「${issue.statusName}」，无需流转`;
+        if (issue.statusId === action.statusId) return { text: `已在「${issue.statusName}」，无需流转` };
         const target = (await this.deps.work.listStatuses(owner, issue.projectId)).find(status => status.id === action.statusId);
         if (!target || target.archived) throw new DomainError(409, 'AUTOMATION_TRANSITION_TARGET_MISSING', '目标状态已不存在或已停用');
         const note = action.note ?? `由自动化「${row.name}」流转`;
@@ -618,7 +667,7 @@ export class AutomationService {
         } else {
           throw new DomainError(409, 'AUTOMATION_TRANSITION_TARGET_INVALID', `自动化不能把工作项流转到「${target.name}」`);
         }
-        return `已从「${issue.statusName}」流转到「${target.name}」`;
+        return { text: `已从「${issue.statusName}」流转到「${target.name}」` };
       }
     }
   }
@@ -632,7 +681,7 @@ export class AutomationService {
    * Why an Agent automation's 30-day cost cap stops it now, or null. A run's cost counts once it settles, so a run
    * already in progress can take it past the cap.
    */
-  private async budgetReached(row: Row): Promise<string | null> {
+  private async budgetReached(row: Pick<Row, 'id' | 'actions'>): Promise<string | null> {
     const agent = agentAction(row.actions);
     if (agent?.budgetUsd == null) return null;
     const spent = (await this.usage([row.id])).get(row.id)?.costUsd ?? 0;
@@ -731,6 +780,441 @@ export class AutomationService {
       }
     }
     return null;
+  }
+
+  /**
+   * What a rule would do to one work item now, without doing it: whether its trigger is about the item, each condition,
+   * whether its owner may run it, and each action's expected change, the first expected failure stopping the rest.
+   * `id` is a saved rule of the caller's, optionally with draft edits in `input.automation`; null tries an unsaved draft.
+   *
+   * Nothing is written, sent or run. The checks are the actions' own (permissions, values, gates) run as the owner, all
+   * inside one transaction that is always rolled back, so a check that writes as a side effect (a new free label) leaves
+   * nothing behind. Notices, webhooks and Agent tasks are only described, never called.
+   */
+  async dryRun(actor: Actor, id: string | null, input: unknown, now = new Date()): Promise<AutomationDryRunView> {
+    const { issueId, automation } = automationDryRunInputSchema.parse(input ?? {});
+    let rule: DryRule;
+    if (id) {
+      const [row] = await this.runtime.db.select().from(automations)
+        .where(and(eq(automations.tenantId, actor.tenantId), eq(automations.id, id), eq(automations.ownerId, actor.personId)));
+      if (!row) throw new DomainError(404, 'AUTOMATION_NOT_FOUND', '自动化不存在');
+      rule = row;
+      if (automation !== undefined) {
+        const parsed = automationInputSchema.parse(automation);
+        await this.assertAllowed(actor, parsed);
+        rule = { ...row, name: parsed.name, projectId: parsed.projectId, trigger: parsed.trigger, conditions: parsed.conditions, actions: parsed.actions, enabled: parsed.enabled };
+      }
+    } else {
+      if (automation === undefined) throw new DomainError(400, 'AUTOMATION_DRY_RUN_RULE_REQUIRED', '请提供要试运行的规则');
+      const parsed = automationInputSchema.parse(automation);
+      await this.assertAllowed(actor, parsed);
+      rule = {
+        id: null, tenantId: actor.tenantId, ownerId: actor.personId, name: parsed.name, projectId: parsed.projectId, trigger: parsed.trigger,
+        conditions: parsed.conditions, actions: parsed.actions, enabled: parsed.enabled, lockedBy: null,
+      };
+    }
+    const timed = isTimedTrigger(rule.trigger);
+    if (!timed && !issueId) throw new DomainError(400, 'AUTOMATION_DRY_RUN_ISSUE_REQUIRED', '请选择一条工作项来试运行');
+    // The caller must be able to read the work item; a scheduled rule has none to act on.
+    const view = issueId && !timed ? await this.deps.work.getIssue(actor, issueId) : null;
+    const [issueRow] = view ? await this.runtime.db.select().from(issues).where(and(eq(issues.tenantId, actor.tenantId), eq(issues.id, view.id))) : [];
+    const owner: Actor = { tenantId: rule.tenantId, personId: rule.ownerId };
+    const timeZone = await this.timeZone(rule.tenantId);
+    const trigger = await this.dryRunTrigger(rule, issueRow ?? null, timeZone, now);
+    const ineligible = await this.ineligibility(owner, rule);
+    const limits: string[] = [];
+    if (rule.lockedBy) limits.push('已被管理员停用，解除前不会运行');
+    else if (!rule.enabled) limits.push('规则未启用，启用后才会运行');
+    if (rule.id) {
+      const overLimit = await this.dailyLimitReached(rule.id, rule.trigger.kind === 'due');
+      if (overLimit) limits.push(`${overLimit}，暂不再运行`);
+      const overBudget = await this.budgetReached({ id: rule.id, actions: rule.actions });
+      if (overBudget) limits.push(`${overBudget}，暂不运行`);
+    }
+    let conditions: AutomationDryRunCheck[] = [];
+    let steps: AutomationDryRunStep[];
+    if (ineligible) {
+      steps = rule.actions.map((action, index) => ({
+        ...runStep(index, action, 'skipped', `${ineligible}，不会执行`, view ? { id: view.id, key: view.key } : null), ...dryExtras(action),
+      }));
+    } else {
+      try {
+        await tenantTransaction(this.runtime, owner, 'agent', 'automation.dry_run', async () => {
+          throw new DryRunRollback(await this.simulate(owner, rule, issueRow ?? null, view));
+        });
+        throw new Error('Dry run did not roll back');
+      } catch (error) {
+        if (!(error instanceof DryRunRollback)) throw error;
+        ({ conditions, steps } = error.value);
+      }
+    }
+    const conditionsMet = conditions.every(check => check.met);
+    const failed = steps.find(step => step.result === 'failed');
+    const skipReason = ineligible ? `${ineligible}，运行时会被自动暂停` : !trigger.applies ? trigger.detail
+      : !conditionsMet ? `条件不满足：${conditions.filter(check => !check.met).map(check => check.label).join('；')}` : limits[0] ?? null;
+    const verdict = skipReason ? 'skip' as const : failed ? 'fail' as const : 'run' as const;
+    const later = failed ? steps.length - failed.index : 0;
+    const summary = skipReason ? `不会运行：${skipReason}${ineligible ? '' : '。下面是条件满足时各动作的预期结果'}`
+      : failed ? `第 ${failed.index} 步「${automationActionKindLabels[failed.kind]}」预计失败：${failed.reason}${later > 0 ? `；之后 ${later} 步不会执行` : ''}`
+        : `会按顺序执行 ${steps.length} 个动作，预计都能成功`;
+    const ownerName = await this.personName(rule.tenantId, rule.ownerId);
+    return {
+      automationId: rule.id, name: rule.name, issue: view ? { id: view.id, key: view.key, title: view.title } : null,
+      owner: { id: rule.ownerId, name: ownerName }, eligibility: { ok: !ineligible, reason: ineligible },
+      trigger, conditions, conditionsMet, limits, steps, verdict, summary,
+    };
+  }
+
+  /** Whether the trigger is about the work item and, for a work-item time trigger, the date it counts from and when it next comes due. */
+  private async dryRunTrigger(rule: DryRule, issue: IssueRow | null, timeZone: string, now: Date): Promise<AutomationDryRunView['trigger']> {
+    const trigger = rule.trigger;
+    const described = describeTrigger(trigger, timeZone);
+    if (isTimedTrigger(trigger)) {
+      let next: Date | null = null;
+      try {
+        next = trigger.kind === 'once' ? (Date.parse(trigger.at) > now.getTime() ? new Date(trigger.at) : null) : nextTriggerRun(trigger, timeZone, now);
+      } catch {
+        next = null;
+      }
+      const when = next ? new Intl.DateTimeFormat('zh-CN', { timeZone, dateStyle: 'medium', timeStyle: 'short' }).format(next) : null;
+      return { applies: true, detail: `定时运行（${described}），不针对具体工作项${when ? `；下次 ${when}` : '；不会再运行'}`, basisDate: null, nextDate: next ? localDate(next, timeZone) : null };
+    }
+    if (!issue) return { applies: false, detail: '没有工作项', basisDate: null, nextDate: null };
+    if (trigger.kind !== 'due') {
+      return { applies: true, detail: `${described}触发；试运行按该变更刚刚发生在 ${issue.key} 上来判断`, basisDate: null, nextDate: null };
+    }
+    const basisLabel = automationDueBasisLabels[trigger.basis];
+    if (issue.status === 'done' || issue.status === 'cancelled') return { applies: false, detail: '工作项已结束，时间触发不再对它提醒', basisDate: null, nextDate: null };
+    let basis: string | null = null;
+    switch (trigger.basis) {
+      case 'targetDate': basis = issue.targetDate; break;
+      case 'plannedEnd': basis = issue.plannedEnd; break;
+      case 'committedDueAt': basis = issue.committedDueAt ? localDate(instant(issue.committedDueAt), timeZone) : null; break;
+      case 'milestoneDue': {
+        const [milestone] = issue.milestoneId ? await this.runtime.db.select({ dueDate: milestones.dueDate, status: milestones.status }).from(milestones)
+          .where(and(eq(milestones.tenantId, issue.tenantId), eq(milestones.id, issue.milestoneId))) : [];
+        if (milestone && milestone.status !== 'open') return { applies: false, detail: '工作项的里程碑已关闭，不再按它的截止日提醒', basisDate: null, nextDate: null };
+        basis = milestone?.dueDate ?? null;
+        break;
+      }
+      case 'stay': {
+        const inside = trigger.statusId ? issue.statusId === trigger.statusId : issue.status === trigger.stage;
+        if (!inside) {
+          const where = trigger.statusId ? '所选状态' : `「${issueStageLabels[trigger.stage!]}」阶段`;
+          return { applies: false, detail: `工作项现在不在${where}，停留提醒只对停在那里的工作项计算`, basisDate: null, nextDate: null };
+        }
+        const [entry] = await this.runtime.db.select({ at: max(issueStatusChanges.createdAt) }).from(issueStatusChanges).where(and(
+          eq(issueStatusChanges.tenantId, issue.tenantId), eq(issueStatusChanges.issueId, issue.id),
+          trigger.statusId ? eq(issueStatusChanges.toStatusId, trigger.statusId)
+            : and(eq(issueStatusChanges.toStage, trigger.stage!), sql`${issueStatusChanges.fromStage} is distinct from ${trigger.stage}`),
+        ));
+        basis = localDate(instant(entry?.at ?? issue.createdAt), timeZone);
+        break;
+      }
+    }
+    if (!basis) return { applies: false, detail: `工作项没有${basisLabel}，不会触发`, basisDate: null, nextDate: null };
+    const today = localDate(now, timeZone);
+    let next = nextDueDate(trigger, basis, today);
+    if (next === today && rule.id) {
+      // Today's moment may have fired already; then the next one counts.
+      const [fired] = await this.runtime.db.select({ id: automationDueFirings.id }).from(automationDueFirings)
+        .where(and(eq(automationDueFirings.automationId, rule.id), eq(automationDueFirings.issueId, issue.id), eq(automationDueFirings.fireKey, `${basis}:${today}`)));
+      if (fired) next = nextDueDate(trigger, basis, addDays(today, 1));
+    }
+    const from = trigger.basis === 'stay' ? `进入的日期为 ${basis}` : `${basisLabel}为 ${basis}`;
+    return next
+      ? { applies: true, detail: `${from}；按“${described}”，下次在 ${next} ${DUE_FIRE_HOUR}:00 起的扫描中触发`, basisDate: basis, nextDate: next }
+      : { applies: false, detail: `${from}；按“${described}”，提醒的日子已经过去且不重复，不会再触发`, basisDate: basis, nextDate: null };
+  }
+
+  /** The conditions and the actions of a dry run, as the owner, inside the dry run's transaction. */
+  private async simulate(owner: Actor, rule: DryRule, issue: IssueRow | null, view: IssueView | null): Promise<{ conditions: AutomationDryRunCheck[]; steps: AutomationDryRunStep[] }> {
+    const names = await this.dryRunNames(owner, rule, issue);
+    const nameOf = (id: string | null | undefined) => (id ? names.get(id) ?? '（未知）' : null);
+    const conditions = issue ? await this.conditionChecks(owner, rule, issue, nameOf) : [];
+    const subject = view ? { id: view.id, key: view.key } : null;
+    // The work item as the earlier actions would leave it, so a later action that changes nothing more says so.
+    const current = view ? { ...view, labels: [...view.labels] } : null;
+    const steps: AutomationDryRunStep[] = [];
+    let failed = false;
+    for (const [index, action] of rule.actions.entries()) {
+      const extras = dryExtras(action, describeAutomationAction(action, id => names.get(id)));
+      if (failed) {
+        steps.push({ ...runStep(index, action, 'skipped', DRY_STEP_NOT_RUN, subject), ...extras });
+        continue;
+      }
+      try {
+        const outcome = await this.previewAction(owner, rule, action, current, nameOf);
+        steps.push({ ...runStep(index, action, 'ok', outcome.text, outcome.issue === undefined ? subject : outcome.issue), ...extras, ...outcome.extras });
+      } catch (error) {
+        if (!(error instanceof DomainError) && !(error instanceof z.ZodError)) throw error;
+        failed = true;
+        steps.push({ ...runStep(index, action, 'failed', failureText(error), subject, blockersOf(error)), ...extras });
+      }
+    }
+    return { conditions, steps };
+  }
+
+  /** Names of the people, statuses, modules and milestones the conditions, the actions and the work item name. */
+  private async dryRunNames(owner: Actor, rule: DryRule, issue: IssueRow | null): Promise<Map<string, string>> {
+    const names = new Map<string, string>();
+    const projectId = issue?.projectId ?? rule.projectId;
+    if (projectId) {
+      const quietly = async <T>(load: () => Promise<T[]>): Promise<T[]> => {
+        try {
+          return await load();
+        } catch (error) {
+          if (error instanceof DomainError && error.status < 500) return [];
+          throw error;
+        }
+      };
+      for (const status of await quietly(() => this.deps.work.listStatuses(owner, projectId))) names.set(status.id, status.name);
+      for (const module of await quietly(() => this.deps.work.listModules(owner, projectId))) names.set(module.id, module.name);
+      for (const milestone of await quietly(() => this.deps.work.listMilestones(owner, projectId))) names.set(milestone.id, milestone.name);
+    }
+    for (const hook of await this.deps.outboundWebhooks.options(owner)) names.set(hook.id, hook.name);
+    const personIds = new Set<string>();
+    const conditions = storedConditions(rule);
+    for (const condition of conditions.fields) if (condition.value && condition.field.endsWith('Id')) personIds.add(condition.value);
+    for (const action of rule.actions) if (action.kind === 'assign_role' && action.personId) personIds.add(action.personId);
+    if (issue) for (const id of [issue.assigneeId, issue.handlerId, issue.reviewerId, issue.testerId, issue.acceptorId, issue.releaserId]) if (id) personIds.add(id);
+    if (personIds.size > 0) {
+      for (const person of await this.runtime.db.select({ id: people.id, name: people.name }).from(people)
+        .where(and(eq(people.tenantId, owner.tenantId), inArray(people.id, [...personIds])))) names.set(person.id, person.name);
+    }
+    return names;
+  }
+
+  /** Each condition of the rule on the work item, met or not, all of them; the same rules as `issueQualifies`. */
+  private async conditionChecks(owner: Actor, rule: DryRule, issue: IssueRow, nameOf: (id: string | null) => string | null): Promise<AutomationDryRunCheck[]> {
+    const checks: AutomationDryRunCheck[] = [];
+    const conditions = storedConditions(rule);
+    const list = (values: readonly string[]) => values.length > 0 ? values.join('、') : '无';
+    if (rule.projectId) {
+      const names = new Map((await this.runtime.db.select({ id: projects.id, name: projects.name }).from(projects)
+        .where(and(eq(projects.tenantId, owner.tenantId), inArray(projects.id, [rule.projectId, issue.projectId])))).map(row => [row.id, row.name]));
+      checks.push({
+        label: `项目范围：${names.get(rule.projectId) ?? '所选项目'}`, met: issue.projectId === rule.projectId,
+        detail: issue.projectId === rule.projectId ? '工作项属于该项目' : `工作项属于「${names.get(issue.projectId) ?? '其他项目'}」`,
+      });
+    }
+    if (conditions.labels.length > 0) {
+      checks.push({ label: `标签含任一：${conditions.labels.join('、')}`, met: conditions.labels.some(label => issue.labels.includes(label)), detail: `工作项标签：${list(issue.labels)}` });
+    }
+    if (conditions.priorities.length > 0) {
+      checks.push({
+        label: `优先级为：${conditions.priorities.map(value => issuePriorityLabels[value]).join('、')}`, met: conditions.priorities.includes(issue.priority),
+        detail: `工作项优先级：${issuePriorityLabels[issue.priority]}`,
+      });
+    }
+    if (conditions.kinds.length > 0) {
+      checks.push({ label: `类型为：${conditions.kinds.map(value => issueKindLabels[value]).join('、')}`, met: conditions.kinds.includes(issue.kind), detail: `工作项类型：${issueKindLabels[issue.kind]}` });
+    }
+    if (conditions.severities.length > 0) {
+      checks.push({
+        label: `严重程度为：${conditions.severities.map(value => issueSeverityLabels[value]).join('、')}`, met: Boolean(issue.severity && conditions.severities.includes(issue.severity)),
+        detail: `工作项严重程度：${issue.severity ? issueSeverityLabels[issue.severity] : '无'}`,
+      });
+    }
+    for (const condition of conditions.fields) {
+      const value = condition.field === 'stage' ? issue.status : issue[condition.field];
+      const show = (raw: string | null) => raw === null ? '空' : condition.field === 'priority' ? issuePriorityLabels[raw as keyof typeof issuePriorityLabels]
+        : condition.field === 'kind' ? issueKindLabels[raw as keyof typeof issueKindLabels] : condition.field === 'stage' ? issueStageLabels[raw as keyof typeof issueStageLabels]
+          : nameOf(raw) ?? raw;
+      const label = `${automationConditionFieldLabels[condition.field]}${automationConditionOperatorLabels[condition.op]}${condition.value ? ` ${show(condition.value)}` : ''}`;
+      checks.push({ label, met: fieldConditionHolds(condition, issue), detail: `工作项的${automationConditionFieldLabels[condition.field]}：${show(value ?? null)}` });
+    }
+    if (conditions.viewId) {
+      if (!this.views) throw new Error('Automation views are not attached');
+      try {
+        const met = await this.views.matches(owner, conditions.viewId, issue);
+        checks.push({ label: '出现在所选视图中', met, detail: met ? '按所有者当前的权限，工作项在视图结果中' : '按所有者当前的权限，工作项不在视图结果中' });
+      } catch (error) {
+        if (!(error instanceof DomainError) || error.status >= 500) throw error;
+        checks.push({ label: '出现在所选视图中', met: false, detail: `视图无法读取（${error.message}），规则会跳过` });
+      }
+    }
+    return checks;
+  }
+
+  /**
+   * What one action would do, as its owner, checked the way the action itself checks; nothing is changed, sent or run.
+   * `issue` is updated to the state the action would leave it in.
+   */
+  private async previewAction(
+    owner: Actor, rule: DryRule, action: AutomationAction, issue: (IssueView & { labels: string[] }) | null, nameOf: (id: string | null) => string | null,
+  ): Promise<{ text: string; issue?: AutomationStepIssue | null; extras?: Partial<AutomationDryRunStep> }> {
+    const needIssue = () => {
+      if (!issue) throw new DomainError(409, 'AUTOMATION_NO_ISSUE', '没有触发它的工作项，无法执行该动作');
+      return issue;
+    };
+    switch (action.kind) {
+      case 'notify': {
+        if (!issue) return { text: '没有可通知的工作项' };
+        const excludeOwner = rule.trigger.kind !== 'due';
+        const ids = (await resolveRecipients(this.runtime.db, { tenantId: owner.tenantId, issueId: issue.id, actorId: null }, action.roles))
+          .filter(id => (action.digest && !excludeOwner) || id !== rule.ownerId);
+        const note = action.roles.includes('actor_manager') ? `；“${automationRecipientRoleLabels.actor_manager}”要等事件发生才知道，未计入` : '';
+        if (ids.length === 0) return { text: `没有符合角色的在职收件人${note}`, extras: { recipients: [] } };
+        const named = new Map((await this.runtime.db.select({ id: people.id, name: people.name }).from(people)
+          .where(and(eq(people.tenantId, owner.tenantId), inArray(people.id, ids)))).map(person => [person.id, person.name]));
+        const recipients: NonNullable<AutomationDryRunStep['recipients']> = [];
+        for (const personId of ids) {
+          let reachable = true;
+          try {
+            await this.deps.work.getIssue({ tenantId: owner.tenantId, personId }, issue.id);
+          } catch (error) {
+            if (!(error instanceof DomainError) || error.status >= 500) throw error;
+            reachable = false;
+          }
+          recipients.push({ id: personId, name: named.get(personId) ?? '同事', reachable });
+        }
+        const sent = recipients.filter(person => person.reachable).length;
+        const skipped = recipients.length - sent;
+        if (sent === 0) throw new DomainError(409, 'AUTOMATION_NO_RECIPIENT', `${skipped} 位收件人无权查看该工作项，未发送`);
+        const done = action.digest ? `将加入 ${sent} 人的晨间摘要` : `将通知 ${sent} 人`;
+        return { text: `${done}${skipped > 0 ? `，${skipped} 人无权查看将跳过` : ''}${note}`, extras: { recipients } };
+      }
+      case 'agent':
+        return { text: '将以所有者身份启动 Agent 运行（试运行不会运行模型）', extras: { prompt: action.prompt.length > 200 ? `${action.prompt.slice(0, 200)}…` : action.prompt } };
+      case 'webhook': {
+        const target = await this.deps.outboundWebhooks.automationTarget(owner.tenantId, action.webhookId);
+        if (!target) throw new DomainError(404, 'OUTBOUND_WEBHOOK_NOT_FOUND', '出站 Webhook 不存在或已被删除');
+        if (!target.enabled) throw new DomainError(409, 'OUTBOUND_WEBHOOK_DISABLED', `出站 Webhook「${target.name}」已停用`);
+        return { text: `将调用出站 Webhook「${target.name}」${target.host ? `（${target.host}）` : ''}，试运行不会发送`, extras: { webhook: { name: target.name, host: target.host } } };
+      }
+      case 'create_issue': {
+        if (action.asChild && !issue) throw new DomainError(409, 'AUTOMATION_NO_ISSUE', '没有触发它的工作项，不能作为子项新建');
+        const projectId = action.asChild ? issue!.projectId : rule.projectId ?? issue?.projectId;
+        if (!projectId) throw new DomainError(409, 'AUTOMATION_PROJECT_REQUIRED', '不知道在哪个项目新建，请为自动化选择项目范围');
+        const { project } = await this.deps.work.requireWritableProject(owner, projectId);
+        const fill = (template: string) => template.replaceAll('{{key}}', issue?.key ?? '').replaceAll('{{title}}', issue?.title ?? '').trim();
+        const title = fill(action.title).slice(0, 200) || action.title;
+        return {
+          text: `将在「${project.name}」新建${issueKindLabels[action.issueKind]}「${title}」${action.asChild ? `，作为 ${issue!.key} 的子项` : ''}`,
+          issue: null,
+          extras: { changes: [{ label: '新建工作项', from: null, to: `${issueKindLabels[action.issueKind]}「${title}」` }] },
+        };
+      }
+      case 'set_field': {
+        const current = needIssue();
+        const label = automationSetFieldLabels[action.field];
+        if (current[action.field] === action.value) return { text: `${label}已是目标值，无需改动` };
+        await this.deps.work.checkIssueUpdate(owner, current.id, { [action.field]: action.value });
+        const show = (value: string | null) => value === null ? null : action.field === 'priority' ? issuePriorityLabels[value as keyof typeof issuePriorityLabels]
+          : action.field === 'kind' ? issueKindLabels[value as keyof typeof issueKindLabels] : action.field === 'severity' ? issueSeverityLabels[value as keyof typeof issueSeverityLabels]
+            : nameOf(value);
+        const change = { label, from: show(current[action.field]), to: show(action.value) };
+        (current as Record<string, unknown>)[action.field] = action.value;
+        return { text: `将把${label}从「${change.from ?? '空'}」改为「${change.to ?? '空'}」`, extras: { changes: [change] } };
+      }
+      case 'labels': {
+        const current = needIssue();
+        const labels = mergeLabels(current.labels, action.add, action.remove);
+        if (sameLabels(labels, current.labels)) return { text: '标签已符合，无需改动' };
+        await this.deps.work.checkIssueUpdate(owner, current.id, { labels });
+        const change = { label: '标签', from: current.labels.join('、') || null, to: labels.join('、') || null };
+        current.labels = labels;
+        return { text: `将${labelsText(action, '加上', '去掉')}`, extras: { changes: [change] } };
+      }
+      case 'assign_role': {
+        const current = needIssue();
+        const field = `${action.role}Id` as const;
+        const role = issueRoleLabels[action.role];
+        const personId = action.useDefaultRule ? await this.deps.work.defaultRolePerson(owner, current.id, action.role) : action.personId;
+        if (!personId) throw new DomainError(409, 'AUTOMATION_NO_DEFAULT_HANDLER', `默认处理人规则没有为该工作项找到合适的${role}`);
+        const name = await this.personName(owner.tenantId, personId);
+        if (current[field] === personId) return { text: `${role}已是${name}，无需改动` };
+        await this.deps.work.checkIssueUpdate(owner, current.id, { [field]: personId });
+        const change = { label: role, from: current[field] ? await this.personName(owner.tenantId, current[field]!) : null, to: name };
+        current[field] = personId;
+        return { text: `将把${role}设为${name}`, extras: { changes: [change] } };
+      }
+      case 'transition': {
+        const current = needIssue();
+        if (current.statusId === action.statusId) return { text: `已在「${current.statusName}」，无需流转` };
+        const target = (await this.deps.work.listStatuses(owner, current.projectId)).find(status => status.id === action.statusId);
+        if (!target || target.archived) throw new DomainError(409, 'AUTOMATION_TRANSITION_TARGET_MISSING', '目标状态已不存在或已停用');
+        if (target.stage !== current.status && !['backlog', 'active', 'review', 'done'].includes(target.stage)) {
+          throw new DomainError(409, 'AUTOMATION_TRANSITION_TARGET_INVALID', `自动化不能把工作项流转到「${target.name}」`);
+        }
+        const check = await this.deps.work.checkIssueTransition(owner, current.id, { statusId: target.id }, { note: action.note ?? `由自动化「${rule.name}」流转`, via: 'automation' });
+        if (check.refusal) throw new DomainError(409, check.refusal.code, check.refusal.message);
+        if (!check.allowed) throw transitionBlockedError(check.blockers);
+        const change = { label: '状态', from: current.statusName, to: target.name };
+        Object.assign(current, { statusId: target.id, statusName: target.name, status: target.stage });
+        return { text: `将从「${change.from}」流转到「${target.name}」，门禁检查通过`, extras: { changes: [change] } };
+      }
+    }
+  }
+
+  /**
+   * Why a rule did not run, or failed, in structured reasons: its state (off, paused, locked), its recent runs and, with
+   * a work item (or for a scheduled rule), a dry run of it now. For the rule's owner.
+   */
+  async explain(actor: Actor, id: string, issueId: string | null): Promise<{
+    automation: { id: string; name: string; enabled: boolean; locked: boolean; pausedReason: string | null };
+    reasons: Array<{ code: string; message: string }>;
+    recentRuns: Array<{ startedAt: string; status: AutomationRunView['status']; detail: string; steps: AutomationRunStep[] }>;
+    dryRun: AutomationDryRunView | null;
+  }> {
+    const [row] = await this.runtime.db.select().from(automations)
+      .where(and(eq(automations.tenantId, actor.tenantId), eq(automations.id, id), eq(automations.ownerId, actor.personId)));
+    if (!row) throw new DomainError(404, 'AUTOMATION_NOT_FOUND', '自动化不存在');
+    const reasons: Array<{ code: string; message: string }> = [];
+    if (row.lockedBy) reasons.push({ code: 'locked', message: `已被管理员停用：${row.pausedReason ?? '未说明原因'}。需管理员解除后才能启用` });
+    else if (!row.enabled) {
+      reasons.push(row.pausedReason
+        ? { code: 'paused', message: `已暂停：${row.pausedReason}。原因消除后，在“自动化”页打开开关即可恢复` }
+        : { code: 'disabled', message: '规则已关闭，打开开关后才会运行' });
+    }
+    const page = await this.runs(actor, id, {});
+    const issueKey = issueId ? (await this.issueRef(actor.tenantId, issueId))?.key ?? null : null;
+    // About this work item: its steps name it, or a time trigger's detail starts with its number.
+    const about = (run: AutomationRunView) => !issueId || run.steps.some(step => step.issue?.id === issueId) || Boolean(issueKey && run.detail.startsWith(`${issueKey}：`));
+    const recent = page.items.filter(about).slice(0, 5);
+    const latest = recent[0];
+    if (latest?.status === 'failed') {
+      const step = latest.steps.find(candidate => candidate.result === 'failed');
+      reasons.push({
+        code: 'last_run_failed',
+        message: step ? `最近一次运行（${latest.startedAt}）在第 ${step.index} 步「${automationActionKindLabels[step.kind]}」失败：${step.reason}` : `最近一次运行（${latest.startedAt}）失败：${latest.detail}`,
+      });
+      for (const blocker of step?.blockers ?? []) reasons.push({ code: `blocker:${blocker.code}`, message: blocker.message });
+    } else if (latest?.status === 'skipped') {
+      reasons.push({ code: 'last_run_skipped', message: `最近一次被跳过（${latest.startedAt}）：${latest.detail}` });
+    }
+    let dryRun: AutomationDryRunView | null = null;
+    if (issueId || isTimedTrigger(row.trigger)) {
+      try {
+        dryRun = await this.dryRun(actor, id, { issueId });
+      } catch (error) {
+        if (!(error instanceof DomainError) || error.status >= 500) throw error;
+        reasons.push({ code: 'dry_run_unavailable', message: `无法对它试运行：${error.message}` });
+      }
+    }
+    if (dryRun) {
+      if (!dryRun.eligibility.ok) reasons.push({ code: 'owner_ineligible', message: `所有者现在不能运行它：${dryRun.eligibility.reason}` });
+      if (!dryRun.trigger.applies) reasons.push({ code: 'trigger_not_applicable', message: dryRun.trigger.detail });
+      for (const check of dryRun.conditions.filter(candidate => !candidate.met)) reasons.push({ code: 'condition_not_met', message: `条件不满足：${check.label}（${check.detail}）` });
+      // Being off or locked is already said above.
+      const stateSaid = reasons.some(reason => reason.code === 'disabled' || reason.code === 'paused' || reason.code === 'locked');
+      for (const limit of dryRun.limits.slice(stateSaid && (row.lockedBy || !row.enabled) ? 1 : 0)) reasons.push({ code: 'limit', message: limit });
+      const failing = dryRun.steps.find(step => step.result === 'failed');
+      if (failing) {
+        reasons.push({ code: 'step_would_fail', message: `按现在的数据，第 ${failing.index} 步「${automationActionKindLabels[failing.kind]}」会失败：${failing.reason}` });
+      }
+    }
+    if (reasons.length === 0) {
+      const waiting = row.trigger.kind === 'event' || row.trigger.kind === 'field_changed'
+        ? `按现在的数据它会运行。若一直没触发，说明此后还没有发生“${describeTrigger(row.trigger, await this.timeZone(actor.tenantId))}”的变更，或变更发生时条件还不满足（条件按处理事件时的工作项判断）`
+        : dryRun?.trigger.nextDate ? `按现在的数据它会运行，下次在 ${dryRun.trigger.nextDate}` : '按现在的数据没有发现阻止它运行的原因';
+      reasons.push({ code: issueId || isTimedTrigger(row.trigger) ? 'would_run' : 'need_issue', message: issueId || isTimedTrigger(row.trigger) ? waiting : '没有发现规则层面的问题；指定一条工作项可以逐条检查条件和动作' });
+    }
+    return {
+      automation: { id: row.id, name: row.name, enabled: row.enabled, locked: row.lockedBy !== null, pausedReason: row.pausedReason },
+      reasons, recentRuns: recent.map(run => ({ startedAt: run.startedAt, status: run.status, detail: run.detail, steps: run.steps })), dryRun,
+    };
   }
 
   /** Every automation in the organization, for administrators. */
@@ -969,8 +1453,35 @@ export class AutomationService {
 function runView(run: typeof automationRuns.$inferSelect, sessionId: string | null, costUsd: number | null): AutomationRunView {
   return {
     id: run.id, trigger: run.trigger, status: run.status, detail: run.detail, sessionId, startedAt: run.startedAt,
-    runId: run.runId, costUsd,
+    runId: run.runId, costUsd, steps: run.steps ?? [],
   };
+}
+
+/** The parts of a dry-run step beyond the run's own, empty until the action fills them. */
+function dryExtras(action: AutomationAction, description = describeAutomationAction(action)): Omit<AutomationDryRunStep, keyof AutomationRunStep> {
+  return { description, changes: [], recipients: null, webhook: null, prompt: null };
+}
+
+function runStep(
+  index: number, action: AutomationAction, result: AutomationRunStep['result'], reason: string, issue: AutomationStepIssue | null,
+  blockers: AutomationRunStep['blockers'] = [],
+): AutomationRunStep {
+  return { index: index + 1, kind: action.kind, result, reason: reason.slice(0, 1000), issue, blockers };
+}
+
+/** A refused transition's unmet conditions, every one of them. */
+function blockersOf(error: unknown): AutomationRunStep['blockers'] {
+  if (!(error instanceof DomainError)) return [];
+  const blockers = error.details?.blockers;
+  return Array.isArray(blockers) ? (blockers as Array<{ code: string; message: string }>).map(({ code, message }) => ({ code, message })) : [];
+}
+
+function sameLabels(left: readonly string[], right: readonly string[]): boolean {
+  return left.length === right.length && left.every((label, index) => label === right[index]);
+}
+
+function labelsText(action: Extract<AutomationAction, { kind: 'labels' }>, add: string, remove: string): string {
+  return [action.add.length ? `${add} ${action.add.join('、')}` : '', action.remove.length ? `${remove} ${action.remove.join('、')}` : ''].filter(Boolean).join('，');
 }
 
 /** Stored conditions read through the current schema, so conditions added later take their defaults. */

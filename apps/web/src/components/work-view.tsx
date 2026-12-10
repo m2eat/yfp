@@ -53,7 +53,7 @@ export const workPriorityMeta: Record<WorkPriority, { label: string; color: "red
 export const workKindMeta: Record<WorkKind, string> = issueKindLabels;
 
 
-type WorkFilters = Pick<WorkUrlState, "mode" | "includeDescendants" | "statuses" | "assigneeId" | "assignmentStatus" | "overdue" | "priority" | "kind" | "severity" | "label" | "labelGroup" | "search" | "sort">;
+type WorkFilters = Pick<WorkUrlState, "mode" | "includeDescendants" | "statuses" | "assigneeId" | "assignmentStatus" | "overdue" | "priority" | "kind" | "severity" | "label" | "labelGroup" | "search" | "sort"> & Partial<Pick<WorkUrlState, "nested">>;
 type ScheduleDates = { start: string; end: string };
 
 function apiError(error: unknown, fallback: string): string {
@@ -202,8 +202,23 @@ function FilterControls({ value, canUseManager, canIncludeDescendants, people, w
   </div>;
 }
 
-function WorkTable({ items, includeDescendants, canSchedule, visibleFields, onOpenDetail, onSchedule }: {
+/** "子项 2/5": finished children of all of them, when the item has any. */
+export function ChildCountTag({ item }: { item: Pick<WorkItem, "children"> }) {
+  if (item.children.total === 0) return null;
+  const done = item.children.closed === item.children.total;
+  return <Tag className="work-child-count" color={done ? "green" : "grey"} size="small" type="ghost"><span title={`子项已结束 ${item.children.closed} 个，共 ${item.children.total} 个`}>子项 {item.children.closed}/{item.children.total}</span></Tag>;
+}
+
+/** How far each item sits under another item of the same list; the list has parents before their children. */
+function nestingDepths(items: WorkItem[]): Map<string, number> {
+  const depths = new Map<string, number>();
+  for (const item of items) depths.set(item.id, item.parentId && depths.has(item.parentId) ? depths.get(item.parentId)! + 1 : 0);
+  return depths;
+}
+
+function WorkTable({ items, nested = false, includeDescendants, canSchedule, visibleFields, onOpenDetail, onSchedule }: {
   items: WorkItem[];
+  nested?: boolean;
   includeDescendants: boolean;
   canSchedule: boolean;
   visibleFields: WorkScenarioField[];
@@ -217,12 +232,19 @@ function WorkTable({ items, includeDescendants, canSchedule, visibleFields, onOp
     media.addEventListener("change", change);
     return () => media.removeEventListener("change", change);
   }, []);
+  const depths = useMemo(() => nested ? nestingDepths(items) : new Map<string, number>(), [items, nested]);
   const columns = useMemo<ColumnProps<WorkItem>[]>(() => [
     {
       dataIndex: "title",
       title: "标题",
       width: 280,
-      render: (_value: unknown, item: WorkItem) => <Button className="work-title-button" onClick={() => onOpenDetail(item.id)} type="tertiary" theme="borderless"><span className="work-title-button__text"><IssueKey value={item.key} />{item.title}</span>{item.labels.length ? <span className="work-title-button__labels"><LabelTags labels={item.labels} projectId={item.projectId} /></span> : null}</Button>,
+      render: (_value: unknown, item: WorkItem) => {
+        const depth = depths.get(item.id) ?? 0;
+        return <div className="work-title-cell" style={depth ? { paddingLeft: depth * 20 } : undefined}>
+          {depth ? <span aria-hidden className="work-title-cell__branch">└</span> : null}
+          <Button className="work-title-button" onClick={() => onOpenDetail(item.id)} type="tertiary" theme="borderless"><span className="work-title-button__text"><IssueKey value={item.key} />{item.title}</span>{item.labels.length || item.children.total ? <span className="work-title-button__labels"><ChildCountTag item={item} /><LabelTags labels={item.labels} projectId={item.projectId} /></span> : null}</Button>
+        </div>;
+      },
     },
     { dataIndex: "kind", title: "类型", width: 100, render: (_kind: WorkKind, item: WorkItem) => <Tag color={item.kindColor} size="small" type="light">{item.kindLabel}</Tag> },
     { dataIndex: "status", title: "状态", width: 110, render: (_value: unknown, item: WorkItem) => <ItemStatusTag item={item} /> },
@@ -231,7 +253,7 @@ function WorkTable({ items, includeDescendants, canSchedule, visibleFields, onOp
     ...(visibleFields.includes("priority") ? [{ dataIndex: "priority", title: "优先级", width: 100, render: (_value: unknown, item: WorkItem) => <ItemPriorityTag item={item} /> }] : []),
     ...(includeDescendants ? [{ dataIndex: "projectId", title: "所属项目", width: 160, render: (_value: unknown, item: WorkItem) => item.projectId }] : []),
     ...(canSchedule ? [{ title: "操作", width: 100, render: (_value: unknown, item: WorkItem) => item.workflow.preset === "strict" ? <Button icon={<IconCalendarClock />} onClick={() => onSchedule(item)} size="small" theme="borderless">安排</Button> : null }] : []),
-  ], [canSchedule, includeDescendants, items, onOpenDetail, onSchedule, visibleFields]);
+  ], [canSchedule, depths, includeDescendants, items, onOpenDetail, onSchedule, visibleFields]);
   const baseWidth = includeDescendants ? 1120 : 960;
   if (compact) return <div className="work-compact-list">{items.map(item => <section key={item.id}><ItemStatusTag item={item} /><WorkCard canSchedule={canSchedule} item={item} onOpenDetail={onOpenDetail} onSchedule={onSchedule} /></section>)}</div>;
   return <div className="work-view-table__scroll"><Table columns={columns} dataSource={items} pagination={false} rowKey="id" scroll={{ x: `max(100%, ${baseWidth + (canSchedule ? 100 : 0)}px)`, y: "var(--yfp-table-body-max-height)" }} /></div>;
@@ -291,6 +313,7 @@ export function WorkCard({ item, canSchedule = false, onOpenDetail, onSchedule, 
       {milestoneName ? <Tag color="grey" size="small" type="ghost">◆ {milestoneName}</Tag> : null}
       {shows("labels") ? <LabelTags labels={item.labels} projectId={item.projectId} /> : null}
       {shows("estimate") && item.estimateHours !== null ? <Tag color="grey" size="small" type="ghost">{item.estimateHours} 小时</Tag> : null}
+      <ChildCountTag item={item} />
       {item.blockedReason ? <Tag color="red" size="small">已阻塞</Tag> : null}
       {item.assignmentStatus === "pending_ack" ? <Tag color="orange" size="small">待确认</Tag> : null}
       {shows("handler") && item.awaitingClaim ? <Tag color="amber" size="small">待认领</Tag> : null}
@@ -792,7 +815,7 @@ export function WorkSurface({ projectId, value, onChange, canUseManager, canIncl
   const [refreshNonce, setRefreshNonce] = useState(0);
   const filters: WorkFilters = value;
   const summary = useQuery({ queryKey: ["work-summary", projectId, workFiltersKey(filters)], queryFn: () => workApi.workSummary(effectiveQuery(projectId, filters, { schedule: "all" })), enabled: Boolean(projectId) });
-  const table = useQuery({ queryKey: queryKey(projectId, filters, { schedule: "all", page: value.page, pageSize: 50 }), queryFn: () => workApi.workItems(effectiveQuery(projectId, filters, { schedule: "all", page: value.page, pageSize: 50 })), enabled: value.view === "table" && Boolean(projectId) });
+  const table = useQuery({ queryKey: queryKey(projectId, filters, { schedule: "all", page: value.page, pageSize: 50, nested: value.nested }), queryFn: () => workApi.workItems({ ...effectiveQuery(projectId, filters, { schedule: "all", page: value.page, pageSize: 50 }), nested: value.nested }), enabled: value.view === "table" && Boolean(projectId) });
   const scheduled = useQuery({ queryKey: queryKey(projectId, filters, { schedule: "scheduled", page: value.page, pageSize: 50, windowStart: value.windowStart, windowEnd: value.windowEnd }), queryFn: () => workApi.workItems(effectiveQuery(projectId, filters, { schedule: "scheduled", page: value.page, pageSize: 50, windowStart: value.windowStart, windowEnd: value.windowEnd })), enabled: value.view === "gantt" && Boolean(projectId) });
   const ganttMilestones = useQuery({ queryKey: ["projectMilestones", projectId], queryFn: () => workApi.milestones(projectId), enabled: value.view === "gantt" && Boolean(projectId), staleTime: 30_000 });
   const [unscheduledPage, setUnscheduledPage] = useState(1);
@@ -829,6 +852,8 @@ export function WorkSurface({ projectId, value, onChange, canUseManager, canIncl
           optionList={[{ value: "", label: "不分泳道" }, ...swimlanes.map(lane => ({ value: lane, label: `按${swimlaneLabels[lane]}分泳道` }))]} value={boardPreferences.data.swimlane ?? ""} /> : null}
         {value.view !== "gantt" ? <Select aria-label="排序" className="work-view-sort" onChange={next => onChange({ ...value, sort: next === "manual" ? "manual" : "created", page: 1 })}
           optionList={[{ value: "created", label: "最新创建" }, { value: "manual", label: "手动排序" }]} size="small" value={value.sort} /> : null}
+        {value.view === "table" ? <Select aria-label="父子显示" className="work-view-sort" onChange={next => onChange({ ...value, nested: next === "nested", page: 1 })}
+          optionList={[{ value: "flat", label: "平铺" }, { value: "nested", label: "按父子缩进" }]} size="small" value={value.nested ? "nested" : "flat"} /> : null}
         <div className="work-view-toolbar__facts" aria-live="polite">
           <span>{scopeLabel}</span>
           {summary.isError ? <Button onClick={() => void summary.refetch()} size="small" theme="borderless">统计加载失败，重试</Button> : <span>{summary.data ? `共 ${summary.data.total} 项` : "正在统计…"}</span>}
@@ -838,7 +863,7 @@ export function WorkSurface({ projectId, value, onChange, canUseManager, canIncl
     </div>
     <FilterControls canIncludeDescendants={canIncludeDescendants} canUseManager={canUseManager} onChange={updateFilters} people={people} value={filters} workflow={workflow.data} />
     <div className="work-view-content">
-      {value.view === "table" ? table.isPending ? <LoadingPanel rows={5} /> : table.isError ? <ErrorPanel error={table.error} onRetry={() => table.refetch()} title="无法加载工作项列表" /> : <>{table.data.items.length === 0 ? <div className="work-empty">没有符合当前筛选条件的工作项。可清除筛选或改变范围。</div> : <WorkTable key={`${projectId}:${workFiltersKey(filters)}:${value.page}`} canSchedule={canSchedule} includeDescendants={value.includeDescendants} items={table.data.items} onOpenDetail={onOpenDetail} onSchedule={schedule} visibleFields={visibleFields} />}{table.data.total > 0 ? <div className="work-pagination"><Pagination currentPage={value.page} onPageChange={page => onChange({ ...value, page })} pageSize={50} showQuickJumper showTotal total={table.data.total} /></div> : null}{table.data.items.length === 0 && table.data.total > 0 ? <Banner bordered description="当前页已超出可用范围；请返回最后一个有效页。" fullMode={false} title="当前页无结果" type="warning" /> : null}</> : null}
+      {value.view === "table" ? table.isPending ? <LoadingPanel rows={5} /> : table.isError ? <ErrorPanel error={table.error} onRetry={() => table.refetch()} title="无法加载工作项列表" /> : <>{table.data.items.length === 0 ? <div className="work-empty">没有符合当前筛选条件的工作项。可清除筛选或改变范围。</div> : <WorkTable key={`${projectId}:${workFiltersKey(filters)}:${value.page}`} canSchedule={canSchedule} nested={value.nested} includeDescendants={value.includeDescendants} items={table.data.items} onOpenDetail={onOpenDetail} onSchedule={schedule} visibleFields={visibleFields} />}{table.data.total > 0 ? <div className="work-pagination"><Pagination currentPage={value.page} onPageChange={page => onChange({ ...value, page })} pageSize={50} showQuickJumper showTotal total={table.data.total} /></div> : null}{table.data.items.length === 0 && table.data.total > 0 ? <Banner bordered description="当前页已超出可用范围；请返回最后一个有效页。" fullMode={false} title="当前页无结果" type="warning" /> : null}</> : null}
       {value.view === "board" ? <WorkBoard canSchedule={canSchedule} filters={filters} onLoadedItems={onLoadedItems} onOpenDetail={onOpenDetail} onSchedule={schedule} projectId={projectId} refreshNonce={refreshNonce + (boardRefresh.data ?? 0)} summary={summary.data} /> : null}
       {boardSettingsOpen && workflow.data && boardPreferences.data ? <BoardSettingsDialog onClose={() => setBoardSettingsOpen(false)} preferences={boardPreferences.data} projectId={projectId} workflow={workflow.data} /> : null}
       {value.view === "gantt" ? (

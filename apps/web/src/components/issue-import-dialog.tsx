@@ -7,7 +7,7 @@ import { issuePriorityLabels, type IssuePriority } from "@yfp/contracts";
 import { api, type IssueImportResult } from "@/lib/api";
 import { modalBodyStyle } from "@/lib/form";
 
-const template = "﻿标题,描述,验收标准,类型,优先级,标签,估算工时,目标日期,模块,里程碑\r\n示例：支付对账,,,需求,高,支付、后端,8,2026-12-01,,\r\n";
+const template = "﻿编号,父项编号,标题,描述,验收标准,类型,优先级,标签,估算工时,目标日期,模块,里程碑\r\nA-1,,示例：支付对账,,,需求,高,支付、后端,8,2026-12-01,,\r\n,A-1,示例：对账接口,,,任务,中,后端,4,,,\r\n";
 
 /** Import work items from a CSV with the export's columns: preview every row first, then create them all at once. */
 export function IssueImportDialog({ csrfToken, disabled, projectId }: { csrfToken: string; disabled?: boolean; projectId: string }) {
@@ -40,7 +40,7 @@ export function IssueImportDialog({ csrfToken, disabled, projectId }: { csrfToke
     <Modal bodyStyle={modalBodyStyle} centered footer={null} onCancel={() => setOpen(false)} title="导入工作项" visible={open} width="min(860px, calc(100vw - 32px))">
       <div className="flex flex-col gap-3">
         <p className="text-sm text-muted-foreground">
-          第一行为表头，至少包含“标题”；可选列：描述、验收标准、类型（需求/缺陷）、优先级（高/中/低）、标签（用顿号分隔）、估算工时、目标日期（YYYY-MM-DD）、模块、里程碑（须已存在）。导出的文件可直接导入，编号、状态等列会被忽略。一次最多 500 行，任一行有误则不导入。
+          第一行为表头，至少包含“标题”；可选列：描述、验收标准、类型（需求/缺陷）、优先级（高/中/低）、标签（用顿号分隔）、估算工时、目标日期（YYYY-MM-DD）、模块、里程碑（须已存在）、父项编号。父项编号可以写本文件中另一行的“编号”，也可以写项目里已有工作项的编号；父子最多 3 层。导出的文件可直接导入，父子关系照原样建立，状态等列会被忽略。一次最多 500 行，任一行有误则不导入。
           {" "}<a download="工作项导入模板.csv" href={templateHref}>下载模板</a>
         </p>
         <input accept=".csv,text/csv" className="hidden" onChange={(event) => { void choose(event.target.files?.[0]); event.target.value = ""; }} ref={input} type="file" />
@@ -59,6 +59,7 @@ export function IssueImportDialog({ csrfToken, disabled, projectId }: { csrfToke
               { dataIndex: "kind", render: (value: string) => value === "issue" ? "缺陷" : "需求", title: "类型", width: 64 },
               { dataIndex: "priority", render: (value: IssuePriority) => issuePriorityLabels[value], title: "优先级", width: 64 },
               { dataIndex: "moduleName", render: (value: string | null) => value ?? "", title: "模块", width: 100 },
+              { dataIndex: "parentKey", render: (value: string | null) => value ?? "", title: "父项", width: 90 },
               { dataIndex: "errors", render: (errors: string[]) => errors.length ? <span className="text-xs text-[var(--semi-color-danger)]">{errors.join("；")}</span> : <Tag color="green" size="small">可导入</Tag>, title: "校验" },
             ]}
             dataSource={preview.rows}

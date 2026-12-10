@@ -48,7 +48,11 @@ export const issueInputSchema = z.object({
    * `triage` (in `backlog` where the work has no triage stage), and naming another stage is refused.
    */
   stage: z.enum(['triage', 'backlog']).optional(),
+  /** Makes the new item a child of this one, in the same project; a tree is at most three levels deep. */
+  parentId: idSchema.nullable().default(null),
 }).strict();
+/** Puts an issue under another one of its project, or with `null` takes it out from under its parent. */
+export const setIssueParentInputSchema = z.object({ version: z.number().int().positive(), parentId: idSchema.nullable() }).strict();
 export const issueUpdateInputSchema = z.object({
   version: z.number().int().positive(), title: text(200).min(1).optional(), body: text(12_000).optional(),
   acceptance: text(6_000).optional(), priority: issuePrioritySchema.optional(),
@@ -69,12 +73,18 @@ const issueBaseQuerySchema = z.object({
   label: text(30).min(1).optional(),
   /** Work carrying any label of this label group. */
   labelGroup: text(20).min(1).optional(),
+  /** Direct children of this issue. */
+  parentId: idSchema.optional(),
+  /** Only issues with (or without) children. */
+  hasChildren: z.boolean().optional(),
 }).strict();
 export const issueQuerySchema = issueBaseQuerySchema.extend({
   schedule: z.enum(['all', 'scheduled', 'unscheduled']).default('all'),
   windowStart: dateSchema.optional(), windowEnd: dateSchema.optional(),
   /** `created`: newest first; `manual`: the project's shared manual order. */
   sort: z.enum(['created', 'manual']).default('created'),
+  /** Children right after their parent, siblings in `sort` order; an item whose parent is filtered out stands at the top level. */
+  nested: z.boolean().default(false),
   page: z.number().int().positive().default(1), pageSize: z.number().int().min(1).max(100).default(50),
 }).strict()
   .refine(input => (input.windowStart === undefined) === (input.windowEnd === undefined), '排期窗口必须同时提供开始和结束日期')
@@ -122,7 +132,9 @@ export const transitionInputSchema = z.object({
   /** A status of the target stage; without one the issue lands on the stage's first status. */
   statusId: idSchema.optional(),
   handoff: handoffInputSchema.optional(),
-}).strict();
+  /** Cancelling only: also cancel the issue's children (and theirs) that are not finished yet. */
+  cascadeChildren: z.boolean().optional(),
+}).strict().refine(input => !input.cascadeChildren || input.status === 'cancelled', '只有取消时可以一并取消子项');
 export const blockInputSchema = z.object({ version: z.number().int().positive(), reason: text(2000).nullable() }).strict();
 /** Returns reviewed work to the active stage, to `statusId` when given. */
 export const returnInputSchema = z.object({
@@ -215,6 +227,7 @@ export type Actor = { tenantId: string; personId: string };
 export type IssueInput = z.input<typeof issueInputSchema>;
 export type CapacityInput = z.input<typeof capacityInputSchema>;
 export type IssueUpdateInput = z.input<typeof issueUpdateInputSchema>;
+export type SetIssueParentInput = z.input<typeof setIssueParentInputSchema>;
 export type IssueQuery = z.output<typeof issueQuerySchema>;
 export type WorkSummaryQuery = z.output<typeof workSummaryQuerySchema>;
 export type ProjectWorkSummariesQuery = z.output<typeof projectWorkSummariesQuerySchema>;
@@ -450,9 +463,14 @@ export type IssueView = {
   assignmentStatus: AssignmentStatus | null; proposedDueAt: string | null; committedDueAt: string | null; responseNote: string | null;
   plannedStart: string | null; plannedEnd: string | null; blockedReason: string | null; actualStartedAt: string | null; actualCompletedAt: string | null;
   dependencyIds: string[]; dependencySummaries: DependencySummary[];
+  /** The issue this one is a child of. */
+  parentId: string | null; parent: { id: string; key: string; title: string } | null;
+  /** Direct children: how many, how many finished (done or cancelled), and their estimates added up. */
+  children: IssueChildrenSummary;
   rowVersion: number; createdAt: string; updatedAt: string;
   workflow: IssueWorkflow;
 };
+export type IssueChildrenSummary = { total: number; closed: number; estimateHours: number };
 export type WorkQueryView = {
   asOf: string; scope: { projectId: string; includeDescendants: boolean; mode: 'project' | 'personal' }; filters: IssueQuery;
   total: number; items: IssueView[];

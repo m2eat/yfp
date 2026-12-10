@@ -80,7 +80,7 @@ const agentHandoffSchema = handoffInputSchema.describe(
 const ownIssueUpdateInputSchema = z.object({
   issueId: idSchema,
   version: z.number().int().positive(),
-  status: z.enum(['active', 'review', 'done']).describe('目标阶段'),
+  status: z.enum(['backlog', 'active', 'review', 'done']).describe('目标阶段；backlog：完成分诊，仅项目负责人'),
   statusId: idSchema.optional().describe('目标阶段中的具体状态（来自 work_get_workflow）；不填则进入该阶段排第一的状态'),
   handoff: agentHandoffSchema.optional(),
 }).strict();
@@ -108,8 +108,22 @@ const agentIssueFieldsSchema = z.object({
   acceptorId: idSchema.nullable().optional().describe('验收人，须有验收职责'),
   releaserId: idSchema.nullable().optional().describe('发布人，须有发布职责'),
 }).strict();
+const stageFieldSchema = z.enum(['triage', 'backlog']).optional().describe('进入的阶段：triage 待分诊、backlog 待规划。项目负责人默认待规划；成员新建的一律进入待分诊（项目不经过待分诊时为待规划），不要为成员填写');
 const createIssueToolInputSchema = agentIssueFieldsSchema.extend({
-  stage: z.enum(['triage', 'backlog']).optional().describe('进入的阶段：triage 待分诊、backlog 待规划。项目负责人默认待规划；成员新建的一律进入待分诊（项目不经过待分诊时为待规划），不要为成员填写'),
+  stage: stageFieldSchema,
+  parentId: idSchema.nullable().optional().describe('父项'),
+}).strict();
+const splitIssueToolInputSchema = z.object({
+  parentId: idSchema,
+  items: z.array(z.object({
+    title: z.string().trim().min(1).max(200), body: z.string().max(12_000).optional(), acceptance: z.string().max(6_000).optional(),
+    kind: issueKindSchema.optional(), priority: issuePrioritySchema.optional(), estimateHours: z.number().positive().max(168).nullable().optional(),
+  }).strict()).min(1).max(20),
+}).strict();
+const setParentToolInputSchema = z.object({
+  issueId: idSchema,
+  version: z.number().int().positive().describe('最近读取到的工作项 version'),
+  parentId: idSchema.nullable(),
 }).strict();
 const updateIssueToolInputSchema = agentIssueFieldsSchema.partial().extend({
   issueId: idSchema,
@@ -136,6 +150,8 @@ const scopedIssueQueryInputSchema = z.object({
   label: z.string().trim().min(1).max(30).optional().describe('只看带此标签的工作项'),
   handlerId: idSchema.optional().describe('只看当前处理人是此人的工作项'),
   severity: issueSeveritySchema.optional().describe('只看此严重程度的缺陷'),
+  parentId: idSchema.optional().describe('只看它的直接子项'),
+  hasChildren: z.boolean().optional(),
 }).strict();
 const setDependenciesToolInputSchema = z.object({
   issueId: idSchema,
@@ -264,8 +280,9 @@ async function projectAvailable(work: WorkService, actor: Actor, scope: Assistan
 async function ownIssueAvailable(work: WorkService, actor: Actor, scope: AssistantScope): Promise<boolean> {
   try {
     const data = requireProjectScope(scope);
-    const authorization = await work.requireWritableProject(actor, data.projectId, data.managerOnly === true);
-    return authorization.membership.role === 'member';
+    // Members move their own work; managers use it to finish triage.
+    await work.requireWritableProject(actor, data.projectId, data.managerOnly === true);
+    return true;
   } catch (error) {
     if (error instanceof DomainError || error instanceof z.ZodError) return false;
     throw error;
@@ -579,6 +596,8 @@ export function createWorkAgentContribution(runtime: Runtime, work: WorkService,
               ...(parsed.label ? { label: parsed.label } : {}),
               ...(parsed.handlerId ? { handlerId: parsed.handlerId } : {}),
               ...(parsed.severity ? { severity: parsed.severity } : {}),
+              ...(parsed.parentId ? { parentId: parsed.parentId } : {}),
+              ...(parsed.hasChildren === undefined ? {} : { hasChildren: parsed.hasChildren }),
               page: parsed.page,
               pageSize: 100,
             }),
@@ -594,15 +613,19 @@ export function createWorkAgentContribution(runtime: Runtime, work: WorkService,
         risk: 'direct',
         action: 'update_own_issue',
         scopes: [PROJECT_SCOPE],
-        description: '仅更新本人已确认负责的任务执行阶段：简洁协作可开始或完成，严格事项可开始或提交审核；可同时指定目标阶段中的具体状态。服务端按每项固定流程拒绝越权转换。',
+        description: '仅更新本人已确认负责的任务执行阶段：简洁协作可开始或完成，严格事项可开始或提交审核；项目负责人只能用 backlog 完成分诊。可同时指定目标阶段中的具体状态。服务端按每项固定流程拒绝越权转换。',
         inputSchema: ownIssueUpdateInputSchema,
         available: (actor, scope) => ownIssueAvailable(work, actor, scope),
         execute: async (context, input) => {
           const { data, authorization } = await requireToolProject(work, context, false);
-          if (authorization.membership.role !== 'member') {
-            throw new DomainError(403, 'WORK_SCOPE_DENIED', '项目负责人不能使用个人任务状态更新工具');
-          }
           const parsed = input as z.infer<typeof ownIssueUpdateInputSchema>;
+          const manager = authorization.membership.role === 'manager';
+          if (parsed.status === 'backlog' && !manager) {
+            throw new DomainError(403, 'MANAGER_ROLE_REQUIRED', '仅项目负责人可以完成分诊');
+          }
+          if (parsed.status !== 'backlog' && manager) {
+            throw new DomainError(403, 'WORK_SCOPE_DENIED', '项目负责人只能用此工具完成分诊；其他流转由负责执行的成员进行');
+          }
           const issue = await work.getIssue(context.actor, parsed.issueId);
           if (issue.projectId !== data.projectId) {
             throw new DomainError(409, 'assistant_scope_mismatch', '任务不属于本次固定会话范围');
@@ -733,6 +756,52 @@ export function createWorkAgentContribution(runtime: Runtime, work: WorkService,
             projectId: data.projectId, issue: { ...parsed, scenarioVersion: scenario.version },
           });
           await recordIssueResults(context, work, [issue], { manager: authorization.membership.role === 'manager' });
+          return { ...issue, activity };
+        },
+      },
+      {
+        name: 'work_split_issue',
+        contractVersion: CONTRACT_VERSION,
+        risk: 'confirm',
+        action: 'split_issue',
+        scopes: [PROJECT_SCOPE],
+        description: '在工作项 parentId 下新建子项。1 个时直接创建（可撤销）；2 个及以上需用户确认，确认后全部创建。建单规则同 work_create_issue。父子最多 3 层。',
+        inputSchema: splitIssueToolInputSchema,
+        available: (actor, scope) => projectAvailable(work, actor, scope, false),
+        execute: async (context, input) => {
+          const { data, authorization } = await requireToolProject(work, context, false);
+          const parsed = input as z.infer<typeof splitIssueToolInputSchema>;
+          await requireScopedIssue(work, context, data.projectId, parsed.parentId);
+          const scenario = await work.getScenario(context.actor, data.projectId);
+          await context.bindTarget(workResourceRef('project', data.projectId));
+          const items = parsed.items.map(item => ({ ...item, scenarioVersion: scenario.version }));
+          if (items.length > 1) return prepareAgentCommand(commands, context, 'work.split_issue', { parentId: parsed.parentId, items });
+          const { result: issue, activity } = await runAgentCommand<IssueView>(commands, context, 'work.create_issue', {
+            projectId: data.projectId, issue: { ...items[0]!, parentId: parsed.parentId },
+          });
+          await recordIssueResults(context, work, [issue], { manager: authorization.membership.role === 'manager' });
+          return { ...issue, activity };
+        },
+      },
+      {
+        name: 'work_set_parent',
+        contractVersion: CONTRACT_VERSION,
+        risk: 'direct',
+        action: 'set_parent',
+        scopes: [PROJECT_SCOPE],
+        description: '把工作项挂到同项目另一工作项下，parentId 为 null 则移出（仅项目负责人）。不能成环，最多 3 层。可撤销。',
+        inputSchema: setParentToolInputSchema,
+        available: (actor, scope) => projectAvailable(work, actor, scope, true),
+        execute: async (context, input) => {
+          const { data } = await requireToolProject(work, context, true);
+          const parsed = input as z.infer<typeof setParentToolInputSchema>;
+          await requireScopedIssue(work, context, data.projectId, parsed.issueId);
+          if (parsed.parentId) await requireScopedIssue(work, context, data.projectId, parsed.parentId);
+          await context.bindTarget(workResourceRef('project', data.projectId));
+          const { result: issue, activity } = await runAgentCommand<IssueView>(commands, context, 'work.set_parent', {
+            issueId: parsed.issueId, parent: { version: parsed.version, parentId: parsed.parentId },
+          });
+          await recordIssueResults(context, work, [issue], { manager: true });
           return { ...issue, activity };
         },
       },

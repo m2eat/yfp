@@ -549,8 +549,8 @@ describe('真实隔离数据库中的管理闭环', () => {
     const { csv, filename } = await exporter.projectIssuesCsv(f.manager, f.projectId);
     expect(filename).toContain('受限项目-工作项-');
     const lines = csv.replace('\uFEFF', '').trim().split('\r\n');
-    expect(lines[0]).toBe('编号,标题,类型,严重程度,状态,优先级,执行人,模块,里程碑,标签,估算工时,目标日期,承诺完成,创建时间,完成时间');
-    expect(lines[1]).toMatch(/^P\d+-1,"'=HYPERLINK\(""x""\)",需求,,待规划,中,,,,支付,8,/);
+    expect(lines[0]).toBe('编号,父项编号,标题,类型,严重程度,状态,优先级,执行人,模块,里程碑,标签,估算工时,目标日期,承诺完成,创建时间,完成时间');
+    expect(lines[1]).toMatch(/^P\d+-1,,"'=HYPERLINK\(""x""\)",需求,,待规划,中,,,,支付,8,/);
     // The project's own names for the status and the priority level.
     const workflow = await work.getWorkflow(f.manager, f.projectId);
     const backlog = workflow.statuses.find(status => status.stage === 'backlog')!;
@@ -587,6 +587,37 @@ describe('真实隔离数据库中的管理闭环', () => {
     expect(created.map(issue => issue.title).sort()).toEqual(['=SUM(1)', '对账, 二期']);
     const exported = await new DataExportService(work, backend.get('access')).projectIssuesCsv(f.manager, f.projectId);
     expect(await importer.importIssues(f.manager, f.projectId, { csv: exported.csv })).toMatchObject({ valid: 2, invalid: 0 });
+  });
+
+  it('CSV 的父项编号列：导出写出父项编号，导入可指向本文件中的行或项目中已有的工作项，并检查层数和循环', async () => {
+    const f = await fixture();
+    const backend = createBackend(runtime);
+    const importer = backend.get('issueImport');
+    const exporter = new DataExportService(work, backend.get('access'));
+    const top = await work.createIssue(f.manager, f.projectId, { title: '已有父项' });
+    const middle = await work.createIssue(f.manager, f.projectId, { title: '已有子项', parentId: top.id });
+
+    const exported = (await exporter.projectIssuesCsv(f.manager, f.projectId)).csv.replace('\uFEFF', '').trim().split('\r\n');
+    expect(exported.find(line => line.includes('已有子项'))).toMatch(new RegExp(`^${middle.key},${top.key},已有子项,`));
+    expect(exported.find(line => line.includes('已有父项'))).toMatch(new RegExp(`^${top.key},,已有父项,`));
+
+    // A file tree two levels deep, hung under an existing item; rows may come before their parent.
+    const csv = `编号,父项编号,标题\r\nX-2,X-1,文件里的子项\r\nX-1,${top.key.toLowerCase()},文件里的父项\r\nX-3,,独立一项\r\n`;
+    expect(await importer.importIssues(f.manager, f.projectId, { csv })).toMatchObject({ valid: 3, invalid: 0 });
+    expect(await importer.importIssues(f.manager, f.projectId, { csv, dryRun: false })).toMatchObject({ created: 3 });
+    const all = await work.queryIssues(f.manager, f.projectId, { mode: 'project' });
+    const byTitle = new Map(all.items.map(issue => [issue.title, issue]));
+    expect(byTitle.get('文件里的父项')).toMatchObject({ parentId: top.id, children: { total: 1 } });
+    expect(byTitle.get('文件里的子项')).toMatchObject({ parentId: byTitle.get('文件里的父项')!.id });
+    expect(byTitle.get('独立一项')).toMatchObject({ parentId: null });
+
+    const wrong = await importer.importIssues(f.manager, f.projectId, {
+      csv: `编号,父项编号,标题\r\n,${middle.key},第三层\r\nY-1,Y-2,甲\r\nY-2,Y-1,乙\r\nZ-1,${middle.key},第三层父项\r\n,Z-1,第四层\r\n,NOPE-9,找不到父项\r\n`,
+    });
+    expect(wrong).toMatchObject({ valid: 2, invalid: 4 });
+    expect(wrong.rows.map(row => row.errors)).toEqual([
+      [], ['父项编号形成了循环'], ['父项编号形成了循环'], [], ['父子最多 3 层，这一行会在第 4 层'], ['父项“NOPE-9”不在本文件中，也不是该项目已有的工作项'],
+    ]);
   });
 
   it('审计检索需要查看审计能力，按人员和关键字筛选', async () => {

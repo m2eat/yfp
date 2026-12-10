@@ -17,7 +17,7 @@ function errorText(error: unknown, fallback: string): string {
   return error instanceof Error ? error.message : fallback;
 }
 
-type MoveExtra = { reason?: string; handoff?: HandoffInput };
+type MoveExtra = { reason?: string; handoff?: HandoffInput; cascadeChildren?: boolean };
 type SendBackTarget = NonNullable<IssueTransitionsView["sendBack"]>;
 type HandoffValues = { reason?: string; handlerId?: string; note?: string } & Record<`field:${string}`, string | undefined>;
 
@@ -69,7 +69,8 @@ function HandoffDialog({ item, option, saving, onSubmit, onCancel }: {
  */
 export function useBoardMoves(onMoved: (item: WorkItem) => void) {
   const { session } = useWorkspace();
-  const [asking, setAsking] = useState<{ item: WorkItem; option: IssueTransitionOption } | null>(null);
+  const [asking, setAsking] = useState<{ item: WorkItem; option: IssueTransitionOption; cascadeChildren?: boolean } | null>(null);
+  const [cascading, setCascading] = useState<{ item: WorkItem; option: IssueTransitionOption } | null>(null);
   const [sendingBack, setSendingBack] = useState<{ item: WorkItem; target: SendBackTarget } | null>(null);
   const [saving, setSaving] = useState(false);
 
@@ -80,7 +81,7 @@ export function useBoardMoves(onMoved: (item: WorkItem) => void) {
       case "move": return workApi.moveIssueStatus(item.id, { version, statusId: option.statusId, ...handoff ? { handoff } : {} }, session.csrfToken);
       case "return": return workApi.returnIssue(item.id, { version, reason: extra.reason!, statusId: option.statusId, ...handoff ? { handoff: { handlerId: handoff.handlerId, fields: handoff.fields } } : {} }, session.csrfToken);
       case "reopen": return workApi.reopenIssue(item.id, { version, reason: extra.reason!, statusId: option.statusId }, session.csrfToken);
-      default: return workApi.transitionIssue(item.id, { version, status: option.stage as IssueTransitionInput["status"], statusId: option.statusId, ...handoff ? { handoff } : {} }, session.csrfToken);
+      default: return workApi.transitionIssue(item.id, { version, status: option.stage as IssueTransitionInput["status"], statusId: option.statusId, ...handoff ? { handoff } : {}, ...extra.cascadeChildren ? { cascadeChildren: true } : {} }, session.csrfToken);
     }
   };
 
@@ -115,9 +116,24 @@ export function useBoardMoves(onMoved: (item: WorkItem) => void) {
       Toast.warning(option.reason ?? "不能移到这个状态");
       return;
     }
-    if (needsForm(option)) setAsking({ item, option });
-    else void run(item, option);
+    // Cancelling an item with unfinished children asks whether they go too.
+    if (option.action === "cancel" && item.children.total > item.children.closed) setCascading({ item, option });
+    else proceed(item, option);
   };
+
+  const proceed = (item: WorkItem, option: IssueTransitionOption, cascadeChildren?: boolean) => {
+    if (needsForm(option)) setAsking({ item, option, cascadeChildren });
+    else void run(item, option, cascadeChildren ? { cascadeChildren } : {});
+  };
+
+  const cascadeDialog = cascading ? <Modal bodyStyle={modalBodyStyle} centered footer={null} onCancel={() => setCascading(null)} title={`取消「${cascading.item.title}」`} visible width="min(480px, calc(100vw - 32px))">
+    <p className="mb-4 text-sm">它还有 {cascading.item.children.total - cascading.item.children.closed} 个未结束的子项。要一并取消吗？已完成的子项不受影响。</p>
+    <div className="flex flex-wrap justify-end gap-2">
+      <Button onClick={() => setCascading(null)} theme="borderless">返回</Button>
+      <Button onClick={() => { const { item, option } = cascading; setCascading(null); proceed(item, option, false); }} theme="outline">只取消这一项</Button>
+      <Button onClick={() => { const { item, option } = cascading; setCascading(null); proceed(item, option, true); }} theme="solid" type="danger">一并取消子项</Button>
+    </div>
+  </Modal> : null;
 
   const claim = async (item: WorkItem) => {
     setSaving(true);
@@ -155,7 +171,7 @@ export function useBoardMoves(onMoved: (item: WorkItem) => void) {
   };
 
   const reasonDialog = asking ? <HandoffDialog item={asking.item} onCancel={() => { if (!saving) setAsking(null); }}
-    onSubmit={extra => { const { item, option } = asking; void run(item, option, extra).then(() => setAsking(null)); }}
+    onSubmit={extra => { const { item, option, cascadeChildren } = asking; void run(item, option, { ...extra, ...cascadeChildren ? { cascadeChildren } : {} }).then(() => setAsking(null)); }}
     option={asking.option} saving={saving} />
     : sendingBack ? <Modal bodyStyle={modalBodyStyle} centered closable={!saving} footer={null} maskClosable={!saving}
       onCancel={() => { if (!saving) setSendingBack(null); }} title={`打回到「${sendingBack.target.statusName}」`} visible width="min(480px, calc(100vw - 32px))">
@@ -167,7 +183,7 @@ export function useBoardMoves(onMoved: (item: WorkItem) => void) {
           <Button htmlType="submit" loading={saving} theme="solid" type="danger">打回</Button>
         </div>
       </Form>
-    </Modal> : null;
+    </Modal> : cascadeDialog;
 
   return { perform, claim, sendBack, reasonDialog, saving };
 }

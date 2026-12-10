@@ -26,6 +26,8 @@
 .work-view-table__scroll { min-width: 0; overflow: hidden; border: 1px solid var(--semi-color-border); border-radius: 10px; background: var(--semi-color-bg-1); }
 .work-view-table__scroll .work-title-button.semi-button { height: auto; min-height: 22px; line-height: 22px; }
 .work-view-table__scroll .work-title-button .semi-button-content { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
+.work-title-cell { display: flex; align-items: flex-start; gap: 4px; min-width: 0; }
+.work-title-cell__branch { flex: none; color: var(--semi-color-text-2); line-height: 22px; }
 .work-title-button__text { overflow-wrap: anywhere; }
 .work-title-button__labels { display: flex; flex-wrap: wrap; gap: 4px; }
 .work-title-button__labels .work-label.semi-tag { flex: none; margin-left: 0; color: var(--semi-color-text-2); font-weight: 400; }

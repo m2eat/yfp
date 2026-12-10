@@ -358,7 +358,16 @@ export const issues = pgTable('issues', {
    * person in that role. Both are kept by the database: the handler follows when the role's person changes.
    */
   handlerRole: text('handler_role').$type<IssueRole>(), handlerId: uuid('handler_id'),
+  /**
+   * The issue this one is a child of, always in the same project. A trigger keeps the tree at most three levels deep
+   * and free of cycles, serialising changes within a project so concurrent moves cannot get round it.
+   */
+  parentId: uuid('parent_id'),
 }, t => [unique().on(t.tenantId, t.id),
+  unique('issues_tenant_project_id_unique').on(t.tenantId, t.projectId, t.id),
+  foreignKey({ columns: [t.tenantId, t.projectId, t.parentId], foreignColumns: [t.tenantId, t.projectId, t.id], name: 'issues_parent_fk' }),
+  check('issue_parent_not_self', sql`${t.parentId} is null or ${t.parentId} <> ${t.id}`),
+  index('issues_parent_idx').on(t.tenantId, t.parentId).where(sql`${t.parentId} is not null`),
   foreignKey({ columns: [t.tenantId, t.handlerId], foreignColumns: [people.tenantId, people.id] }),
   check('issue_handler_role', sql`${t.handlerRole} is null or ${t.handlerRole} in ('creator','assignee','reviewer','tester','acceptor','releaser')`),
   index('issues_handler_idx').on(t.tenantId, t.handlerId).where(sql`${t.handlerId} is not null and ${t.status} not in ('done', 'cancelled')`),

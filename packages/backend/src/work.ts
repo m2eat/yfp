@@ -31,6 +31,8 @@ import {
   workScenarioUpdateInputSchema,
   issueWorkflowMigrationInputSchema,
   simpleIssueAssignmentInputSchema,
+  setIssueParentInputSchema,
+  type SetIssueParentInput,
   type WorkScenarioView,
   type WorkScenarioUpdateInput,
   type IssueWorkflowMigrationInput,
@@ -323,6 +325,24 @@ export type WorkIssueAuthorizationAction = 'query' | 'single' | 'write' | 'refer
 
 type CapacityRecord = typeof capacityWindows.$inferSelect;
 
+/** The database guards the work item tree (migration 0094); its refusals become the errors people see. */
+function hierarchyError(error: unknown): DomainError | null {
+  const cause = (error as { cause?: { code?: string; constraint?: string } })?.cause ?? (error as { code?: string; constraint?: string });
+  if (cause?.code === '23514' && cause.constraint === 'issue_parent_cycle') {
+    return new DomainError(409, 'ISSUE_PARENT_CYCLE', '不能把工作项挂到它自己或它的子项下面');
+  }
+  if (cause?.code === '23514' && cause.constraint === 'issue_parent_depth') {
+    return new DomainError(409, 'ISSUE_PARENT_TOO_DEEP', '子项最多 3 层，挂上后会超过');
+  }
+  if (cause?.code === '23514' && cause.constraint === 'issue_parent_not_self') {
+    return new DomainError(409, 'ISSUE_PARENT_CYCLE', '不能把工作项挂到它自己下面');
+  }
+  if (cause?.code === '23503' && cause.constraint === 'issues_parent_fk') {
+    return new DomainError(409, 'ISSUE_PARENT_PROJECT_MISMATCH', '父项必须是同一项目中的工作项');
+  }
+  return null;
+}
+
 const proposalTtlMilliseconds = 24 * 60 * 60 * 1000;
 const capacityFreshnessMilliseconds = 14 * 24 * 60 * 60 * 1000;
 function agentIntakeId(runId: string, draftKey: string): string {
@@ -386,7 +406,7 @@ const toIntakeView = (intake: typeof workIntakes.$inferSelect): IntakeView => ({
 
 type IssueScopeInput = Pick<IssueQuery,
   'mode' | 'includeDescendants' | 'status' | 'assigneeId' | 'assignmentStatus' | 'overdue' | 'kind' | 'priority' | 'search' | 'label'
-> & Partial<Pick<IssueQuery, 'schedule' | 'windowStart' | 'windowEnd' | 'statusId' | 'handlerId' | 'severity' | 'labelGroup'>>;
+> & Partial<Pick<IssueQuery, 'schedule' | 'windowStart' | 'windowEnd' | 'statusId' | 'handlerId' | 'severity' | 'labelGroup' | 'parentId' | 'hasChildren'>>;
 
 type PersonalWorkScopeInput = Pick<PersonalWorkSummaryQuery, 'projectId' | 'relation' | 'focus' | 'search'> & {
   status?: PersonalWorkQuery['status'];
@@ -1177,9 +1197,11 @@ export class WorkService {
     const resolved = await this.resolveIssueScope(actor, projectId, parsed);
     const [[count], rows] = await Promise.all([
       moduleReadDatabase(this.runtime).select({ total: sql<number>`count(*)` }).from(issues).where(resolved.predicate),
-      moduleReadDatabase(this.runtime).select().from(issues).where(resolved.predicate)
-        .orderBy(...parsed.sort === 'manual' ? [asc(issues.rank), asc(issues.id)] : [desc(issues.createdAt), desc(issues.id)])
-        .limit(parsed.pageSize).offset((parsed.page - 1) * parsed.pageSize),
+      parsed.nested
+        ? this.nestedIssuePage(resolved.predicate, parsed)
+        : moduleReadDatabase(this.runtime).select().from(issues).where(resolved.predicate)
+          .orderBy(...parsed.sort === 'manual' ? [asc(issues.rank), asc(issues.id)] : [desc(issues.createdAt), desc(issues.id)])
+          .limit(parsed.pageSize).offset((parsed.page - 1) * parsed.pageSize),
     ]);
     const visibleProjectIds = await this.authorizedProjectIds(actor);
     return {
@@ -1189,6 +1211,32 @@ export class WorkService {
       total: Number(count?.total ?? 0),
       items: await this.toIssueViews(actor, rows, visibleProjectIds),
     };
+  }
+
+  /**
+   * One page of the filtered set with children right after their parent. Siblings keep the set's order: each item's
+   * position in that order is appended to its parent's path, and the page is cut from the paths in order.
+   */
+  private async nestedIssuePage(predicate: ReturnType<WorkService['issuePredicate']>, query: Pick<IssueQuery, 'sort' | 'page' | 'pageSize'>): Promise<IssueRecord[]> {
+    const db = moduleReadDatabase(this.runtime);
+    const order = query.sort === 'manual' ? sql`${issues.rank} asc, ${issues.id} asc` : sql`${issues.createdAt} desc, ${issues.id} desc`;
+    const page = await db.execute<{ id: string }>(sql`
+      with recursive filtered as (
+        select ${issues.id} as id, ${issues.parentId} as parent_id, row_number() over (order by ${order}) as ord
+        from ${issues} where ${predicate}
+      ), tree(id, path) as (
+        select f.id, array[f.ord] from filtered f
+        where f.parent_id is null or not exists (select 1 from filtered p where p.id = f.parent_id)
+        union all
+        select c.id, t.path || c.ord from filtered c join tree t on c.parent_id = t.id where cardinality(t.path) < 3
+      )
+      select id from tree order by path limit ${query.pageSize} offset ${(query.page - 1) * query.pageSize}
+    `);
+    const ids = page.rows.map(row => row.id);
+    if (ids.length === 0) return [];
+    const rows = await db.select().from(issues).where(inArray(issues.id, ids));
+    const byId = new Map(rows.map(row => [row.id, row]));
+    return ids.map(id => byId.get(id)).filter((row): row is IssueRecord => row !== undefined);
   }
 
   async summarizeIssues(actor: Actor, projectId: string, input: Partial<WorkSummaryQuery>): Promise<WorkSummaryView> {
@@ -1486,6 +1534,10 @@ export class WorkService {
           and lower(${projectLabels.name}) in (select lower(label) from unnest(${issues.labels}) as label)
       )` : undefined,
       input.search ? this.issueSearch(input.search) : undefined,
+      input.parentId ? eq(issues.parentId, input.parentId) : undefined,
+      input.hasChildren === undefined ? undefined : input.hasChildren
+        ? sql`exists (select 1 from issues child where child.tenant_id = ${issues.tenantId} and child.parent_id = ${issues.id})`
+        : sql`not exists (select 1 from issues child where child.tenant_id = ${issues.tenantId} and child.parent_id = ${issues.id})`,
       schedulePredicate,
     );
   }
@@ -1925,7 +1977,12 @@ export class WorkService {
       const reviewerId = parsed.reviewerId ?? module?.reviewerId ?? null;
       await this.assertIssueRolesEligible(tx, actor.tenantId, projectId, { ...parsed, reviewerId });
       if (parsed.milestoneId) await this.requireOpenMilestone(tx, actor.tenantId, projectId, parsed.milestoneId);
+      if (parsed.parentId) {
+        await this.lockIssueTree(tx, actor.tenantId, projectId);
+        await this.requireParentCandidate(tx, actor.tenantId, projectId, parsed.parentId);
+      }
       const [issue] = await tx.insert(issues).values({
+        parentId: parsed.parentId,
         moduleId: module?.id ?? null,
         milestoneId: parsed.milestoneId,
         labels: await this.resolveLabels(tx, actor.tenantId, projectId, parsed.labels, []),
@@ -1935,9 +1992,9 @@ export class WorkService {
         estimateHours: parsed.estimateHours, targetDate: parsed.targetDate, reviewerId, testerId: parsed.testerId, acceptorId: parsed.acceptorId,
         releaserId: parsed.releaserId, status: stage, assigneeId: null, assignmentStatus: null,
         workflow,
-      }).returning();
+      }).returning().catch(error => { throw hierarchyError(error) ?? error; });
       await this.recordStatusChange(tx, actor, null, issue!);
-      await this.audit(tx, actor, 'issue.created', issue.id, { projectId, stage });
+      await this.audit(tx, actor, 'issue.created', issue!.id, { projectId, stage, ...(parsed.parentId ? { parentId: parsed.parentId } : {}) });
       return (await this.toIssueViews(actor, [issue], await this.authorizedProjectIds(actor), tx))[0]!;
     });
     await this.requestManagementScan(actor, projectId, `issue:${created.id}:created:${created.rowVersion}`);
@@ -1989,6 +2046,97 @@ export class WorkService {
     });
     await this.requestManagementScan(actor, updatedIssue.projectId, `issue:${updatedIssue.id}:updated:${updatedIssue.rowVersion}`);
     return updatedIssue;
+  }
+
+  /**
+   * Puts an issue under another one of its project, or with `parentId: null` takes it out from under its parent. Who
+   * may do it is who may edit the issue. The database keeps the tree within three levels and free of cycles.
+   */
+  async setParent(actor: Actor, issueId: string, input: SetIssueParentInput): Promise<IssueView> {
+    const parsed = setIssueParentInputSchema.parse(input);
+    const moved = await tenantTransaction(this.runtime, actor, 'work', 'work.set_parent', async tx => {
+      const [located] = await tx.select({ projectId: issues.projectId }).from(issues).where(and(eq(issues.tenantId, actor.tenantId), eq(issues.id, issueId)));
+      if (!located) throw new DomainError(404, 'ISSUE_NOT_FOUND', '工作项不存在');
+      await this.lockIssueTree(tx, actor.tenantId, located.projectId);
+      const issue = await this.lockIssue(tx, actor.tenantId, issueId);
+      await this.requireWritableProject(actor, issue.projectId, true, tx);
+      if (issue.rowVersion !== parsed.version) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '工作项已被其他操作更新，请刷新后重试');
+      if (parsed.parentId === issue.parentId) return (await this.toIssueViews(actor, [issue], await this.authorizedProjectIds(actor), tx))[0]!;
+      if (parsed.parentId) await this.requireParentCandidate(tx, actor.tenantId, issue.projectId, parsed.parentId);
+      const [updated] = await tx.update(issues).set({
+        parentId: parsed.parentId, rowVersion: sql`${issues.rowVersion} + 1`, updatedAt: new Date().toISOString(),
+      }).where(and(eq(issues.tenantId, actor.tenantId), eq(issues.id, issueId), eq(issues.rowVersion, parsed.version)))
+        .returning().catch(error => { throw hierarchyError(error) ?? error; });
+      if (!updated) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '工作项已被其他操作更新，请刷新后重试');
+      await this.audit(tx, actor, 'issue.parent_set', issueId, { from: issue.parentId, to: parsed.parentId, version: parsed.version });
+      return (await this.toIssueViews(actor, [updated], await this.authorizedProjectIds(actor), tx))[0]!;
+    });
+    await this.requestManagementScan(actor, moved.projectId, `issue:${moved.id}:parent:${moved.rowVersion}`);
+    return moved;
+  }
+
+  /** The direct children of an issue in the order they were created; whoever can read the issue can read them. */
+  async listChildren(actor: Actor, issueId: string): Promise<IssueView[]> {
+    const parent = await this.getIssue(actor, issueId);
+    const rows = await moduleReadDatabase(this.runtime).select().from(issues)
+      .where(and(eq(issues.tenantId, actor.tenantId), eq(issues.projectId, parent.projectId), eq(issues.parentId, issueId)))
+      .orderBy(asc(issues.number)).limit(200);
+    return this.toIssueViews(actor, rows, await this.authorizedProjectIds(actor));
+  }
+
+  /**
+   * Issues of a project by display key, each with how many levels it already sits at (1 for a top-level item), for
+   * imports that name a parent.
+   */
+  async issueLevelsByKey(actor: Actor, projectId: string, keys: string[]): Promise<Map<string, { id: string; level: number }>> {
+    await this.requireProject(actor, projectId);
+    const wanted = [...new Set(keys.map(key => key.trim().toUpperCase()).filter(Boolean))];
+    if (wanted.length === 0) return new Map();
+    const db = moduleReadDatabase(this.runtime);
+    const rows = await db.execute<{ key: string; id: string; level: number }>(sql`
+      with recursive found as (
+        select id, upper(key) as key, parent_id from issues
+        where tenant_id = ${actor.tenantId} and project_id = ${projectId} and upper(key) in (${sql.join(wanted.map(key => sql`${key}`), sql`, `)})
+      ), up(key, id, parent_id, level) as (
+        select key, id, parent_id, 1 from found
+        union all
+        select up.key, up.id, i.parent_id, up.level + 1 from up join issues i on i.tenant_id = ${actor.tenantId} and i.id = up.parent_id
+        where up.level < 4
+      )
+      select key, id, max(level)::int as level from up group by key, id
+    `);
+    return new Map(rows.rows.map(row => [row.key, { id: row.id, level: Number(row.level) }]));
+  }
+
+  /**
+   * The lock the tree guard (migration 0094) takes, taken before any row lock: two moves that each hold one of the
+   * rows the other needs would otherwise deadlock instead of one of them being refused.
+   */
+  private async lockIssueTree(tx: Transaction, tenantId: string, projectId: string): Promise<void> {
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`issue_tree:${tenantId}:${projectId}`}, 0))`);
+  }
+
+  /** A parent named for an issue of `projectId`: it has to exist and belong to the same project. */
+  private async requireParentCandidate(tx: Transaction, tenantId: string, projectId: string, parentId: string): Promise<IssueRecord> {
+    const [parent] = await tx.select().from(issues).where(and(eq(issues.tenantId, tenantId), eq(issues.id, parentId)));
+    if (!parent) throw new DomainError(404, 'ISSUE_PARENT_NOT_FOUND', '父项不存在');
+    if (parent.projectId !== projectId) throw new DomainError(409, 'ISSUE_PARENT_PROJECT_MISMATCH', '父项必须是同一项目中的工作项');
+    return parent;
+  }
+
+  /** Cancels the unfinished items under an issue, every level of them, each as its own cancellation. */
+  private async cancelOpenDescendants(tx: Transaction, actor: Actor, root: IssueRecord, run: { id: string; token: string } | undefined, via: StatusChangeVia): Promise<number> {
+    const open: IssueRecord[] = [];
+    let level = [root.id];
+    for (let depth = 0; depth < 3 && level.length > 0; depth += 1) {
+      const children = await tx.select().from(issues).where(and(eq(issues.tenantId, actor.tenantId), inArray(issues.parentId, level)));
+      open.push(...children.filter(child => child.status !== 'done' && child.status !== 'cancelled'));
+      level = children.map(child => child.id);
+    }
+    for (const child of open.reverse()) {
+      await this.transitionIssue(actor, child.id, { version: child.rowVersion, status: 'cancelled' }, run, via);
+    }
+    return open.length;
   }
 
   /**
@@ -2056,6 +2204,7 @@ export class WorkService {
         if ((authorization.membership.role !== 'manager' && !undoingOwnCreation) || issue.status === 'done' || issue.status === 'cancelled') {
           throw new DomainError(403, 'MANAGER_ROLE_REQUIRED', '仅项目负责人可以取消未结束任务');
         }
+        if (parsed.cascadeChildren) await this.cancelOpenDescendants(tx, actor, issue, run, via);
         await this.releaseAllocation(tx, actor.tenantId, issue.id);
         await tx.update(issueCommitments).set({ state: 'cancelled' }).where(and(
           eq(issueCommitments.tenantId, actor.tenantId),
@@ -3577,7 +3726,8 @@ export class WorkService {
     const assigneeIds = [...new Set(records.flatMap(issue => [issue.assigneeId, issue.handlerId]).filter((id): id is string => id !== null))];
     const statusIds = [...new Set(records.map(issue => issue.statusId))];
     const projectIds = [...new Set(records.map(issue => issue.projectId))];
-    const [assignees, dependencies, statusRows, priorityRows, sendBacks, kindRows, severityRows] = await Promise.all([
+    const parentIds = [...new Set(records.map(issue => issue.parentId).filter((id): id is string => id !== null))];
+    const [assignees, dependencies, statusRows, priorityRows, sendBacks, kindRows, severityRows, parentRows, childRows] = await Promise.all([
       assigneeIds.length > 0
         ? db.select().from(people).where(and(eq(people.tenantId, actor.tenantId), inArray(people.id, assigneeIds)))
         : Promise.resolve([]),
@@ -3595,7 +3745,19 @@ export class WorkService {
         .where(and(eq(projectKindSettings.tenantId, actor.tenantId), inArray(projectKindSettings.projectId, projectIds))),
       db.select().from(projectSeveritySettings)
         .where(and(eq(projectSeveritySettings.tenantId, actor.tenantId), inArray(projectSeveritySettings.projectId, projectIds))),
+      parentIds.length > 0
+        ? db.select({ id: issues.id, key: issues.key, title: issues.title }).from(issues)
+          .where(and(eq(issues.tenantId, actor.tenantId), inArray(issues.id, parentIds)))
+        : Promise.resolve([]),
+      db.select({
+        parentId: issues.parentId,
+        total: sql<number>`count(*)::int`,
+        closed: sql<number>`(count(*) filter (where ${issues.status} in ('done', 'cancelled')))::int`,
+        estimateHours: sql<number>`coalesce(sum(${issues.estimateHours}), 0)::float8`,
+      }).from(issues).where(and(eq(issues.tenantId, actor.tenantId), inArray(issues.parentId, issueIds))).groupBy(issues.parentId),
     ]);
+    const parentMap = new Map(parentRows.map(parent => [parent.id, parent]));
+    const childMap = new Map(childRows.map(row => [row.parentId, { total: Number(row.total), closed: Number(row.closed), estimateHours: Number(row.estimateHours) }]));
     const kindSetting = (projectId: string, kind: IssueKind) => kindRows.find(row => row.projectId === projectId && row.kind === kind);
     const severitySetting = (projectId: string, level: IssueSeverity) => severityRows.find(row => row.projectId === projectId && row.level === level);
     const sendBackCounts = new Map(sendBacks.map(row => [row.issueId, Number(row.count)]));
@@ -3635,6 +3797,8 @@ export class WorkService {
         committedDueAt: issue.committedDueAt, responseNote: issue.responseNote, plannedStart: issue.plannedStart, plannedEnd: issue.plannedEnd,
         blockedReason: issue.blockedReason, actualStartedAt: issue.actualStartedAt, actualCompletedAt: issue.actualCompletedAt,
         dependencyIds: dependencySummaries.map(dependency => dependency.id), dependencySummaries,
+        parentId: issue.parentId, parent: issue.parentId ? parentMap.get(issue.parentId) ?? null : null,
+        children: childMap.get(issue.id) ?? { total: 0, closed: 0, estimateHours: 0 },
         rowVersion: issue.rowVersion, createdAt: issue.createdAt, updatedAt: issue.updatedAt,
         workflow: issue.workflow,
       };

@@ -44,6 +44,7 @@ import { useBoardMoves } from "@/components/board-moves";
 import { kindChoices, priorityChoices, roleName, severityChoices, useProjectWorkflow } from "@/lib/work-workflow";
 import { endpoint } from "@/lib/api";
 import { IssueImportDialog } from "@/components/issue-import-dialog";
+import { IssueChildren } from "@/components/issue-children";
 
 
 type IssueFormValues = {
@@ -658,7 +659,7 @@ export function TaskDetailSurface({ taskId, initialIntent, embedded = false }: {
   const queryClient = useQueryClient();
   const [params, setParams] = useSearchParams();
   const selectedTab = params.get("detailTab");
-  const activeTab = selectedTab && (selectedTab === "info" || selectedTab === "summary" || selectedTab === "discussion" || isTaskDetailSlotKey(selectedTab))
+  const activeTab = selectedTab && (selectedTab === "info" || selectedTab === "summary" || selectedTab === "children" || selectedTab === "discussion" || isTaskDetailSlotKey(selectedTab))
     ? selectedTab
     : params.get("comment") || location.hash.startsWith("#comment-") ? "discussion"
     : params.get("intent") || initialIntent ? "info" : "summary";
@@ -750,6 +751,7 @@ export function TaskDetailSurface({ taskId, initialIntent, embedded = false }: {
           {item.assignmentStatus === "pending_ack" ? <Tag color="orange" size="small">待确认安排</Tag> : null}
           {item.blockedReason ? <Tag color="red" size="small">已阻塞</Tag> : null}
         </div>
+        {item.parent ? <p className="work-detail-surface__parent">父项：<Button onClick={() => panel.openDetail(item.parent!.id)} size="small" theme="borderless"><IssueKey value={item.parent.key} />{item.parent.title}</Button></p> : null}
         <h1><IssueKey value={item.key} />{item.title}</h1>
       </div>
     </header>
@@ -811,6 +813,9 @@ export function TaskDetailSurface({ taskId, initialIntent, embedded = false }: {
             <RequirementContent item={item} scenario={itemScenario} />
             <details className="work-detail-history-disclosure" open={Boolean(params.get("version") && !params.get("intent"))}><summary>历史版本</summary><WorkItemHistory item={item} /></details>
           </div>
+        </TabPane>
+        <TabPane itemKey="children" tab={item.children.total ? `子项 ${item.children.closed}/${item.children.total}` : "子项"}>
+          <IssueChildren canCreate={!workReadOnly && (detailProject?.role === "manager" || detailProject?.role === "member")} canManage={canManage && workAvailable} item={item} scenarioVersion={detailProject?.scenario.version ?? null} />
         </TabPane>
         {taskDetailSlots.map(slot => <TabPane itemKey={slot.tabKey} key={slot.id} tab={slot.tab}>
           {slot.render(taskDetailSlotContext)}

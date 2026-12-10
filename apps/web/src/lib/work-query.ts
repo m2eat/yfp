@@ -29,6 +29,8 @@ export type WorkUrlState = {
   labelGroup: string | null;
   search: string;
   sort: WorkSort;
+  /** List only: children right after their parent, indented. */
+  nested: boolean;
   view: WorkViewKind;
   page: number;
   windowStart: string;
@@ -80,6 +82,7 @@ export function defaultWorkUrlState(mode: WorkScopeMode, now = new Date(), defau
     labelGroup: null,
     search: "",
     sort: "created",
+    nested: false,
     view: defaultView,
     page: 1,
     windowStart: window.start,
@@ -173,6 +176,9 @@ export function parseWorkUrlState(params: URLSearchParams, options: {
   const rawSort = params.get("sort");
   const sort: WorkSort = rawSort === "manual" ? "manual" : "created";
   if (rawSort !== null && rawSort !== sort) normalized = true;
+  const rawNested = params.get("nest");
+  const nested = rawNested === "1";
+  if (rawNested !== null && rawNested !== "1") normalized = true;
   const rawOverdue = params.get("overdue");
   const overdue = rawOverdue === "1";
   const invalidMode = requestedMode !== null && requestedMode !== "project" && requestedMode !== "personal";
@@ -206,6 +212,7 @@ export function parseWorkUrlState(params: URLSearchParams, options: {
       labelGroup,
       search,
       sort,
+      nested,
       view,
       page,
       windowStart: datesValid ? windowStart : defaults.start,
@@ -223,7 +230,7 @@ function statusParameter(statuses: WorkStatus[]): string {
 
 export function serializeWorkUrlState(current: URLSearchParams, state: WorkUrlState): URLSearchParams {
   const next = new URLSearchParams(current);
-  for (const key of ["mode", "descendants", "view", "status", "assignee", "assignment", "overdue", "priority", "kind", "severity", "label", "labelGroup", "q", "sort", "page", "from", "to", "scale"]) next.delete(key);
+  for (const key of ["mode", "descendants", "view", "status", "assignee", "assignment", "overdue", "priority", "kind", "severity", "label", "labelGroup", "q", "sort", "nest", "page", "from", "to", "scale"]) next.delete(key);
   next.set("mode", state.mode);
   next.set("view", state.view);
   next.set("status", statusParameter(state.statuses));
@@ -238,6 +245,7 @@ export function serializeWorkUrlState(current: URLSearchParams, state: WorkUrlSt
   if (state.labelGroup) next.set("labelGroup", state.labelGroup);
   if (state.search) next.set("q", state.search);
   if (state.sort === "manual") next.set("sort", "manual");
+  if (state.nested) next.set("nest", "1");
   if (state.page > 1) next.set("page", String(state.page));
   if (state.view === "gantt") {
     next.set("from", state.windowStart);
@@ -249,7 +257,7 @@ export function serializeWorkUrlState(current: URLSearchParams, state: WorkUrlSt
 
 export function workFiltersKey(
   state: Pick<WorkUrlState, "mode" | "includeDescendants" | "statuses" | "assigneeId" | "assignmentStatus" | "overdue" | "priority" | "kind" | "search">
-    & Partial<Pick<WorkUrlState, "severity" | "label" | "labelGroup">> & { sort?: WorkSort },
+    & Partial<Pick<WorkUrlState, "severity" | "label" | "labelGroup" | "nested">> & { sort?: WorkSort },
 ): string {
   return JSON.stringify({
     mode: state.mode,
@@ -265,5 +273,6 @@ export function workFiltersKey(
     labelGroup: state.labelGroup ?? null,
     search: state.search,
     sort: state.sort ?? "created",
+    nested: state.nested ?? false,
   });
 }

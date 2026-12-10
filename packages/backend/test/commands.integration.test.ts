@@ -246,6 +246,81 @@ describe('confirmation commands', () => {
     expect(result.map(issue => issue.priority)).toEqual(['high', 'high']);
   });
 
+  it('puts an item under a parent and, on undo, back under the one it had while nothing changed since', async () => {
+    const { projectId, manager } = await fixture();
+    const { result: first } = await createIssue(manager, projectId, '原父项', { kind: 'ui' });
+    const { result: second } = await createIssue(manager, projectId, '新父项', { kind: 'ui' });
+    const { result: child } = await commands().execute<IssueView>(manager, 'work.create_issue', {
+      projectId, issue: { title: '子项', parentId: first.id },
+    }, { kind: 'ui' });
+    expect(child).toMatchObject({ parentId: first.id, parent: { id: first.id, title: '原父项', key: first.key } });
+
+    const { result: moved, activity } = await commands().execute<IssueView>(manager, 'work.set_parent', {
+      issueId: child.id, parent: { version: child.rowVersion, parentId: second.id },
+    }, agent());
+    expect(activity).toMatchObject({ command: 'work.set_parent', undoable: true, summary: '把工作项「子项」挂到「新父项」下' });
+    expect(moved).toMatchObject({ parentId: second.id, rowVersion: child.rowVersion + 1 });
+    expect(await work().getIssue(manager, second.id)).toMatchObject({ children: { total: 1, closed: 0 } });
+
+    await commands().undo(manager, activity.id);
+    expect(await work().getIssue(manager, child.id)).toMatchObject({ parentId: first.id });
+    expect(await work().getIssue(manager, second.id)).toMatchObject({ children: { total: 0 } });
+
+    const { result: detached, activity: detaching } = await commands().execute<IssueView>(manager, 'work.set_parent', {
+      issueId: child.id, parent: { version: (await work().getIssue(manager, child.id)).rowVersion, parentId: null },
+    }, agent());
+    expect(detaching.summary).toBe('把工作项「子项」从「原父项」下移出');
+    await work().updateIssue(manager, child.id, { version: detached.rowVersion, title: '子项（人工改过）' });
+    await expect(commands().undo(manager, detaching.id)).rejects.toMatchObject({ code: 'COMMAND_UNDO_STALE' });
+    expect(await work().getIssue(manager, child.id)).toMatchObject({ parentId: null });
+  });
+
+  it('splits an item into several children only after confirmation, all of them or none', async () => {
+    const { projectId, manager } = await fixture();
+    const { result: parent } = await createIssue(manager, projectId, '支付对账', { kind: 'ui' });
+    const items = [{ title: '对账接口', estimateHours: 4 }, { title: '对账页面', estimateHours: 6 }, { title: '对账报表' }];
+    await expect(commands().execute(manager, 'work.split_issue', { parentId: parent.id, items }, agent())).rejects.toMatchObject({ code: 'COMMAND_CONFIRMATION_REQUIRED' });
+    await expect(commands().prepare(manager, 'work.split_issue', { parentId: parent.id, items: items.slice(0, 1) }, agent())).rejects.toBeTruthy();
+
+    const pending = await commands().prepare(manager, 'work.split_issue', { parentId: parent.id, items }, agent());
+    expect(pending).toMatchObject({ status: 'pending', summary: '在「支付对账」下拆出 3 个子项：「对账接口」、「对账页面」、「对账报表」' });
+    expect(await work().listChildren(manager, parent.id)).toEqual([]);
+
+    const { result } = await commands().confirm<IssueView[]>(manager, pending.id);
+    expect(result.map(issue => issue.parentId)).toEqual([parent.id, parent.id, parent.id]);
+    expect((await work().listChildren(manager, parent.id)).map(child => child.title)).toEqual(['对账接口', '对账页面', '对账报表']);
+    expect(await work().getIssue(manager, parent.id)).toMatchObject({ children: { total: 3, closed: 0, estimateHours: 10 } });
+  });
+
+  it('cancels a parent alone, or with its unfinished children when asked', async () => {
+    const { projectId, manager } = await fixture();
+    const create = async (title: string, parentId: string | null = null) => (await commands().execute<IssueView>(manager, 'work.create_issue', {
+      projectId, issue: { title, parentId },
+    }, { kind: 'ui' })).result;
+    const parent = await create('父项');
+    const open = await create('未结束子项', parent.id);
+    const grandchild = await create('孙项', open.id);
+    const finished = await create('已取消子项', parent.id);
+    await work().transitionIssue(manager, finished.id, { version: finished.rowVersion, status: 'cancelled' });
+
+    const lone = await create('另一个父项');
+    const kept = await create('保留的子项', lone.id);
+    await commands().execute(manager, 'work.transition_issue', { issueId: lone.id, transition: { version: lone.rowVersion, status: 'cancelled' } }, { kind: 'ui' });
+    expect(await work().getIssue(manager, kept.id)).toMatchObject({ status: 'backlog' });
+
+    const { activity } = await commands().execute(manager, 'work.transition_issue', {
+      issueId: parent.id, transition: { version: parent.rowVersion, status: 'cancelled', cascadeChildren: true },
+    }, { kind: 'ui' });
+    expect(activity.summary).toContain('并取消其未结束的子项');
+    expect(await work().getIssue(manager, parent.id)).toMatchObject({ status: 'cancelled', children: { total: 2, closed: 2 } });
+    expect(await work().getIssue(manager, open.id)).toMatchObject({ status: 'cancelled' });
+    expect(await work().getIssue(manager, grandchild.id)).toMatchObject({ status: 'cancelled' });
+    expect((await work().getIssue(manager, finished.id)).rowVersion).toBe(finished.rowVersion + 1);
+    await expect(commands().execute(manager, 'work.transition_issue', {
+      issueId: kept.id, transition: { version: kept.rowVersion, status: 'active', cascadeChildren: true },
+    }, { kind: 'ui' })).rejects.toBeTruthy();
+  });
+
   it('keeps an earlier direct action undoable while a confirmation is pending, but not after it executes', async () => {
     const f = await simpleFixture();
     const issue = await f.create('待分派');

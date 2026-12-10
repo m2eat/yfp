@@ -35,6 +35,7 @@ export const automationEventOptions = [
   { value: 'work.update_issue', label: '修改工作项' },
   { value: 'work.transition_issue', label: '工作项状态变化' },
   { value: 'work.move_issue_status', label: '工作项在阶段内换状态' },
+  { value: 'work.set_parent', label: '工作项挂到父项下或移出' },
   { value: 'code.checks_failed', label: '代码检查失败' },
   { value: 'reports.submitted', label: '报告提交' },
 ] as const;

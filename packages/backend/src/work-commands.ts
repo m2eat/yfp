@@ -10,6 +10,7 @@ import {
   sendBackIssueInputSchema,
   reorderIssueInputSchema,
   resourceRefSchema,
+  setIssueParentInputSchema,
   simpleIssueAssignmentInputSchema,
   transitionInputSchema,
   type IssueView,
@@ -40,6 +41,11 @@ export const assignSimpleIssueCommandInput = z.object({ issueId: id, assignment:
 export const batchUpdateIssuesCommandInput = z.object({
   items: z.array(z.object({ issueId: id, changes: issueUpdateInputSchema }).strict()).min(1).max(20)
     .refine(items => new Set(items.map(item => item.issueId)).size === items.length, '同一工作项不能重复出现'),
+}).strict();
+export const setParentCommandInput = z.object({ issueId: id, parent: setIssueParentInputSchema }).strict();
+export const splitIssueCommandInput = z.object({
+  parentId: id,
+  items: z.array(issueInputSchema.omit({ parentId: true }).strict()).min(2).max(20),
 }).strict();
 export const setDependenciesCommandInput = z.object({ issueId: id, dependencies: dependencySetInputSchema }).strict();
 export const messagePeopleCommandInput = z.object({
@@ -119,7 +125,53 @@ export function createWorkCommands(runtime: Runtime, work: WorkService, collabor
     input: transitionIssueCommandInput,
     async execute(actor, input, via) {
       const issue = await work.transitionIssue(actor, input.issueId, input.transition, via.kind === 'agent' ? via.run : undefined);
-      return { result: issue, subject: issueRef(issue.id), summary: `将工作项「${issue.title}」改为「${issue.statusName}」` };
+      const cascade = input.transition.cascadeChildren ? '，并取消其未结束的子项' : '';
+      return { result: issue, subject: issueRef(issue.id), summary: `将工作项「${issue.title}」改为「${issue.statusName}」${cascade}` };
+    },
+  };
+
+  // Undoable while the item is unchanged: it goes back under its previous parent, or back to having none.
+  const setParent: CommandDefinition<z.output<typeof setParentCommandInput>, IssueView> = {
+    name: 'work.set_parent',
+    owner: 'work',
+    risk: 'direct',
+    input: setParentCommandInput,
+    async execute(actor, input) {
+      const before = await work.getIssue(actor, input.issueId);
+      const moved = await work.setParent(actor, input.issueId, input.parent);
+      return {
+        result: moved, subject: issueRef(moved.id),
+        summary: moved.parent ? `把工作项「${moved.title}」挂到「${moved.parent.title}」下` : `把工作项「${moved.title}」从「${before.parent?.title ?? '父项'}」下移出`,
+        undo: { issueId: moved.id, rowVersion: moved.rowVersion, previousParentId: before.parentId },
+      };
+    },
+    async undo(actor, data) {
+      const { issueId, rowVersion, previousParentId } = z.object({
+        issueId: id, rowVersion: z.number().int().positive(), previousParentId: id.nullable(),
+      }).parse(data);
+      await work.setParent(actor, issueId, { version: rowVersion, parentId: previousParentId }).catch(staleUndo);
+    },
+  };
+
+  // Several new items at once are confirmed first; all of them are created or none.
+  const splitIssue: CommandDefinition<z.output<typeof splitIssueCommandInput>, IssueView[]> = {
+    name: 'work.split_issue',
+    owner: 'work',
+    risk: 'confirm',
+    input: splitIssueCommandInput,
+    async preview(actor, input) {
+      const parent = await work.getIssue(actor, input.parentId);
+      return { subject: issueRef(parent.id), summary: splitSummary(parent, input.items.map(item => item.title)) };
+    },
+    async execute(actor, input) {
+      const parent = await work.getIssue(actor, input.parentId);
+      // All or nothing: nested service transactions reuse this one.
+      const created = await tenantTransaction(runtime, actor, 'work', 'work.split_issue', async () => {
+        const results: IssueView[] = [];
+        for (const item of input.items) results.push(await work.createIssue(actor, parent.projectId, { ...item, parentId: parent.id }));
+        return results;
+      });
+      return { result: created, subject: issueRef(parent.id), summary: splitSummary(parent, created.map(issue => issue.title)) };
     },
   };
 
@@ -301,7 +353,12 @@ export function createWorkCommands(runtime: Runtime, work: WorkService, collabor
     },
   };
 
-  return [createIssue, updateIssue, transitionIssue, moveIssueStatus, claimIssue, sendBackIssue, reorderIssue, publishComment, assignSimpleIssue, batchUpdateIssues, setDependencies, messagePeople];
+  return [createIssue, updateIssue, transitionIssue, setParent, splitIssue, moveIssueStatus, claimIssue, sendBackIssue, reorderIssue, publishComment, assignSimpleIssue, batchUpdateIssues, setDependencies, messagePeople];
+}
+
+function splitSummary(parent: Pick<IssueView, 'title'>, titles: readonly string[]): string {
+  const shown = titles.slice(0, 3).map(title => `「${title}」`).join('、');
+  return `在「${parent.title}」下拆出 ${titles.length} 个子项：${shown}${titles.length > 3 ? ' 等' : ''}`;
 }
 
 function batchSummary(issues: readonly IssueView[]): string {

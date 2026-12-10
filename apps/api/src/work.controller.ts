@@ -75,6 +75,7 @@ import {
   workScenarioUpdateInputSchema,
   issueWorkflowMigrationInputSchema,
   simpleIssueAssignmentInputSchema,
+  setIssueParentInputSchema,
   workAnalysisQuerySchema,
   planBaselineScopeSchema,
   planBaselinePreviewInputSchema,
@@ -110,6 +111,9 @@ const ISSUE_QUERY_KEYS: Record<string, true> = {
   label: true,
   priority: true,
   search: true,
+  parentId: true,
+  hasChildren: true,
+  nested: true,
   schedule: true,
   sort: true,
   windowStart: true,
@@ -132,6 +136,8 @@ const WORK_SUMMARY_QUERY_KEYS: Record<string, true> = {
   label: true,
   priority: true,
   search: true,
+  parentId: true,
+  hasChildren: true,
 };
 const PROJECT_WORK_SUMMARIES_QUERY_KEYS: Record<string, true> = { projectIds: true };
 
@@ -173,6 +179,8 @@ function baseIssueQueryInput(query: Record<string, unknown>) {
     label: query.label,
     priority: query.priority,
     search: query.search,
+    parentId: query.parentId,
+    hasChildren: query.hasChildren === undefined ? undefined : query.hasChildren === 'true',
   };
 }
 
@@ -182,6 +190,7 @@ function parseIssueQuery(query: Record<string, unknown>) {
     ...baseIssueQueryInput(query),
     schedule: query.schedule,
     sort: query.sort,
+    nested: query.nested === undefined ? undefined : query.nested === 'true',
     windowStart: query.windowStart,
     windowEnd: query.windowEnd,
     page: query.page === undefined ? undefined : Number(query.page),
@@ -779,6 +788,17 @@ export class WorkController {
   @Get('issues/:issueId')
   getIssue(@Req() request: Request, @Param('issueId') issueId: unknown) {
     return this.work.getIssue(this.auth.requireActor(request), idSchema.parse(issueId));
+  }
+
+  @Get('issues/:issueId/children')
+  listIssueChildren(@Req() request: Request, @Param('issueId') issueId: unknown) {
+    return this.work.listChildren(this.auth.requireActor(request), idSchema.parse(issueId));
+  }
+
+  @Post('issues/:issueId/parent')
+  @HttpCode(200)
+  setIssueParent(@Req() request: Request, @Param('issueId') issueId: unknown, @Body() body: unknown) {
+    return this.uiCommand(request, 'work.set_parent', { issueId: idSchema.parse(issueId), parent: setIssueParentInputSchema.parse(body) });
   }
 
   @Get('issues/:issueId/versions')

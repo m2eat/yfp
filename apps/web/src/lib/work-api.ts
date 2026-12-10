@@ -20,6 +20,7 @@ import type {
   ProjectSeverityUpdateInput,
   ProjectKindUpdateInput,
   SendBackIssueInput,
+  SetIssueParentInput,
   Duty,
   IssueRole,
   ProjectRoleUpdateInput,
@@ -125,6 +126,10 @@ export type WorkQuery = {
   search: string;
   schedule: WorkSchedule;
   sort?: "created" | "manual";
+  /** Children right after their parent. */
+  nested?: boolean;
+  parentId?: string | null;
+  hasChildren?: boolean | null;
   windowStart?: string;
   windowEnd?: string;
   page?: number;
@@ -156,6 +161,8 @@ function appendBaseQuery(params: URLSearchParams, query: WorkSummaryQuery) {
   if (query.label) params.set("label", query.label);
   if (query.labelGroup) params.set("labelGroup", query.labelGroup);
   if (query.search.trim()) params.set("search", query.search.trim());
+  if (query.parentId) params.set("parentId", query.parentId);
+  if (typeof query.hasChildren === "boolean") params.set("hasChildren", String(query.hasChildren));
 }
 
 function workQueryString(query: WorkQuery): string {
@@ -163,6 +170,7 @@ function workQueryString(query: WorkQuery): string {
   appendBaseQuery(params, query);
   if (query.schedule !== "all") params.set("schedule", query.schedule);
   if (query.sort === "manual") params.set("sort", "manual");
+  if (query.nested) params.set("nested", "true");
   if (query.schedule === "scheduled" && query.windowStart && query.windowEnd) {
     params.set("windowStart", query.windowStart);
     params.set("windowEnd", query.windowEnd);
@@ -252,6 +260,8 @@ export const workApi = {
   updateCodeConnection: (connectionId: string, input: UpdateCodeConnectionInput, csrfToken: string) => request<CodeConnectionView>(`/code-connections/${connectionId}`, { method: "PUT", csrfToken, body: input }),
   checkCodeConnection: (connectionId: string, version: number, csrfToken: string) => request<CodeConnectionView>(`/code-connections/${connectionId}/check`, { method: "POST", csrfToken, body: { version } }),
   issue: (issueId: string) => request<WorkItem>(`/issues/${issueId}`),
+  issueChildren: (issueId: string) => request<WorkItem[]>(`/issues/${issueId}/children`),
+  setIssueParent: (issueId: string, input: SetIssueParentInput, csrfToken: string) => request<WorkItem>(`/issues/${issueId}/parent`, { method: "POST", csrfToken, body: input }),
   issueVersions: (issueId: string) => request<WorkItemVersion[]>(`/issues/${issueId}/versions`),
   getCodeReview: (issueId: string) => request<IssueCodeReviewView>(`/issues/${issueId}/code-review`),
   getCodeDecisionEvidence: (issueId: string, decisionId: string) => request<CodeDecisionEvidenceView>(`/issues/${issueId}/code-review/decisions/${decisionId}/evidence`),

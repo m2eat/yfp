@@ -659,6 +659,13 @@
       "when": 1795168575915,
       "tag": "0093_m12_3_drop_target_branch",
       "breakpoints": true
+    },
+    {
+      "idx": 94,
+      "version": "7",
+      "when": 1796872371575,
+      "tag": "0094_f0_2_issue_parents",
+      "breakpoints": true
     }
   ]
 }

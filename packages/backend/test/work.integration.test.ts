@@ -1634,3 +1634,105 @@ describe('成员建单', () => {
     await expect(work.createIssue(f.manager, f.projectId, { title: '归档后新建' })).rejects.toMatchObject({ code: 'PROJECT_ARCHIVED' });
   });
 });
+
+describe('子项', () => {
+  it('父子只能在同一项目内，最多 3 层，不能成环（服务与数据库都拒绝）', async () => {
+    const f = await fixture(false);
+    const top = await work.createIssue(f.manager, f.projectId, { title: '第一层' });
+    const middle = await work.createIssue(f.manager, f.projectId, { title: '第二层', parentId: top.id });
+    const bottom = await work.createIssue(f.manager, f.projectId, { title: '第三层', parentId: middle.id });
+    expect(bottom).toMatchObject({ parentId: middle.id, parent: { id: middle.id, key: middle.key, title: '第二层' } });
+
+    await expect(work.createIssue(f.manager, f.projectId, { title: '第四层', parentId: bottom.id })).rejects.toMatchObject({ code: 'ISSUE_PARENT_TOO_DEEP' });
+    await expect(work.setParent(f.manager, top.id, { version: top.rowVersion, parentId: bottom.id })).rejects.toMatchObject({ code: 'ISSUE_PARENT_CYCLE' });
+    await expect(work.setParent(f.manager, top.id, { version: top.rowVersion, parentId: top.id })).rejects.toMatchObject({ code: 'ISSUE_PARENT_CYCLE' });
+    // A two-level tree under a second-level item would make four levels.
+    const other = await work.createIssue(f.manager, f.projectId, { title: '另一棵' });
+    await work.createIssue(f.manager, f.projectId, { title: '另一棵的子项', parentId: other.id });
+    await expect(work.setParent(f.manager, other.id, { version: other.rowVersion, parentId: middle.id })).rejects.toMatchObject({ code: 'ISSUE_PARENT_TOO_DEEP' });
+    expect(await work.setParent(f.manager, other.id, { version: other.rowVersion, parentId: top.id })).toMatchObject({ parentId: top.id });
+
+    const foreign = await work.createIssue(f.outsider, f.privateProjectId, { title: '别的项目' });
+    await expect(work.createIssue(f.manager, f.projectId, { title: '跨项目子项', parentId: foreign.id })).rejects.toMatchObject({ code: 'ISSUE_PARENT_PROJECT_MISMATCH' });
+    await expect(work.createIssue(f.manager, f.projectId, { title: '不存在的父项', parentId: randomUUID() })).rejects.toMatchObject({ code: 'ISSUE_PARENT_NOT_FOUND' });
+
+    // Straight to the database, past the service.
+    const pgCode = (error: unknown) => {
+      const cause = (error as { cause?: { code?: string; constraint?: string } }).cause ?? error as { code?: string; constraint?: string };
+      return `${cause.code}:${cause.constraint}`;
+    };
+    const raw = (childId: string, parentId: string) => runtime.db.update(issues).set({ parentId }).where(eq(issues.id, childId)).then(() => 'ok', pgCode);
+    expect(await raw(bottom.id, foreign.id)).toBe('23503:issues_parent_fk');
+    expect(await raw(top.id, bottom.id)).toBe('23514:issue_parent_cycle');
+    const loose = await work.createIssue(f.manager, f.projectId, { title: '散项' });
+    expect(await raw(loose.id, bottom.id)).toBe('23514:issue_parent_depth');
+  });
+
+  it('同时挂接不会绕过成环检查', async () => {
+    const f = await fixture(false);
+    const left = await work.createIssue(f.manager, f.projectId, { title: '甲' });
+    const right = await work.createIssue(f.manager, f.projectId, { title: '乙' });
+    const results = await Promise.allSettled([
+      work.setParent(f.manager, left.id, { version: left.rowVersion, parentId: right.id }),
+      work.setParent(f.manager, right.id, { version: right.rowVersion, parentId: left.id }),
+    ]);
+    expect(results.filter(result => result.status === 'fulfilled')).toHaveLength(1);
+    expect(results.find(result => result.status === 'rejected')).toMatchObject({ reason: { code: 'ISSUE_PARENT_CYCLE' } });
+  });
+
+  it('父项汇总子项的已结束数、总数和估算，不覆盖自己的估算', async () => {
+    const f = await fixture(false);
+    const parent = await work.createIssue(f.manager, f.projectId, { title: '支付对账', estimateHours: 2 });
+    // Typing one title after another under the same parent, as the children tab does.
+    const titles = ['接口', '页面', '报表', '权限', '文档'];
+    const created = [];
+    for (const [index, title] of titles.entries()) {
+      created.push(await work.createIssue(f.manager, f.projectId, { title, parentId: parent.id, estimateHours: index < 3 ? 4 : null }));
+    }
+    await work.transitionIssue(f.manager, created[4]!.id, { version: created[4]!.rowVersion, status: 'cancelled' });
+    const grandchild = await work.createIssue(f.manager, f.projectId, { title: '接口的子项', parentId: created[0]!.id, estimateHours: 1 });
+
+    expect(await work.getIssue(f.manager, parent.id)).toMatchObject({ estimateHours: 2, children: { total: 5, closed: 1, estimateHours: 12 } });
+    expect(await work.getIssue(f.manager, created[0]!.id)).toMatchObject({ children: { total: 1, closed: 0, estimateHours: 1 } });
+    expect(await work.getIssue(f.manager, grandchild.id)).toMatchObject({ children: { total: 0, closed: 0, estimateHours: 0 } });
+    expect((await work.listChildren(f.employee, parent.id)).map(child => child.title)).toEqual(titles);
+
+    const byParent = await work.queryIssues(f.manager, f.projectId, { mode: 'project', parentId: parent.id });
+    expect(byParent.total).toBe(5);
+    const withChildren = await work.queryIssues(f.manager, f.projectId, { mode: 'project', hasChildren: true });
+    expect(withChildren.items.map(item => item.title).sort()).toEqual(['接口', '支付对账'].sort());
+    const leaves = await work.queryIssues(f.manager, f.projectId, { mode: 'project', hasChildren: false });
+    expect(leaves.total).toBe(5);
+    expect((await work.summarizeIssues(f.manager, f.projectId, { mode: 'project', parentId: parent.id })).total).toBe(5);
+  });
+
+  it('按父子缩进时子项紧跟在父项后面，兄弟之间仍按所选顺序', async () => {
+    const f = await fixture(false);
+    const first = await work.createIssue(f.manager, f.projectId, { title: 'A' });
+    const firstChild = await work.createIssue(f.manager, f.projectId, { title: 'A-1', parentId: first.id });
+    const second = await work.createIssue(f.manager, f.projectId, { title: 'B' });
+    await work.createIssue(f.manager, f.projectId, { title: 'A-2', parentId: first.id });
+    await work.createIssue(f.manager, f.projectId, { title: 'A-1-a', parentId: firstChild.id });
+    await work.createIssue(f.manager, f.projectId, { title: 'B-1', parentId: second.id });
+
+    const flat = await work.queryIssues(f.manager, f.projectId, { mode: 'project' });
+    expect(flat.items.map(item => item.title)).toEqual(['B-1', 'A-1-a', 'A-2', 'B', 'A-1', 'A']);
+    const nested = await work.queryIssues(f.manager, f.projectId, { mode: 'project', nested: true });
+    expect(nested.items.map(item => item.title)).toEqual(['B', 'B-1', 'A', 'A-2', 'A-1', 'A-1-a']);
+    const paged = await work.queryIssues(f.manager, f.projectId, { mode: 'project', nested: true, page: 2, pageSize: 4 });
+    expect(paged).toMatchObject({ total: 6 });
+    expect(paged.items.map(item => item.title)).toEqual(['A-1', 'A-1-a']);
+    // A child whose parent is filtered out stands at the top level.
+    const leaves = await work.queryIssues(f.manager, f.projectId, { mode: 'project', nested: true, hasChildren: false });
+    expect(leaves.items.map(item => item.title)).toEqual(['B-1', 'A-1-a', 'A-2']);
+  });
+
+  it('成员建子项遵循成员建单规则，挂接和移出父项只有负责人可以做', async () => {
+    const f = await fixture(false);
+    const parent = await work.createIssue(f.manager, f.projectId, { title: '需求' });
+    const child = await work.createIssue(f.employee, f.projectId, { title: '成员拆出的子项', parentId: parent.id });
+    expect(child).toMatchObject({ status: 'triage', parentId: parent.id, ownerId: f.employee.personId, assigneeId: null });
+    await expect(work.setParent(f.employee, child.id, { version: child.rowVersion, parentId: null })).rejects.toMatchObject({ status: 403 });
+    expect(await work.setParent(f.manager, child.id, { version: child.rowVersion, parentId: null })).toMatchObject({ parentId: null, parent: null });
+  });
+});

@@ -57,7 +57,9 @@ const toolLabels: Record<string, string> = {
   work_list_project_candidates: '查询候选执行人',
   work_save_proposal: '保存派单提案',
   work_update_issue: '更新工作项',
-  work_update_own_issue: '更新我的工作项',
+  work_update_own_issue: '流转工作项',
+  work_split_issue: '拆分子项',
+  work_set_parent: '调整父项',
 };
 
 const writeTool = /_(create|update|comment|assign|batch|save|write|set|message|archive|move)_/;

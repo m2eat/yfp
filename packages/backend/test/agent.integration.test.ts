@@ -188,7 +188,8 @@ async function fixture(): Promise<Fixture> {
     api: 'openai-completions',
     modelId: 'fixture-model',
     supportsImages: false,
-    contextWindow: 16_384,
+    // Room for the whole work tool catalogue plus a few tool results, so a run keeps its earlier turns.
+    contextWindow: 24_576,
     maxOutputTokens: 64,
     reasoning: 'off',
     maxSteps: 4,
@@ -565,6 +566,81 @@ describe('Pi-backed persistent agent runtime', () => {
 
     await commands.undo(f.manager, activity!.id);
     expect(await work.getIssue(f.manager, issue.id)).toMatchObject({ status: 'cancelled' });
+  });
+
+  it('splits a work item: one child at once and undoable, several only after the user confirms; and moves an item under a parent', async () => {
+    const f = await fixture();
+    const backend = createBackend(runtime);
+    const agent = backend.get('agent');
+    const work = backend.get('work');
+    const commands = backend.get('commands');
+    const parent = await work.createIssue(f.manager, f.projectId, { title: '支付对账' });
+    const ask = async (content: string) => {
+      const session = await agent.createSession(f.manager, { scope: workScope(f.projectId), title: '拆分' });
+      const submitted = await agent.sendMessage(f.manager, session.id, { content, clientMessageId: randomUUID(), expectedScopeVersion: session.scopeVersion });
+      await runAgentJob(agent, submitted.run.id);
+      await expect(agent.getRun(f.manager, submitted.run.id)).resolves.toMatchObject({ status: 'succeeded' });
+      return latestToolResult(provider.requests.at(-1)!);
+    };
+
+    provider.queueToolCall('work_split_issue', { parentId: parent.id, items: [{ title: '对账接口' }, { title: '对账页面' }, { title: '对账报表' }] });
+    provider.queueText('已准备拆分，请确认。');
+    expect(await ask('把支付对账拆成接口、页面、报表三个子项。')).toMatchObject({ status: 'awaiting_confirmation' });
+    expect(exposedToolNames(provider.requests.at(-2)!)).toEqual(expect.arrayContaining(['work_split_issue', 'work_set_parent']));
+    expect(await work.listChildren(f.manager, parent.id)).toEqual([]);
+    const [pending] = await commands.listActivities(f.manager);
+    expect(pending).toMatchObject({ command: 'work.split_issue', status: 'pending', summary: '在「支付对账」下拆出 3 个子项：「对账接口」、「对账页面」、「对账报表」' });
+    await commands.confirm(f.manager, pending!.id);
+    expect((await work.listChildren(f.manager, parent.id)).map(child => child.title)).toEqual(['对账接口', '对账页面', '对账报表']);
+
+    provider.queueToolCall('work_split_issue', { parentId: parent.id, items: [{ title: '对账告警', kind: 'task' }] });
+    provider.queueText('已建子项。');
+    expect(await ask('再加一个对账告警的子项。')).toMatchObject({ title: '对账告警', parentId: parent.id, activity: { undoable: true } });
+    const [single] = await commands.listActivities(f.manager);
+    expect(single).toMatchObject({ command: 'work.create_issue', via: 'agent', undoable: true });
+
+    const loose = await work.createIssue(f.manager, f.projectId, { title: '对账文档' });
+    provider.queueToolCall('work_set_parent', { issueId: loose.id, version: loose.rowVersion, parentId: parent.id });
+    provider.queueText('已挂到支付对账下。');
+    expect(await ask('把对账文档挂到支付对账下面。')).toMatchObject({ parentId: parent.id, activity: { undoable: true } });
+    expect(await work.getIssue(f.manager, parent.id)).toMatchObject({ children: { total: 5, closed: 0 } });
+    const [moved] = await commands.listActivities(f.manager);
+    await commands.undo(f.manager, moved!.id);
+    expect(await work.getIssue(f.manager, loose.id)).toMatchObject({ parentId: null });
+
+    provider.queueToolCall('work_create_issue', { title: '对账重试', parentId: parent.id });
+    provider.queueText('已创建。');
+    expect(await ask('在支付对账下建一个对账重试。')).toMatchObject({ title: '对账重试', parentId: parent.id });
+  });
+
+  it('lets the project manager finish triage through the transition tool, and nobody else', async () => {
+    const f = await fixture();
+    const backend = createBackend(runtime);
+    const agent = backend.get('agent');
+    const work = backend.get('work');
+    const reported = await work.createIssue(f.employee, f.projectId, { title: '导出按钮无响应', kind: 'bug' });
+    expect(reported).toMatchObject({ status: 'triage' });
+    const ask = async (actor: Actor, content: string) => {
+      const session = await agent.createSession(actor, { scope: workScope(f.projectId), title: '分诊' });
+      const submitted = await agent.sendMessage(actor, session.id, { content, clientMessageId: randomUUID(), expectedScopeVersion: session.scopeVersion });
+      await runAgentJob(agent, submitted.run.id);
+      return provider.requests.at(-1)!;
+    };
+
+    provider.queueToolCall('work_update_own_issue', { issueId: reported.id, version: reported.rowVersion, status: 'backlog' });
+    provider.queueText('只有项目负责人可以完成分诊。');
+    expect(JSON.stringify(await ask(f.employee, '把这个缺陷转入待规划。'))).toContain('仅项目负责人可以完成分诊');
+    expect(await work.getIssue(f.manager, reported.id)).toMatchObject({ status: 'triage' });
+
+    provider.queueToolCall('work_update_own_issue', { issueId: reported.id, version: reported.rowVersion, status: 'backlog' });
+    provider.queueText('已完成分诊。');
+    expect(latestToolResult(await ask(f.manager, '这个缺陷我们接了，转入待规划。'))).toMatchObject({ status: 'backlog', statusName: '待规划' });
+    expect(exposedToolNames(provider.requests.at(-2)!)).toContain('work_update_own_issue');
+
+    const next = await work.getIssue(f.manager, reported.id);
+    provider.queueToolCall('work_update_own_issue', { issueId: reported.id, version: next.rowVersion, status: 'active' });
+    provider.queueText('负责人不能直接开始。');
+    expect(JSON.stringify(await ask(f.manager, '开始做它。'))).toContain('只能用此工具完成分诊');
   });
 
   it('lets a project member create a work item that waits in triage, and undo it', async () => {

@@ -176,4 +176,6 @@
 .project-workflow__description { flex: 1 1 160px; min-width: 0; overflow: hidden; color: var(--semi-color-text-2); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
 .project-workflow__archived { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .project-workflow__archived-item { display: inline-flex; align-items: center; gap: 2px; }
+.project-workflow__gates { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; }
+.project-workflow__gate { display: inline-flex; align-items: center; gap: 6px; }
 .project-workflow__handler-rules { display: flex; flex: 1 1 100%; flex-wrap: wrap; align-items: center; gap: 6px; padding-left: 12px; }

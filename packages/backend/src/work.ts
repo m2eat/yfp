@@ -151,6 +151,14 @@ import {
   type IssueTransitionOption,
   type IssueTransitionsView,
   type IssueStatusChangeView,
+  type StageGates,
+  type TransitionBlocker,
+  type TransitionBlockerItem,
+  type TransitionCheck,
+  type TransitionCheckQuery,
+  type TransitionCheckView,
+  gatedStages,
+  transitionCheckQuerySchema,
   type MoveIssueStatusInput,
   type ProjectStatusView,
   type StatusChangeVia,
@@ -502,6 +510,27 @@ function drivesIssue(issue: Pick<IssueRecord, 'handlerId' | 'assigneeId'>, perso
 }
 
 type HandoffPlan = { roles: Partial<Record<`${AppointedIssueRole}Id`, string>>; note: string | null; fields: Array<{ label: string; value: string }> | null };
+
+/** Where a transition takes the issue and what it carries, as `checkTransition` judges it. */
+export type TransitionTarget = {
+  status: TargetStatus;
+  /** The actor manages the project: a manager may accept work in review. */
+  manager: boolean;
+  /** What the move carries. Null leaves out the entry note, fields and handler, which the move's form asks for. */
+  input: { handoff?: HandoffInput; note?: string | null; via: StatusChangeVia } | null;
+  /** Judged on the code evidence stored now, without the refresh a completion makes first. */
+  storedEvidence?: boolean;
+};
+
+/** What a transition needs to know of the status it enters. */
+type TargetStatus = Pick<ProjectStatusRecord, 'id' | 'name' | 'stage' | 'handlerRole' | 'claimable' | 'requiresNote' | 'entryFields'>;
+
+const noGates: StageGates = { childrenClosed: false, linkedBugsClosed: false };
+
+/** The refusal of a transition whose conditions are not all met; the message names every one of them. */
+export function transitionBlockedError(blockers: TransitionBlocker[]): DomainError {
+  return new DomainError(409, 'TRANSITION_BLOCKED', blockers.map(blocker => blocker.message).join('；'), { blockers });
+}
 
 /** Roles a handoff can name a person for; the assignee comes from assignment and the creator from creation. */
 function appointedRole(role: IssueRole | null): AppointedIssueRole | null {
@@ -2207,55 +2236,51 @@ export class WorkService {
       if (issue.rowVersion !== parsed.version) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
       const target = await this.targetStatus(tx, actor.tenantId, issue.projectId, parsed.status, parsed.statusId);
       const now = new Date().toISOString();
-      if (issue.workflow.preset === 'simple' && parsed.status === 'review') {
-        throw new DomainError(409, 'WORKFLOW_REVIEW_NOT_SUPPORTED', '简洁协作由当前负责人直接完成，不进入审核流程');
-      }
+      const manager = authorization.membership.role === 'manager';
+      const simple = issue.workflow.preset === 'simple';
       const byRule = options.rule !== undefined;
+      // Whether this move exists from here and the actor may make it; the conditions of the move come after.
       if (parsed.status === 'active') {
         if (issue.status !== 'planned' || !(byRule ? issue.assigneeId : issue.assigneeId === actor.personId) || issue.assignmentStatus !== 'accepted') {
           throw new DomainError(409, 'INVALID_ISSUE_TRANSITION', '只有已确认负责人可以开始已计划任务');
         }
-        if (issue.blockedReason) throw new DomainError(409, 'ISSUE_BLOCKED', '请先解除阻塞后再开始任务');
-        await this.assertHardDependenciesResolved(tx, actor.tenantId, issue.id);
       } else if (parsed.status === 'review') {
+        // Simple work never enters review; that is one of the move's conditions.
         const executor = issue.assigneeId === actor.personId && issue.assignmentStatus === 'accepted';
         const allowed = byRule ? Boolean(issue.assigneeId) && issue.assignmentStatus === 'accepted' : executor || issue.handlerId === actor.personId;
-        if (issue.status !== 'active' || !allowed) {
+        if (!simple && (issue.status !== 'active' || !allowed)) {
           throw new DomainError(409, 'INVALID_ISSUE_TRANSITION', byRule ? '工作项不在进行中或负责人尚未确认，不能提交审核' : '只有当前负责人或当前处理人可以提交审核');
         }
       } else if (byRule) {
         throw new DomainError(409, 'RULE_TARGET_INVALID', '状态规则只能推进到进行中或待验收');
       } else if (parsed.status === 'backlog') {
         if (issue.status !== 'triage') throw new DomainError(409, 'INVALID_ISSUE_TRANSITION', '只有待分诊的工作项可以转入待规划');
-        if (authorization.membership.role !== 'manager') throw new DomainError(403, 'MANAGER_ROLE_REQUIRED', '仅项目负责人可以完成分诊');
+        if (!manager) throw new DomainError(403, 'MANAGER_ROLE_REQUIRED', '仅项目负责人可以完成分诊');
       } else if (parsed.status === 'done') {
-        if (issue.workflow.preset === 'simple') {
+        if (simple) {
           const executor = issue.assigneeId === actor.personId && issue.assignmentStatus === 'accepted';
           if (issue.status !== 'active' || !(executor || issue.handlerId === actor.personId)) {
             throw new DomainError(403, 'ISSUE_ASSIGNEE_COMPLETION_REQUIRED', '只有已确认的当前负责人或当前处理人可以完成进行中的协作事项');
           }
-          await this.assertHardDependenciesResolved(tx, actor.tenantId, issue.id);
-        } else {
-          if (issue.status !== 'review') {
-            throw new DomainError(403, 'ISSUE_ACCEPTANCE_REQUIRED', '仅指定验收人或项目负责人可以完成审核中的任务');
-          }
-          const codeAcceptanceRequired = await enforceCodeCompletion(tx, actor, issue);
-          if (!codeAcceptanceRequired) {
-            const canAccept = issue.acceptorId === actor.personId;
-            if (!canAccept && authorization.membership.role !== 'manager') {
-              throw new DomainError(403, 'ISSUE_ACCEPTANCE_REQUIRED', '仅指定验收人或项目负责人可以完成审核中的任务');
-            }
-          }
-          await this.releaseAllocation(tx, actor.tenantId, issue.id);
+        } else if (issue.status !== 'review') {
+          throw new DomainError(403, 'ISSUE_ACCEPTANCE_REQUIRED', '仅指定验收人或项目负责人可以完成审核中的任务');
         }
-        if (issue.blockedReason) throw new DomainError(409, 'ISSUE_BLOCKED', '阻塞中的工作项不能完成');
       } else {
         // Undoing a creation takes back the creator's own item while nothing else has touched it.
         const undoingOwnCreation = options.undoCreate === true && issue.ownerId === actor.personId && !issue.assigneeId
           && (issue.status === 'triage' || issue.status === 'backlog');
-        if ((authorization.membership.role !== 'manager' && !undoingOwnCreation) || issue.status === 'done' || issue.status === 'cancelled') {
+        if ((!manager && !undoingOwnCreation) || issue.status === 'done' || issue.status === 'cancelled') {
           throw new DomainError(403, 'MANAGER_ROLE_REQUIRED', '仅项目负责人可以取消未结束任务');
         }
+      }
+      const plan = await this.planHandoff(tx, actor, issue, target, parsed.handoff, null, via);
+      const check = await this.checkTransition(tx, actor, issue, { status: target, manager, input: { handoff: parsed.handoff, note: null, via } });
+      if (!check.allowed) throw transitionBlockedError(check.blockers);
+      if (parsed.status === 'done' && !simple) {
+        // Records the acceptance of linked code under its lock; the check above judged the same evidence.
+        await enforceCodeCompletion(tx, actor, issue);
+        await this.releaseAllocation(tx, actor.tenantId, issue.id);
+      } else if (parsed.status === 'cancelled') {
         if (parsed.cascadeChildren) await this.cancelOpenDescendants(tx, actor, issue, run, via);
         await this.releaseAllocation(tx, actor.tenantId, issue.id);
         await tx.update(issueCommitments).set({ state: 'cancelled' }).where(and(
@@ -2264,7 +2289,6 @@ export class WorkService {
           inArray(issueCommitments.state, ['pending_ack', 'committed', 'conflicted']),
         ));
       }
-      const plan = await this.planHandoff(tx, actor, issue, target, parsed.handoff, null, via);
       const [updated] = await tx.update(issues).set({
         status: parsed.status, statusId: target.id, ...plan.roles,
         actualStartedAt: parsed.status === 'active' ? (issue.actualStartedAt ?? now) : issue.actualStartedAt,
@@ -2346,6 +2370,10 @@ export class WorkService {
       }
       const target = await this.targetStatus(tx, actor.tenantId, issue.projectId, 'active', parsed.statusId);
       const plan = await this.planHandoff(tx, actor, issue, target, parsed.handoff, parsed.reason, 'ui');
+      const check = await this.checkTransition(tx, actor, issue, {
+        status: target, manager: authorization.membership.role === 'manager', input: { handoff: parsed.handoff, note: parsed.reason, via: 'ui' },
+      });
+      if (!check.allowed) throw transitionBlockedError(check.blockers);
       const [updated] = await tx.update(issues).set({
         status: 'active', statusId: target.id, ...plan.roles, responseNote: parsed.reason, rowVersion: sql`${issues.rowVersion} + 1`, updatedAt: new Date().toISOString(),
       }).where(and(eq(issues.tenantId, actor.tenantId), eq(issues.id, issue.id), eq(issues.rowVersion, parsed.version))).returning();
@@ -2395,6 +2423,55 @@ export class WorkService {
   }
 
   /**
+   * For each stage, which command would take the issue there for the actor and, when the actor may not make that move
+   * at all (who they are, or no such move from here), why. The conditions of the move are `checkTransition`'s.
+   */
+  private async transitionVerdicts(tx: Transaction, actor: Actor, issue: IssueRecord) {
+    let denied: string | null = null;
+    let deniedCode: string | null = null;
+    let manager = false;
+    try {
+      manager = (await this.requireWritableProject(actor, issue.projectId, false, tx)).membership.role === 'manager';
+    } catch (error) {
+      if (!(error instanceof DomainError)) throw error;
+      denied = error.message;
+      deniedCode = error.code;
+    }
+    const workflow = await this.workflowView(tx, actor.tenantId, issue.projectId, false);
+    const stageLabel = (stage: IssueStatus) => workflow.stages.find(entry => entry.stage === stage)!.label;
+    const executor = issue.assigneeId === actor.personId && issue.assignmentStatus === 'accepted';
+    const handling = issue.handlerId === actor.personId;
+    const simple = issue.workflow.preset === 'simple';
+    const closed = issue.status === 'done' || issue.status === 'cancelled';
+    const verdict = (stage: IssueStatus): { action: IssueTransitionAction | null; reason: string | null } => {
+      if (stage === issue.status) {
+        return { action: 'move', reason: closed ? manager ? null : '仅项目负责人可以修改已结束工作项的结论' : manager || drivesIssue(issue, actor.personId) ? null : '仅当前处理人或项目负责人可以移动状态' };
+      }
+      if (closed) {
+        if (stage === 'backlog') return { action: 'reopen', reason: manager ? null : '仅项目负责人可以重新打开' };
+        return { action: null, reason: '已结束的工作项需先重新打开' };
+      }
+      if (stage === 'cancelled') return { action: 'cancel', reason: manager ? null : '仅项目负责人可以取消未结束任务' };
+      if (stage === 'backlog' && issue.status === 'triage') return { action: 'triage', reason: manager ? null : '仅项目负责人可以完成分诊' };
+      if (stage === 'active' && issue.status === 'review') {
+        return { action: 'return', reason: manager || issue.reviewerId === actor.personId || issue.acceptorId === actor.personId ? null : '仅指定审核/验收人或项目负责人可以退回任务' };
+      }
+      if (stage === 'active' && issue.status === 'planned') return { action: 'start', reason: executor ? null : '只有已确认负责人可以开始已计划任务' };
+      if (stage === 'review' && issue.status === 'active') {
+        return { action: 'submit', reason: simple ? '简洁协作由当前负责人直接完成，不进入审核流程' : executor || handling ? null : '只有当前负责人或当前处理人可以提交审核' };
+      }
+      if (stage === 'done' && simple && issue.status === 'active') {
+        return { action: 'complete', reason: executor || handling ? null : '只有已确认的当前负责人或当前处理人可以完成进行中的协作事项' };
+      }
+      // Who may accept is one of the conditions: the acceptor or a manager, or for linked code the acceptor alone.
+      if (stage === 'done' && !simple && issue.status === 'review') return { action: 'complete', reason: null };
+      if (stage === 'planned') return { action: null, reason: '工作项经分派进入已计划' };
+      return { action: null, reason: `不能从「${stageLabel(issue.status)}」直接进入「${stageLabel(stage)}」` };
+    };
+    return { denied, deniedCode, manager, workflow, verdict };
+  }
+
+  /**
    * Every other active status of the issue's project, with whether the current user could move the issue there now and,
    * if not, why. The rules are those of the commands themselves; the code gate is judged on the evidence stored now.
    */
@@ -2403,60 +2480,17 @@ export class WorkService {
     return tenantTransaction(this.runtime, actor, 'work', 'work.list_transitions', async tx => {
       const [issue] = await tx.select().from(issues).where(and(eq(issues.tenantId, actor.tenantId), eq(issues.id, issueId)));
       if (!issue) throw new DomainError(404, 'ISSUE_NOT_FOUND', '任务不存在');
-      let denied: string | null = null;
-      let manager = false;
-      try {
-        manager = (await this.requireWritableProject(actor, issue.projectId, false, tx)).membership.role === 'manager';
-      } catch (error) {
-        if (!(error instanceof DomainError)) throw error;
-        denied = error.message;
-      }
-      const workflow = await this.workflowView(tx, actor.tenantId, issue.projectId, false);
-      const stageLabel = (stage: IssueStatus) => workflow.stages.find(entry => entry.stage === stage)!.label;
+      const { denied, manager, workflow, verdict } = await this.transitionVerdicts(tx, actor, issue);
       const enabled = new Set(workflow.stages.filter(stage => stage.enabled).map(stage => stage.stage));
-      const unresolved = (await tx.select({ status: issues.status }).from(issueDependencies)
-        .innerJoin(issues, and(eq(issues.tenantId, issueDependencies.tenantId), eq(issues.id, issueDependencies.dependsOnIssueId)))
-        .where(and(eq(issueDependencies.tenantId, actor.tenantId), eq(issueDependencies.issueId, issue.id), eq(issueDependencies.kind, 'blocks'))))
-        .some(blocker => blocker.status !== 'done');
-      const code = issue.status === 'review' && issue.workflow.preset === 'strict' ? await codeCompletionCheck(tx, actor, issue) : null;
-      const executor = issue.assigneeId === actor.personId && issue.assignmentStatus === 'accepted';
-      const handling = issue.handlerId === actor.personId;
-      const simple = issue.workflow.preset === 'simple';
-      const closed = issue.status === 'done' || issue.status === 'cancelled';
-      const verdict = (stage: IssueStatus): { action: IssueTransitionAction | null; reason: string | null } => {
-        if (stage === issue.status) {
-          return { action: 'move', reason: closed ? manager ? null : '仅项目负责人可以修改已结束工作项的结论' : manager || drivesIssue(issue, actor.personId) ? null : '仅当前处理人或项目负责人可以移动状态' };
-        }
-        if (closed) {
-          if (stage === 'backlog') return { action: 'reopen', reason: manager ? null : '仅项目负责人可以重新打开' };
-          return { action: null, reason: '已结束的工作项需先重新打开' };
-        }
-        if (stage === 'cancelled') return { action: 'cancel', reason: manager ? null : '仅项目负责人可以取消未结束任务' };
-        if (stage === 'backlog' && issue.status === 'triage') return { action: 'triage', reason: manager ? null : '仅项目负责人可以完成分诊' };
-        if (stage === 'active' && issue.status === 'review') {
-          return { action: 'return', reason: manager || issue.reviewerId === actor.personId || issue.acceptorId === actor.personId ? null : '仅指定审核/验收人或项目负责人可以退回任务' };
-        }
-        if (stage === 'active' && issue.status === 'planned') {
-          return { action: 'start', reason: !executor ? '只有已确认负责人可以开始已计划任务' : issue.blockedReason ? '请先解除阻塞后再开始任务' : unresolved ? '存在尚未完成的硬前置任务' : null };
-        }
-        if (stage === 'review' && issue.status === 'active') {
-          return { action: 'submit', reason: simple ? '简洁协作由当前负责人直接完成，不进入审核流程' : executor || handling ? null : '只有当前负责人或当前处理人可以提交审核' };
-        }
-        if (stage === 'done' && simple && issue.status === 'active') {
-          return { action: 'complete', reason: !(executor || handling) ? '只有已确认的当前负责人或当前处理人可以完成进行中的协作事项' : unresolved ? '存在尚未完成的硬前置任务' : issue.blockedReason ? '阻塞中的工作项不能完成' : null };
-        }
-        if (stage === 'done' && !simple && issue.status === 'review') {
-          // Completing refreshes the code evidence first; this judges what was read last.
-          const gate = code?.required
-            ? code.reason && `${code.reason}（依据最近一次读取的代码证据）`
-            : issue.acceptorId === actor.personId || manager ? null : '仅指定验收人或项目负责人可以完成审核中的任务';
-          return { action: 'complete', reason: gate ?? (issue.blockedReason ? '阻塞中的工作项不能完成' : null) };
-        }
-        if (stage === 'planned') return { action: null, reason: '工作项经分派进入已计划' };
-        return { action: null, reason: `不能从「${stageLabel(issue.status)}」直接进入「${stageLabel(stage)}」` };
-      };
       const verdicts = new Map(issueStatusSchema.options.map(stage => [stage, verdict(stage)]));
       const active = workflow.statuses.filter(status => !status.archived);
+      // The conditions of a move the user could otherwise make depend on its stage only, the form asking for the rest.
+      const stageBlockers = new Map<IssueStatus, TransitionBlocker[]>();
+      for (const [stage, { action, reason }] of verdicts) {
+        const status = active.find(candidate => candidate.stage === stage);
+        if (!action || reason !== null || denied !== null || !status) continue;
+        stageBlockers.set(stage, (await this.checkTransition(tx, actor, issue, { status, manager, input: null, storedEvidence: true })).blockers);
+      }
       const firstOfStage = new Map<IssueStatus, string>();
       for (const status of active) if (!firstOfStage.has(status.stage)) firstOfStage.set(status.stage, status.id);
       // Who the default handler rules would name for each status whose role nobody holds yet.
@@ -2487,15 +2521,45 @@ export class WorkService {
           statusId: back.status.id, statusName: back.status.name, stage: back.status.stage, available: sendBackReason === null, reason: sendBackReason,
         } : null,
         options: active.filter(status => status.id !== issue.statusId && (enabled.has(status.stage) || status.stage === issue.status)).map(status => {
-          const { action, reason } = verdicts.get(status.stage)!;
+          const { action, reason: refusal } = verdicts.get(status.stage)!;
+          const blockers = stageBlockers.get(status.stage) ?? [];
+          const reason = denied ?? refusal ?? (blockers.length > 0 ? blockers.map(blocker => blocker.message).join('；') : null);
           return {
             statusId: status.id, statusName: status.name, statusColor: status.color, stage: status.stage,
-            isDefault: firstOfStage.get(status.stage) === status.id, action,
-            available: action !== null && reason === null && denied === null, reason: denied ?? reason,
+            isDefault: firstOfStage.get(status.stage) === status.id, action, blockers,
+            available: action !== null && reason === null, reason,
             needsReason: action === 'return' || action === 'reopen',
             handoff: handoffNeed(issue, status, defaults.get(status.id) ?? null), requiresNote: status.requiresNote, entryFields: status.entryFields,
           };
         }),
+      };
+    });
+  }
+
+  /**
+   * `work.check_transition`: every unmet condition of moving the issue to a stage (its first status) or a named status
+   * now, as `checkTransition` judges it with nothing carried yet, so the entry note, fields and handler show as missing.
+   * When the user may not make the move at all, `refusal` says why. Changes nothing; code evidence is as stored.
+   */
+  async checkIssueTransition(actor: Actor, issueId: string, query: TransitionCheckQuery): Promise<TransitionCheckView> {
+    const parsed = transitionCheckQuerySchema.parse(query);
+    await this.getIssue(actor, issueId);
+    return tenantTransaction(this.runtime, actor, 'work', 'work.check_transition', async tx => {
+      const [issue] = await tx.select().from(issues).where(and(eq(issues.tenantId, actor.tenantId), eq(issues.id, issueId)));
+      if (!issue) throw new DomainError(404, 'ISSUE_NOT_FOUND', '工作项不存在');
+      const target = parsed.statusId
+        ? await this.requireActiveStatus(tx, actor.tenantId, issue.projectId, parsed.statusId)
+        : await this.targetStatus(tx, actor.tenantId, issue.projectId, parsed.status!, undefined);
+      if (parsed.status && target.stage !== parsed.status) throw new DomainError(409, 'STATUS_STAGE_MISMATCH', '所选状态不属于目标阶段');
+      const { denied, deniedCode, manager, verdict } = await this.transitionVerdicts(tx, actor, issue);
+      const { action, reason } = verdict(target.stage);
+      const refusal = denied !== null ? { code: deniedCode ?? 'ISSUE_UPDATE_DENIED', message: denied }
+        : target.id === issue.statusId ? { code: 'STATUS_UNCHANGED', message: '工作项已处于该状态' }
+          : reason !== null || action === null ? { code: 'TRANSITION_REFUSED', message: reason ?? '不能进行这个流转' } : null;
+      const check = await this.checkTransition(tx, actor, issue, { status: target, manager, input: { via: 'ui' }, storedEvidence: true });
+      return {
+        ...check, issueId: issue.id, version: issue.rowVersion, stage: target.stage, statusId: target.id, statusName: target.name, refusal,
+        allowed: check.allowed && refusal === null,
       };
     });
   }
@@ -2648,9 +2712,13 @@ export class WorkService {
           if (strict || project?.scenario.preset === 'strict') throw new DomainError(409, 'STAGE_REQUIRED_BY_WORKFLOW', '严格安排需要验收阶段，不能停用');
         }
       }
-      await tx.insert(projectStageSettings).values({ tenantId: actor.tenantId, projectId, stage: target, label: parsed.label, enabled: parsed.enabled })
-        .onConflictDoUpdate({ target: [projectStageSettings.tenantId, projectStageSettings.projectId, projectStageSettings.stage], set: { label: parsed.label, enabled: parsed.enabled } });
-      await this.audit(tx, actor, 'workflow.stage_updated', projectId, { stage: target, label: parsed.label, enabled: parsed.enabled });
+      if (parsed.gates && !(gatedStages as readonly IssueStatus[]).includes(target)) {
+        throw new DomainError(400, 'STAGE_GATES_UNSUPPORTED', '只有待验收和已完成阶段可以设置门禁');
+      }
+      const values = { label: parsed.label, enabled: parsed.enabled, ...(parsed.gates ? { gates: parsed.gates } : {}) };
+      await tx.insert(projectStageSettings).values({ tenantId: actor.tenantId, projectId, stage: target, ...values })
+        .onConflictDoUpdate({ target: [projectStageSettings.tenantId, projectStageSettings.projectId, projectStageSettings.stage], set: values });
+      await this.audit(tx, actor, 'workflow.stage_updated', projectId, { stage: target, label: parsed.label, enabled: parsed.enabled, ...(parsed.gates ? { gates: parsed.gates } : {}) });
       return this.workflowView(tx, actor.tenantId, projectId, true);
     });
   }
@@ -3077,6 +3145,10 @@ export class WorkService {
       // Undoing puts work back where it was; that status's entry requirements were met when it first got there.
       const via: StatusChangeVia = options.undo ? 'system' : options.via ?? (run ? 'agent' : 'ui');
       const plan = await this.planHandoff(tx, actor, issue, target, parsed.handoff, parsed.note ?? null, via);
+      const check = await this.checkTransition(tx, actor, issue, {
+        status: target, manager: authorization.membership.role === 'manager', input: { handoff: parsed.handoff, note: parsed.note ?? null, via },
+      });
+      if (!check.allowed) throw transitionBlockedError(check.blockers);
       const [updated] = await tx.update(issues).set({
         statusId: target.id, ...plan.roles, rowVersion: sql`${issues.rowVersion} + 1`, updatedAt: new Date().toISOString(),
       }).where(and(eq(issues.tenantId, actor.tenantId), eq(issues.id, issue.id), eq(issues.rowVersion, parsed.version))).returning();
@@ -3946,15 +4018,113 @@ export class WorkService {
   }
 
 
-  private async assertHardDependenciesResolved(tx: Transaction, tenantId: string, issueId: string): Promise<void> {
-    const blockers = await tx.select({ status: issues.status }).from(issueDependencies)
-      .innerJoin(issues, and(eq(issues.tenantId, issueDependencies.tenantId), eq(issues.id, issueDependencies.dependsOnIssueId)))
-      .where(and(
-        eq(issueDependencies.tenantId, tenantId), eq(issueDependencies.issueId, issueId), eq(issueDependencies.kind, 'blocks'),
-      ));
-    if (blockers.some(blocker => blocker.status !== 'done')) {
-      throw new DomainError(409, 'HARD_DEPENDENCY_UNRESOLVED', '存在尚未完成的硬前置任务');
+  /**
+   * Every business condition that moving `issue` into `target` does not meet yet, all of them rather than the first:
+   * starting needs no block and finished hard prerequisites; simple work skips review; completing needs the acceptor
+   * (or a manager) and, for linked code, the code gate; entering review or done needs the project's switched-on gates
+   * (children finished, linked bugs finished); and the target status's entry note, fields and handler when `input` is
+   * given. Who may make the move and whether such a move exists are the commands' own checks, thrown as before.
+   */
+  async checkTransition(tx: Transaction, actor: Actor, issue: IssueRecord, target: TransitionTarget): Promise<TransitionCheck> {
+    const stage = target.status.stage;
+    const blockers: TransitionBlocker[] = [];
+    if (stage !== issue.status) {
+      const simple = issue.workflow.preset === 'simple';
+      const starting = stage === 'active' && issue.status === 'planned';
+      const completing = stage === 'done';
+      if (stage === 'review' && simple) {
+        blockers.push({ code: 'WORKFLOW_REVIEW_NOT_SUPPORTED', message: '简洁协作由当前负责人直接完成，不进入审核流程', resolution: '由当前负责人直接完成' });
+      }
+      if (completing && !simple && issue.status === 'review') {
+        const code = await codeCompletionCheck(tx, actor, issue);
+        if (code.required && code.reason) {
+          blockers.push({
+            code: code.code ?? 'CODE_REVIEW_GATE', message: target.storedEvidence ? `${code.reason}（依据最近一次读取的代码证据）` : code.reason,
+            resolution: '在“代码评审”中关联或刷新实际证据并完成指定评审，再由指定验收人验收',
+          });
+        } else if (!code.required && issue.acceptorId !== actor.personId && !target.manager) {
+          blockers.push({ code: 'ISSUE_ACCEPTANCE_REQUIRED', message: '仅指定验收人或项目负责人可以完成审核中的任务', resolution: '由指定验收人或项目负责人验收' });
+        }
+      }
+      const blocked = issue.blockedReason && (starting || completing);
+      if (blocked && starting) blockers.push({ code: 'ISSUE_BLOCKED', message: '请先解除阻塞后再开始任务', resolution: '解除阻塞' });
+      if (starting || (completing && simple)) {
+        const unresolved = await this.gateItems(tx, actor, issue, and(
+          sql`${issues.id} in (select depends_on_issue_id from issue_dependencies where tenant_id = ${issue.tenantId} and issue_id = ${issue.id} and kind = 'blocks')`,
+          sql`${issues.status} <> 'done'`,
+        ));
+        if (unresolved) blockers.push({ code: 'HARD_DEPENDENCY_UNRESOLVED', message: '存在尚未完成的硬前置任务', items: unresolved, resolution: '先完成这些前置工作项' });
+      }
+      if (blocked && completing) blockers.push({ code: 'ISSUE_BLOCKED', message: '阻塞中的工作项不能完成', resolution: '解除阻塞' });
+      if ((gatedStages as readonly IssueStatus[]).includes(stage)) {
+        const gates = await this.stageGates(tx, issue, stage);
+        const open = sql`${issues.status} not in ('done', 'cancelled')`;
+        if (gates.childrenClosed) {
+          const children = await this.gateItems(tx, actor, issue, and(eq(issues.parentId, issue.id), open));
+          if (children) blockers.push({ code: 'CHILDREN_UNFINISHED', message: `还有 ${children.length} 个子项未结束`, items: children, resolution: '完成或取消这些子项' });
+        }
+        if (gates.linkedBugsClosed) {
+          // `relates` has no direction: a bug linked from either side counts.
+          const bugs = await this.gateItems(tx, actor, issue, and(eq(issues.kind, 'bug'), open, sql`${issues.id} in (
+            select depends_on_issue_id from issue_dependencies where tenant_id = ${issue.tenantId} and issue_id = ${issue.id} and kind = 'relates'
+            union select issue_id from issue_dependencies where tenant_id = ${issue.tenantId} and depends_on_issue_id = ${issue.id} and kind = 'relates')`));
+          if (bugs) blockers.push({ code: 'LINKED_BUGS_OPEN', message: `还有 ${bugs.length} 个关联缺陷未结束`, items: bugs, resolution: '修复并关闭这些缺陷，或解除关联' });
+        }
+      }
     }
+    if (target.input) blockers.push(...await this.handoffBlockers(tx, actor, issue, target.status, target.input));
+    return { allowed: blockers.length === 0, blockers };
+  }
+
+  /**
+   * The work items matching `condition` that a gate is about, or null when there are none. Items in projects the actor
+   * cannot read still count; they show without key or title.
+   */
+  private async gateItems(tx: Executor, actor: Actor, issue: IssueRecord, condition: SQL | undefined): Promise<TransitionBlockerItem[] | null> {
+    const rows = await tx.select({ id: issues.id, key: issues.key, title: issues.title, stage: issues.status, state: projectStatuses.name, projectId: issues.projectId })
+      .from(issues)
+      .innerJoin(projectStatuses, and(eq(projectStatuses.tenantId, issues.tenantId), eq(projectStatuses.id, issues.statusId)))
+      .where(and(eq(issues.tenantId, issue.tenantId), sql`${issues.id} <> ${issue.id}`, condition))
+      .orderBy(asc(issues.number)).limit(200);
+    if (rows.length === 0) return null;
+    const readable = rows.some(row => row.projectId !== issue.projectId) ? new Set(await this.authorizedProjectIds(actor)) : null;
+    return rows.map(row => !readable || row.projectId === issue.projectId || readable.has(row.projectId)
+      ? { id: row.id, key: row.key, title: row.title, state: row.state, stage: row.stage }
+      : { id: row.id, key: '', title: '无权查看的工作项', state: row.state, stage: row.stage });
+  }
+
+  private async stageGates(db: Executor, issue: IssueRecord, stage: IssueStatus): Promise<StageGates> {
+    const [row] = await db.select({ gates: projectStageSettings.gates }).from(projectStageSettings).where(and(
+      eq(projectStageSettings.tenantId, issue.tenantId), eq(projectStageSettings.projectId, issue.projectId), eq(projectStageSettings.stage, stage),
+    ));
+    return row?.gates ?? noGates;
+  }
+
+  /**
+   * What entering `target` asks the move to carry and it does not: the note, the entry fields, and a handler when the
+   * role is empty, no default handler rule names one and work cannot wait for a claim. Moves made by the code platform
+   * or a Feishu card, and undoing a move, carry nothing and skip them.
+   */
+  private async handoffBlockers(
+    tx: Transaction, actor: Actor, issue: IssueRecord, target: TargetStatus, input: NonNullable<TransitionTarget['input']>,
+  ): Promise<TransitionBlocker[]> {
+    if (input.via === 'webhook' || input.via === 'system') return [];
+    const parsed = handoffInputSchema.parse(input.handoff ?? {});
+    const blockers: TransitionBlocker[] = [];
+    if (target.requiresNote && !(parsed.note ?? input.note)) {
+      blockers.push({ code: 'HANDOFF_NOTE_REQUIRED', message: `进入「${target.name}」需要填写附言`, resolution: '填写附言' });
+    }
+    const given = parsed.fields ?? {};
+    const missing = target.entryFields.filter(label => !given[label]);
+    if (missing.length > 0) {
+      blockers.push({ code: 'HANDOFF_FIELDS_REQUIRED', message: `进入「${target.name}」需要填写：${missing.join('、')}`, resolution: `填写${missing.join('、')}` });
+    }
+    const role = appointedRole(target.handlerRole);
+    if (role && !parsed.handlerId && !issue[`${role}Id`] && !target.claimable && !await this.defaultHandler(tx, issue, target.id, role)) {
+      const label = await this.roleLabel(tx, actor.tenantId, issue.projectId, role);
+      blockers.push({ code: 'HANDLER_REQUIRED', message: `进入「${target.name}」需要指定${label}`, resolution: `指定${label}` });
+    }
+    return blockers;
   }
 
   private async assertNoDependencyCycle(tx: Transaction, tenantId: string, issueId: string, proposedBlockers: string[]): Promise<void> {
@@ -4029,6 +4199,7 @@ export class WorkService {
           stage, label: setting?.label ?? issueStageLabels[stage], defaultLabel: issueStageLabels[stage], enabled: setting?.enabled ?? true,
           optional: (optionalStages as readonly IssueStatus[]).includes(stage),
           issueCount: statuses.filter(status => status.stage === stage).reduce((sum, status) => sum + status.issueCount, 0),
+          gates: (gatedStages as readonly IssueStatus[]).includes(stage) ? setting?.gates ?? noGates : null,
         };
       }),
       statuses,
@@ -4076,8 +4247,7 @@ export class WorkService {
   private async alignStagesWithPreset(tx: Transaction, tenantId: string, projectId: string, preset: 'strict' | 'simple'): Promise<void> {
     if (preset === 'strict') {
       const review = and(eq(projectStageSettings.tenantId, tenantId), eq(projectStageSettings.projectId, projectId), eq(projectStageSettings.stage, 'review'));
-      // A renamed stage keeps its name; otherwise the row only switched it off and goes away.
-      await tx.delete(projectStageSettings).where(and(review, sql`${projectStageSettings.label} is null`));
+      // The row keeps the stage's name and gates.
       await tx.update(projectStageSettings).set({ enabled: true }).where(review);
       return;
     }
@@ -4089,7 +4259,13 @@ export class WorkService {
           : eq(issues.status, stage),
       )).limit(1);
       if (used) continue;
-      await tx.insert(projectStageSettings).values({ tenantId, projectId, stage, enabled: false }).onConflictDoNothing();
+      // A row that only carries gates (or a name) has not chosen the stage's use; one the project switched on explicitly
+      // cannot be told apart from it and is switched off as well.
+      await tx.insert(projectStageSettings).values({ tenantId, projectId, stage, enabled: false })
+        .onConflictDoUpdate({
+          target: [projectStageSettings.tenantId, projectStageSettings.projectId, projectStageSettings.stage],
+          set: { enabled: false }, where: sql`${projectStageSettings.label} is null`,
+        });
     }
   }
 
@@ -4284,8 +4460,9 @@ export class WorkService {
   }
 
   /**
-   * Checks what a move into `target` hands over and returns the role to fill, the note and the entry fields for the
-   * status history. Moves made by the code platform or a Feishu card, and undoing a move, carry nothing and skip the requirements.
+   * Checks the handoff given for a move into `target` (a handler the status lets be named, fields it has) and returns
+   * the role to fill, the note and the entry fields for the status history. Moves made by the code platform or a Feishu
+   * card, and undoing a move, carry nothing.
    */
   private async planHandoff(
     tx: Transaction, actor: Actor, issue: IssueRecord, target: ProjectStatusRecord, handoff: HandoffInput | undefined, note: string | null,
@@ -4302,16 +4479,11 @@ export class WorkService {
     const roles = role && chosen ? { [`${role}Id`]: chosen } : {};
     const effectiveNote = parsed.note ?? note;
     if (via === 'webhook' || via === 'system') return { roles, note: effectiveNote, fields: null };
-    if (target.requiresNote && !effectiveNote) throw new DomainError(409, 'HANDOFF_NOTE_REQUIRED', `进入「${target.name}」需要填写附言`);
     const given = parsed.fields ?? {};
     const unknown = Object.keys(given).find(label => !target.entryFields.includes(label));
     if (unknown) throw new DomainError(400, 'HANDOFF_FIELD_UNKNOWN', `「${target.name}」没有名为「${unknown}」的必填信息`);
-    const missing = target.entryFields.filter(label => !given[label]);
-    if (missing.length > 0) throw new DomainError(409, 'HANDOFF_FIELDS_REQUIRED', `进入「${target.name}」需要填写：${missing.join('、')}`);
-    if (role && !chosen && !issue[`${role}Id`] && !target.claimable) {
-      throw new DomainError(409, 'HANDLER_REQUIRED', `进入「${target.name}」需要指定${await this.roleLabel(tx, actor.tenantId, issue.projectId, role)}`);
-    }
-    return { roles, note: effectiveNote, fields: target.entryFields.length > 0 ? target.entryFields.map(label => ({ label, value: given[label]! })) : null };
+    // The note, fields and handler the status asks for are conditions of the move: `checkTransition` lists what is missing.
+    return { roles, note: effectiveNote, fields: target.entryFields.length > 0 ? target.entryFields.map(label => ({ label, value: given[label] ?? '' })) : null };
   }
 
   /**

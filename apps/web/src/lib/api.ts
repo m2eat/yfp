@@ -74,12 +74,15 @@ const API_BASE = (import.meta.env.VITE_API_BASE ?? "/api/v1").replace(/\/$/, "")
 export class ApiClientError extends Error {
   readonly status: number;
   readonly code: string;
+  /** Structured facts about the refusal, such as `blockers` of a refused transition. */
+  readonly details: Record<string, unknown> | undefined;
 
-  constructor(status: number, code: string, message: string) {
+  constructor(status: number, code: string, message: string, details?: Record<string, unknown>) {
     super(message);
     this.name = "ApiClientError";
     this.status = status;
     this.code = code;
+    this.details = details;
   }
 }
 
@@ -101,6 +104,7 @@ async function parseError(response: Response): Promise<ApiClientError> {
       response.status,
       payload.error?.code ?? "HTTP_ERROR",
       payload.error?.message ?? fallback,
+      payload.error?.details,
     );
   } catch {
     return new ApiClientError(response.status, "HTTP_ERROR", fallback);

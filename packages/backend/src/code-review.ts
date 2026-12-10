@@ -1471,15 +1471,17 @@ async function assertCodeCompletionAllowed(
  * Whether completing `issue` as `actor` passes the code gate on the evidence stored now, without locking or recording
  * anything. `required` is false when no code is linked; completing still refreshes the evidence first.
  */
-export async function codeCompletionCheck(tx: ModuleTransaction, actor: Actor, issue: Issue): Promise<{ required: boolean; reason: string | null }> {
+export async function codeCompletionCheck(
+  tx: ModuleTransaction, actor: Actor, issue: Issue,
+): Promise<{ required: boolean; reason: string | null; code: string | null }> {
   const state = await reviewState(tx, actor.tenantId, issue.id);
   const active = activeState(state);
-  if (active.length === 0) return { required: false, reason: null };
+  if (active.length === 0) return { required: false, reason: null, code: null };
   try {
     await assertCodeCompletionAllowed(tx, actor, issue, state, active);
-    return { required: true, reason: null };
+    return { required: true, reason: null, code: null };
   } catch (error) {
-    if (error instanceof DomainError) return { required: true, reason: error.message };
+    if (error instanceof DomainError) return { required: true, reason: error.message, code: error.code };
     throw error;
   }
 }

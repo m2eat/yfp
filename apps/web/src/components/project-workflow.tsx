@@ -24,6 +24,7 @@ import {
   type ProjectRoleView,
   type ProjectSeverityView,
   type ProjectStageView,
+  type StageGates,
   type ProjectStatusColor,
   type ProjectWorkflowStatusView,
   type ProjectWorkflowView,
@@ -398,6 +399,9 @@ type Dialog =
   | { kind: "priority"; level: ProjectPriorityView }
   | { kind: "role"; role: ProjectRoleView };
 
+/** The switchable gates on entering review and done. */
+const gateLabels: Array<[keyof StageGates, string]> = [["childrenClosed", "子项全部结束"], ["linkedBugsClosed", "关联缺陷全部结束"]];
+
 function StageBlock({ projectId, stage, statuses, roles, handlerRules, canEdit, onDialog }: {
   projectId: string; stage: ProjectStageView; statuses: ProjectWorkflowStatusView[]; roles: ProjectRoleView[]; handlerRules: ProjectHandlerRuleView[];
   canEdit: boolean; onDialog: (dialog: Dialog) => void;
@@ -414,7 +418,10 @@ function StageBlock({ projectId, stage, statuses, roles, handlerRules, canEdit, 
     [ids[index], ids[index + offset]] = [ids[index + offset]!, ids[index]!];
     reorder.mutate(ids);
   };
-  const failure = toggle.error ?? reorder.error ?? restore.error;
+  const gate = useWorkflowChange<StageGates>(projectId, (gates, csrf) => workApi.updateStage(projectId, stage.stage, {
+    label: stage.label === stage.defaultLabel ? null : stage.label, enabled: stage.enabled, gates,
+  }, csrf), "已更新门禁");
+  const failure = toggle.error ?? reorder.error ?? restore.error ?? gate.error;
   return <section className="project-workflow__stage" data-disabled={!stage.enabled || undefined}>
     <header className="project-workflow__stage-header">
       <div className="project-workflow__stage-title">
@@ -429,6 +436,14 @@ function StageBlock({ projectId, stage, statuses, roles, handlerRules, canEdit, 
         <Button icon={<IconPlus />} onClick={() => onDialog({ kind: "status", stage })} size="small" theme="borderless">添加状态</Button>
       </div> : null}
     </header>
+    {stage.gates ? <div className="project-workflow__gates">
+      <span className="text-xs text-muted-foreground">进入前须满足：</span>
+      {gateLabels.map(([key, label]) => <label className="project-workflow__gate" key={key}>
+        <Switch aria-label={`进入「${stage.label}」前${label}`} checked={stage.gates![key]} disabled={!canEdit} loading={gate.isPending && gate.variables?.[key] !== stage.gates![key]}
+          onChange={checked => gate.mutate({ ...stage.gates!, [key]: checked })} size="small" />
+        <span className="text-xs">{label}</span>
+      </label>)}
+    </div> : null}
     <ol className="project-workflow__statuses">
       {active.map((status, index) => <li key={status.id}>
         <Tag color={status.color} size="small" type="light">{status.name}</Tag>

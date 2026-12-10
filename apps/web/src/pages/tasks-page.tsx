@@ -461,6 +461,9 @@ function optionLabel(option: IssueTransitionOption, simple: boolean): string {
   }
 }
 
+/** Conditions about who the user is rather than the work: the step is not theirs to take, so it is not offered. */
+const actorBlockers = new Set(["ISSUE_ACCEPTANCE_REQUIRED", "DESIGNATED_ACCEPTOR_REQUIRED", "WORKFLOW_REVIEW_NOT_SUPPORTED"]);
+
 /** The moves the server says the current user can make now; return and reopen ask for a reason in LifecycleActions. */
 function useIssueTransitions(item: WorkItem) {
   const { session, workAuthorizationEpoch } = useWorkspace();
@@ -479,12 +482,18 @@ function StatusActions({ item, onSaved, primary = false }: { item: WorkItem; onS
   const options = (transitions.data?.version === item.rowVersion ? transitions.data.options : []).filter(option => option.action !== "return" && option.action !== "reopen" && option.action !== null);
   const forward = options.filter(option => option.action === "triage" || option.action === "start" || option.action === "submit" || option.action === "complete");
   const main = forward.find(option => option.available && option.isDefault) ?? forward.find(option => option.available);
+  // The next step the user would take but for unmet conditions: it stays on show and lists them when clicked.
+  const waiting = main ? undefined : forward.find(option => option.isDefault && option.blockers.length > 0 && !option.blockers.some(blocker => actorBlockers.has(blocker.code)));
   const go = (option: IssueTransitionOption) => moves.perform(item, option);
   const failure = moves.reasonDialog;
   if (primary) {
     const claim = transitions.data?.version === item.rowVersion ? transitions.data.claim : null;
     const claimButton = claim?.available ? <Button loading={moves.saving} onClick={() => void moves.claim(item)} theme="solid">认领</Button> : null;
     if (main) return <div className="flex flex-col gap-2">{claimButton}<Button loading={moves.saving} onClick={() => go(main)}>{optionLabel(main, simple)}</Button>{failure}</div>;
+    if (waiting) {
+      return <div className="flex flex-col gap-1">{claimButton}<Button onClick={() => go(waiting)} title={waiting.reason ?? undefined}>{optionLabel(waiting, simple)}</Button>
+        <span className="text-xs text-muted-foreground">还差 {waiting.blockers.length} 项条件，点击查看</span>{failure}</div>;
+    }
     if (claimButton) return <div className="flex flex-col gap-2">{claimButton}{failure}</div>;
     // An acceptor or manager waiting on the code gate sees why acceptance is not open yet.
     const gated = !simple && item.status === "review" && (item.acceptorId === session.person.id || options.some(option => option.action === "cancel" && option.available))

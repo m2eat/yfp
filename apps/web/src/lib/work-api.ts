@@ -83,7 +83,7 @@ import type {
   WorkItemVersionView, MilestoneInput, MilestoneUpdateInput, MilestoneView, ProjectCandidateView, ProjectModuleInput, ProjectModuleUpdateInput, ProjectModuleView,
   BoardPreferencesView, IssuePriority, IssueTransitionsView, PersonalBoardPreferencesInput, ProjectCardFieldsInput, MoveIssueStatusInput, ReorderIssueInput, ProjectPriorityUpdateInput, ProjectStageUpdateInput, ProjectStatusArchiveInput, ProjectStatusCreateInput,
   ProjectStatusReorderInput, ProjectStatusRestoreInput, ProjectStatusUpdateInput, ProjectWorkflowView,
-  SavedViewView, ViewPinInput, ViewRunInput, ViewRunResult, ViewSaveInput, ViewSort, ViewUpdateInput } from "@yfp/contracts";
+  SavedViewView, ViewPinInput, ViewRunInput, ViewRunResult, ViewSaveInput, ViewSort, ViewUpdateInput, TransitionCheckView } from "@yfp/contracts";
 
 import { request } from "@/lib/api";
 
@@ -299,6 +299,7 @@ export const workApi = {
   updateIssue: (issueId: string, input: IssueUpdateInput, csrfToken: string) => request<WorkItem>(`/issues/${issueId}`, { method: "PUT", csrfToken, body: input }),
   transitionIssue: (issueId: string, input: IssueTransitionInput, csrfToken: string) => request<WorkItem>(`/issues/${issueId}/transition`, { method: "POST", csrfToken, body: input }),
   issueTransitions: (issueId: string) => request<IssueTransitionsView>(`/issues/${issueId}/transitions`),
+  checkTransition: (issueId: string, target: { status?: string; statusId?: string }) => request<TransitionCheckView>(`/issues/${issueId}/transition-check?${new URLSearchParams(target as Record<string, string>).toString()}`),
   moveIssueStatus: (issueId: string, input: MoveIssueStatusInput, csrfToken: string) => request<WorkItem>(`/issues/${issueId}/move-status`, { method: "POST", csrfToken, body: input }),
   claimIssue: (issueId: string, input: ClaimIssueInput, csrfToken: string) => request<WorkItem>(`/issues/${issueId}/claim`, { method: "POST", csrfToken, body: input }),
   sendBackIssue: (issueId: string, input: SendBackIssueInput, csrfToken: string) => request<WorkItem>(`/issues/${issueId}/send-back`, { method: "POST", csrfToken, body: input }),

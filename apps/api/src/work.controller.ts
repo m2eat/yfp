@@ -50,6 +50,7 @@ import {
   issueSeveritySchema,
   claimIssueInputSchema,
   sendBackIssueInputSchema,
+  transitionCheckQuerySchema,
   projectRoleUpdateInputSchema,
   projectKindUpdateInputSchema,
   projectStatusRuleDeleteInputSchema,
@@ -898,6 +899,13 @@ export class WorkController {
   @Get('issues/:issueId/transitions')
   listTransitions(@Req() request: Request, @Param('issueId') issueId: unknown) {
     return this.work.listTransitions(this.auth.requireActor(request), idSchema.parse(issueId));
+  }
+
+  @Get('issues/:issueId/transition-check')
+  checkTransition(@Req() request: Request, @Param('issueId') issueId: unknown, @Query('status') status: unknown, @Query('statusId') statusId: unknown) {
+    return this.work.checkIssueTransition(this.auth.requireActor(request), idSchema.parse(issueId), transitionCheckQuerySchema.parse({
+      ...(status === undefined || status === '' ? {} : { status }), ...(statusId === undefined || statusId === '' ? {} : { statusId }),
+    }));
   }
 
   @Post('issues/:issueId/claim')

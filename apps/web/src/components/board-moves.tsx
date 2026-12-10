@@ -2,8 +2,9 @@ import { useState } from "react";
 import { Button, Dropdown, Form, Modal, Spin, Toast } from "@douyinfe/semi-ui";
 import { IconMore } from "@douyinfe/semi-icons";
 import { useQuery } from "@tanstack/react-query";
-import type { HandoffInput, IssueTransitionOption, IssueTransitionsView } from "@yfp/contracts";
+import type { HandoffInput, IssueTransitionOption, IssueTransitionsView, TransitionBlocker } from "@yfp/contracts";
 
+import { formFilledBlockers, TransitionBlockersDialog, transitionBlockers } from "@/components/transition-blockers";
 import { useWorkspace } from "@/components/workspace";
 import { workApi, type IssueTransitionInput, type WorkItem } from "@/lib/work-api";
 import { modalBodyStyle } from "@/lib/form";
@@ -72,6 +73,7 @@ export function useBoardMoves(onMoved: (item: WorkItem) => void) {
   const [asking, setAsking] = useState<{ item: WorkItem; option: IssueTransitionOption; cascadeChildren?: boolean } | null>(null);
   const [cascading, setCascading] = useState<{ item: WorkItem; option: IssueTransitionOption } | null>(null);
   const [sendingBack, setSendingBack] = useState<{ item: WorkItem; target: SendBackTarget } | null>(null);
+  const [blocked, setBlocked] = useState<{ title: string; blockers: TransitionBlocker[] } | null>(null);
   const [saving, setSaving] = useState(false);
 
   const send = (item: WorkItem, option: IssueTransitionOption, extra: MoveExtra): Promise<WorkItem> => {
@@ -105,15 +107,27 @@ export function useBoardMoves(onMoved: (item: WorkItem) => void) {
       });
     } catch (error) {
       onMoved(item);
-      Toast.error(errorText(error, "无法变更状态，请刷新后重试"));
+      const blockers = transitionBlockers(error);
+      if (blockers) setBlocked({ title: `「${item.title}」暂不能${actionVerbs[option.action!]}「${option.statusName}」`, blockers });
+      else Toast.error(errorText(error, "无法变更状态，请刷新后重试"));
     } finally {
       setSaving(false);
     }
   };
 
-  const perform = (item: WorkItem, option: IssueTransitionOption) => {
+  const perform = async (item: WorkItem, option: IssueTransitionOption) => {
+    const title = `「${item.title}」暂不能${option.action ? actionVerbs[option.action] : "移到"}「${option.statusName}」`;
     if (!option.available) {
-      Toast.warning(option.reason ?? "不能移到这个状态");
+      if (option.blockers?.length) setBlocked({ title, blockers: option.blockers });
+      else Toast.warning(option.reason ?? "不能移到这个状态");
+      return;
+    }
+    // Checked again just before moving: what the listing showed may be out of date. The move's form covers note and fields.
+    const check = await workApi.checkTransition(item.id, { statusId: option.statusId }).catch(() => null);
+    const missing = check?.version === item.rowVersion ? check.blockers.filter(blocker => !formFilledBlockers.has(blocker.code)) : [];
+    if (missing.length > 0) {
+      onMoved(item);
+      setBlocked({ title, blockers: missing });
       return;
     }
     // Cancelling an item with unfinished children asks whether they go too.
@@ -184,8 +198,9 @@ export function useBoardMoves(onMoved: (item: WorkItem) => void) {
         </div>
       </Form>
     </Modal> : cascadeDialog;
+  const dialogs = <>{reasonDialog}{blocked ? <TransitionBlockersDialog blockers={blocked.blockers} onClose={() => setBlocked(null)} title={blocked.title} /> : null}</>;
 
-  return { perform, claim, sendBack, reasonDialog, saving };
+  return { perform: (item: WorkItem, option: IssueTransitionOption) => void perform(item, option), claim, sendBack, reasonDialog: dialogs, saving };
 }
 
 /** "移动到…" on a card: the keyboard and touch path to the same moves as dragging. */
@@ -211,7 +226,7 @@ export function MoveMenu({ item, onPick, onClaim, onSendBack }: {
           {back ? <Dropdown.Item disabled={!back.available} onClick={() => onSendBack(back)}><span title={back.reason ?? undefined}>打回到「{back.statusName}」</span></Dropdown.Item> : null}
           {claim || back ? <Dropdown.Divider /> : null}
           {reachable.length === 0 ? <Dropdown.Item disabled>没有可移动的状态</Dropdown.Item>
-            : reachable.map(option => <Dropdown.Item disabled={!option.available} key={option.statusId} onClick={() => onPick(option)}>
+            : reachable.map(option => <Dropdown.Item disabled={!option.available && !option.blockers.length} key={option.statusId} onClick={() => onPick(option)}>
               <span title={option.reason ?? undefined}>{actionVerbs[option.action!]}「{option.statusName}」</span>
             </Dropdown.Item>)}
         </>}

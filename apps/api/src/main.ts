@@ -34,11 +34,12 @@ function sendError(error: unknown, response: Response) {
   let status = 500;
   let code = 'INTERNAL_ERROR';
   let message = '服务暂时无法完成此操作，请稍后重试';
-  if (error instanceof DomainError) { status = error.status; code = error.code; message = error.message; }
+  let details: Record<string, unknown> | undefined;
+  if (error instanceof DomainError) { status = error.status; code = error.code; message = error.message; details = error.details; }
   else if (error instanceof ZodError) { status = 400; code = 'INVALID_INPUT'; message = error.issues.map(issue => `${issue.path.join('.')}: ${issue.message}`).join('；'); }
   else if (error instanceof HttpException) { status = error.getStatus(); code = `HTTP_${status}`; message = status === 404 ? '接口不存在' : '请求无法处理'; }
   else console.error(JSON.stringify({ level: 'error', event: 'request_failed', requestId: response.getHeader('X-Request-Id'), kind: error instanceof Error ? error.name : 'unknown' }));
-  response.status(status).json({ error: { code, message } });
+  response.status(status).json({ error: { code, message, ...(details ? { details } : {}) } });
 }
 
 app.use((req: Request, res: Response, next: NextFunction) => {

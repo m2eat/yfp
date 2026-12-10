@@ -62,7 +62,21 @@ export const optionalStages = ['triage', 'review'] as const satisfies readonly I
 export type OptionalStage = typeof optionalStages[number];
 export const defaultPriorityColors: Record<IssuePriority, ProjectStatusColor> = { urgent: 'red', high: 'orange', medium: 'blue', low: 'grey', none: 'grey' };
 
-export type ProjectStageView = { stage: IssueStatus; label: string; defaultLabel: string; enabled: boolean; optional: boolean; issueCount: number };
+/** Stages whose entry the project's switchable gates guard. */
+export const gatedStages = ['review', 'done'] as const satisfies readonly IssueStatus[];
+export type GatedStage = typeof gatedStages[number];
+/**
+ * The switchable gates on entering a stage: all children finished (done or cancelled), and all bugs linked by `relates`
+ * (either way round) finished.
+ */
+export const stageGatesSchema = z.object({ childrenClosed: z.boolean(), linkedBugsClosed: z.boolean() }).strict();
+export type StageGates = z.infer<typeof stageGatesSchema>;
+
+export type ProjectStageView = {
+  stage: IssueStatus; label: string; defaultLabel: string; enabled: boolean; optional: boolean; issueCount: number;
+  /** For `review` and `done` only; null for the other stages. */
+  gates: StageGates | null;
+};
 export type ProjectWorkflowStatusView = ProjectStatusView & { issueCount: number };
 export type ProjectPriorityView = {
   level: IssuePriority; label: string; defaultLabel: string; color: ProjectStatusColor; description: string; enabled: boolean;
@@ -87,7 +101,11 @@ const entryFieldsSchema = z.array(z.string().trim().min(1).max(30)).max(5)
   .refine(labels => new Set(labels).size === labels.length, '必填信息的名称不能重复');
 
 /** An empty or null label restores the default name. */
-export const projectStageUpdateInputSchema = z.object({ label: label(20), enabled: z.boolean() }).strict();
+export const projectStageUpdateInputSchema = z.object({
+  label: label(20), enabled: z.boolean(),
+  /** `review` and `done` only; left out keeps the gates as they are. */
+  gates: stageGatesSchema.optional(),
+}).strict();
 export type ProjectStageUpdateInput = z.input<typeof projectStageUpdateInputSchema>;
 export const projectPriorityUpdateInputSchema = z.object({
   label: label(10), color: colorSchema, description: statusDescription, enabled: z.boolean(),
@@ -145,7 +163,32 @@ export type IssueTransitionOption = {
    */
   handoff: { role: AppointedIssueRole; personId: string | null; mustChoose: boolean; claimable: boolean } | null;
   requiresNote: boolean; entryFields: string[];
+  /**
+   * The unmet conditions of the move when the user could otherwise make it (empty when the move is refused outright or
+   * open); the entry note, fields and handler are asked for by the move's form and not listed here.
+   */
+  blockers: TransitionBlocker[];
 };
+
+/** A work item a blocker is about, as the viewer can read it. */
+export type TransitionBlockerItem = { id: string; key: string; title: string; state: string; stage: IssueStatus };
+/** One unmet condition of a transition, with the work items it is about and what would meet it. */
+export type TransitionBlocker = { code: string; message: string; items?: TransitionBlockerItem[]; resolution?: string };
+/** Every unmet condition of a transition, not only the first. */
+export type TransitionCheck = { allowed: boolean; blockers: TransitionBlocker[] };
+/**
+ * `work.check_transition`: the conditions of moving the issue to a stage or status now. `refusal` is why the user may
+ * not make this move at all (who they are, or no such move from here), apart from the conditions.
+ */
+export type TransitionCheckView = TransitionCheck & {
+  issueId: string; version: number; stage: IssueStatus; statusId: string; statusName: string;
+  refusal: { code: string; message: string } | null;
+};
+export const transitionCheckQuerySchema = z.object({
+  status: z.enum(['triage', 'backlog', 'planned', 'active', 'review', 'done', 'cancelled']).optional(),
+  statusId: z.uuid().optional(),
+}).strict().refine(query => query.status !== undefined || query.statusId !== undefined, '请指定目标阶段或状态');
+export type TransitionCheckQuery = z.input<typeof transitionCheckQuerySchema>;
 /**
  * Every other active status of the project, as the current user could or could not move the issue there; whether the
  * user can claim the issue from the claim queue; and where sending it back would take it.

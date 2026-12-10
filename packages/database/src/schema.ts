@@ -2,7 +2,7 @@ import { sql } from 'drizzle-orm';
 import { pgTable, uuid, text, boolean, integer, doublePrecision, timestamp, date, jsonb, bigserial, primaryKey, unique, uniqueIndex, foreignKey, check, index } from 'drizzle-orm/pg-core';
 import type { PgTableExtraConfigValue } from 'drizzle-orm/pg-core';
 import type { DomainEventVia } from './event-schema.js';
-import type { ProposalContent, IssueStatus, AssignmentStatus, RunStatus, IssueKind, IssuePriority, ProjectStatusColor, CardField, Duty, IssueRole, IssueSeverity, StatusRuleTrigger, Swimlane, AssistantScope, ResourceRef, AssistantCapabilitySnapshot, AssistantTaskInput, NotificationSource, WorkScenario, IssueWorkflow, ViewDisplay, ViewQuery, ViewSource } from '@yfp/contracts';
+import type { ProposalContent, IssueStatus, AssignmentStatus, RunStatus, IssueKind, IssuePriority, ProjectStatusColor, CardField, Duty, IssueRole, IssueSeverity, StatusRuleTrigger, Swimlane, AssistantScope, ResourceRef, AssistantCapabilitySnapshot, AssistantTaskInput, NotificationSource, WorkScenario, IssueWorkflow, ViewDisplay, ViewQuery, ViewSource, StageGates } from '@yfp/contracts';
 
 export const tenants = pgTable('tenants', {
   id: uuid().defaultRandom().primaryKey(), name: text().notNull(),
@@ -215,11 +215,18 @@ export const projectStatuses = pgTable('project_statuses', {
   check('project_status_entry_fields', sql`cardinality(${t.entryFields}) <= 5`),
   check('project_status_wip_limit', sql`${t.wipLimit} is null or ${t.wipLimit} between 1 and 999`),
 ]);
-/** A project's changes to a stage's name or use; a stage without a row keeps its default name and is enabled. */
+/**
+ * A project's changes to a stage's name or use; a stage without a row keeps its default name, is enabled and has its
+ * gates off. Projects created since the gates came in start with rows turning them on for review and done.
+ */
 export const projectStageSettings = pgTable('project_stage_settings', {
   tenantId: uuid('tenant_id').notNull(), projectId: uuid('project_id').notNull(), stage: text().$type<IssueStatus>().notNull(),
   label: text(), enabled: boolean().notNull().default(true),
+  /** Switchable conditions on entering the stage; only review and done use them. */
+  gates: jsonb().$type<StageGates>().notNull().default(sql`'{"childrenClosed":false,"linkedBugsClosed":false}'::jsonb`),
 }, t => [primaryKey({ columns: [t.tenantId, t.projectId, t.stage] }),
+  check('project_stage_setting_gates', sql`jsonb_typeof(${t.gates}->'childrenClosed') = 'boolean' and jsonb_typeof(${t.gates}->'linkedBugsClosed') = 'boolean'
+    and ${t.gates} - array['childrenClosed','linkedBugsClosed'] = '{}'::jsonb`),
   foreignKey({ columns: [t.tenantId, t.projectId], foreignColumns: [projects.tenantId, projects.id] }).onDelete('cascade'),
   check('project_stage_setting_stage', sql`${t.stage} in ('triage','backlog','planned','active','review','done','cancelled')`),
   check('project_stage_setting_optional', sql`${t.enabled} or ${t.stage} in ('triage','review')`),

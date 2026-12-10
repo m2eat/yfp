@@ -8,6 +8,7 @@ import {
   personalWorkRelationSchema,
   idSchema,
   issuePrioritySchema,
+  issueStatusSchema,
   personalAssistantScopeDataSchema,
   proposalInputSchema,
   reportsAssistantScopeDataSchema,
@@ -18,6 +19,7 @@ import {
   type ResourceRef,
   type AssistantScope,
   type AssistantSourceRef,
+  type IssueStatus,
   type IssueView,
   type ThreadCommentView,
 } from '@yfp/contracts';
@@ -390,6 +392,22 @@ async function prepareAgentCommand(commands: CommandBus, context: AgentToolConte
   };
 }
 
+/**
+ * Runs a transition; when its conditions are not met the tool's result is the list of blockers rather than an error,
+ * so the Agent can explain each one and offer the next step.
+ */
+async function orBlocked<T>(run: () => Promise<T>) {
+  try {
+    return await run();
+  } catch (error) {
+    if (!(error instanceof DomainError) || error.code !== 'TRANSITION_BLOCKED') throw error;
+    return {
+      status: 'blocked' as const, code: error.code, message: error.message, blockers: error.details?.blockers ?? [],
+      note: '未执行：流转条件未满足，工作项保持原状。请逐条向用户说明 blockers（含相关工作项编号），并按 resolution 提出可代办的下一步。',
+    };
+  }
+}
+
 async function requireScopedIssue(work: WorkService, context: AgentToolContext, projectId: string, issueId: string) {
   const issue = await work.getIssue(context.actor, issueId);
   if (issue.projectId !== projectId) throw new DomainError(409, 'assistant_scope_mismatch', '任务不属于本次固定会话范围');
@@ -622,7 +640,7 @@ export function createWorkAgentContribution(
         risk: 'direct',
         action: 'update_own_issue',
         scopes: [PROJECT_SCOPE],
-        description: '仅更新本人已确认负责的任务执行阶段：简洁协作可开始或完成，严格事项可开始或提交审核；项目负责人只能用 backlog 完成分诊。可同时指定目标阶段中的具体状态。服务端按每项固定流程拒绝越权转换。',
+        description: '仅更新本人已确认负责的任务执行阶段：简洁协作可开始或完成，严格事项可开始或提交审核；项目负责人只能用 backlog 完成分诊。可同时指定目标阶段中的具体状态。服务端按每项固定流程拒绝越权转换；门禁条件未满足时不执行，返回 status: blocked 与全部 blockers（可先用 work_check_transition 检查）。',
         inputSchema: ownIssueUpdateInputSchema,
         available: (actor, scope) => ownIssueAvailable(work, actor, scope),
         execute: async (context, input) => {
@@ -640,13 +658,15 @@ export function createWorkAgentContribution(
             throw new DomainError(409, 'assistant_scope_mismatch', '任务不属于本次固定会话范围');
           }
           await context.bindTarget(workResourceRef('project', data.projectId));
-          const { result: updated, activity } = await runAgentCommand<IssueView>(commands, context, 'work.transition_issue', {
-            issueId: parsed.issueId, transition: {
-              version: parsed.version, status: parsed.status, ...(parsed.statusId ? { statusId: parsed.statusId } : {}), ...(parsed.handoff ? { handoff: parsed.handoff } : {}),
-            },
+          return orBlocked(async () => {
+            const { result: updated, activity } = await runAgentCommand<IssueView>(commands, context, 'work.transition_issue', {
+              issueId: parsed.issueId, transition: {
+                version: parsed.version, status: parsed.status, ...(parsed.statusId ? { statusId: parsed.statusId } : {}), ...(parsed.handoff ? { handoff: parsed.handoff } : {}),
+              },
+            });
+            await recordIssueResults(context, work, [updated], {});
+            return { ...updated, activity };
           });
-          await recordIssueResults(context, work, [updated], {});
-          return { ...updated, activity };
         },
       },
       {
@@ -683,12 +703,35 @@ export function createWorkAgentContribution(
         },
       },
       {
+        name: 'work_check_transition',
+        contractVersion: CONTRACT_VERSION,
+        action: 'check_issue_transition',
+        scopes: [PROJECT_SCOPE],
+        description: '检查把某个工作项移到某阶段或某状态现在还差哪些条件，不做任何修改。返回全部未满足的条件 blockers（code、message、相关工作项 items、可执行的下一步 resolution），而不只是第一条；refusal 表示当前用户本身不能做这个流转（权限或流程不允许）。门禁包括：硬前置依赖、阻塞、验收人资格、关联代码评审、简洁协作不进入审核、子项全部结束、关联缺陷全部结束、目标状态的附言与必填信息与处理人。向用户解释为什么不能流转、或在流转前确认时使用。',
+        inputSchema: z.object({
+          issueId: idSchema,
+          status: issueStatusSchema.optional().describe('目标阶段；不填 statusId 时进入该阶段排第一的状态'),
+          statusId: idSchema.optional().describe('目标状态（来自 work_get_workflow）'),
+        }).strict().refine(value => value.status !== undefined || value.statusId !== undefined, '请指定 status 或 statusId'),
+        available: (actor, scope) => projectAvailable(work, actor, scope, false),
+        execute: async (context, input) => {
+          const { data } = await requireToolProject(work, context, false);
+          const parsed = input as { issueId: string; status?: IssueStatus; statusId?: string };
+          const issue = await requireScopedIssue(work, context, data.projectId, parsed.issueId);
+          const check = await work.checkIssueTransition(context.actor, parsed.issueId, {
+            ...(parsed.status ? { status: parsed.status } : {}), ...(parsed.statusId ? { statusId: parsed.statusId } : {}),
+          });
+          await recordIssueResults(context, work, [issue], {});
+          return check;
+        },
+      },
+      {
         name: 'work_move_issue_status',
         contractVersion: CONTRACT_VERSION,
         risk: 'direct',
         action: 'move_issue_status',
         scopes: [PROJECT_SCOPE],
-        description: '把工作项移到同一阶段内的另一个状态（如进行中阶段内从“开发中”移到“测试中”），不改变阶段；跨阶段请用对应的流转工具。当前处理人（没有处理人时为负责人）或项目负责人可移动进行中的工作，已结束工作的状态（结论）只有项目负责人能改。目标状态有移交要求时（见 work_get_transitions 的 handoff、requiresNote、entryFields）须提供 handoff。移交给他人前请先向用户确认人选。可撤销。',
+        description: '把工作项移到同一阶段内的另一个状态（如进行中阶段内从“开发中”移到“测试中”），不改变阶段；跨阶段请用对应的流转工具。当前处理人（没有处理人时为负责人）或项目负责人可移动进行中的工作，已结束工作的状态（结论）只有项目负责人能改。目标状态有移交要求时（见 work_get_transitions 的 handoff、requiresNote、entryFields）须提供 handoff。移交给他人前请先向用户确认人选。条件未满足时不执行，返回 status: blocked 与全部 blockers。可撤销。',
         inputSchema: moveIssueStatusToolInputSchema,
         available: (actor, scope) => projectAvailable(work, actor, scope, false),
         execute: async (context, input) => {
@@ -696,13 +739,15 @@ export function createWorkAgentContribution(
           const parsed = input as z.infer<typeof moveIssueStatusToolInputSchema>;
           await requireScopedIssue(work, context, data.projectId, parsed.issueId);
           await context.bindTarget(workResourceRef('project', data.projectId));
-          const { result: issue, activity } = await runAgentCommand<IssueView>(commands, context, 'work.move_issue_status', {
-            issueId: parsed.issueId, move: {
-              version: parsed.version, statusId: parsed.statusId, ...(parsed.note ? { note: parsed.note } : {}), ...(parsed.handoff ? { handoff: parsed.handoff } : {}),
-            },
+          return orBlocked(async () => {
+            const { result: issue, activity } = await runAgentCommand<IssueView>(commands, context, 'work.move_issue_status', {
+              issueId: parsed.issueId, move: {
+                version: parsed.version, statusId: parsed.statusId, ...(parsed.note ? { note: parsed.note } : {}), ...(parsed.handoff ? { handoff: parsed.handoff } : {}),
+              },
+            });
+            await recordIssueResults(context, work, [issue], {});
+            return { ...issue, activity };
           });
-          await recordIssueResults(context, work, [issue], {});
-          return { ...issue, activity };
         },
       },
       {

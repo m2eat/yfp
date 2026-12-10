@@ -546,7 +546,7 @@ export type RunView = {
   thinking?: AssistantRunThinkingView;
 };
 export type RunEventView = { id: number; runId: string; type: string; payload: Record<string, unknown>; createdAt: string };
-export type ApiError = { error: { code: string; message: string } };
+export type ApiError = { error: { code: string; message: string; details?: Record<string, unknown> } };
 
 export * from './collaboration.js';
 export * from './markdown.js';

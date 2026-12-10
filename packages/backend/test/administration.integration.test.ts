@@ -746,6 +746,10 @@ describe('真实隔离数据库中的管理闭环', () => {
       description: '创建后由管理员负责管理',
     });
     expect(created).toMatchObject({ teamId: team.id, name: '新建项目', description: '创建后由管理员负责管理', archived: false, role: 'manager' });
+    // New projects start with the review and done gates on.
+    expect((await work.getWorkflow(f.admin, created.id)).stages.filter(stage => stage.gates).map(stage => [stage.stage, stage.gates])).toEqual([
+      ['review', { childrenClosed: true, linkedBugsClosed: true }], ['done', { childrenClosed: true, linkedBugsClosed: true }],
+    ]);
 
     const updated = await administration.updateProject(f.admin, created.id, {
       version: created.rowVersion,

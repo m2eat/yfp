@@ -613,6 +613,42 @@ describe('Pi-backed persistent agent runtime', () => {
     expect(await ask('在支付对账下建一个对账重试。')).toMatchObject({ title: '对账重试', parentId: parent.id });
   });
 
+  it('checks what a transition still lacks, and gets the blockers rather than a sentence when a move is refused', async () => {
+    const f = await fixture();
+    const backend = createBackend(runtime);
+    const agent = backend.get('agent');
+    const work = backend.get('work');
+    const ask = async (content: string) => {
+      const session = await agent.createSession(f.manager, { scope: workScope(f.projectId), title: '门禁' });
+      const submitted = await agent.sendMessage(f.manager, session.id, { content, clientMessageId: randomUUID(), expectedScopeVersion: session.scopeVersion });
+      await runAgentJob(agent, submitted.run.id);
+      await expect(agent.getRun(f.manager, submitted.run.id)).resolves.toMatchObject({ status: 'succeeded' });
+      return latestToolResult(provider.requests.at(-1)!);
+    };
+    const parent = await work.createIssue(f.manager, f.projectId, { title: '支付对账' });
+    const child = await work.createIssue(f.manager, f.projectId, { title: '对账接口', parentId: parent.id });
+    await work.updateStage(f.manager, f.projectId, 'done', { label: null, enabled: true, gates: { childrenClosed: true, linkedBugsClosed: false } });
+
+    provider.queueToolCall('work_check_transition', { issueId: parent.id, status: 'done' });
+    provider.queueText('还有子项没结束。');
+    expect(await ask('支付对账现在能完成吗？')).toMatchObject({
+      allowed: false, stage: 'done', refusal: { code: 'TRANSITION_REFUSED', message: '不能从「待规划」直接进入「已完成」' },
+      blockers: [{ code: 'CHILDREN_UNFINISHED', items: [{ id: child.id, key: child.key, title: '对账接口' }], resolution: '完成或取消这些子项' }],
+    });
+    expect(exposedToolNames(provider.requests.at(-2)!)).toEqual(expect.arrayContaining(['work_check_transition']));
+
+    const assess = (await work.createStatus(f.manager, f.projectId, { name: '待评估', stage: 'backlog', color: 'grey', requiresNote: true }))
+      .statuses.find(status => status.name === '待评估')!;
+    const current = await work.getIssue(f.manager, parent.id);
+    provider.queueToolCall('work_move_issue_status', { issueId: parent.id, version: current.rowVersion, statusId: assess.id });
+    provider.queueText('需要先写附言。');
+    expect(await ask('把支付对账移到待评估。')).toMatchObject({
+      status: 'blocked', code: 'TRANSITION_BLOCKED', message: '进入「待评估」需要填写附言',
+      blockers: [{ code: 'HANDOFF_NOTE_REQUIRED', resolution: '填写附言' }],
+    });
+    expect(await work.getIssue(f.manager, parent.id)).toMatchObject({ statusId: current.statusId, rowVersion: current.rowVersion });
+  });
+
   it('saves a view from a structured query that runs to the same items as the same filters set by hand, and undoes it', async () => {
     const f = await fixture();
     const backend = createBackend(runtime);

@@ -58,6 +58,7 @@ import {
   memberships,
   people,
   projects,
+  projectStageSettings,
   proposals,
   roleGrants,
   runs,
@@ -354,6 +355,10 @@ export class AdministrationService {
         endDate: parsed.endDate ?? null,
         goal: parsed.goal ?? '',
       }).returning();
+      // New projects start with the review and done gates on; projects from before the gates keep them off.
+      await tx.insert(projectStageSettings).values((['review', 'done'] as const).map(stage => ({
+        tenantId: actor.tenantId, projectId: project!.id, stage, gates: { childrenClosed: true, linkedBugsClosed: true },
+      })));
       const [membership] = await tx.insert(memberships).values({
         tenantId: actor.tenantId,
         projectId: project.id,

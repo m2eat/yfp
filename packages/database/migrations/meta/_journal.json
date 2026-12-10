@@ -673,6 +673,13 @@
       "when": 1796874032777,
       "tag": "0095_f0_3_saved_views",
       "breakpoints": true
+    },
+    {
+      "idx": 96,
+      "version": "7",
+      "when": 1796876513343,
+      "tag": "0096_f0_6_stage_gates",
+      "breakpoints": true
     }
   ]
 }

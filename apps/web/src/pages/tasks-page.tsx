@@ -707,7 +707,7 @@ export function TaskDetailSurface({ taskId, initialIntent, embedded = false }: {
     : { ...workScenarioDefaults(item.workflow.preset), version: item.workflow.scenarioVersion };
   const expectedVersion = Number(params.get("version"));
   const intent = params.get("intent");
-  const collectionState = parseWorkUrlState(params, { canUseManager: project?.role === "manager", canIncludeDescendants: Boolean(project?.includeDescendants), defaultView: detailProject?.scenario.defaultView, me: session.person.id }).state;
+  const collectionState = parseWorkUrlState(params, { canIncludeDescendants: Boolean(project?.includeDescendants), defaultView: detailProject?.scenario.defaultView, me: session.person.id }).state;
   const searchText = collectionState.search.toLocaleLowerCase();
   const committedOverdue = item.status !== "done" && item.status !== "cancelled" && Boolean(item.committedDueAt && new Date(item.committedDueAt).getTime() < Date.now());
   const hasCollectionContext = embedded && location.pathname === "/tasks";
@@ -934,7 +934,7 @@ export function TasksPage() {
   const canAnalyze = Boolean(manager && !archived && workAvailable);
   const analysisOpen = canAnalyze && params.get("analysis") === "1";
   const me = session.person.id;
-  const parsed = useMemo(() => parseWorkUrlState(params, { canUseManager: manager, canIncludeDescendants: Boolean(project?.includeDescendants), defaultView: project?.scenario.defaultView, me }), [manager, me, params, project?.includeDescendants, project?.scenario.defaultView]);
+  const parsed = useMemo(() => parseWorkUrlState(params, { canIncludeDescendants: Boolean(project?.includeDescendants), defaultView: project?.scenario.defaultView, me }), [me, params, project?.includeDescendants, project?.scenario.defaultView]);
   const members = useQuery({ queryKey: ["project-members", projectId], queryFn: () => workApi.projectMembers(projectId as string), enabled: Boolean(projectId) && !analysisOpen });
   useEffect(() => {
     if (!project || !projectId || !parsed.normalized) return;

@@ -121,21 +121,19 @@ function filtersFromQuery(query: ViewQuery, mode: WorkScopeMode, me: string | nu
   } satisfies Partial<WorkUrlState>;
 }
 
+/**
+ * The page state a URL stands for. Every project member reads all of the project, so the page opens on `project`;
+ * `personal` is the "mine" filter (work the viewer is the assignee of).
+ */
 export function parseWorkUrlState(params: URLSearchParams, options: {
-  canUseManager: boolean;
   canIncludeDescendants: boolean;
   defaultView?: WorkViewKind;
   /** The viewer, for views that say `me`. */
   me?: string | null;
 }): WorkUrlParseResult {
-  const defaultMode: WorkScopeMode = options.canUseManager ? "project" : "personal";
   let normalized = false;
   const requestedMode = params.get("mode");
-  const mode: WorkScopeMode = options.canUseManager && requestedMode === "project"
-    ? "project"
-    : requestedMode === "personal"
-      ? "personal"
-      : defaultMode;
+  const mode: WorkScopeMode = requestedMode === "personal" ? "personal" : "project";
   if (requestedMode !== mode) normalized = true;
   if (params.get("status") === null) normalized = true;
 
@@ -174,7 +172,6 @@ export function parseWorkUrlState(params: URLSearchParams, options: {
   const invalidMode = requestedMode !== null && requestedMode !== "project" && requestedMode !== "personal";
   const invalidDescendants = rawDescendants !== null && rawDescendants !== "1";
   const corrections = [
-    requestedMode === "project" && !options.canUseManager ? "当前资格只能查看“我负责的”工作项，已改为个人范围。" : null,
     requestedDescendants && !includeDescendants ? "当前没有包含获授权子项目的范围资格，已关闭该条件。" : null,
     invalid.length || invalidMode || invalidDescendants || (rawPage !== null && page === 1 && rawPage !== "1") || ((rawStart !== null || rawEnd !== null) && !datesValid) || (rawScale !== null && rawScale !== scale)
       ? "已修正无效的筛选、日期、视图或页码参数。"

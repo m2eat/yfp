@@ -409,8 +409,6 @@ type IssueScopeInput = Pick<IssueQuery,
 > & Partial<Pick<IssueQuery, 'schedule' | 'windowStart' | 'windowEnd' | 'statusId' | 'handlerId' | 'severity' | 'labelGroup' | 'parentId' | 'hasChildren'
   | 'creatorId' | 'moduleId' | 'milestoneId' | 'dateField' | 'dateFrom' | 'dateTo'>>;
 
-/** Each readable project of a multi-project read: `project` reads all of it, `personal` only the reader's own work. */
-export type IssueReadScope = { projectId: string; read: 'project' | 'personal' };
 
 /** Order of a filtered set for `IssueQuery['sort']`, as SQL. */
 function issueOrder(sort: IssueQuery['sort']) {
@@ -1196,9 +1194,8 @@ export class WorkService {
   }
 
   async listIssues(actor: Actor, projectId: string): Promise<IssueView[]> {
-    const authorization = await this.requireProject(actor, projectId);
     const result = await this.queryIssues(actor, projectId, {
-      mode: authorization.membership.role === 'manager' ? 'project' : 'personal',
+      mode: 'project',
       includeDescendants: false,
       status: [],
       page: 1,
@@ -1229,23 +1226,16 @@ export class WorkService {
   }
 
   /**
-   * One page of work across several projects, each read as `scopes` says; the caller has settled the reader's
-   * current right in each. `fixedIssueIds` limits the set to those items.
+   * One page of work across several projects, all of each read; the caller has settled that the reader is a member
+   * of each now. `fixedIssueIds` limits the set to those items.
    */
-  async queryIssuesInScopes(
-    actor: Actor, scopes: IssueReadScope[], input: Partial<IssueQuery>, fixedIssueIds?: string[],
+  async queryIssuesInProjects(
+    actor: Actor, projectIds: string[], input: Partial<IssueQuery>, fixedIssueIds?: string[],
   ): Promise<{ total: number; items: IssueView[] }> {
     const parsed = issueQuerySchema.parse(input);
-    const full = scopes.filter(scope => scope.read === 'project').map(scope => scope.projectId);
-    const own = scopes.filter(scope => scope.read === 'personal').map(scope => scope.projectId);
-    if (full.length + own.length === 0 || fixedIssueIds?.length === 0) return { total: 0, items: [] };
-    const reach = or(
-      full.length ? inArray(issues.projectId, full) : undefined,
-      own.length ? and(inArray(issues.projectId, own), eq(issues.assigneeId, actor.personId)) : undefined,
-    )!;
+    if (projectIds.length === 0 || fixedIssueIds?.length === 0) return { total: 0, items: [] };
     const predicate = and(
-      this.issuePredicate(actor, [...full, ...own], { ...parsed, mode: 'project' }),
-      reach,
+      this.issuePredicate(actor, projectIds, parsed),
       fixedIssueIds ? inArray(issues.id, fixedIssueIds) : undefined,
     )!;
     const db = moduleReadDatabase(this.runtime);
@@ -1416,40 +1406,24 @@ export class WorkService {
     const parsed = projectWorkSummariesQuerySchema.parse({ projectIds });
     const visibleProjects = new Map<string, ProjectView>();
     for (const project of await this.listProjects(actor)) visibleProjects.set(project.id, project);
-    const scopes: Array<{ projectId: string; scope: 'project' | 'personal' }> = [];
-    const projectScopeIds: string[] = [];
-    const personalScopeIds: string[] = [];
     for (const projectId of parsed.projectIds) {
-      const project = visibleProjects.get(projectId);
-      if (!project) throw new DomainError(403, 'PROJECT_SCOPE_DENIED', '请求的项目范围无效或无权访问');
-      const scope = project.role === 'manager' ? 'project' : 'personal';
-      scopes.push({ projectId, scope });
-      if (scope === 'project') projectScopeIds.push(projectId);
-      else personalScopeIds.push(projectId);
+      if (!visibleProjects.has(projectId)) throw new DomainError(403, 'PROJECT_SCOPE_DENIED', '请求的项目范围无效或无权访问');
     }
-    const scopePredicate = projectScopeIds.length > 0
-      ? personalScopeIds.length > 0
-        ? or(
-          inArray(issues.projectId, projectScopeIds),
-          and(inArray(issues.projectId, personalScopeIds), eq(issues.assigneeId, actor.personId)),
-        )
-        : inArray(issues.projectId, projectScopeIds)
-      : and(inArray(issues.projectId, personalScopeIds), eq(issues.assigneeId, actor.personId));
     const asOf = new Date().toISOString();
     const rows = await moduleReadDatabase(this.runtime).select({
       projectId: issues.projectId,
       open: sql<number>`count(*) filter (where ${issues.status} not in ('done', 'cancelled'))`,
       active: sql<number>`count(*) filter (where ${issues.status} = 'active')`,
       overdue: sql<number>`count(*) filter (where ${issues.status} not in ('done', 'cancelled') and ${issues.committedDueAt} < ${asOf})`,
-    }).from(issues).where(and(eq(issues.tenantId, actor.tenantId), scopePredicate)).groupBy(issues.projectId);
+    }).from(issues).where(and(eq(issues.tenantId, actor.tenantId), inArray(issues.projectId, parsed.projectIds))).groupBy(issues.projectId);
     const countsByProjectId = new Map<string, (typeof rows)[number]>();
     for (const row of rows) countsByProjectId.set(row.projectId, row);
     return {
       asOf,
-      items: scopes.map(scope => {
-        const counts = countsByProjectId.get(scope.projectId);
+      items: parsed.projectIds.map(projectId => {
+        const counts = countsByProjectId.get(projectId);
         return {
-          ...scope,
+          projectId,
           open: Number(counts?.open ?? 0),
           active: Number(counts?.active ?? 0),
           overdue: Number(counts?.overdue ?? 0),
@@ -1462,9 +1436,6 @@ export class WorkService {
     const authorization = await this.requireProject(actor, projectId);
     if (input.includeDescendants && !authorization.canManageDescendants) {
       throw new DomainError(403, 'DESCENDANT_SCOPE_DENIED', '仅显式获授子项目管理范围的负责人可以汇总后代项目');
-    }
-    if (input.mode === 'project' && authorization.membership.role !== 'manager') {
-      throw new DomainError(403, 'MANAGER_ROLE_REQUIRED', '项目范围仅向项目负责人开放；请使用个人范围');
     }
     const projectIds = input.includeDescendants
       ? await this.subtreeProjectIds(actor.tenantId, projectId, moduleReadDatabase(this.runtime))
@@ -1570,6 +1541,7 @@ export class WorkService {
     return and(
       eq(issues.tenantId, actor.tenantId),
       inArray(issues.projectId, projectIds),
+      // `personal` is the "mine" filter: work the reader is the assignee of. Every member reads all of the project.
       input.mode === 'personal' ? eq(issues.assigneeId, actor.personId) : undefined,
       input.status.length > 0 ? inArray(issues.status, input.status) : undefined,
       input.statusId?.length ? inArray(issues.statusId, input.statusId) : undefined,
@@ -3744,6 +3716,7 @@ export class WorkService {
   async workbench(actor: Actor, projectId: string, focus: WorkbenchFocus = 'all'): Promise<WorkbenchView> {
     const parsedFocus = workbenchFocusSchema.parse(focus);
     const authorization = await this.requireProject(actor, projectId);
+    // A member's workbench is their own queue: the default focus, not a limit on what they may read.
     const mode = authorization.membership.role === 'manager' ? 'project' : 'personal';
     const result = await this.queryIssues(actor, projectId, {
       mode,

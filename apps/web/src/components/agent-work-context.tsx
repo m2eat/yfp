@@ -191,7 +191,8 @@ export function AgentWorkContext({ scope, onPrompt, disabled = false, businessAv
   const projectId = workScope?.projectId ?? null;
   const project = projects.find(candidate => candidate.id === projectId);
   const manager = project?.role === "manager";
-  const projectMode: WorkQuery["mode"] = manager ? "project" : "personal";
+  // Every member reads all of the project's work.
+  const projectMode: WorkQuery["mode"] = "project";
 
   const projectBaseQuery = useMemo<Omit<WorkQuery, "schedule" | "page" | "pageSize">>(() => ({
     projectId: projectId ?? "",

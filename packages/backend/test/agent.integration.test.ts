@@ -708,6 +708,29 @@ describe('Pi-backed persistent agent runtime', () => {
     expect(await work.getIssue(f.manager, issue.id)).toMatchObject({ status: 'cancelled' });
   });
 
+  it('lets a project member list all of the project\'s work, and only their own with mine', async () => {
+    const f = await fixture();
+    const backend = createBackend(runtime);
+    const agent = backend.get('agent');
+    const work = backend.get('work');
+    const others = await work.createIssue(f.manager, f.projectId, { title: '负责人那边的工作' });
+    const listing = { page: 1, status: [], statuses: [], includeDescendants: false };
+    provider.queueToolCall('work_list_issues', listing);
+    provider.queueToolCall('work_list_issues', { ...listing, mine: true });
+    provider.queueText('已列出。');
+
+    const session = await agent.createSession(f.employee, { scope: workScope(f.projectId), title: '成员看项目' });
+    const submitted = await agent.sendMessage(f.employee, session.id, {
+      content: '项目里现在有哪些工作？', clientMessageId: randomUUID(), expectedScopeVersion: session.scopeVersion,
+    });
+    await runAgentJob(agent, submitted.run.id);
+    await expect(agent.getRun(f.employee, submitted.run.id)).resolves.toMatchObject({ status: 'succeeded' });
+    const toolResult = (index: number) => String((provider.requests[index] as { messages: Array<{ content: unknown }> }).messages.at(-1)!.content);
+    expect(toolResult(1)).toContain(others.id);
+    expect(toolResult(2)).toContain('"total":0');
+    expect(toolResult(2)).not.toContain(others.id);
+  });
+
   it('reads the workflow, filters by status name and moves an item within its stage, and the move can be undone', async () => {
     const f = await fixture();
     const backend = createBackend(runtime);

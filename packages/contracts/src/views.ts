@@ -88,7 +88,7 @@ export type ViewDisplay = z.output<typeof viewDisplaySchema>;
 
 export const viewSourceSchema = z.object({
   projectIds: z.array(uuid).min(1).max(50).refine(ids => new Set(ids).size === ids.length, '项目不能重复'),
-  /** Also the child projects of each, each read with the viewer's own right there. */
+  /** Also the child projects of each, those the viewer is a member of. */
   includeChildren: z.boolean().default(false),
 }).strict();
 export type ViewSource = z.output<typeof viewSourceSchema>;
@@ -211,8 +211,8 @@ export type ViewRunResult = {
   page: number;
   pageSize: number;
   items: IssueView[];
-  /** How each readable project was read: all of it, or only the viewer's own work in it. */
-  projects: Array<{ projectId: string; name: string; read: 'project' | 'personal' }>;
+  /** The projects read, each in full. */
+  projects: Array<{ projectId: string; name: string }>;
   /** Source projects left out because the viewer may not read them now. */
   skippedProjects: Array<{ projectId: string; name: string | null; reason: 'no_access' }>;
 };

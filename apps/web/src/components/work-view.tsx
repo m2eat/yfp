@@ -165,6 +165,8 @@ function FilterControls({ value, canUseManager, canIncludeDescendants, people, w
   people: WorkPerson[];
   onChange: (next: WorkFilters) => void;
 }) {
+  const { session } = useWorkspace();
+  const me = session.person.id;
   const [searchDraft, setSearchDraft] = useState(value.search);
   const projectId = workflow?.projectId;
   const library = useLabelLibrary(projectId);
@@ -208,13 +210,13 @@ function FilterControls({ value, canUseManager, canIncludeDescendants, people, w
 
   return <div className="work-filters">
     <div className="work-filters__primary">
-      {canUseManager ? <Select aria-label="查看范围" className="work-filters__scope" id="work-scope"
+      <Select aria-label="查看范围" className="work-filters__scope" id="work-scope"
         onChange={next => onChange({ ...value, mode: next === "personal" ? "personal" : "project", assigneeId: null, includeDescendants: next === "descendants" && canIncludeDescendants })}
         optionList={[{ value: "project", label: "仅本项目" }, ...(canIncludeDescendants ? [{ value: "descendants", label: "本项目及子项目" }] : []), { value: "personal", label: "我负责的" }]}
-        value={value.includeDescendants ? "descendants" : value.mode} /> : null}
+        value={value.includeDescendants ? "descendants" : value.mode} />
       <Input aria-label="搜索标题或说明" className="work-filters__search" maxLength={200} onChange={setSearchDraft} placeholder="搜索标题或说明" showClear value={searchDraft} />
       <Select aria-label="状态筛选" className="work-filters__status" maxTagCount={1} multiple onChange={next => onChange({ ...value, statuses: Array.isArray(next) ? next as WorkStatus[] : [] })} optionList={workStatuses.map(stage => ({ value: stage, label: stageName(workflow, stage) ?? workStatusMeta[stage].label }))} placeholder="全部阶段" showRestTagsPopover value={value.statuses} />
-      {canUseManager && value.mode === "project" ? <Select aria-label="负责人筛选" className="work-filters__assignee" filter onChange={next => onChange({ ...value, assigneeId: next ? String(next) : null })} optionList={peopleOptions("全部负责人")} value={value.assigneeId ?? ""} /> : null}
+      {value.mode === "project" ? <Select aria-label="负责人筛选" className="work-filters__assignee" filter onChange={next => onChange({ ...value, assigneeId: next ? String(next) : null })} optionList={peopleOptions("全部负责人")} value={value.assigneeId ?? ""} /> : null}
       <Dropdown position="bottomRight" trigger="click" render={<Dropdown.Menu>
         <div className="work-filters__more">
           <Select aria-label="类型筛选" zIndex={moreFilterLayer} onChange={next => onChange({ ...value, kind: next ? next as WorkKind : null })} optionList={[{ value: "", label: "全部类型" }, ...issueKinds.map(kind => ({ value: kind, label: kindName(workflow, kind) }))]} value={value.kind ?? ""} />
@@ -244,6 +246,8 @@ function FilterControls({ value, canUseManager, canIncludeDescendants, people, w
       <div className="work-filters__quick" role="group" aria-label="快捷筛选">
         <Button aria-pressed={value.statuses.length === 0} className="work-filter-quick" data-active={value.statuses.length === 0 || undefined} onClick={() => onChange({ ...value, statuses: [] })} size="small" theme="borderless">全部</Button>
         <Button aria-pressed={value.statuses.length === openWorkStatuses.length && openWorkStatuses.every(status => value.statuses.includes(status))} className="work-filter-quick" data-active={value.statuses.length === openWorkStatuses.length && openWorkStatuses.every(status => value.statuses.includes(status)) || undefined} onClick={() => onChange({ ...value, statuses: [...openWorkStatuses] })} size="small" theme="borderless">未完成</Button>
+        <Button aria-pressed={value.mode === "personal"} className="work-filter-quick" data-active={value.mode === "personal" || undefined} onClick={() => onChange({ ...value, mode: value.mode === "personal" ? "project" : "personal", assigneeId: null, includeDescendants: false })} size="small" theme="borderless">我负责的</Button>
+        <Button aria-pressed={value.handlerId === me} className="work-filter-quick" data-active={value.handlerId === me || undefined} onClick={() => onChange({ ...value, handlerId: value.handlerId === me ? null : me })} size="small" theme="borderless">待我处理</Button>
         {value.mode === "personal" ? <Button aria-pressed={value.assignmentStatus === "pending_ack"} className="work-filter-quick" data-active={value.assignmentStatus === "pending_ack" || undefined} onClick={() => onChange({ ...value, assignmentStatus: "pending_ack" })} size="small" theme="borderless">待我确认</Button> : null}
         {canUseManager ? <Button aria-pressed={value.statuses.length === 1 && value.statuses[0] === "review"} className="work-filter-quick" data-active={value.statuses.length === 1 && value.statuses[0] === "review" || undefined} onClick={() => onChange({ ...value, statuses: ["review"] })} size="small" theme="borderless">待审核</Button> : null}
         <Button aria-pressed={value.overdue} className="work-filter-quick" data-active={value.overdue || undefined} onClick={() => onChange({ ...value, overdue: true })} size="small" theme="borderless">承诺逾期</Button>

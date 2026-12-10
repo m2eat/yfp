@@ -492,7 +492,7 @@ export type WorkSummaryView = {
   scheduled: number; unscheduled: number; earliestPlannedStart: string | null;
 };
 export type ProjectWorkSummariesView = {
-  asOf: string; items: Array<{ projectId: string; scope: 'project' | 'personal'; open: number; active: number; overdue: number }>;
+  asOf: string; items: Array<{ projectId: string; open: number; active: number; overdue: number }>;
 };
 export type WorkbenchView = {
   asOf: string; scope: 'project' | 'personal';

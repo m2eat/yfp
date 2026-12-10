@@ -30,7 +30,7 @@ export class DataExportService {
     const items: IssueView[] = [];
     for (let page = 1; page <= 100; page += 1) {
       const result = await this.work.queryIssues(actor, projectId, {
-        mode: authorization.membership.role === 'manager' ? 'project' : 'personal', status: [], page, pageSize: 100,
+        mode: 'project', status: [], page, pageSize: 100,
       });
       items.push(...result.items);
       if (items.length >= result.total || result.items.length === 0) break;

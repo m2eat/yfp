@@ -717,7 +717,6 @@ function findProjectTreeNode(nodes: ProjectTreeNode[], projectId: string): Proje
 const directoryPageSize = 24;
 
 type ProjectCardSummary = {
-  scope: "project" | "personal";
   open: number;
   active: number;
   overdue: number;
@@ -735,9 +734,8 @@ function ProjectSummaryCounts({
 }) {
   if (pending) return <span className="project-card__summary-state">概况加载中…</span>;
   if (unavailable || !summary) return <span className="project-card__summary-state">概况暂不可用</span>;
-  const openLabel = summary.scope === "personal" ? "我负责" : "未完成";
   return <dl className="project-card__counts">
-    <div><dt>{openLabel}</dt><dd>{summary.open}</dd></div>
+    <div><dt>未完成</dt><dd>{summary.open}</dd></div>
     <div><dt>进行中</dt><dd>{summary.active}</dd></div>
     <div><dt>承诺逾期</dt><dd>{summary.overdue}</dd></div>
   </dl>;

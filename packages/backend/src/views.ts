@@ -30,7 +30,7 @@ import { issues, people, projects, savedViews, type Runtime } from '@yfp/databas
 import { and, asc, eq, inArray, isNull, or, sql } from 'drizzle-orm';
 import { DomainError } from './errors.js';
 import { moduleReadDatabase, tenantTransaction, type ModuleTransaction } from './tenant-transaction.js';
-import type { IssueReadScope, WorkService } from './work.js';
+import type { WorkService } from './work.js';
 
 export type SavedViewRecord = typeof savedViews.$inferSelect;
 type Executor = Runtime['db'] | ModuleTransaction;
@@ -168,8 +168,8 @@ export class ViewService {
       query = parsed.query;
       nested = parsed.nested;
     }
-    const { scopes, readable, skipped } = await this.readScopes(actor, source, visible);
-    const result = await this.work.queryIssuesInScopes(actor, scopes, {
+    const { projectIds, readable, skipped } = await this.readScopes(actor, source, visible);
+    const result = await this.work.queryIssuesInProjects(actor, projectIds, {
       ...issueFiltersFromViewQuery(query, actor.personId),
       nested,
       page: parsed.page, pageSize: parsed.pageSize, schedule: parsed.schedule,
@@ -182,10 +182,10 @@ export class ViewService {
     };
   }
 
-  /** Each source project (and child, when asked) with how the viewer may read it now; the rest are skipped. */
+  /** Each source project (and child, when asked) the viewer is a member of now, read in full; the rest are skipped. */
   private async readScopes(actor: Actor, source: ViewSource, visible: ProjectView[]) {
     const byId = new Map(visible.map(project => [project.id, project]));
-    const scopes: IssueReadScope[] = [];
+    const projectIds: string[] = [];
     const readable: ViewRunResult['projects'] = [];
     const skipped: ViewRunResult['skippedProjects'] = [];
     const named = new Set(source.projectIds);
@@ -194,9 +194,8 @@ export class ViewService {
     for (const projectId of expanded) {
       const project = byId.get(projectId);
       if (!project) { missing.push(projectId); continue; }
-      const read = project.role === 'manager' ? 'project' : 'personal';
-      scopes.push({ projectId, read });
-      readable.push({ projectId, name: project.name, read });
+      projectIds.push(projectId);
+      readable.push({ projectId, name: project.name });
     }
     if (missing.length) {
       // Only projects the view names show by name; children found under them may not be known to the viewer.
@@ -205,7 +204,7 @@ export class ViewService {
       const names = new Map(nameRows.map(row => [row.id, row.name]));
       for (const projectId of missing) skipped.push({ projectId, name: names.get(projectId) ?? null, reason: 'no_access' });
     }
-    return { scopes, readable, skipped };
+    return { projectIds, readable, skipped };
   }
 
   private async assertSourceReadable(actor: Actor, source: ViewSource): Promise<void> {

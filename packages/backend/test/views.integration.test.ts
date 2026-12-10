@@ -124,13 +124,15 @@ describe('saved views', () => {
     expect(ids(narrowed.items)).toEqual([alphaIssue.id]);
     expect(narrowed.skippedProjects).toEqual([{ projectId: f.beta, name: '结算', reason: 'no_access' }]);
 
-    // A member reads only their own work in the project; a project they are not in is skipped.
+    // A member reads all of the project, their own and others' work; "mine" is a filter. A project they are not in is skipped.
     await runtime.db.update(issues).set({ assigneeId: f.member.personId }).where(eq(issues.id, alphaIssue.id));
-    await f.issue(f.alpha, '别人的');
+    const others = await f.issue(f.alpha, '别人的');
+    const triage = await work().createIssue(f.member, f.alpha, { title: '成员提的待分诊', kind: 'bug' });
     const memberRun = await views().run(f.member, { source: { projectIds: [f.alpha, f.beta] }, query: {} });
-    expect(ids(memberRun.items)).toEqual([alphaIssue.id]);
-    expect(memberRun.projects).toEqual([{ projectId: f.alpha, name: '支付', read: 'personal' }]);
+    expect(ids(memberRun.items)).toEqual([alphaIssue.id, others.id, triage.id].sort());
+    expect(memberRun.projects).toEqual([{ projectId: f.alpha, name: '支付' }]);
     expect(memberRun.skippedProjects.map(project => project.projectId)).toEqual([f.beta]);
+    expect(ids((await views().run(f.member, { source: { projectIds: [f.alpha] }, query: { assigneeId: 'me' } })).items)).toEqual([alphaIssue.id]);
 
     // Saving a personal view over a project one cannot read is refused.
     await expect(save(f.member, { scope: 'personal', name: '越权', source: { projectIds: [f.beta] } })).rejects.toMatchObject({ code: 'VIEW_SOURCE_DENIED' });

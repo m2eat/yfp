@@ -394,6 +394,9 @@ describe('Code Review Work seam through the real code-platform HTTP adapter', ()
   it('fences an older overlapping refresh and rejects stale SHA/check previews without exposing repository evidence to non-readers', async () => {
     const f = await fixture();
     const { issue } = await linkedIssue(f);
+    // The member reads the work item itself, but not the repository evidence behind it.
+    expect((await work.queryIssues(f.nonReader, f.projectId, {})).items.map(item => item.id)).toContain(issue.id);
+    expect((await work.getIssue(f.nonReader, issue.id)).id).toBe(issue.id);
     const restricted = await work.getCodeReview(f.nonReader, issue.id);
     expect(restricted.links).toEqual([expect.objectContaining({ restricted: true, observation: null, error: null })]);
     await expect(work.refreshCodeReview(f.nonReader, issue.id, { version: issue.rowVersion })).rejects.toMatchObject({ code: 'CODE_REPOSITORY_READER_REQUIRED' });

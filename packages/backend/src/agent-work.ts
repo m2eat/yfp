@@ -149,6 +149,7 @@ const scopedIssueQueryInputSchema = z.object({
   status: z.array(z.enum(['triage', 'backlog', 'planned', 'active', 'review', 'done', 'cancelled'])).max(7).default([]).describe('按阶段过滤'),
   statuses: z.array(z.string().trim().min(1).max(60)).max(20).default([]).describe('按项目状态过滤：状态名称或 ID（来自 work_get_workflow）'),
   includeDescendants: z.boolean().default(false),
+  mine: z.boolean().optional().describe('只看当前用户负责的工作项'),
   label: z.string().trim().min(1).max(30).optional().describe('只看带此标签的工作项'),
   handlerId: idSchema.optional().describe('只看当前处理人是此人的工作项'),
   severity: issueSeveritySchema.optional().describe('只看此严重程度的缺陷'),
@@ -587,7 +588,7 @@ export function createWorkAgentContribution(
         contractVersion: CONTRACT_VERSION,
         action: 'list_project_issues',
         scopes: [PROJECT_SCOPE],
-        description: '分页读取当前固定项目范围内当前用户有权访问的任务；分析完整项目时必须逐页读取到覆盖完成。',
+        description: '分页读取当前固定项目的工作项（项目成员可读取项目全部工作项，mine 只看自己负责的）；分析完整项目时必须逐页读取到覆盖完成。',
         inputSchema: scopedIssueQueryInputSchema,
         available: (actor, scope) => projectAvailable(work, actor, scope, false),
         execute: async (context, input) => {
@@ -597,7 +598,7 @@ export function createWorkAgentContribution(
           const [scenario, result] = await Promise.all([
             work.getScenario(context.actor, data.projectId),
             work.queryIssues(context.actor, data.projectId, {
-              mode: manager ? 'project' : 'personal',
+              mode: parsed.mine ? 'personal' : 'project',
               includeDescendants: parsed.includeDescendants,
               status: parsed.status,
               statusId: parsed.statuses.length ? await resolveStatusIds(work, context.actor, data.projectId, parsed.statuses) : [],

@@ -74,7 +74,7 @@ function ViewEditor({ view, onClose, onSaved }: { view: SavedViewView | null; on
       <label>名称<Input aria-label="视图名称" maxLength={60} onChange={name => setDraft({ ...draft, name })} placeholder="如：各项目逾期的 P0 缺陷" value={draft.name} /></label>
       <label>说明<TextArea aria-label="视图说明" maxCount={500} onChange={description => setDraft({ ...draft, description })} rows={2} value={draft.description} /></label>
       <label>项目<Select aria-label="视图包含的项目" filter max={50} multiple onChange={next => setDraft({ ...draft, projectIds: Array.isArray(next) ? next.map(String) : [] })}
-        optionList={projects.map(project => ({ value: project.id, label: project.role === "manager" ? project.name : `${project.name}（只含我负责的）` }))} placeholder="选择一个或多个项目" value={draft.projectIds} /></label>
+        optionList={projects.map(project => ({ value: project.id, label: project.name }))} placeholder="选择一个或多个项目" value={draft.projectIds} /></label>
       <Checkbox checked={draft.includeChildren} onChange={event => setDraft({ ...draft, includeChildren: Boolean(event.target.checked) })}>包含这些项目的子项目（只读取你有权查看的）</Checkbox>
       <div className="views-editor__grid">
         <label>阶段<Select aria-label="阶段" multiple maxTagCount={2} onChange={next => setQuery({ stages: (Array.isArray(next) ? next : []) as ViewQuery["stages"] })}
@@ -104,7 +104,7 @@ function ViewEditor({ view, onClose, onSaved }: { view: SavedViewView | null; on
         optionList={viewColumns.map(column => ({ value: column, label: viewColumnLabels[column] }))} value={draft.columns} /></label>
       {query.statusIds.length || query.moduleId || query.milestoneId || query.label || query.labelGroup || (query.assigneeId && query.assigneeId !== "me") || query.parentId
         ? <p className="text-xs text-muted-foreground">这个视图还带有在项目工作项页设置的条件（状态、模块、里程碑、标签或指定人员），会一并保留。</p> : null}
-      <p className="text-xs text-muted-foreground">视图只保存条件。打开视图时，每个项目按你当时的权限读取：负责的项目看全部，参与的项目只看你负责的，无权的项目会被略过并提示。</p>
+      <p className="text-xs text-muted-foreground">视图只保存条件。打开视图时，读取你当时所在项目的全部工作项；已不在的项目会被略过并提示。</p>
     </div>
   </Modal>;
 }
@@ -140,7 +140,6 @@ function ViewResults({ view, mode }: { view: SavedViewView; mode: ViewMode }) {
   return <div className="flex flex-col gap-3">
     {skipped.length ? <Banner closeIcon={null} fullMode={false} type="warning" title={`${skipped.length} 个项目因你当前无权查看已略过`}
       description={skipped.map(project => project.name ?? "子项目").join("、")} /> : null}
-    {result.projects.some(project => project.read === "personal") ? <p className="text-xs text-muted-foreground">在{result.projects.filter(project => project.read === "personal").map(project => `「${project.name}」`).join("、")}中你是成员，只显示你负责的工作项。</p> : null}
     {mode === "list" ? result.items.length === 0 ? <EmptyPanel description="没有符合这个视图条件的工作项。" title="暂无工作项" /> : <>
       <WorkTable canSchedule={false} columns={columns} groupBy={view.query.groupBy} includeDescendants={false} items={result.items} names={{ projects: projectNames }} nested={view.display.nested} onOpenDetail={openDetail} onSchedule={item => openDetail(item.id)} visibleFields={["priority", "targetDate"]} />
       {result.total > 50 ? <Pagination currentPage={page} onPageChange={setPage} pageSize={50} showTotal total={result.total} /> : null}

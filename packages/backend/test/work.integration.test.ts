@@ -192,15 +192,16 @@ describe('真实数据库中的派单和员工反馈', () => {
 
     await expect(work.projectWorkSummaries(f.manager, [f.projectId, f.privateProjectId]))
       .rejects.toMatchObject({ status: 403, code: 'PROJECT_SCOPE_DENIED' });
-    await expect(work.summarizeIssues(f.employee, f.projectId, { mode: 'project', status: [] }))
-      .rejects.toMatchObject({ status: 403, code: 'MANAGER_ROLE_REQUIRED' });
+    // Every member reads all of the project; `personal` is only the "mine" filter.
+    await expect(work.summarizeIssues(f.employee, f.projectId, { mode: 'project', status: [] })).resolves.toMatchObject({ total: 3 });
+    await expect(work.summarizeIssues(f.employee, f.projectId, { mode: 'personal', status: [] })).resolves.toMatchObject({ total: 2 });
     await expect(work.queryIssues(f.manager, f.projectId, { mode: 'project', includeDescendants: true }))
       .rejects.toMatchObject({ status: 403, code: 'DESCENDANT_SCOPE_DENIED' });
     await expect(work.projectWorkSummaries(f.manager, [f.projectId])).resolves.toMatchObject({
-      items: [{ projectId: f.projectId, scope: 'project', open: 3, active: 1, overdue: 1 }],
+      items: [{ projectId: f.projectId, open: 3, active: 1, overdue: 1 }],
     });
     await expect(work.projectWorkSummaries(f.employee, [f.projectId])).resolves.toMatchObject({
-      items: [{ projectId: f.projectId, scope: 'personal', open: 2, active: 1, overdue: 1 }],
+      items: [{ projectId: f.projectId, open: 3, active: 1, overdue: 1 }],
     });
   });
 
@@ -1562,6 +1563,36 @@ describe('卡片配置与列偏好', () => {
     const reset = await work.updatePersonalBoardPreferences(f.employee, f.projectId, { fields: null, hiddenStatusIds: [], collapsedStatusIds: [] });
     expect(reset).toMatchObject({ personalFields: null, fields: ['priority', 'labels', 'module'] });
     await expect(work.getBoardPreferences(f.outsider, f.projectId)).rejects.toMatchObject({ status: 403 });
+  });
+});
+
+describe('成员可见项目工作', () => {
+  it('成员能读到他人负责的与自己新建的待分诊工作项，“我负责的”只是筛选', async () => {
+    const f = await fixture(false);
+    const others = await work.createIssue(f.manager, f.projectId, { ...issueInput, title: '负责人自己负责的' });
+    await runtime.db.update(issues).set({ assigneeId: f.manager.personId, assignmentStatus: 'accepted' }).where(eq(issues.id, others.id));
+    const mine = await work.createIssue(f.manager, f.projectId, { ...issueInput, title: '成员负责的' });
+    await runtime.db.update(issues).set({ assigneeId: f.employee.personId, assignmentStatus: 'accepted' }).where(eq(issues.id, mine.id));
+    const triage = await work.createIssue(f.employee, f.projectId, { title: '成员提的问题', kind: 'bug' });
+    expect(triage).toMatchObject({ status: 'triage', assigneeId: null });
+    const all = [others.id, mine.id, triage.id].sort();
+
+    expect((await work.queryIssues(f.employee, f.projectId, {})).items.map(issue => issue.id).sort()).toEqual(all);
+    expect((await work.queryIssues(f.employee, f.projectId, { mode: 'project', status: ['triage'] })).items.map(issue => issue.id)).toEqual([triage.id]);
+    expect((await work.listIssues(f.employee, f.projectId)).map(issue => issue.id).sort()).toEqual(all);
+    expect((await work.summarizeIssues(f.employee, f.projectId, {})).total).toBe(3);
+    expect((await work.queryIssues(f.employee, f.projectId, { mode: 'personal' })).items.map(issue => issue.id)).toEqual([mine.id]);
+    expect((await work.getIssue(f.employee, others.id)).title).toBe('负责人自己负责的');
+    // Descendant projects stay for managers granted them; outsiders still read nothing.
+    await expect(work.queryIssues(f.employee, f.projectId, { includeDescendants: true })).rejects.toMatchObject({ code: 'DESCENDANT_SCOPE_DENIED' });
+    await expect(work.queryIssues(f.outsider, f.projectId, {})).rejects.toMatchObject({ status: 403 });
+
+    // Reading is not writing: the member still cannot change work someone else is responsible for.
+    const { rowVersion } = await work.getIssue(f.employee, others.id);
+    await expect(work.updateIssue(f.employee, others.id, { version: rowVersion, title: '成员改他人的' })).rejects.toMatchObject({ status: 403 });
+    await expect(work.blockIssue(f.employee, others.id, { version: rowVersion, reason: '成员替他人阻塞' }))
+      .rejects.toMatchObject({ status: 403, code: 'ISSUE_UPDATE_DENIED' });
+    expect((await work.getIssue(f.manager, others.id)).title).toBe('负责人自己负责的');
   });
 });
 

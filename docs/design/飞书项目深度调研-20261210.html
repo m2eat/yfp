@@ -1,0 +1,417 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>飞书项目深度调研</title>
+<style>
+:root{
+  --bg:#f7f7f5; --surface:#ffffff; --text:#1f2329; --muted:#646a73; --line:#e3e5e8;
+  --accent:#3b6fe0; --accent-soft:#eaf0fd; --p0:#d1452f; --p0-soft:#fbeae6; --p1:#c27c0e; --p1-soft:#fdf3e1;
+  --p2:#4b8a3e; --p2-soft:#e9f4e6; --no:#7a7f88; --no-soft:#eef0f2; --code:#f1f2f4;
+}
+@media (prefers-color-scheme: dark){
+  :root:not([data-theme="light"]){
+    --bg:#16181c; --surface:#1e2126; --text:#e6e8eb; --muted:#9aa0a8; --line:#30343b;
+    --accent:#7ea2f2; --accent-soft:#223152; --p0:#f08a76; --p0-soft:#3d2420; --p1:#e8b35c; --p1-soft:#3a2e18;
+    --p2:#8cc77d; --p2-soft:#22341e; --no:#9aa0a8; --no-soft:#2a2d33; --code:#262a30;
+  }
+}
+:root[data-theme="dark"]{
+  --bg:#16181c; --surface:#1e2126; --text:#e6e8eb; --muted:#9aa0a8; --line:#30343b;
+  --accent:#7ea2f2; --accent-soft:#223152; --p0:#f08a76; --p0-soft:#3d2420; --p1:#e8b35c; --p1-soft:#3a2e18;
+  --p2:#8cc77d; --p2-soft:#22341e; --no:#9aa0a8; --no-soft:#2a2d33; --code:#262a30;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:15px/1.7 -apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif}
+.wrap{max-width:1080px;margin:0 auto;padding:32px 16px 80px}
+header h1{font-size:28px;margin:0 0 6px}
+header .meta{color:var(--muted);font-size:13px}
+nav.toc{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:14px 18px;margin:24px 0}
+nav.toc ol{margin:0;padding-left:20px;columns:2;column-gap:32px}
+nav.toc a{color:var(--accent);text-decoration:none}
+section{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:22px 24px;margin:20px 0}
+h2{font-size:21px;margin:0 0 14px;padding-bottom:8px;border-bottom:1px solid var(--line)}
+h3{font-size:17px;margin:22px 0 8px}
+p{margin:8px 0}
+ul,ol{padding-left:22px;margin:6px 0}
+li{margin:3px 0}
+.lead{font-size:16px}
+.callout{background:var(--accent-soft);border-left:4px solid var(--accent);padding:12px 16px;border-radius:6px;margin:12px 0}
+.tbl{overflow-x:auto;margin:10px 0}
+table{border-collapse:collapse;width:100%;font-size:14px;min-width:640px}
+th,td{border:1px solid var(--line);padding:8px 10px;text-align:left;vertical-align:top}
+th{background:var(--code);font-weight:600;white-space:nowrap}
+code{background:var(--code);padding:1px 5px;border-radius:4px;font-size:13px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+.tag{display:inline-block;font-size:12px;font-weight:600;padding:1px 8px;border-radius:999px;white-space:nowrap}
+.p0{background:var(--p0-soft);color:var(--p0)} .p1{background:var(--p1-soft);color:var(--p1)}
+.p2{background:var(--p2-soft);color:var(--p2)} .no{background:var(--no-soft);color:var(--no)}
+.ok{color:var(--p2);font-weight:600} .gap{color:var(--p0);font-weight:600} .part{color:var(--p1);font-weight:600}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px;margin:12px 0}
+.card{border:1px solid var(--line);border-radius:10px;padding:12px 14px;background:var(--bg)}
+.card h4{margin:0 0 6px;font-size:15px}
+.card p{margin:0;font-size:14px;color:var(--muted)}
+.diagram{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px;background:var(--code);padding:14px;border-radius:8px;overflow-x:auto;white-space:pre;line-height:1.55}
+.src{color:var(--muted);font-size:12.5px}
+details{margin:8px 0}
+summary{cursor:pointer;color:var(--accent);font-weight:600}
+.item{border-left:3px solid var(--line);padding:4px 0 4px 14px;margin:14px 0}
+.item.p0b{border-color:var(--p0)} .item.p1b{border-color:var(--p1)} .item.p2b{border-color:var(--p2)}
+.item h4{margin:0 0 4px;font-size:15.5px}
+.item .why{color:var(--muted);font-size:13.5px}
+@media (max-width:640px){nav.toc ol{columns:1} section{padding:16px} header h1{font-size:23px}}
+</style>
+</head>
+<body>
+<div class="wrap">
+<header>
+  <h1>飞书项目深度调研：YFP 的产品形态差在哪</h1>
+  <div class="meta">2026-12-10 · 基线 YFP <code>abd1fa5</code>（milestone-overview） · 资料：飞书项目帮助中心 85 篇文章（产品手册）+ YFP 代码盘点</div>
+</header>
+
+<nav class="toc"><ol>
+  <li><a href="#tldr">结论摘要</a></li>
+  <li><a href="#skeleton">飞书项目的产品骨架</a></li>
+  <li><a href="#mature">“成熟感”从哪来</a></li>
+  <li><a href="#compare">逐维对照：飞书项目 vs YFP</a></li>
+  <li><a href="#ai">AI / Agent：两条路线</a></li>
+  <li><a href="#roadmap">建议路线（P0 / P1 / P2）</a></li>
+  <li><a href="#notdo">明确不做</a></li>
+  <li><a href="#edge">YFP 应守住的差异化</a></li>
+  <li><a href="#sources">来源文章</a></li>
+</ol></nav>
+
+<section id="tldr">
+<h2>1. 结论摘要</h2>
+<p class="lead">YFP 的“不够”主要不是功能少，而是<strong>缺少成熟 PM 产品的几根骨架</strong>：可沉淀的视图、可拆解的工作项、成员日常的主路径、确定性的规则引擎、对外开放。Agent 能力已经比飞书项目更“治理得当”，但很多常见工作流离开 Agent 就走不通，Agent 反倒成了绕开产品短板的拐杖。</p>
+<div class="callout">
+<strong>一句话：</strong>保留 YFP 的固定模型（固定 3 类型 + 7 阶段 + 固定角色）——这是对软件团队正确的取舍，飞书自己也要靠“0 到 1 手册 + 沙盘 + 每周复盘”才能让配置自由度落地。<strong>该补的是执行层的成熟细节和日常骨架</strong>，而不是配置自由度。
+</div>
+<h3>最该先做的 6 件事</h3>
+<ol>
+  <li><strong>工作项能拆、人人能建</strong>：父子/子任务；普通成员可直接建任务和缺陷（现在只能“提交需求请求”）。</li>
+  <li><strong>可保存、可共享的视图</strong>：筛选 + 分组 + 列 + 显示模式成为一个对象，可钉到导航，支持跨项目数据源；Agent 用自然语言生成视图。</li>
+  <li><strong>工作项详情页定型</strong>：阶段进度条（计划/实际、四色）、阶段门禁及结构化阻塞原因、交付物槽位、终止/冻结/复制/关注/催办。</li>
+  <li><strong>“我的工作”做成成员主路径</strong>：已延期 / 今天 / 本周 / 未排期分桶，行内流转，被阻塞可催一催。</li>
+  <li><strong>确定性自动化 + 延期提醒</strong>：触发 + 条件 + 动作，动作有改字段/指派/流转/通知/交给 Agent；动态时间触发；试运行与执行记录。</li>
+  <li><strong>从命令层导出 MCP / CLI / Skill</strong>：带风险分级和远端确认，让 Claude Code、Codex 等外部 Agent 成为一等用户。</li>
+</ol>
+</section>
+
+<section id="skeleton">
+<h2>2. 飞书项目的产品骨架</h2>
+<h3>2.1 对象模型</h3>
+<div class="diagram">企业 ─┬─ 团队（人员分组：手动 / 绑部门 / 绑飞书群；用于筛选、排期、度量）
+      └─ 空间（协作容器 + 权限边界 + 配置边界）
+           ├─ 工作项类型（= 字段 + 流程 + 页面布局 + 角色）   预置：需求 / 缺陷 / 版本 / 迭代，可自定义
+           │    └─ 流程模板（同类型多套，例如“产品需求”“活动需求”）
+           │         └─ 实例 ─┬─ 节点流：节点（负责人 / 排期估分 / 交付物 / 子任务 / 完成条件）→ 驱动“状态”
+           │                  └─ 状态流：状态 + 授权角色 + 流转表单（缺陷、版本、迭代这类简单流程）
+           ├─ 关联：父子（可汇总）/ 普通（网状）；层级树 ≤10 棵 → 树形视图
+           ├─ 业务线：按业务自动带出流程模板和角色人员
+           ├─ 视图（条件视图 / 固定视图 × 表格·树形·看板·甘特·度量）→ 置顶、收藏、自动化条件、轻应用组件
+           ├─ 自动化（触发 + 条件 + 动作）· 度量 · 插件 · 轻应用
+           └─ 模板中心：整套空间配置打包复用</div>
+<p class="src">来源：飞书项目基本概念；管理员：从 0 到 1 搭建飞书项目空间；节点流程规则配置；状态流程配置；视图介绍；团队管理</p>
+
+<h3>2.2 关键机制</h3>
+<div class="grid">
+  <div class="card"><h4>角色是枢纽</h4><p>角色联动节点负责人、权限授权对象、自动拉群成员、节点显隐（删掉“后端”角色则后端节点全部隐藏）。</p></div>
+  <div class="card"><h4>状态由节点派生</h4><p>节点是“要做的事”，状态是“所处阶段”；节点到达/完成事件推动状态。缺陷的当前负责人由状态授权角色算出、不能手改——与 YFP“处理角色”一致。</p></div>
+  <div class="card"><h4>门禁</h4><p>完成流转条件可校验本实例字段和关联实例（如“关联缺陷全关”），失败时列出不满足项并可“生成不符合条件的视图”。</p></div>
+  <div class="card"><h4>计划 / 估分 / 实际分开</h4><p>排期是计划、估分是人天、实际工时是投入；填排期时提示此人已被占用的时段；子任务估分向节点汇总。</p></div>
+  <div class="card"><h4>完成方式</h4><p>自动完成（接第三方信号）、并签（任一人）、会签（全部人）；节点可回滚后重新排期；评审结论可按多数或一票否决汇总。</p></div>
+  <div class="card"><h4>生命周期操作</h4><p>终止（选原因，进终止池，不进统计，可恢复）、冻结（只读仍可见）、复制/复制并同步、催一催、关注、建群。</p></div>
+</div>
+
+<h3>2.3 一条需求的生命周期（界面视角）</h3>
+<ol>
+  <li><strong>创建</strong>：工作项主页（指标卡 + 我创建的/我参与的/我关注的…）→ 选流程类型 → 极简表单 + 角色与人员；选业务线自动带出人；可勾选自动拉群。</li>
+  <li><strong>启动</strong>：在流程图上裁剪节点、填排期，或在“节点详情”批量排期。</li>
+  <li><strong>执行</strong>：当前节点高亮；负责人拆子任务、填交付物、点“完成节点”；群机器人播报。</li>
+  <li><strong>测试</strong>：详情页“缺陷管理”页签就地连续建缺陷，显示缺陷完成率与平均处理时长。</li>
+  <li><strong>门禁与上线</strong>：完成流转条件拦截未关闭缺陷；里程碑标记上线；MR 合并可自动流转节点。</li>
+  <li><strong>收尾</strong>：终止 / 冻结 / 复制 / 删除；度量看里程碑偏差做复盘。</li>
+</ol>
+<p><strong>详情页结构</strong>：顶栏（可直接改的标题、状态、停留时长、最近更新、关注、收藏、建群、复制链接/ID、“···”、上一条/下一条）→ 流程图（节点卡片显示计划与实际起止、负责人、四色状态、里程碑标识）→ 页签（基本信息、节点详情、缺陷管理、评论、操作记录、插件页签如代码分支/工作进展/工时）。</p>
+<p class="src">来源：需求界面；需求详情页；缺陷关联需求；项目经理：一个项目的全流程</p>
+
+<h3>2.4 两类角色的每日主路径</h3>
+<div class="tbl"><table>
+<tr><th>角色</th><th>主路径</th></tr>
+<tr><td>成员</td><td>导航红点 →「我的工作」→ 看“已延期 / 今日排期”指标卡 → 在表格行内流转节点 → 被前序阻塞时“催一催” → 在详情页写工作进展、登记工时 → 处理飞书卡片里的 @ 和催办</td></tr>
+<tr><td>项目经理</td><td>进入空间 → 打开置顶视图（树形/甘特看项目→需求→任务）→ 周会用看板按“状态 + 负责人”找阻塞 → 人员排期看负载和未排期项 → 度量视图 → 自动化每天把延期清单推到群里</td></tr>
+</table></div>
+<p class="src">来源：导航&amp;主页&amp;我的工作；项目成员：快速处理我的任务；看板视图；人员排期；自动化案例库</p>
+
+<h3>2.5 版本分档（看出飞书认为什么是“标配”）</h3>
+<div class="tbl"><table>
+<tr><th></th><th>商业版 60 元/人/月</th><th>旗舰版 80 元/人/月</th><th>行业专版 165 元/人/月</th></tr>
+<tr><td>视图</td><td>表格、看板、甘特、度量、人员排期（单空间）</td><td>+ 树形、全景（跨空间），度量计算字段</td><td>同旗舰</td></tr>
+<tr><td>自动化</td><td>50 条/空间</td><td>500 条</td><td>不限</td></tr>
+<tr><td>AI</td><td>无</td><td>助手、AI 字段/节点/操作、图表/公式、周报；2000 点/月</td><td>+ 计划表 AI</td></tr>
+<tr><td>结构</td><td>10 个工作项类型</td><td>50 个，+ 父子、依赖、工作移交、完成流转条件</td><td>100 个</td></tr>
+<tr><td>IPD</td><td colspan="2">无</td><td>WBS、计划表、基线、关键路径、泳道图、交付物、评审</td></tr>
+<tr><td>全档通用</td><td colspan="3">导航与主页、我的工作、轻应用、团队、GitLab/GitHub、测试管理、工时、工作进展、变更审批、插件市场</td></tr>
+</table></div>
+<p>规律：<strong>研发集成、我的工作、视图、自动化是全档标配</strong>；跨空间 + AI 区分旗舰；IPD 计划体系单独卖给硬件/长周期行业。</p>
+<p class="src">来源：2026 飞书项目版本说明</p>
+</section>
+
+<section id="mature">
+<h2>3. “成熟感”从哪来</h2>
+<p>对照下来，飞书项目让人觉得“完整”的东西，大部分不是配置能力，而是这几类：</p>
+<div class="grid">
+  <div class="card"><h4>① 每个人都有落点</h4><p>成员有“我的工作”（分桶、红点、行内操作），经理有置顶视图和人员排期，管理员有配置中心。打开就知道今天干什么。</p></div>
+  <div class="card"><h4>② 视图是一等对象</h4><p>查询可命名、可共享、可钉选，还能作为自动化条件和图表数据源。团队共识沉淀在视图里，而不是每个人脑子里。</p></div>
+  <div class="card"><h4>③ 流程看得见、拦得住</h4><p>流程图进度条、门禁和“为什么不能流转”的清单、交付物槽位。规则不是写在文档里，而是写在系统里。</p></div>
+  <div class="card"><h4>④ 计划和实际能对比</h4><p>计划、估分、实际工时分开；里程碑偏差；延期提醒。管理者能复盘。</p></div>
+  <div class="card"><h4>⑤ 规则可运维</h4><p>自动化能试运行、有逐步执行记录、有排查手册。飞书文档在这块花了大量篇幅，说明这是规则类功能的主要支持成本。</p></div>
+  <div class="card"><h4>⑥ 边缘操作齐全</h4><p>终止池、冻结、复制、催一催、关注、批量操作、导入导出、进度中心、工作移交。缺一个用户就会卡住。</p></div>
+</div>
+</section>
+
+<section id="compare">
+<h2>4. 逐维对照：飞书项目 vs YFP</h2>
+<p><span class="ok">已具备</span> · <span class="part">部分具备</span> · <span class="gap">缺失</span></p>
+<div class="tbl"><table>
+<tr><th>维度</th><th>飞书项目</th><th>YFP 现状</th><th>判断</th></tr>
+<tr><td>工作项拆解</td><td>父子关联 + 节点下子任务/子工作项 + 层级树</td><td><code>issues</code> 无 parent 字段，无子任务；CONTEXT.md 写了“拆分子任务”但未实现</td><td class="gap">缺失</td></tr>
+<tr><td>谁能建单</td><td>空间成员按权限直接建</td><td>只有项目管理者能建正式工作项，成员只能“提交需求请求”（<code>tasks-page.tsx:277</code>）；Agent 的 <code>work_create_issue</code> 也只给负责人用</td><td class="gap">与研发习惯冲突</td></tr>
+<tr><td>流程模型</td><td>节点流 / 状态流，可视化画布，自定义类型</td><td>固定 7 阶段 + 自定义状态 + 处理角色 + 移交/打回 + 状态规则</td><td class="ok">取舍正确</td></tr>
+<tr><td>阶段可视化</td><td>流程图进度条，计划/实际，四色</td><td>状态标签 + 流转记录，无进度条</td><td class="part">部分</td></tr>
+<tr><td>门禁</td><td>完成流转条件（字段、关联实例），列出不满足项</td><td>代码检查要求、进入状态必填字段；无“缺陷全关”类关联门禁，无统一的阻塞原因返回</td><td class="part">部分</td></tr>
+<tr><td>交付物</td><td>节点完成表单 / 交付物字段</td><td>无</td><td class="gap">缺失</td></tr>
+<tr><td>生命周期操作</td><td>终止池、冻结、复制、催一催、关注</td><td>有取消；无冻结、复制、关注、催办</td><td class="part">部分</td></tr>
+<tr><td>迭代</td><td>迭代 / 版本是状态流工作项</td><td>无，暂用里程碑</td><td class="gap">缺失</td></tr>
+<tr><td>自定义字段</td><td>7 大类字段，条件全用字段表达</td><td>无，只能改显示名/隐藏</td><td class="gap">缺失（可轻量补）</td></tr>
+<tr><td>保存视图</td><td>条件/固定视图，协作者/浏览者，本地变更，钉导航</td><td>只有个人看板偏好与 URL 筛选</td><td class="gap">缺失</td></tr>
+<tr><td>跨项目视图</td><td>全景视图（≤200 个数据源，聚合字段）</td><td>只有“含子项目”和个人工作台</td><td class="gap">缺失</td></tr>
+<tr><td>视图种类</td><td>表格、树形、看板、甘特（可拖）、人员排期、度量</td><td>列表、看板（可拖）、甘特（只读）</td><td class="part">部分</td></tr>
+<tr><td>我的工作</td><td>跨空间分桶、红点、行内流转、催一催</td><td>跨项目看板 + 工作安排 + 提醒卡片</td><td class="part">部分</td></tr>
+<tr><td>批量操作</td><td>表格多选批量改</td><td>UI 无多选；只有 Agent 批量（≤20，需确认）和 CSV</td><td class="gap">缺失</td></tr>
+<tr><td>项目概览</td><td>空间主页 / 置顶视图 / 度量</td><td>概览页只有子项目卡片；里程碑在“成员与设置”，分析在任务页按钮后</td><td class="gap">名不副实</td></tr>
+<tr><td>资源负载</td><td>人员排期（人 × 时间，估分摊入，未排期）</td><td>团队页的周容量 + 严格模式排期提案</td><td class="part">部分（偏重）</td></tr>
+<tr><td>实际工时</td><td>工时插件，多次累加</td><td>无</td><td class="gap">缺失</td></tr>
+<tr><td>度量</td><td>16 个模板 + 自由配置 + 计算字段 + 下钻</td><td>管理分析（生命周期、流动度量、容量）</td><td class="part">部分</td></tr>
+<tr><td>自动化</td><td>触发（含动态时间）+ 条件（含引用视图）+ 动作（通知/改字段/流转/指派/建单/Webhook）；试运行 + 执行记录</td><td>状态规则（代码事件）+ 默认处理人 + 通用自动化（动作只有“通知”或“交给 Agent”）；有运行记录</td><td class="part">缺确定性动作</td></tr>
+<tr><td>延期提醒</td><td>临期/到期/超期/停留 N 天，循环直到完成</td><td>风险扫描生成待处理事项（只在 Agent 面板可见）</td><td class="part">部分</td></tr>
+<tr><td>代码集成</td><td>写 <code>m-ID</code> 关联，MR 合并流转节点，“必填模式”卡节点</td><td>组织级连接、多分支交付、必需检查、证据快照、技术审核决定、事件推进状态</td><td class="ok">领先</td></tr>
+<tr><td>飞书集成</td><td>群绑定 + 机器人指令、消息建单、云文档划词建单、任务中心同步</td><td>OAuth、通讯录、卡片通知、群绑定通知、机器人仅私聊文本</td><td class="part">部分</td></tr>
+<tr><td>通知</td><td>通知中心 + 飞书卡片（成员不能自管类型）</td><td>收件箱 + 飞书 + 免打扰 + 按类型静音；无关注订阅、无全部已读</td><td class="part">相当</td></tr>
+<tr><td>模板</td><td>模板中心（空间配置 + 视图 + 实例）</td><td>无项目/工作项模板</td><td class="gap">缺失</td></tr>
+<tr><td>开放</td><td>Open API、MCP（~45 工具）、开源 CLI + Skill、插件市场</td><td>出站 Webhook</td><td class="gap">缺失</td></tr>
+<tr><td>搜索</td><td>全局搜索（支持 MQL）</td><td>无全局搜索</td><td class="gap">缺失</td></tr>
+</table></div>
+<p class="src">YFP 现状来自代码盘点：<code>apps/web/src/lib/ui-contributions.tsx</code>、<code>packages/database/src/schema.ts</code>、<code>packages/contracts/src/automations.ts</code>、<code>packages/backend/src/agent-work.ts</code>、<code>packages/backend/src/feishu-bot.ts</code> 等</p>
+</section>
+
+<section id="ai">
+<h2>5. AI / Agent：两条路线</h2>
+<p>飞书项目是“<strong>传统 PM + 在每个位置嵌 AI</strong>”，YFP 是“<strong>Agent 优先 + 统一命令层</strong>”。</p>
+<h3>5.1 飞书项目的 AI 嵌入点</h3>
+<div class="tbl"><table>
+<tr><th>位置</th><th>形态</th><th>写数据</th><th>人的确认</th></tr>
+<tr><td>AI 助手（全局）</td><td>对话，@ 引用人/工作项/视图；可定时；技能/模板可分享</td><td>是（建单、流转、拆子任务）</td><td><strong>暂无二次确认</strong>，仅在操作记录中标出</td></tr>
+<tr><td>米粒 Bot（IM）</td><td>单聊或群 @；绑定群里自动知道“当前需求”；回复会议结论说“更新一下”即更新</td><td>是</td><td>文档未提及</td></tr>
+<tr><td>AI 字段</td><td>源字段变化时重算，结果写进真实字段，可被筛选/度量/自动化使用</td><td>是（覆盖）</td><td>不能人工干预</td></tr>
+<tr><td>AI 节点</td><td>流转到节点自动执行，结果写节点表单；成员可把节点“转 AI”</td><td>是</td><td>可设手动确认后流转</td></tr>
+<tr><td>AI 操作</td><td>状态到达/事件触发，改字段、发评论、关联相似单</td><td>是</td><td>全自动，可停用</td></tr>
+<tr><td>智能会议</td><td>妙记 → 待办转子任务（建议负责人和排期）</td><td>是</td><td>可“预览后写入”批量确认</td></tr>
+<tr><td>计划表 AI 编排</td><td>草稿态拆解、排期；200 行约 2 分钟</td><td>是（草稿）</td><td>改动高亮原值，可撤销最近一轮（唯一做了撤销的地方）</td></tr>
+<tr><td>人力分析 / 周报 / 洞察</td><td>报告、文档、卡片</td><td>否</td><td>—</td></tr>
+<tr><td>MCP / CLI</td><td>MCP ~45 工具，按本人权限；CLI 开源，带 Skill，Device Code 登录，主张“先预览后确认”</td><td>是</td><td>依赖调用方</td></tr>
+<tr><td>Agent 作为成员（灰度）</td><td>智能体可任节点/任务负责人、状态授权角色；评论 @ 智能体；对接 CodeM</td><td>是</td><td>会话面板多轮纠偏</td></tr>
+</table></div>
+<p class="src">来源：AI 功能汇总；AI 助手；米粒 AI Bot；AI 字段；AI 节点；AI 操作；智能项目会议解决方案；计划表 AI 编排；飞书项目 MCP Server 介绍；工具功能列表；什么是飞书项目 CLI；支持在工作项实例应用 Agent</p>
+
+<h3>5.2 对比</h3>
+<div class="tbl"><table>
+<tr><th>维度</th><th>飞书项目</th><th>YFP</th></tr>
+<tr><td>入口</td><td>十几个，会话与计费分散，需专门解释米粒与助手的区别</td><td>一个 Agent，Web 与飞书机器人复用 <span class="ok">优势</span></td></tr>
+<tr><td>写操作治理</td><td>大多无确认，撤销只在计划表</td><td>direct 可撤销 / confirm 内联确认 <span class="ok">优势</span></td></tr>
+<tr><td>AI 被流程/事件驱动</td><td>字段、节点、操作三套，成熟</td><td>只有“自动化 → 交给 Agent”，不写字段 <span class="gap">弱</span></td></tr>
+<tr><td>AI 结果沉淀</td><td>写进字段，可筛选和统计</td><td>大多停留在对话和待处理事项 <span class="gap">弱</span></td></tr>
+<tr><td>会议/群/文档 → 工作项</td><td>智能会议、群上下文、文档划词</td><td>无 <span class="gap">缺</span></td></tr>
+<tr><td>对外开放</td><td>MCP + CLI + Skill</td><td>无 <span class="gap">缺</span></td></tr>
+<tr><td>权限一致性</td><td>人力分析绕过个人数据权限；洞察取“第一位负责人”权限</td><td>代执行 = 发起人当前资格 <span class="ok">优势</span></td></tr>
+</table></div>
+<div class="callout">注意：盘点发现 Agent 工具（约 50 个）是手写包装器，写入走同一命令总线，但<strong>不是</strong> CONTEXT.md 所说的“由命令生成”。要从命令层导出 MCP / CLI，先把“命令 → 工具描述”做成真正的自动生成，一次投入，三个出口（内置 Agent、MCP、CLI）。</div>
+</section>
+
+<section id="roadmap">
+<h2>6. 建议路线</h2>
+<p>原则：只补<strong>骨架和执行细节</strong>；每项都先设计成命令层里输入输出结构化的规则，UI 和 Agent 同时可用。</p>
+
+<h3><span class="tag p0">P0</span> 补骨架：让常见工作流不依赖 Agent 也能走通</h3>
+
+<div class="item p0b"><h4>1. 子任务 / 父子工作项 + 成员直接建单</h4>
+<ul>
+<li>工作项加 <code>parentId</code>：父子用于拆解，估算与进度向上汇总；子任务轻量（只有未完成/已完成两态，可设为父项阻塞项），不另做状态流。</li>
+<li>普通成员可直接建任务和缺陷；“需求请求”保留给跨项目或外部来源。Agent 的 <code>work_create_issue</code> 同步放开。</li>
+<li>详情页加“子项”页签，支持就地连续创建（借鉴“缺陷管理”页签的连续建缺陷）。</li>
+</ul>
+<p class="why">原因：这是盘点里最直接的“走不通”；CONTEXT.md 已经承诺了“拆分子任务”。来源：任务管理；需求节点任务；关联关系；缺陷关联需求</p></div>
+
+<div class="item p0b"><h4>2. 保存视图（View 对象）</h4>
+<ul>
+<li>视图 = 数据源（一个或多个项目）+ 筛选 + 分组 + 排序 + 列 + 默认显示模式（列表/看板/甘特）；条件视图与固定视图两种。</li>
+<li>协作者/浏览者：浏览者的改动是本地变更，顶部出现“保存 / 重置”；可钉到项目导航或个人区，可复制链接。</li>
+<li>多项目数据源即“全景视图”：YFP 字段统一，不需要飞书的“聚合字段”。</li>
+<li>Agent：“本季度延期的 P0 缺陷”→ 生成结构化查询并存为视图。不自造查询语言，用结构化 JSON。</li>
+<li>筛选补上里程碑、模块；UI 多选批量编辑一并上线。</li>
+</ul>
+<p class="why">原因：视图是飞书置顶、收藏、自动化条件、图表、轻应用的共同底座。来源：视图介绍；全景视图；视图 MQL 使用说明；批量操作</p></div>
+
+<div class="item p0b"><h4>3. 工作项详情页定型</h4>
+<ul>
+<li><strong>阶段进度条</strong>：7 阶段横向 stepper，每段显示处理角色和人、计划/实际进入离开时间（系统自动打点），四色（按时 / 超期 / 当前 / 未开始）。</li>
+<li><strong>门禁 + 阻塞原因</strong>：内置可开关规则——关联缺陷全关才能进待验收；必需 PR 已合并、必需检查通过；评审结论 = 通过。被拦截时返回结构化的不满足项列表，Agent 原样拿到后可解释并给出下一步。</li>
+<li><strong>交付物槽位</strong>：按阶段配置（PRD、设计稿、测试报告、PR、发布链接），可设必填；代码信号自动填入并标为满足。</li>
+<li><strong>生命周期操作</strong>：终止（选原因、进终止池、默认不进统计、可恢复）、冻结、复制（可排除字段）、关注、催一催。</li>
+<li><strong>顶栏与页签</strong>：标题直接编辑、停留时长、复制链接/编号、上一条/下一条；页签：概览、子项、缺陷（完成率、平均处理时长）、代码、讨论、操作记录。</li>
+</ul>
+<p class="why">原因：这是飞书“成熟感”最集中的地方，几乎都能在固定模型上实现，而门禁信号来自 YFP 已领先的代码连接。来源：需求界面；需求详情页；完成流转条件；节点流程规则配置</p></div>
+
+<div class="item p0b"><h4>4. “我的工作”做成成员主路径</h4>
+<ul>
+<li>指标卡：已延期 / 今天 / 本周 / 未排期，按日视图分成今天、明天、后天、未来、延期几组。</li>
+<li>行内流转、行内认领；被依赖阻塞时显示图标，一键催一催（可由 Agent 代发并附上下文）。</li>
+<li>导航红点 = 进行中的待办数；风险扫描的待处理事项在这里也有入口（现在只在 Agent 面板）。</li>
+</ul>
+<p class="why">原因：成本低、每天都用。来源：导航&amp;主页&amp;我的工作；项目成员：快速处理我的任务</p></div>
+
+<div class="item p0b"><h4>5. 项目概览改成真正的概览</h4>
+<ul>
+<li>进度（按阶段分布、吞吐）、近期里程碑及偏差、风险与待处理事项、过载的人、最近交付的 PR。</li>
+<li>里程碑总览从“成员与设置”移到概览；管理分析的入口放在这里。</li>
+<li>统一术语：导航“任务”、页面“需求”、类型“需求/任务/缺陷”三者混用，建议统一叫“工作项”。</li>
+</ul>
+<p class="why">原因：负责人现在要翻三处才能看项目健康度。来源：YFP 盘点；空间主页配置</p></div>
+
+<h3><span class="tag p1">P1</span> 补闭环：规则、计划与实际、开放</h3>
+
+<div class="item p1b"><h4>6. 确定性自动化 + 延期提醒</h4>
+<ul>
+<li>动作补齐：改字段、加标签、指派、流转（仍受门禁约束）、建工作项、Webhook、通知；保留“交给 Agent”作为其中一种动作。</li>
+<li>触发补齐：字段变更、动态时间（到期前 N 天、到期、超期后每 N 天循环直到完成、状态停留超过 N 天，可跳过节假日）。</li>
+<li>条件可引用已保存视图。</li>
+<li>可运维：指定一条工作项试运行；逐步执行记录（成功/失败原因、影响了哪些工作项）。</li>
+<li>提醒不逐条刷屏：由 Agent 汇总进晨间摘要或群消息。</li>
+</ul>
+<p class="why">来源：了解自动化；自动化案例库；触发器：动态时间任务[延期提醒]</p></div>
+
+<div class="item p1b"><h4>7. MCP Server / CLI / Skill</h4>
+<ul>
+<li>先把命令注册表做成工具描述的唯一来源，再导出 MCP（OAuth + Device Code，读写分开授权）和 CLI。</li>
+<li>confirm 级工具返回预览和待确认 token，用户在 Web 或飞书卡片上确认后生效——补上飞书 MCP 无确认的空白。</li>
+<li>提供 <code>dry_run</code>、“流转所需必填项/门禁检查”这类先查规则的工具；发布 <code>SKILL.md</code>。</li>
+<li>场景：外部 Coding Agent 通过 MCP 认领工作项、回写进展、挂 PR。</li>
+</ul>
+<p class="why">来源：飞书项目 MCP Server 介绍；工具功能列表；什么是飞书项目 CLI</p></div>
+
+<div class="item p1b"><h4>8. 会议纪要 / 群消息 / 文档 → 工作项（批量确认卡）</h4>
+<ul>
+<li>贴纪要或文档链接，Agent 拆出待办，逐条可改负责人和日期、可取消勾选，一次确认提交，记录来源。</li>
+<li>飞书机器人支持群里 @（自动带入群绑定的项目/工作项上下文）和消息转发建单。</li>
+</ul>
+<p class="why">来源：智能项目会议解决方案；米粒 AI Bot；绑定飞书群；云文档中创建飞书项目工作项</p></div>
+
+<div class="item p1b"><h4>9. 计划与实际</h4>
+<ul>
+<li>轻量实际工时（多次累加，与估算对比，汇入周报）。</li>
+<li>里程碑只有截止日，不早于其下工作的最晚计划；记录每次改期和原因，用于复盘偏差。</li>
+<li>甘特可拖拽改期（对已承诺日期走确认）；甘特上叠加基线条、标出偏差。</li>
+</ul>
+<p class="why">来源：需求实际工时；工时登记；需求里程碑；甘特视图；基线管理</p></div>
+
+<div class="item p1b"><h4>10. 人员负载视图</h4>
+<ul>
+<li>人 × 时间的甘特：每人已排期项数、总估算、未排期数；估算按工作日摊入；按团队筛选；拖动调整；未排期就地补填。</li>
+<li>和在制品上限结合给出“谁过载、谁空闲”，Agent 提出改派建议走确认。</li>
+<li>顺带简化：严格模式与简洁模式落差太大，负载视图可以作为两者之间的“中间档”。</li>
+</ul>
+<p class="why">来源：人员排期；团队管理</p></div>
+
+<div class="item p1b"><h4>11. 迭代 与 轻量自定义字段</h4>
+<ul>
+<li>迭代：时间盒 + 范围 + 燃尽；可作为固定视图的一种（锁定范围）。</li>
+<li>自定义字段只做少数几种类型（单选、多选、文本、数字、日期、人员），可筛选、可分组、可做度量维度；不做字段有效性公式、级联、复合字段。</li>
+</ul>
+<p class="why">来源：飞书项目基本概念；字段配置</p></div>
+
+<h3><span class="tag p2">P2</span> 团队变大后再做</h3>
+<ul>
+<li><strong>AI 派生字段</strong>：如“缺陷分诊建议”“风险等级”，可人工覆盖并锁定，提供批量回填（走确认）。来源：AI 字段</li>
+<li><strong>工作项内 Agent 会话 + 把任务分派给 Agent</strong>：评论里 @Agent；外部 Coding Agent 作为处理人。来源：支持在工作项实例应用 Agent</li>
+<li><strong>按工作项跳过阶段</strong>（手动或按标签，如 hotfix 跳过评审），拿到流程裁剪约 80% 的价值。来源：项目经理：一个项目的全流程</li>
+<li><strong>模板</strong>：项目模板（状态、标签、角色默认人员、门禁、交付物）、工作项模板（缺陷报告格式）。来源：模板中心</li>
+<li><strong>度量模板</strong>：吞吐、周期时长、延期率、缺陷趋势、PR 合并到交付时长（YFP 独有），可下钻成视图。来源：飞书项目度量介绍</li>
+<li><strong>批量移交</strong>：一次移交某人在项目里的所有未完成职责，离开项目时提示。来源：工作移交</li>
+<li><strong>工作进展</strong>：Agent 从提交、PR、对话起草进展，人确认后推送关注人。来源：工作进展</li>
+<li><strong>全局搜索 / 命令面板</strong>、通知关注订阅与全部已读、进度中心（长任务托盘）。</li>
+</ul>
+</section>
+
+<section id="notdo">
+<h2>7. 明确不做</h2>
+<div class="tbl"><table>
+<tr><th>飞书能力</th><th>不做的理由</th><th>YFP 的替代</th></tr>
+<tr><td>自定义工作项类型、多流程模板、流程画布、节点流/状态流双引擎、模板版本升级</td><td>配置面巨大，需要管理员培训和沙盘；飞书 FAQ 大量是配置排障</td><td>固定模型 + 跳过阶段 + 门禁 + 交付物</td></tr>
+<tr><td>IPD 套件：WBS、计划表草稿/发布、FS/SS/FF/SF 依赖、关键路径、交付物工作项、决策评审、计算角色</td><td>飞书只放在 165 元行业专版，面向硬件和长周期</td><td>计划基线 + 变更记录 + 基线条</td></tr>
+<tr><td>轻应用（低代码页面搭建）</td><td>飞书用它填补“主页不可自定义”，代价是一整套变量、公式、组件</td><td>Agent 首页即可对话的驾驶舱 + 钉选视图</td></tr>
+<tr><td>MQL 查询语言</td><td>自然语言 → 结构化筛选已覆盖其价值</td><td>Agent 生成视图 + 可复制的视图 JSON / URL</td></tr>
+<tr><td>业务线多级管理员、用户组权限矩阵、字段级权限</td><td>为字节式大组织设计</td><td>项目 + 标签 + 私密工作项</td></tr>
+<tr><td>DevOps 上线单、内置代码审核、流水线托管、测试用例管理</td><td>各自是独立产品线</td><td>审核留在 GitHub/GitLab/Gitea；CI 结果作检查要求</td></tr>
+<tr><td>工作移交四方审批、变更管理接外部审批</td><td>小团队不需要</td><td>复用“待确认”与计划变更记录</td></tr>
+</table></div>
+</section>
+
+<section id="edge">
+<h2>8. YFP 应守住的差异化</h2>
+<div class="grid">
+  <div class="card"><h4>一个 Agent，一套治理</h4><p>Web、飞书、MCP、自动化所有通道共用同一套风险分级、确认和撤销。进一步：把每轮对话的写入合成变更集，整轮 diff、整轮撤销。</p></div>
+  <div class="card"><h4>代码证据是一等公民</h4><p>飞书要写 <code>resolve m-ID</code>、装插件、只认 MR 合并；YFP 已有多分支交付、必需检查、证据快照。把它们做成阶段门禁和交付物的信号源。</p></div>
+  <div class="card"><h4>权限一致</h4><p>代执行永远等于发起人的当前资格；后台 Agent 在产出里标注数据范围。飞书的人力分析绕过个人数据权限。</p></div>
+  <div class="card"><h4>外部 Agent 不是二等公民</h4><p>内置 Agent 与 MCP/CLI 用同一份命令语义；飞书自己承认 MCP 效果“依赖调用方”，比不上一方编排。</p></div>
+  <div class="card"><h4>AI 是基础能力</h4><p>飞书把 AI 限在旗舰版以上，按入口扣点，一年改了几次规则。YFP 应统一计量、统一预算（已有策略与配额）。</p></div>
+</div>
+</section>
+
+<section id="sources">
+<h2>9. 来源文章</h2>
+<p>均来自飞书项目帮助中心（产品手册），抓取于 2026-12-10。入口：<a href="https://project.feishu.cn/b/helpcenter/1ykiuvvj/1afedyby">飞书项目帮助中心</a>。</p>
+<details><summary>展开 85 篇文章链接</summary>
+<div class="tbl"><table>
+<tr><th>主题</th><th>文章</th></tr>
+<tr><td>概念与上手</td><td>
+<a href="https://project.feishu.cn/b/helpcenter/1ykiuvvj/4s6lajl6">飞书项目基本概念</a> · <a href="https://project.feishu.cn/b/helpcenter/1ykiuvvj/y5ayxc6p">管理员：从 0 到 1 搭建飞书项目空间</a> · <a href="https://project.feishu.cn/b/helpcenter/1ykiuvvj/21l00h72">项目成员：快速处理我的任务</a> · <a href="https://project.feishu.cn/b/helpcenter/1ykiuvvj/4ek1avnv">项目经理：一个项目的全流程</a> · <a href="https://project.feishu.cn/b/helpcenter/1ykiuvvj/udj1q1lq">导航&amp;主页&amp;我的工作</a> · <a href="https://project.feishu.cn/b/helpcenter/1ykiuvvj/3wjpjvaj">通知中心</a> · <a href="https://project.feishu.cn/b/helpcenter/1ykiuvvj/3f1mczht2">团队管理</a> · <a href="https://project.feishu.cn/b/helpcenter/1ykiuvvj/dinybisu">工作移交</a> · <a href="https://project.feishu.cn/b/helpcenter/1ykiuvvj/59yc04on">模板中心</a> · <a href="https://project.feishu.cn/b/helpcenter/1ykiuvvj/3xir2c06">进度中心</a> · <a href="https://project.feishu.cn/b/helpcenter/1ykiuvvj/epjgdgdd">2026 飞书项目版本说明</a>
+</td></tr>
+<tr><td>AI 与开放</td><td>
+<a href="https://project.feishu.cn/b/helpcenter/1ykiuvvj/9tfykdek">AI 功能汇总</a> · <a href="https://project.feishu.cn/b/helpcenter/1ykiuvvj/cbm4nfg3">AI 助手</a> · <a href="https://project.feishu.cn/b/helpcenter/1ykiuvvj/xz9745fc">米粒 AI Bot</a> · <a href="https://project.feishu.cn/b/helpcenter/1ykiuvvj/xlq0ma6w">AI 字段</a> · <a href="https://project.feishu.cn/b/helpcenter/1ykiuvvj/wmvff0ww">AI 节点</a> · <a href="https://project.feishu.cn/b/helpcenter/1ykiuvvj/ub3hvvfx">AI 操作</a> · <a href="https://project.feishu.cn/b/helpcenter/1ykiuvvj/dtr556sv1">智能洞察</a> · <a href="https://project.feishu.cn/b/helpcenter/1ykiuvvj/r7n1b157">智能项目会议解决方案</a> · <a href="https://project.feishu.cn/b/helpcenter/1ykiuvvj/m83rnav8">AI 人力分析</a> · <a href="https://project.feishu.cn/b/helpcenter/1ykiuvvj/6gjrv2lq">AI 工作项分析</a> · <a href="https://project.feishu.cn/b/helpcenter/1ykiuvvj/v6k0slca">AI 个人周报</a> · <a href="https://project.feishu.cn/b/helpcenter/1ykiuvvj/sypelipg">什么是飞书项目 CLI</a> · <a href="https://project.feishu.cn/b/helpcenter/1ykiuvvj/qaq5d7ru">飞书项目 MCP Server 介绍</a> · <a href="https://project.feishu.cn/b/helpcenter/1ykiuvvj/19wmvt8b">工具功能列表</a> · <a href="https://project.feishu.cn/b/helpcenter/1ykiuvvj/oxctj6nu">支持在工作项实例应用 Agent</a> · <a href="https://project.feishu.cn/b/helpcenter/1ykiuvvj/3mm54vc2">计划表 AI 编排</a> · <a href="https://project.feishu.cn/b/helpcenter/1ykiuvvj/7312fbi1">计划表 AI 跟进</a> · <a href="https://project.feishu.cn/b/helpcenter/1ykiuvvj/pe6qj8m5">AI PRD 质检</a>
+</td></tr>
+<tr><td>飞书生态</td><td>
+<a href="https://project.feishu.cn/b/helpcenter/1ykiuvvj/55tqfakx">绑定飞书群</a> · <a href="https://project.feishu.cn/b/helpcenter/1ykiuvvj/4hnow2fx">飞书消息快捷创建指南</a> · <a href="https://project.feishu.cn/b/helpcenter/1ykiuvvj/iwu3yuhe">云文档中创建飞书项目工作项</a> · <a href="https://project.feishu.cn/b/helpcenter/1ykiuvvj/sb51n9zv">飞书项目子任务同步至飞书任务中心</a>
+</td></tr>
+<tr><td>工作项</td><td>
+<a href="https://project.feishu.cn/b/helpcenter/1ykiuvvj/juruh4rg">空间介绍</a> · <a href="https://project.feishu.cn/b/helpcenter/1ykiuvvj/56agezvg">工作项是什么</a> · <a href="https://project.feishu.cn/b/helpcenter/1ykiuvvj/2ndtaox0">工作项主页</a> · <a href="https://project.feishu.cn/b/helpcenter/1ykiuvvj/2jwuo1fq">项目管理介绍</a> · <a href="https://project.feishu.cn/b/helpcenter/1ykiuvvj/5m6ghwls">需求管理介绍</a> · <a href="https://project.feishu.cn/b/helpcenter/1ykiuvvj/69kaicie">需求界面</a> · <a href="https://project.feishu.cn/b/helpcenter/1ykiuvvj/236a3pkw">需求节点任务</a> · <a href="https://project.feishu.cn/b/helpcenter/1ykiuvvj/qz3fr076">需求排期估分</a> · <a href="https://project.feishu.cn/b/helpcenter/1ykiuvvj/3uqdo11q">需求实际工时</a> · <a href="https://project.feishu.cn/b/helpcenter/1ykiuvvj/4ppsquwn">需求详情页</a> · <a href="https://project.feishu.cn/b/helpcenter/1ykiuvvj/62o3yp7y">需求里程碑</a> · <a href="https://project.feishu.cn/b/helpcenter/1ykiuvvj/6yitb257">缺陷管理介绍</a> · <a href="https://project.feishu.cn/b/helpcenter/1ykiuvvj/28szk3q3">缺陷关联需求</a> · <a href="https://project.feishu.cn/b/helpcenter/1ykiuvvj/40gyakm8">任务管理</a> · <a href="https://project.feishu.cn/b/helpcenter/1ykiuvvj/1bw8ldtn">依赖关系使用指南</a> · <a href="https://project.feishu.cn/b/helpcenter/1ykiuvvj/2g3dq5sa">项目里程碑</a>
+</td></tr>
+<tr><td>视图与度量</td><td>
+<a href="https://project.feishu.cn/b/helpcenter/1ykiuvvj/4w2iz8d8">视图介绍</a> · <a href="https://project.feishu.cn/b/helpcenter/1ykiuvvj/13x7g84k">人员排期</a> · <a href="https://project.feishu.cn/b/helpcenter/1ykiuvvj/2itxzzn2">全景视图</a> · <a href="https://project.feishu.cn/b/helpcenter/1ykiuvvj/6bd19mpn">树形视图</a> · <a href="https://project.feishu.cn/b/helpcenter/1ykiuvvj/3d0ibdtq">甘特视图</a> · <a href="https://project.feishu.cn/b/helpcenter/1ykiuvvj/4fhcqhom">看板视图</a> · <a href="https://project.feishu.cn/b/helpcenter/1ykiuvvj/007rjbbm">视图 MQL 使用说明</a> · <a href="https://project.feishu.cn/b/helpcenter/1ykiuvvj/swa2zqrb">飞书项目度量介绍</a>
+</td></tr>
+<tr><td>自动化与插件</td><td>
+<a href="https://project.feishu.cn/b/helpcenter/1ykiuvvj/x9i0cuu4">了解自动化</a> · <a href="https://project.feishu.cn/b/helpcenter/1ykiuvvj/2m6j3mtu">自动化案例库</a> · <a href="https://project.feishu.cn/b/helpcenter/1ykiuvvj/61y8fqwv">自动化配置介绍</a> · <a href="https://project.feishu.cn/b/helpcenter/1ykiuvvj/48pt0x4q">触发器：动态时间任务[延期提醒]</a> · <a href="https://project.feishu.cn/b/helpcenter/1ykiuvvj/5svra4v1">GitLab 集成</a> · <a href="https://project.feishu.cn/b/helpcenter/1ykiuvvj/1mxdl07o">GitHub 集成</a> · <a href="https://project.feishu.cn/b/helpcenter/1ykiuvvj/1wqmit43">测试管理</a> · <a href="https://project.feishu.cn/b/helpcenter/1ykiuvvj/3uh9k5d9">工时登记</a> · <a href="https://project.feishu.cn/b/helpcenter/1ykiuvvj/6boztqcg">工作进展</a> · <a href="https://project.feishu.cn/b/helpcenter/1ykiuvvj/b42zc0ys">DevOps 插件</a> · <a href="https://project.feishu.cn/b/helpcenter/1ykiuvvj/4hkk6gf0">变更管理</a>
+</td></tr>
+<tr><td>配置</td><td>
+<a href="https://project.feishu.cn/b/helpcenter/1ykiuvvj/3kljta06">空间配置介绍</a> · <a href="https://project.feishu.cn/b/helpcenter/1ykiuvvj/2yegb9wz">工作项配置介绍</a> · <a href="https://project.feishu.cn/b/helpcenter/1ykiuvvj/3bv61iew">节点流程规则配置</a> · <a href="https://project.feishu.cn/b/helpcenter/1ykiuvvj/ch4cewsx">完成流转条件</a> · <a href="https://project.feishu.cn/b/helpcenter/1ykiuvvj/2lgf2cd8">状态流程配置</a> · <a href="https://project.feishu.cn/b/helpcenter/1ykiuvvj/i47v47pc">角色管理</a> · <a href="https://project.feishu.cn/b/helpcenter/1ykiuvvj/17mi85qv">字段配置</a> · <a href="https://project.feishu.cn/b/helpcenter/1ykiuvvj/m1r3jxd0">关联关系</a> · <a href="https://project.feishu.cn/b/helpcenter/1ykiuvvj/mage1r9o">权限管理</a> · <a href="https://project.feishu.cn/b/helpcenter/1ykiuvvj/6ckdyisc">业务线配置</a> · <a href="https://project.feishu.cn/b/helpcenter/1ykiuvvj/r6634wz7">层级管理</a>
+</td></tr>
+<tr><td>IPD / 计划</td><td>
+<a href="https://project.feishu.cn/b/helpcenter/1ykiuvvj/0xtdyh0l">基线管理</a> · <a href="https://project.feishu.cn/b/helpcenter/1ykiuvvj/gr65y51b">计划表使用指南</a> · <a href="https://project.feishu.cn/b/helpcenter/1ykiuvvj/n7xe623s">交付物管理</a> · <a href="https://project.feishu.cn/b/helpcenter/1ykiuvvj/jywfbe3s">评审管理</a> · <a href="https://project.feishu.cn/b/helpcenter/1ykiuvvj/us21tuni">轻应用</a>
+</td></tr>
+</table></div>
+</details>
+<p class="src">方法说明：帮助中心为 JS 渲染，用浏览器抓取正文（图片丢失、表格被拆行）；分“对象模型与流程 / AI 与集成 / 视图·度量·自动化·插件 / YFP 现状盘点”四个方向并行分析后综合。YFP 的“有/无”以代码为准（例如成员建单限制见 <code>apps/web/src/pages/tasks-page.tsx:277</code>）。</p>
+</section>
+</div>
+</body>
+</html>

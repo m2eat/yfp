@@ -81,6 +81,13 @@ export class WorkResourceOwnerAdapter {
     });
   }
 
+  /** The issue's watchers who may still read it. */
+  async watchers(actor: Actor, resource: ResourceRef, tx: ModuleTransaction): Promise<string[]> {
+    const issue = await this.issue(actor, resource, tx);
+    const watchers = await this.work.issueWatcherIds(tx, issue);
+    return (await this.recipients(actor, resource, watchers, tx)).map(person => person.id);
+  }
+
   async changed(actor: Actor, resource: ResourceRef, eventKey: string): Promise<void> {
     if (!this.managementScanScheduler) return;
     const issue = await this.issue(actor, resource);
@@ -123,6 +130,7 @@ export function createWorkResourceContribution(adapter: WorkResourceOwnerAdapter
         authorize: (actor, resource, write, tx) => adapter.authorize(actor, resource, write, tx),
         recipients: (actor, resource, personIds, tx) => adapter.recipients(actor, resource, personIds, tx),
         changed: (actor, resource, eventKey) => adapter.changed(actor, resource, eventKey),
+        watchers: (actor, resource, tx) => adapter.watchers(actor, resource, tx),
       },
     }],
   };

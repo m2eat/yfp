@@ -15,6 +15,15 @@ import {
   transitionInputSchema,
   issueBatchInputSchema,
   ISSUE_BATCH_AGENT_LIMIT,
+  issueCancelReasonLabels,
+  issueCopyInputSchema,
+  issueFreezeInputSchema,
+  issueNudgeInputSchema,
+  issueUnfreezeInputSchema,
+  reopenInputSchema,
+  type IssueCopyResult,
+  type IssueNudgeResult,
+  type IssueWatchView,
   type Actor,
   type IssueBatchItemResult,
   type IssueBatchResult,
@@ -52,6 +61,12 @@ export const splitIssueCommandInput = z.object({
   items: z.array(issueInputSchema.omit({ parentId: true }).strict()).min(2).max(20),
 }).strict();
 export const setDependenciesCommandInput = z.object({ issueId: id, dependencies: dependencySetInputSchema }).strict();
+export const freezeIssueCommandInput = z.object({ issueId: id, freeze: issueFreezeInputSchema }).strict();
+export const unfreezeIssueCommandInput = z.object({ issueId: id, unfreeze: issueUnfreezeInputSchema }).strict();
+export const copyIssueCommandInput = z.object({ issueId: id, copy: issueCopyInputSchema }).strict();
+export const watchIssueCommandInput = z.object({ issueId: id }).strict();
+export const nudgeHandlerCommandInput = z.object({ issueId: id, nudge: issueNudgeInputSchema }).strict();
+export const reopenIssueCommandInput = z.object({ issueId: id, reopen: reopenInputSchema }).strict();
 export const messagePeopleCommandInput = z.object({
   issueId: id, personIds: z.array(id).min(1).max(20), message: z.string().trim().min(1).max(500),
 }).strict();
@@ -95,7 +110,9 @@ export function createWorkCommands(runtime: Runtime, work: WorkService, collabor
       const current = await work.getIssue(actor, issueId);
       if (current.rowVersion !== rowVersion) staleUndo(new DomainError(409, 'ISSUE_VERSION_CONFLICT', ''));
       // A member may take back their own untouched item, though cancelling is otherwise a manager's.
-      await work.transitionIssue(actor, issueId, { version: rowVersion, status: 'cancelled' }, undefined, 'ui', { undoCreate: true }).catch(staleUndo);
+      await work.transitionIssue(actor, issueId, {
+        version: rowVersion, status: 'cancelled', cancellation: { reason: 'other', note: '撤销创建' },
+      }, undefined, 'ui', { undoCreate: true }).catch(staleUndo);
     },
   };
 
@@ -121,16 +138,150 @@ export function createWorkCommands(runtime: Runtime, work: WorkService, collabor
     },
   };
 
-  // Not undoable: transitions record actual start/completion facts.
+  // Not undoable: transitions record actual start/completion facts. Terminating work is confirmed first when the Agent asks.
   const transitionIssue: CommandDefinition<z.output<typeof transitionIssueCommandInput>, IssueView> = {
     name: 'work.transition_issue',
     owner: 'work',
     risk: 'direct',
     input: transitionIssueCommandInput,
+    agentConfirm: {
+      when: input => input.transition.status === 'cancelled',
+      async preview(actor, input) {
+        const issue = await work.getIssue(actor, input.issueId);
+        if (issue.rowVersion !== input.transition.version) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '工作项已变更，请刷新后重试');
+        return { subject: issueRef(issue.id), summary: `终止工作项「${issue.title}」${cancellationText(input.transition.cancellation)}${input.transition.cascadeChildren ? '，并终止其未结束的子项' : ''}` };
+      },
+    },
     async execute(actor, input, via) {
       const issue = await work.transitionIssue(actor, input.issueId, input.transition, via.kind === 'agent' ? via.run : undefined);
       const cascade = input.transition.cascadeChildren ? '，并取消其未结束的子项' : '';
-      return { result: issue, subject: issueRef(issue.id), summary: `将工作项「${issue.title}」改为「${issue.statusName}」${cascade}` };
+      const why = input.transition.status === 'cancelled' ? cancellationText(input.transition.cancellation) : '';
+      return { result: issue, subject: issueRef(issue.id), summary: `将工作项「${issue.title}」改为「${issue.statusName}」${why}${cascade}` };
+    },
+  };
+
+  // Not undoable, like transitions; restores terminated (or finished) work to the backlog for planning again.
+  const reopenIssue: CommandDefinition<z.output<typeof reopenIssueCommandInput>, IssueView> = {
+    name: 'work.reopen_issue',
+    owner: 'work',
+    risk: 'direct',
+    input: reopenIssueCommandInput,
+    async execute(actor, input) {
+      const before = await work.getIssue(actor, input.issueId);
+      const issue = await work.reopenIssue(actor, input.issueId, input.reopen);
+      return {
+        result: issue, subject: issueRef(issue.id),
+        summary: `${before.status === 'cancelled' ? '恢复' : '重新打开'}工作项「${issue.title}」到「${issue.statusName}」：${input.reopen.reason.slice(0, 80)}`,
+      };
+    },
+  };
+
+  // Undoable: unfreezing puts it back as it was. The Agent's freeze waits for the actor's confirmation.
+  const freezeIssue: CommandDefinition<z.output<typeof freezeIssueCommandInput>, IssueView> = {
+    name: 'work.freeze_issue',
+    owner: 'work',
+    risk: 'direct',
+    input: freezeIssueCommandInput,
+    agentConfirm: {
+      async preview(actor, input) {
+        const issue = await work.getIssue(actor, input.issueId);
+        if (issue.rowVersion !== input.freeze.version) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '工作项已变更，请刷新后重试');
+        if (issue.frozen) throw new DomainError(409, 'ISSUE_ALREADY_FROZEN', '工作项已经冻结');
+        return { subject: issueRef(issue.id), summary: `冻结工作项「${issue.title}」：${input.freeze.reason.slice(0, 80)}` };
+      },
+    },
+    async execute(actor, input) {
+      const issue = await work.freezeIssue(actor, input.issueId, input.freeze);
+      return {
+        result: issue, subject: issueRef(issue.id), summary: `冻结工作项「${issue.title}」：${input.freeze.reason.slice(0, 80)}`,
+        undo: { issueId: issue.id, rowVersion: issue.rowVersion },
+      };
+    },
+    async undo(actor, data) {
+      const { issueId, rowVersion } = z.object({ issueId: id, rowVersion: z.number().int().positive() }).parse(data);
+      await work.unfreezeIssue(actor, issueId, { version: rowVersion }).catch(staleUndo);
+    },
+  };
+
+  // Undoable: freezing again with the reason it had.
+  const unfreezeIssue: CommandDefinition<z.output<typeof unfreezeIssueCommandInput>, IssueView> = {
+    name: 'work.unfreeze_issue',
+    owner: 'work',
+    risk: 'direct',
+    input: unfreezeIssueCommandInput,
+    async execute(actor, input) {
+      const before = await work.getIssue(actor, input.issueId);
+      const issue = await work.unfreezeIssue(actor, input.issueId, input.unfreeze);
+      return {
+        result: issue, subject: issueRef(issue.id), summary: `解冻工作项「${issue.title}」`,
+        undo: { issueId: issue.id, rowVersion: issue.rowVersion, reason: before.frozen?.reason ?? '恢复冻结' },
+      };
+    },
+    async undo(actor, data) {
+      const { issueId, rowVersion, reason } = z.object({ issueId: id, rowVersion: z.number().int().positive(), reason: z.string().min(1) }).parse(data);
+      await work.freezeIssue(actor, issueId, { version: rowVersion, reason }).catch(staleUndo);
+    },
+  };
+
+  // Undoable: undoing a copy terminates the copy and the children copied with it.
+  const copyIssue: CommandDefinition<z.output<typeof copyIssueCommandInput>, IssueCopyResult & { issue: IssueView }> = {
+    name: 'work.copy_issue',
+    owner: 'work',
+    risk: 'direct',
+    input: copyIssueCommandInput,
+    async execute(actor, input) {
+      const source = await work.getIssue(actor, input.issueId);
+      const copied = await work.copyIssue(actor, input.issueId, input.copy);
+      return {
+        result: copied, subject: issueRef(copied.issueId),
+        summary: `从 ${source.key}「${source.title}」复制出 ${copied.key}「${copied.title}」${copied.childCount ? `，连同 ${copied.childCount} 个子项` : ''}`,
+        undo: { issueId: copied.issueId, rowVersion: copied.issue.rowVersion },
+      };
+    },
+    async undo(actor, data) {
+      const { issueId, rowVersion } = z.object({ issueId: id, rowVersion: z.number().int().positive() }).parse(data);
+      const current = await work.getIssue(actor, issueId);
+      if (current.rowVersion !== rowVersion) staleUndo(new DomainError(409, 'ISSUE_VERSION_CONFLICT', ''));
+      await work.transitionIssue(actor, issueId, {
+        version: rowVersion, status: 'cancelled', cascadeChildren: current.children.total > 0, cancellation: { reason: 'other', note: '撤销复制' },
+      }, undefined, 'ui', { undoCreate: true }).catch(staleUndo);
+    },
+  };
+
+  // Watching is the actor's own subscription; undo puts back the choice they had before.
+  const watchCommand = (name: 'work.watch_issue' | 'work.unwatch_issue', watching: boolean): CommandDefinition<z.output<typeof watchIssueCommandInput>, IssueWatchView> => ({
+    name,
+    owner: 'work',
+    risk: 'direct',
+    quiet: true,
+    input: watchIssueCommandInput,
+    async execute(actor, input) {
+      const issue = await work.getIssue(actor, input.issueId);
+      const { view, previous } = await work.setIssueWatch(actor, input.issueId, watching);
+      return {
+        result: view, subject: issueRef(issue.id), summary: `${watching ? '关注' : '取消关注'}工作项「${issue.title}」`,
+        undo: { issueId: issue.id, previous },
+      };
+    },
+    async undo(actor, data) {
+      const { issueId, previous } = z.object({ issueId: id, previous: z.boolean().nullable() }).parse(data);
+      await work.setIssueWatch(actor, issueId, previous);
+    },
+  });
+
+  // Not undoable: the message has gone out.
+  const nudgeHandler: CommandDefinition<z.output<typeof nudgeHandlerCommandInput>, IssueNudgeResult> = {
+    name: 'work.nudge_handler',
+    owner: 'work',
+    risk: 'direct',
+    input: nudgeHandlerCommandInput,
+    async execute(actor, input) {
+      const issue = await work.getIssue(actor, input.issueId);
+      const nudge = await work.nudgeHandler(actor, input.issueId, input.nudge);
+      return {
+        result: nudge, subject: issueRef(issue.id),
+        summary: `催办 ${nudge.recipientName} 处理「${issue.title}」${input.nudge.message ? `：${input.nudge.message.slice(0, 80)}` : ''}`,
+      };
     },
   };
 
@@ -377,7 +528,13 @@ export function createWorkCommands(runtime: Runtime, work: WorkService, collabor
     },
   };
 
-  return [createIssue, updateIssue, transitionIssue, setParent, splitIssue, moveIssueStatus, claimIssue, sendBackIssue, reorderIssue, publishComment, assignSimpleIssue, batchUpdateIssues, setDependencies, messagePeople];
+  return [createIssue, updateIssue, transitionIssue, reopenIssue, freezeIssue, unfreezeIssue, copyIssue, watchCommand('work.watch_issue', true),
+    watchCommand('work.unwatch_issue', false), nudgeHandler, setParent, splitIssue, moveIssueStatus, claimIssue, sendBackIssue, reorderIssue, publishComment, assignSimpleIssue, batchUpdateIssues, setDependencies, messagePeople];
+}
+
+function cancellationText(cancellation: { reason: keyof typeof issueCancelReasonLabels; note?: string } | undefined): string {
+  if (!cancellation) return '';
+  return `（原因：${issueCancelReasonLabels[cancellation.reason]}${cancellation.note ? `，${cancellation.note.slice(0, 80)}` : ''}）`;
 }
 
 function splitSummary(parent: Pick<IssueView, 'title'>, titles: readonly string[]): string {

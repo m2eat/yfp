@@ -139,13 +139,14 @@ export const viewDeleteInputSchema = z.object({ version: z.number().int().positi
 export type ViewDeleteInput = z.input<typeof viewDeleteInputSchema>;
 
 /** Built-in views every viewer has; they cannot be changed or deleted. */
-export const presetViewKeys = ['open', 'mine', 'handling'] as const;
+export const presetViewKeys = ['open', 'mine', 'handling', 'terminated'] as const;
 export type PresetViewKey = typeof presetViewKeys[number];
 export const presetViewIdPrefix = 'preset:';
 export const presetViews: Record<PresetViewKey, { name: string; description: string; query: ViewQueryInput }> = {
   open: { name: '全部未结束', description: '所有未完成、未取消的工作项', query: { stages: [...openViewStages] } },
   mine: { name: '我负责的', description: '我是负责人且未结束的工作项', query: { stages: [...openViewStages], assigneeId: 'me' } },
   handling: { name: '待我处理', description: '当前由我处理且未结束的工作项', query: { stages: [...openViewStages], handlerId: 'me' } },
+  terminated: { name: '终止池', description: '已终止（已取消）的工作项，项目负责人可以把它们恢复到待规划', query: { stages: ['cancelled'], sort: 'updated' } },
 };
 export function presetViewKey(id: string): PresetViewKey | null {
   if (!id.startsWith(presetViewIdPrefix)) return null;

@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Button, Dropdown, Form, Modal, Spin, Toast } from "@douyinfe/semi-ui";
 import { IconMore } from "@douyinfe/semi-icons";
 import { useQuery } from "@tanstack/react-query";
-import type { HandoffInput, IssueTransitionOption, IssueTransitionsView, TransitionBlocker } from "@yfp/contracts";
+import { issueCancelReasonLabels, issueCancelReasons, type HandoffInput, type IssueCancellationInput, type IssueCancelReason, type IssueTransitionOption, type IssueTransitionsView, type TransitionBlocker } from "@yfp/contracts";
 
 import { formFilledBlockers, TransitionBlockersDialog, transitionBlockers } from "@/components/transition-blockers";
 import { useWorkspace } from "@/components/workspace";
@@ -11,20 +11,39 @@ import { modalBodyStyle } from "@/lib/form";
 import { roleName, useProjectWorkflow } from "@/lib/work-workflow";
 
 const actionVerbs: Record<NonNullable<IssueTransitionOption["action"]>, string> = {
-  triage: "完成分诊，移到", start: "开始执行", submit: "提交审核", complete: "完成", cancel: "取消为", return: "退回到", reopen: "重新打开到", move: "移到",
+  triage: "完成分诊，移到", start: "开始执行", submit: "提交审核", complete: "完成", cancel: "终止为", return: "退回到", reopen: "重新打开到", move: "移到",
 };
 
 function errorText(error: unknown, fallback: string): string {
   return error instanceof Error ? error.message : fallback;
 }
 
-type MoveExtra = { reason?: string; handoff?: HandoffInput; cascadeChildren?: boolean };
+type MoveExtra = { reason?: string; handoff?: HandoffInput; cascadeChildren?: boolean; cancellation?: IssueCancellationInput };
 type SendBackTarget = NonNullable<IssueTransitionsView["sendBack"]>;
-type HandoffValues = { reason?: string; handlerId?: string; note?: string } & Record<`field:${string}`, string | undefined>;
+type HandoffValues = { reason?: string; handlerId?: string; note?: string; cancelReason?: IssueCancelReason; cancelNote?: string } & Record<`field:${string}`, string | undefined>;
 
-/** A move asks first when it needs a reason, a handler nobody holds yet, a note or entry fields. */
+/** The reasons a termination can give, for a select. */
+export const cancelReasonOptions = issueCancelReasons.map(reason => ({ value: reason, label: issueCancelReasonLabels[reason] }));
+
+/** A move asks first when it terminates the work (a reason is required), needs a reason, a handler nobody holds yet, a note or entry fields. */
 function needsForm(option: IssueTransitionOption): boolean {
-  return option.needsReason || Boolean(option.handoff?.mustChoose) || option.requiresNote || option.entryFields.length > 0;
+  return option.action === "cancel" || option.needsReason || Boolean(option.handoff?.mustChoose) || option.requiresNote || option.entryFields.length > 0;
+}
+
+/** The termination reason fields of a form: a reason, and an explanation required for "other". */
+export function CancelReasonFields({ reason }: { reason: IssueCancelReason | undefined }) {
+  return <>
+    <Form.Select field="cancelReason" label="终止原因" optionList={cancelReasonOptions} placeholder="选择原因" rules={[{ required: true, message: "请选择终止原因。" }]} style={{ width: "100%" }} />
+    <Form.TextArea field="cancelNote" label="说明" maxLength={500} placeholder={reason === "other" ? "说明为什么终止" : "可选，如重复的是哪一项"} rows={2}
+      rules={reason === "other" ? [{ required: true, message: "选择“其他”时请说明原因。" }] : []} />
+  </>;
+}
+
+/** The termination a form's values describe, or undefined when the reason is missing or "other" lacks an explanation. */
+export function cancellationFrom(values: { cancelReason?: IssueCancelReason; cancelNote?: string }): IssueCancellationInput | undefined {
+  const note = String(values.cancelNote ?? "").trim();
+  if (!values.cancelReason || (values.cancelReason === "other" && !note)) return undefined;
+  return { reason: values.cancelReason, ...note ? { note } : {} };
 }
 
 /** What a move into a status must carry, asked for in one small form; cancelling leaves the card where it was. */
@@ -38,17 +57,22 @@ function HandoffDialog({ item, option, saving, onSubmit, onCancel }: {
   const roleLabel = role ? roleName(workflow.data, role) : "";
   // The reason of a return or reopen is its note.
   const asksNote = !option.needsReason && (option.requiresNote || Boolean(option.handoff));
+  const cancelling = option.action === "cancel";
+  const [cancelReason, setCancelReason] = useState<IssueCancelReason | undefined>(undefined);
   return <Modal bodyStyle={modalBodyStyle} centered closable={!saving} footer={null} maskClosable={!saving} onCancel={onCancel}
     title={`${actionVerbs[option.action!]}「${option.statusName}」`} visible width="min(480px, calc(100vw - 32px))">
-    <Form<HandoffValues> initValues={{ handlerId: option.handoff?.personId ?? undefined }} onSubmit={values => {
+    <Form<HandoffValues> initValues={{ handlerId: option.handoff?.personId ?? undefined }} onValueChange={values => setCancelReason(values.cancelReason)} onSubmit={values => {
       const reason = String(values.reason ?? "").trim();
       if (option.needsReason && !reason) return;
+      const cancellation = cancelling ? cancellationFrom(values) : undefined;
+      if (cancelling && !cancellation) return;
       const note = String(values.note ?? "").trim();
       const fields = Object.fromEntries(option.entryFields.map(label => [label, String(values[`field:${label}`] ?? "").trim()]));
       const handlerId = values.handlerId && values.handlerId !== option.handoff?.personId ? values.handlerId : undefined;
       const handoff: HandoffInput = { ...handlerId ? { handlerId } : {}, ...note ? { note } : {}, ...option.entryFields.length ? { fields } : {} };
-      onSubmit({ ...reason ? { reason } : {}, ...Object.keys(handoff).length ? { handoff } : {} });
+      onSubmit({ ...reason ? { reason } : {}, ...Object.keys(handoff).length ? { handoff } : {}, ...cancellation ? { cancellation } : {} });
     }}>
+      {cancelling ? <CancelReasonFields reason={cancelReason} /> : null}
       {option.needsReason ? <Form.TextArea field="reason" label="原因" maxLength={2000} rows={3} rules={[{ required: true, message: "请填写原因。" }]} /> : null}
       {role ? <Form.Select extraText={option.handoff?.claimable && !option.handoff.personId ? `不指定时进入待认领，由有${roleLabel}职责的成员认领。` : `只能选择有${roleLabel}职责的成员。`}
         field="handlerId" filter label={roleLabel} loading={members.isPending} optionList={candidates.map(member => ({ value: member.id, label: member.name }))}
@@ -83,7 +107,10 @@ export function useBoardMoves(onMoved: (item: WorkItem) => void) {
       case "move": return workApi.moveIssueStatus(item.id, { version, statusId: option.statusId, ...handoff ? { handoff } : {} }, session.csrfToken);
       case "return": return workApi.returnIssue(item.id, { version, reason: extra.reason!, statusId: option.statusId, ...handoff ? { handoff: { handlerId: handoff.handlerId, fields: handoff.fields } } : {} }, session.csrfToken);
       case "reopen": return workApi.reopenIssue(item.id, { version, reason: extra.reason!, statusId: option.statusId }, session.csrfToken);
-      default: return workApi.transitionIssue(item.id, { version, status: option.stage as IssueTransitionInput["status"], statusId: option.statusId, ...handoff ? { handoff } : {}, ...extra.cascadeChildren ? { cascadeChildren: true } : {} }, session.csrfToken);
+      default: return workApi.transitionIssue(item.id, {
+        version, status: option.stage as IssueTransitionInput["status"], statusId: option.statusId, ...handoff ? { handoff } : {},
+        ...extra.cascadeChildren ? { cascadeChildren: true } : {}, ...extra.cancellation ? { cancellation: extra.cancellation } : {},
+      }, session.csrfToken);
     }
   };
 
@@ -140,12 +167,12 @@ export function useBoardMoves(onMoved: (item: WorkItem) => void) {
     else void run(item, option, cascadeChildren ? { cascadeChildren } : {});
   };
 
-  const cascadeDialog = cascading ? <Modal bodyStyle={modalBodyStyle} centered footer={null} onCancel={() => setCascading(null)} title={`取消「${cascading.item.title}」`} visible width="min(480px, calc(100vw - 32px))">
-    <p className="mb-4 text-sm">它还有 {cascading.item.children.total - cascading.item.children.closed} 个未结束的子项。要一并取消吗？已完成的子项不受影响。</p>
+  const cascadeDialog = cascading ? <Modal bodyStyle={modalBodyStyle} centered footer={null} onCancel={() => setCascading(null)} title={`终止「${cascading.item.title}」`} visible width="min(480px, calc(100vw - 32px))">
+    <p className="mb-4 text-sm">它还有 {cascading.item.children.total - cascading.item.children.closed} 个未结束的子项。要一并终止吗？已完成的子项不受影响。</p>
     <div className="flex flex-wrap justify-end gap-2">
       <Button onClick={() => setCascading(null)} theme="borderless">返回</Button>
-      <Button onClick={() => { const { item, option } = cascading; setCascading(null); proceed(item, option, false); }} theme="outline">只取消这一项</Button>
-      <Button onClick={() => { const { item, option } = cascading; setCascading(null); proceed(item, option, true); }} theme="solid" type="danger">一并取消子项</Button>
+      <Button onClick={() => { const { item, option } = cascading; setCascading(null); proceed(item, option, false); }} theme="outline">只终止这一项</Button>
+      <Button onClick={() => { const { item, option } = cascading; setCascading(null); proceed(item, option, true); }} theme="solid" type="danger">一并终止子项</Button>
     </div>
   </Modal> : null;
 

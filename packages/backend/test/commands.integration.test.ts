@@ -386,15 +386,15 @@ describe('confirmation commands', () => {
     const open = await create('未结束子项', parent.id);
     const grandchild = await create('孙项', open.id);
     const finished = await create('已取消子项', parent.id);
-    await work().transitionIssue(manager, finished.id, { version: finished.rowVersion, status: 'cancelled' });
+    await work().transitionIssue(manager, finished.id, { version: finished.rowVersion, status: 'cancelled', cancellation: { reason: 'wont_do' } });
 
     const lone = await create('另一个父项');
     const kept = await create('保留的子项', lone.id);
-    await commands().execute(manager, 'work.transition_issue', { issueId: lone.id, transition: { version: lone.rowVersion, status: 'cancelled' } }, { kind: 'ui' });
+    await commands().execute(manager, 'work.transition_issue', { issueId: lone.id, transition: { version: lone.rowVersion, status: 'cancelled', cancellation: { reason: 'wont_do' } } }, { kind: 'ui' });
     expect(await work().getIssue(manager, kept.id)).toMatchObject({ status: 'backlog' });
 
     const { activity } = await commands().execute(manager, 'work.transition_issue', {
-      issueId: parent.id, transition: { version: parent.rowVersion, status: 'cancelled', cascadeChildren: true },
+      issueId: parent.id, transition: { version: parent.rowVersion, status: 'cancelled', cancellation: { reason: 'wont_do' }, cascadeChildren: true },
     }, { kind: 'ui' });
     expect(activity.summary).toContain('并取消其未结束的子项');
     expect(await work().getIssue(manager, parent.id)).toMatchObject({ status: 'cancelled', children: { total: 2, closed: 2 } });

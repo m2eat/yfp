@@ -1,3 +1,4 @@
+import type { IssueCancelReason } from './issue-lifecycle.js';
 import { z } from 'zod';
 import type { IssueStatus } from './index.js';
 import type { IssuePriority } from './priorities.js';
@@ -47,6 +48,8 @@ export type IssueStatusChangeView = {
   id: string; issueId: string; fromStatusId: string | null; toStatusId: string; fromStage: IssueStatus | null; toStage: IssueStatus;
   actorId: string; via: StatusChangeVia; runId: string | null; note: string | null; createdAt: string;
   fromHandlerId: string | null; toHandlerId: string | null; fields: Array<{ label: string; value: string }> | null; sentBack: boolean;
+  /** Set on the change into the cancelled stage when a reason was given. */
+  cancelReason: IssueCancelReason | null;
 };
 
 /** Default names of the fixed stages. */

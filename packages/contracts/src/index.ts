@@ -7,6 +7,7 @@ import { issuePrioritySchema, type IssuePriority } from './priorities.js';
 import { handoffInputSchema, type ProjectStatusColor, type TransitionBlocker } from './project-statuses.js';
 import { dutySchema, type Duty, type IssueRole } from './issue-roles.js';
 import { issueKindSchema, issueSeveritySchema, type IssueKind, type IssueSeverity } from './issue-kinds.js';
+import { issueCancellationSchema, type IssueCancelReason, type IssueFrozenView } from './issue-lifecycle.js';
 export const idSchema = z.uuid();
 export const dateSchema = z.iso.date();
 export const dateTimeSchema = z.iso.datetime({ offset: true });
@@ -88,7 +89,10 @@ export const issueBatchItemSchema = z.object({
     statusId: idSchema.optional(),
     handoff: handoffInputSchema.optional(),
     cascadeChildren: z.boolean().optional(),
-  }).strict().optional(),
+    /** Required when terminating (moving to cancelled). */
+    cancellation: issueCancellationSchema.optional(),
+  }).strict().refine(transition => transition.status !== 'cancelled' || transition.cancellation !== undefined, { message: '终止工作项时请选择原因', path: ['cancellation'] })
+    .refine(transition => transition.status === 'cancelled' || transition.cancellation === undefined, { message: '只有终止时可以填写终止原因', path: ['cancellation'] }).optional(),
 }).strict()
   .refine(item => item.changes !== undefined || item.addLabels !== undefined || item.removeLabels !== undefined || item.parentId !== undefined
     || item.statusId !== undefined || item.transition !== undefined, '请至少修改一项')
@@ -184,7 +188,11 @@ export const transitionInputSchema = z.object({
   handoff: handoffInputSchema.optional(),
   /** Cancelling only: also cancel the issue's children (and theirs) that are not finished yet. */
   cascadeChildren: z.boolean().optional(),
-}).strict().refine(input => !input.cascadeChildren || input.status === 'cancelled', '只有取消时可以一并取消子项');
+  /** Terminating (moving to cancelled) only, and then required: why, recorded in the status history. */
+  cancellation: issueCancellationSchema.optional(),
+}).strict().refine(input => !input.cascadeChildren || input.status === 'cancelled', '只有取消时可以一并取消子项')
+  .refine(input => input.status !== 'cancelled' || input.cancellation !== undefined, { message: '终止工作项时请选择原因', path: ['cancellation'] })
+  .refine(input => input.status === 'cancelled' || input.cancellation === undefined, { message: '只有终止时可以填写终止原因', path: ['cancellation'] });
 export const blockInputSchema = z.object({ version: z.number().int().positive(), reason: text(2000).nullable() }).strict();
 /** Returns reviewed work to the active stage, to `statusId` when given. */
 export const returnInputSchema = z.object({
@@ -346,6 +354,9 @@ export const notificationKindLabels = {
   issue_urgent: '工作项被标为紧急',
   issue_handed_off: '移交给我的工作项',
   issue_claimable: '等待我所在职责认领的工作项',
+  issue_watch_status: '我关注的工作项状态变化',
+  issue_watch_comment: '我关注的工作项有新评论',
+  issue_nudge: '同事催办我处理的工作项',
 } as const;
 const hhmm = z.string().regex(/^([01][0-9]|2[0-3]):[0-5][0-9]$/, '时间格式为 HH:MM');
 export const notificationPreferencesInputSchema = z.object({
@@ -526,6 +537,10 @@ export type IssueView = {
   children: IssueChildrenSummary;
   rowVersion: number; createdAt: string; updatedAt: string;
   workflow: IssueWorkflow;
+  /** Frozen work is read-only except for comments and unfreezing. */
+  frozen: IssueFrozenView | null;
+  /** Cancelled work: why it was terminated, as recorded when it entered the stage (null reason for older cancellations). */
+  cancellation: { reason: IssueCancelReason | null; note: string | null } | null;
 };
 export type IssueChildrenSummary = { total: number; closed: number; estimateHours: number };
 export type WorkQueryView = {
@@ -597,6 +612,7 @@ export type RunEventView = { id: number; runId: string; type: string; payload: R
 export type ApiError = { error: { code: string; message: string; details?: Record<string, unknown> } };
 
 export * from './collaboration.js';
+export * from './issue-lifecycle.js';
 export * from './markdown.js';
 export * from './integrations.js';
 export * from './assistant.js';

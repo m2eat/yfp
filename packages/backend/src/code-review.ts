@@ -56,6 +56,7 @@ import {
   type Runtime,
 } from '@yfp/database';
 import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
+import { assertIssueNotFrozen } from './issue-guards.js';
 import { DomainError } from './errors.js';
 import { moduleReadDatabase, tenantTransaction, withTenantInvocation, type ModuleTransaction } from './tenant-transaction.js';
 import { recordPlanChange } from './plan-baseline.js';
@@ -1296,6 +1297,7 @@ export async function linkCodePull(
   const result = await tenantTransaction(runtime, actor, 'work', 'work.code_review.link', async tx => {
     const issue = await lockIssue(tx, actor.tenantId, issueId);
     await work.requireWritableProject(actor, issue.projectId, true, tx);
+    assertIssueNotFrozen(issue);
     if (issue.rowVersion !== parsed.version) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
     if (issue.workflow.preset !== 'strict') throw new DomainError(409, 'CODE_REVIEW_STRICT_WORKFLOW_REQUIRED', '关联拉取请求前必须将工作项显式迁移到严格流程');
     if (issue.status === 'done' || issue.status === 'cancelled') throw new DomainError(409, 'ISSUE_CLOSED', '已结束工作项不能新增代码关联');
@@ -1348,6 +1350,7 @@ export async function unlinkCodePull(
   const result = await tenantTransaction(runtime, actor, 'work', 'work.code_review.unlink', async tx => {
     const issue = await lockIssue(tx, actor.tenantId, issueId);
     await work.requireWritableProject(actor, issue.projectId, true, tx);
+    assertIssueNotFrozen(issue);
     if (issue.rowVersion !== parsed.version) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
     if (issue.status === 'done' || issue.status === 'cancelled') throw new DomainError(409, 'ISSUE_CLOSED', '已结束工作项不能移除代码关联');
     const [link] = await tx.select().from(codePullLinks).where(and(
@@ -1404,6 +1407,7 @@ export async function decideCodeReview(
     const issue = await tenantTransaction(runtime, actor, 'work', 'work.code_review.decision.record', async tx => {
       const locked = await lockIssue(tx, actor.tenantId, issueId);
       await work.requireWritableProject(actor, locked.projectId, false, tx);
+      assertIssueNotFrozen(locked);
       if (locked.rowVersion !== parsed.version) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
       if (locked.workflow.preset !== 'strict') throw new DomainError(409, 'CODE_REVIEW_STRICT_WORKFLOW_REQUIRED', '只有严格流程工作项可以记录技术审核');
       if (locked.status === 'done' || locked.status === 'cancelled') throw new DomainError(409, 'ISSUE_CLOSED', '已结束工作项不能记录新的技术审核');

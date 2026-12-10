@@ -926,7 +926,7 @@ describe('真实隔离数据库中的管理闭环', () => {
       archived: true,
     })).rejects.toMatchObject({ status: 409 });
 
-    await work.transitionIssue(f.manager, unfinished.id, { version: unfinished.rowVersion, status: 'cancelled' });
+    await work.transitionIssue(f.manager, unfinished.id, { version: unfinished.rowVersion, status: 'cancelled', cancellation: { reason: 'wont_do' } });
     const archived = await administration.updateProject(f.manager, f.projectId, {
       version: project.rowVersion,
       name: project.name,

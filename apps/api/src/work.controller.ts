@@ -74,6 +74,10 @@ import {
   personInputSchema,
   proposalInputSchema,
   reopenInputSchema,
+  issueCopyInputSchema,
+  issueFreezeInputSchema,
+  issueNudgeInputSchema,
+  issueUnfreezeInputSchema,
   responseInputSchema,
   returnInputSchema,
   transitionInputSchema,
@@ -962,7 +966,46 @@ export class WorkController {
 
   @Post('issues/:issueId/reopen')
   reopenIssue(@Req() request: Request, @Param('issueId') issueId: unknown, @Body() body: unknown) {
-    return this.command(request, 'work.reopenIssue', actor => this.work.reopenIssue(actor, idSchema.parse(issueId), reopenInputSchema.parse(body)));
+    return this.uiCommand(request, 'work.reopen_issue', { issueId: idSchema.parse(issueId), reopen: reopenInputSchema.parse(body) });
+  }
+
+  @Post('issues/:issueId/freeze')
+  @HttpCode(200)
+  freezeIssue(@Req() request: Request, @Param('issueId') issueId: unknown, @Body() body: unknown) {
+    return this.uiCommand(request, 'work.freeze_issue', { issueId: idSchema.parse(issueId), freeze: issueFreezeInputSchema.parse(body) });
+  }
+
+  @Post('issues/:issueId/unfreeze')
+  @HttpCode(200)
+  unfreezeIssue(@Req() request: Request, @Param('issueId') issueId: unknown, @Body() body: unknown) {
+    return this.uiCommand(request, 'work.unfreeze_issue', { issueId: idSchema.parse(issueId), unfreeze: issueUnfreezeInputSchema.parse(body) });
+  }
+
+  @Post('issues/:issueId/copy')
+  copyIssue(@Req() request: Request, @Param('issueId') issueId: unknown, @Body() body: unknown) {
+    return this.uiCommand(request, 'work.copy_issue', { issueId: idSchema.parse(issueId), copy: issueCopyInputSchema.parse(body ?? {}) });
+  }
+
+  @Get('issues/:issueId/watch')
+  getIssueWatch(@Req() request: Request, @Param('issueId') issueId: unknown) {
+    return this.work.getIssueWatch(this.auth.requireActor(request), idSchema.parse(issueId));
+  }
+
+  @Put('issues/:issueId/watch')
+  setIssueWatch(@Req() request: Request, @Param('issueId') issueId: unknown, @Body() body: unknown) {
+    const { watching } = z.object({ watching: z.boolean() }).strict().parse(body);
+    return this.uiCommand(request, watching ? 'work.watch_issue' : 'work.unwatch_issue', { issueId: idSchema.parse(issueId) });
+  }
+
+  @Get('issues/:issueId/nudge')
+  nudgeStatus(@Req() request: Request, @Param('issueId') issueId: unknown) {
+    return this.work.nudgeStatus(this.auth.requireActor(request), idSchema.parse(issueId));
+  }
+
+  @Post('issues/:issueId/nudge')
+  @HttpCode(200)
+  nudgeHandler(@Req() request: Request, @Param('issueId') issueId: unknown, @Body() body: unknown) {
+    return this.uiCommand(request, 'work.nudge_handler', { issueId: idSchema.parse(issueId), nudge: issueNudgeInputSchema.parse(body ?? {}) });
   }
 
   @Get('issues/:issueId/commitments')

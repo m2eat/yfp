@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button, Dropdown, Input, Modal, Radio, RadioGroup, Select, Toast } from "@douyinfe/semi-ui";
-import { appointedIssueRoles, ISSUE_BATCH_LIMIT, VIEW_FIXED_ISSUE_LIMIT, type IssueBatchItemInput, type IssueBatchResult, type IssueRole, type IssueStatus, type TransitionBlocker } from "@yfp/contracts";
+import { appointedIssueRoles, issueCancelReasonLabels, issueCancelReasons, ISSUE_BATCH_LIMIT, type IssueCancelReason, VIEW_FIXED_ISSUE_LIMIT, type IssueBatchItemInput, type IssueBatchResult, type IssueRole, type IssueStatus, type TransitionBlocker } from "@yfp/contracts";
 
 import { IssueKey } from "@/components/states";
 import { TransitionBlockersDialog } from "@/components/transition-blockers";
@@ -20,7 +20,7 @@ const actionTitles: Record<BatchAction, string> = {
 };
 const transitionTargets: Array<{ value: TransitionTarget; label: string }> = [
   { value: "backlog", label: "完成分诊（进入待规划）" }, { value: "active", label: "开始（进入进行中）" },
-  { value: "review", label: "提交验收（进入待验收）" }, { value: "done", label: "完成" }, { value: "cancelled", label: "取消" },
+  { value: "review", label: "提交验收（进入待验收）" }, { value: "done", label: "完成" }, { value: "cancelled", label: "终止（进入已取消）" },
 ];
 const NONE = "__none__";
 
@@ -29,8 +29,12 @@ function errorText(error: unknown, fallback: string): string {
 }
 
 /** What the person chose in the action's dialog; each action reads its own part. */
-type Draft = { value: string | null; values: string[]; removeValues: string[]; role: AppointedRole; target: TransitionTarget; note: string; name: string; scope: "personal" | "project"; search: string };
-const emptyDraft: Draft = { value: null, values: [], removeValues: [], role: "reviewer", target: "active", note: "", name: "", scope: "personal", search: "" };
+type Draft = {
+  value: string | null; values: string[]; removeValues: string[]; role: AppointedRole; target: TransitionTarget; note: string; name: string; scope: "personal" | "project"; search: string;
+  /** Terminating: why, and the explanation that "other" needs. */
+  cancelReason: IssueCancelReason | null; cancelNote: string;
+};
+const emptyDraft: Draft = { value: null, values: [], removeValues: [], role: "reviewer", target: "active", note: "", name: "", scope: "personal", search: "", cancelReason: null, cancelNote: "" };
 
 /** How a finished batch went, kept with the items' titles as they were when it ran. */
 export type BatchOutcome = { title: string; result: IssueBatchResult; items: Map<string, Pick<WorkItem, "key" | "title">> };
@@ -127,10 +131,19 @@ export function WorkBatchBar({ projectId, items, people, onClear, onDone }: {
       case "parent": return draft.value && run.mutate({ title: "修改父项", build: () => ({ parentId: nullable(draft.value) }) });
       case "role": return draft.value && run.mutate({ title: `修改${roleName(workflow.data, draft.role)}`, build: () => ({ changes: { [`${draft.role}Id`]: nullable(draft.value) } }) });
       case "status": return draft.value && run.mutate({ title: "修改阶段内状态", build: () => ({ statusId: draft.value! }) });
-      case "transition": return run.mutate({
-        title: "批量流转",
-        build: () => ({ transition: { status: draft.target, ...(draft.value ? { statusId: draft.value } : {}), ...(draft.note.trim() ? { handoff: { note: draft.note.trim() } } : {}) } }),
-      });
+      case "transition": {
+        const cancelling = draft.target === "cancelled";
+        if (cancelling && !draft.cancelReason) return Toast.warning("请选择终止原因");
+        if (cancelling && draft.cancelReason === "other" && !draft.cancelNote.trim()) return Toast.warning("选择“其他”时请说明原因");
+        const cancellation = cancelling ? { reason: draft.cancelReason!, ...(draft.cancelNote.trim() ? { note: draft.cancelNote.trim() } : {}) } : undefined;
+        return run.mutate({
+          title: cancelling ? "批量终止" : "批量流转",
+          build: () => ({ transition: {
+            status: draft.target, ...(draft.value ? { statusId: draft.value } : {}), ...(draft.note.trim() ? { handoff: { note: draft.note.trim() } } : {}),
+            ...(cancellation ? { cancellation } : {}),
+          } }),
+        });
+      }
       case "newView": return draft.name.trim() ? saveView.mutate() : Toast.warning("请填写视图名称");
       case "addToView": return draft.value ? saveView.mutate() : Toast.warning("请选择一个固定视图");
       default: return undefined;
@@ -172,6 +185,10 @@ export function WorkBatchBar({ projectId, items, people, onClear, onDone }: {
       case "transition": return <div className="work-batch__fields">
         <Select aria-label="目标" onChange={value => set({ target: value as TransitionTarget, value: null })} optionList={transitionTargets} style={{ width: "100%" }} value={draft.target} />
         <Select aria-label="目标状态" onChange={value => set({ value: value ? String(value) : null })} optionList={[{ value: "", label: "该阶段的第一个状态" }, ...statuses.filter(status => status.stage === draft.target).map(status => ({ value: status.id, label: status.name }))]} style={{ width: "100%" }} value={draft.value ?? ""} />
+        {draft.target === "cancelled" ? <>
+          <Select aria-label="终止原因" onChange={value => set({ cancelReason: value as IssueCancelReason })} optionList={issueCancelReasons.map(reason => ({ value: reason, label: issueCancelReasonLabels[reason] }))} placeholder="选择终止原因（必填）" style={{ width: "100%" }} value={draft.cancelReason ?? undefined} />
+          <Input aria-label="终止说明" maxLength={500} onChange={value => set({ cancelNote: value })} placeholder={draft.cancelReason === "other" ? "说明为什么终止（必填）" : "说明（可选）"} value={draft.cancelNote} />
+        </> : null}
         <Input aria-label="附言" maxLength={2000} onChange={value => set({ note: value })} placeholder="附言（目标状态要求附言时填写）" value={draft.note} />
         <p className="work-batch__hint">每一项分别检查流转条件；条件不满足或无权操作的项保持原状，并在结果中列出原因。</p>
       </div>;

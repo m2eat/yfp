@@ -55,6 +55,14 @@ export type CommandDefinition<I = any, O = any> = CommandBase<I> & (
     risk: 'direct';
     execute(actor: Actor, input: I, via: CommandVia): Promise<CommandOutcome<O>>;
     undo?(actor: Actor, data: Record<string, unknown>): Promise<void>;
+    /**
+     * Direct for people, but prepared for the actor's confirmation when the Agent asks for it: always, or for the
+     * inputs `when` picks (such as a transition that terminates the work). Confirmed, it runs as a direct UI command.
+     */
+    agentConfirm?: {
+      when?(input: I): boolean;
+      preview(actor: Actor, input: I): Promise<{ subject: ResourceRef; summary: string }>;
+    };
   }
   | {
     /**
@@ -95,10 +103,10 @@ export class CommandBus {
    */
   async execute<O = unknown>(actor: Actor, name: string, rawInput: unknown, via: CommandVia): Promise<{ result: O; activity: CommandActivityView }> {
     const definition = this.definition(name);
-    if (definition.risk !== 'direct' && via.kind === 'agent') {
+    const input = definition.input.parse(rawInput);
+    if (via.kind === 'agent' && (definition.risk !== 'direct' || agentConfirms(definition, input))) {
       throw new DomainError(409, 'COMMAND_CONFIRMATION_REQUIRED', '该操作需要用户确认后才能执行');
     }
-    const input = definition.input.parse(rawInput);
     return withTenantInvocation(this.runtime, actor, definition.owner, `command.${name}`, async () => {
       const outcome = await definition.execute(actor, input, via) as CommandOutcome<O>;
       const undo = definition.risk === 'direct' && definition.undo && via.kind === 'agent' ? outcome.undo ?? null : null;
@@ -118,9 +126,9 @@ export class CommandBus {
   /** Records an agent-prepared confirmation without changing business facts. */
   async prepare(actor: Actor, name: string, rawInput: unknown, via: Extract<CommandVia, { kind: 'agent' }>): Promise<CommandActivityView> {
     const definition = this.definition(name);
-    if (definition.risk !== 'confirm') throw new DomainError(409, 'COMMAND_NOT_CONFIRMABLE', '该操作无需确认，应直接执行');
     const input = definition.input.parse(rawInput) as Record<string, unknown>;
-    const preview = await definition.preview(actor, input);
+    if (definition.risk !== 'confirm' && !agentConfirms(definition, input)) throw new DomainError(409, 'COMMAND_NOT_CONFIRMABLE', '该操作无需确认，应直接执行');
+    const preview = definition.risk === 'confirm' ? await definition.preview(actor, input) : await definition.agentConfirm!.preview(actor, input);
     return tenantTransaction(this.runtime, actor, definition.owner, `command.${name}.prepare`, async tx => {
       const [row] = await tx.insert(commandActivities).values({
         tenantId: actor.tenantId, actorId: actor.personId, command: name, via: 'agent', runId: via.run.id,
@@ -139,7 +147,7 @@ export class CommandBus {
       return updated!;
     });
     const definition = this.definition(claimed.command);
-    if (definition.risk !== 'confirm') throw new DomainError(409, 'COMMAND_NOT_CONFIRMABLE', '该操作无需确认');
+    if (definition.risk !== 'confirm' && !definition.agentConfirm) throw new DomainError(409, 'COMMAND_NOT_CONFIRMABLE', '该操作无需确认');
     let outcome: CommandOutcome<O>;
     try {
       outcome = await withTenantInvocation(this.runtime, actor, definition.owner, `command.${claimed.command}.confirm`,
@@ -245,6 +253,12 @@ export class CommandBus {
       )).orderBy(desc(effectiveAt), desc(commandActivities.id)).limit(1);
     return latest && latest.undo && !latest.undoneAt ? latest.id : null;
   }
+}
+
+/** Whether a direct command must be confirmed when the Agent asks for it with this input. */
+function agentConfirms(definition: CommandDefinition, input: unknown): boolean {
+  if (definition.risk !== 'direct' || !definition.agentConfirm) return false;
+  return definition.agentConfirm.when ? definition.agentConfirm.when(input) : true;
 }
 
 function isExpired(row: ActivityRow): boolean {

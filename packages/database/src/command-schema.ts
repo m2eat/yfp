@@ -28,4 +28,6 @@ export const commandActivities = pgTable('command_activities', {
   check('command_activity_status', sql`${t.status} in ('executed','pending','confirming','rejected','expired')`),
   check('command_activity_pending', sql`${t.status} not in ('pending','confirming') or (${t.input} is not null and ${t.expiresAt} is not null)`),
   index('command_activities_actor_idx').on(t.tenantId, t.actorId, t.createdAt),
+  /** An item's operation history (`subject` names the item). */
+  index('command_activities_subject_idx').on(t.tenantId, sql`(${t.subject}->>'type')`, sql`(${t.subject}->>'id')`),
 ]);

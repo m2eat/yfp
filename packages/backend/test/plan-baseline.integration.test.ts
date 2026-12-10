@@ -195,7 +195,7 @@ describe('D03.3 immutable approved plan baselines', () => {
     expect(completed.actual).toMatchObject({ status: 'done', startedAt: expect.any(String), completedAt: expect.any(String), completionVarianceSeconds: null });
     expect(completed.actual.completions).toHaveLength(1);
     const reopened = await work.reopenIssue(f.manager, issue.id, { version: done.rowVersion, reason: '验收后发现需返工' });
-    await work.transitionIssue(f.manager, issue.id, { version: reopened.rowVersion, status: 'cancelled' });
+    await work.transitionIssue(f.manager, issue.id, { version: reopened.rowVersion, status: 'cancelled', cancellation: { reason: 'wont_do' } });
     const item = (await work.comparePlanBaseline(f.manager, baseline.id, {})).items[0]!;
     expect(item.actual.status).toBe('cancelled');
     expect(item.actual.completions).toHaveLength(1);
@@ -277,7 +277,7 @@ describe('D03.3 immutable approved plan baselines', () => {
         actorId: f.manager.personId, action: event.action, occurredAt: event.createdAt, snapshot: original,
       })));
     });
-    await work.transitionIssue(f.manager, issue.id, { version: issue.rowVersion, status: 'cancelled' });
+    await work.transitionIssue(f.manager, issue.id, { version: issue.rowVersion, status: 'cancelled', cancellation: { reason: 'wont_do' } });
     const comparison = await work.comparePlanBaseline(f.manager, baseline.id, { changedOnly: true });
     expect(comparison.counts).toMatchObject({ all: 1, changed: 1, cancelled: 1 });
     expect(comparison.items[0]!.actual).toMatchObject({ cancellationCount: 1, reopeningCount: 0, completionCount: 0 });

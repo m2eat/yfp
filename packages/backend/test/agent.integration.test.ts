@@ -189,7 +189,7 @@ async function fixture(): Promise<Fixture> {
     modelId: 'fixture-model',
     supportsImages: false,
     // Room for the whole work tool catalogue plus a few tool results, so a run keeps its earlier turns.
-    contextWindow: 24_576,
+    contextWindow: 32_768,
     maxOutputTokens: 64,
     reasoning: 'off',
     maxSteps: 4,

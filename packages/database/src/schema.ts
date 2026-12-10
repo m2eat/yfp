@@ -2,7 +2,7 @@ import { sql } from 'drizzle-orm';
 import { pgTable, uuid, text, boolean, integer, doublePrecision, timestamp, date, jsonb, bigserial, primaryKey, unique, uniqueIndex, foreignKey, check, index } from 'drizzle-orm/pg-core';
 import type { PgTableExtraConfigValue } from 'drizzle-orm/pg-core';
 import type { DomainEventVia } from './event-schema.js';
-import type { ProposalContent, IssueStatus, AssignmentStatus, RunStatus, IssueKind, IssuePriority, ProjectStatusColor, CardField, Duty, IssueRole, IssueSeverity, StatusRuleTrigger, Swimlane, AssistantScope, ResourceRef, AssistantCapabilitySnapshot, AssistantTaskInput, NotificationSource, WorkScenario, IssueWorkflow, ViewDisplay, ViewQuery, ViewSource, StageGates } from '@yfp/contracts';
+import type { ProposalContent, IssueStatus, AssignmentStatus, RunStatus, IssueKind, IssuePriority, ProjectStatusColor, CardField, Duty, IssueRole, IssueSeverity, StatusRuleTrigger, Swimlane, AssistantScope, ResourceRef, AssistantCapabilitySnapshot, AssistantTaskInput, NotificationSource, WorkScenario, IssueWorkflow, ViewDisplay, ViewQuery, ViewSource, StageGates, IssueCancelReason } from '@yfp/contracts';
 
 export const tenants = pgTable('tenants', {
   id: uuid().defaultRandom().primaryKey(), name: text().notNull(),
@@ -399,7 +399,15 @@ export const issues = pgTable('issues', {
    * and free of cycles, serialising changes within a project so concurrent moves cannot get round it.
    */
   parentId: uuid('parent_id'),
+  /**
+   * Frozen work is read-only but still visible: every write except commenting and unfreezing is refused. Who froze it
+   * and why stay with it until it is unfrozen.
+   */
+  frozenAt: timestamp('frozen_at', { withTimezone: true, mode: 'string' }), frozenBy: uuid('frozen_by'), frozenReason: text('frozen_reason'),
 }, t => [unique().on(t.tenantId, t.id),
+  foreignKey({ columns: [t.tenantId, t.frozenBy], foreignColumns: [people.tenantId, people.id], name: 'issues_frozen_by_fk' }),
+  check('issue_frozen', sql`(${t.frozenAt} is null) = (${t.frozenBy} is null) and (${t.frozenAt} is null) = (${t.frozenReason} is null)
+    and (${t.frozenReason} is null or char_length(${t.frozenReason}) between 1 and 500)`),
   unique('issues_tenant_project_id_unique').on(t.tenantId, t.projectId, t.id),
   foreignKey({ columns: [t.tenantId, t.projectId, t.parentId], foreignColumns: [t.tenantId, t.projectId, t.id], name: 'issues_parent_fk' }),
   check('issue_parent_not_self', sql`${t.parentId} is null or ${t.parentId} <> ${t.id}`),
@@ -446,8 +454,12 @@ export const issueStatusChanges = pgTable('issue_status_changes', {
   fields: jsonb().$type<Array<{ label: string; value: string }>>(),
   /** Sent back to where it came from, including a return from review; counted as a send-back on the issue. */
   sentBack: boolean('sent_back').notNull().default(false),
+  /** Why the work was terminated, on the change into the cancelled stage; the explanation, if any, is the note. */
+  cancelReason: text('cancel_reason').$type<IssueCancelReason>(),
   createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' }).notNull().defaultNow(),
 }, t => [
+  check('issue_status_change_cancel_reason', sql`${t.cancelReason} is null or (${t.toStage} = 'cancelled'
+    and ${t.cancelReason} in ('duplicate','wont_do','cannot_reproduce','superseded','other'))`),
   foreignKey({ columns: [t.tenantId, t.fromHandlerId], foreignColumns: [people.tenantId, people.id] }),
   foreignKey({ columns: [t.tenantId, t.toHandlerId], foreignColumns: [people.tenantId, people.id] }),
   foreignKey({ columns: [t.tenantId, t.issueId], foreignColumns: [issues.tenantId, issues.id] }).onDelete('cascade'),
@@ -458,6 +470,31 @@ export const issueStatusChanges = pgTable('issue_status_changes', {
   check('issue_status_change_from', sql`(${t.fromStatusId} is null) = (${t.fromStage} is null)`),
   check('issue_status_change_note', sql`${t.note} is null or char_length(${t.note}) <= 2000`),
   index('issue_status_changes_issue_idx').on(t.tenantId, t.issueId, t.createdAt),
+]);
+/**
+ * Who chose to watch a work item (`watching` true) or to stop watching it (`watching` false). The creator, assignee
+ * and current handler watch without a row; a row with `watching` false is how they opt out.
+ */
+export const issueWatchers = pgTable('issue_watchers', {
+  tenantId: uuid('tenant_id').notNull(), issueId: uuid('issue_id').notNull(), personId: uuid('person_id').notNull(),
+  watching: boolean().notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true, mode: 'string' }).notNull().defaultNow(),
+}, t => [primaryKey({ columns: [t.tenantId, t.issueId, t.personId] }),
+  foreignKey({ columns: [t.tenantId, t.issueId], foreignColumns: [issues.tenantId, issues.id] }).onDelete('cascade'),
+  foreignKey({ columns: [t.tenantId, t.personId], foreignColumns: [people.tenantId, people.id] }).onDelete('cascade'),
+  index('issue_watchers_person_idx').on(t.tenantId, t.personId).where(sql`${t.watching}`),
+]);
+/** A nudge sent to whoever handles a work item; one per person and item within 24 hours. */
+export const issueNudges = pgTable('issue_nudges', {
+  id: uuid().defaultRandom().primaryKey(), tenantId: uuid('tenant_id').notNull(), issueId: uuid('issue_id').notNull(),
+  senderId: uuid('sender_id').notNull(), recipientId: uuid('recipient_id').notNull(), message: text().notNull().default(''),
+  createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' }).notNull().defaultNow(),
+}, t => [
+  foreignKey({ columns: [t.tenantId, t.issueId], foreignColumns: [issues.tenantId, issues.id] }).onDelete('cascade'),
+  foreignKey({ columns: [t.tenantId, t.senderId], foreignColumns: [people.tenantId, people.id] }),
+  foreignKey({ columns: [t.tenantId, t.recipientId], foreignColumns: [people.tenantId, people.id] }),
+  check('issue_nudge_message', sql`char_length(${t.message}) <= 200`),
+  index('issue_nudges_sender_idx').on(t.tenantId, t.issueId, t.senderId, t.createdAt),
 ]);
 export const issueFeatureHistories = pgTable('issue_feature_histories', {
   id: uuid().defaultRandom().primaryKey(), tenantId: uuid('tenant_id').notNull(), issueId: uuid('issue_id').notNull(),

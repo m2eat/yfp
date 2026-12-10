@@ -253,7 +253,7 @@ describe('真实数据库中的派单和员工反馈', () => {
     expect(conflict.committedDueAt).toBeNull();
     expect((await work.listCapacity(f.manager, f.projectId, weekStart)).find(row => row.person.id === f.employee.personId)?.allocatedHours).toBe(0);
     await expect(work.respondToIssue(f.employee, issue.id, { version: issue.rowVersion, response: 'accept', note: '' })).rejects.toMatchObject({ status: 409 });
-    await work.transitionIssue(f.manager, issue.id, { version: conflict.rowVersion, status: 'cancelled' });
+    await work.transitionIssue(f.manager, issue.id, { version: conflict.rowVersion, status: 'cancelled', cancellation: { reason: 'wont_do' } });
     expect((await work.listCommitments(f.manager, issue.id))[0]).toMatchObject({ state: 'cancelled' });
   });
 
@@ -1197,7 +1197,7 @@ describe('项目状态与状态历史', () => {
     expect((await work.listStatusChanges(f.manager, issue.id)).at(-1)).toMatchObject({
       fromStatusId: issue.statusId, toStatusId: testing.id, fromStage: 'active', toStage: 'active', actorId: f.employee.personId, note: '提测',
     });
-    const cancelled = await work.transitionIssue(f.manager, moved.id, { version: moved.rowVersion, status: 'cancelled' });
+    const cancelled = await work.transitionIssue(f.manager, moved.id, { version: moved.rowVersion, status: 'cancelled', cancellation: { reason: 'wont_do' } });
     await expect(work.moveIssueStatus(f.employee, cancelled.id, { version: cancelled.rowVersion, statusId: duplicate.id })).rejects.toMatchObject({ code: 'STATUS_MOVE_DENIED' });
     expect(await work.moveIssueStatus(f.manager, cancelled.id, { version: cancelled.rowVersion, statusId: duplicate.id })).toMatchObject({ statusId: duplicate.id });
   });
@@ -1480,7 +1480,7 @@ describe('可执行流转', () => {
 
     const employeeView = await work.listTransitions(f.employee, accepted.id);
     expect(byName(employeeView.options, '已取消')).toMatchObject({ available: false, reason: '仅项目负责人可以取消未结束任务' });
-    await agrees(byName(employeeView.options, '已取消'), () => work.transitionIssue(f.employee, accepted.id, { version: accepted.rowVersion, status: 'cancelled' }));
+    await agrees(byName(employeeView.options, '已取消'), () => work.transitionIssue(f.employee, accepted.id, { version: accepted.rowVersion, status: 'cancelled', cancellation: { reason: 'wont_do' } }));
     const start = byName(employeeView.options, '进行中');
     expect(start).toMatchObject({ action: 'start', available: true });
     const active = await work.transitionIssue(f.employee, accepted.id, { version: accepted.rowVersion, status: 'active', statusId: start.statusId });
@@ -1688,7 +1688,7 @@ describe('成员建单', () => {
     const offered = (await work.listTransitions(f.employee, issue.id)).options.find(option => option.stage === 'backlog')!;
     expect(offered).toMatchObject({ action: 'triage', available: false, reason: '仅项目负责人可以完成分诊' });
     await expect(work.transitionIssue(f.employee, issue.id, { version: issue.rowVersion, status: 'backlog' })).rejects.toMatchObject({ code: 'MANAGER_ROLE_REQUIRED' });
-    await expect(work.transitionIssue(f.employee, issue.id, { version: issue.rowVersion, status: 'cancelled' })).rejects.toMatchObject({ code: 'MANAGER_ROLE_REQUIRED' });
+    await expect(work.transitionIssue(f.employee, issue.id, { version: issue.rowVersion, status: 'cancelled', cancellation: { reason: 'wont_do' } })).rejects.toMatchObject({ code: 'MANAGER_ROLE_REQUIRED' });
     expect((await work.listTransitions(f.manager, issue.id)).options.find(option => option.stage === 'backlog')).toMatchObject({ action: 'triage', available: true });
     const triaged = await work.transitionIssue(f.manager, issue.id, { version: issue.rowVersion, status: 'backlog' });
     expect(triaged).toMatchObject({ status: 'backlog', statusName: '待规划' });
@@ -1757,7 +1757,7 @@ describe('子项', () => {
     for (const [index, title] of titles.entries()) {
       created.push(await work.createIssue(f.manager, f.projectId, { title, parentId: parent.id, estimateHours: index < 3 ? 4 : null }));
     }
-    await work.transitionIssue(f.manager, created[4]!.id, { version: created[4]!.rowVersion, status: 'cancelled' });
+    await work.transitionIssue(f.manager, created[4]!.id, { version: created[4]!.rowVersion, status: 'cancelled', cancellation: { reason: 'wont_do' } });
     const grandchild = await work.createIssue(f.manager, f.projectId, { title: '接口的子项', parentId: created[0]!.id, estimateHours: 1 });
 
     expect(await work.getIssue(f.manager, parent.id)).toMatchObject({ estimateHours: 2, children: { total: 5, closed: 1, estimateHours: 12 } });
@@ -1863,7 +1863,7 @@ describe('门禁与阻塞原因', () => {
       .rejects.toMatchObject(blockedBy('ISSUE_BLOCKED', 'CHILDREN_UNFINISHED', 'LINKED_BUGS_OPEN'));
     const unmarked = await work.blockIssue(f.employee, parent.id, { version: marked.rowVersion, reason: null });
 
-    await work.transitionIssue(f.manager, child.id, { version: child.rowVersion, status: 'cancelled' });
+    await work.transitionIssue(f.manager, child.id, { version: child.rowVersion, status: 'cancelled', cancellation: { reason: 'wont_do' } });
     await expect(work.transitionIssue(f.employee, parent.id, { version: unmarked.rowVersion, status: 'done' })).rejects.toMatchObject(blockedBy('LINKED_BUGS_OPEN'));
     await work.updateStage(f.manager, f.projectId, 'done', gates(true, false));
     expect(await work.transitionIssue(f.employee, parent.id, { version: unmarked.rowVersion, status: 'done' })).toMatchObject({ status: 'done' });
@@ -1893,8 +1893,8 @@ describe('门禁与阻塞原因', () => {
       .toBe(`${linked.key} 未按规则「PR 合并 → 待验收」推进：还有 1 个子项未结束；还有 1 个关联缺陷未结束`);
     expect(await work.getIssue(f.manager, linked.id)).toMatchObject({ status: 'active', rowVersion: linked.rowVersion });
 
-    await work.transitionIssue(f.manager, child.id, { version: child.rowVersion, status: 'cancelled' });
-    await work.transitionIssue(f.manager, bug.id, { version: bug.rowVersion, status: 'cancelled' });
+    await work.transitionIssue(f.manager, child.id, { version: child.rowVersion, status: 'cancelled', cancellation: { reason: 'wont_do' } });
+    await work.transitionIssue(f.manager, bug.id, { version: bug.rowVersion, status: 'cancelled', cancellation: { reason: 'wont_do' } });
     expect(await work.applyStatusRules(f.tenantId, linked.id, 'pr_merged', {})).toBe(`${linked.key} 已按规则「PR 合并 → 待验收」推进`);
   });
 });

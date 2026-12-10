@@ -222,6 +222,22 @@ import {
   type Duty,
   type IssueRole,
   type ProjectRoleUpdateInput,
+  issueCancelReasonLabels,
+  issueCopyInputSchema,
+  issueFreezeInputSchema,
+  issueNudgeInputSchema,
+  issueUnfreezeInputSchema,
+  ISSUE_NUDGE_INTERVAL_HOURS,
+  type IssueCancellationInput,
+  type IssueCancelReason,
+  type IssueCopyInput,
+  type IssueCopyResult,
+  type IssueFreezeInput,
+  type IssueNudgeInput,
+  type IssueNudgeResult,
+  type IssueNudgeStatusView,
+  type IssueUnfreezeInput,
+  type IssueWatchView,
 } from '@yfp/contracts';
 import {
   allocations,
@@ -232,6 +248,8 @@ import {
   issueCommitments,
   issueDependencies,
   issueStatusChanges,
+  issueNudges,
+  issueWatchers,
   issueFeatureHistories,
   issueFeatureHistoryLinks,
   issues,
@@ -314,6 +332,7 @@ import {
   updateCodeConnection as updateCodeConnectionCommand,
 } from './code-review.js';
 import { previewCodeLinks } from './code-links.js';
+import { assertIssueNotFrozen, assertIssuesNotFrozen } from './issue-guards.js';
 
 
 type Transaction = Parameters<Parameters<Runtime['db']['transaction']>[0]>[0];
@@ -565,6 +584,11 @@ function severityFor(kind: IssueKind, requested: IssueSeverity | undefined, curr
 type StatusRuleFields = { trigger: StatusRuleTrigger; environment: string | null; fromStatusIds: string[]; toStatusId: string; requireAuthorAssignee: boolean };
 
 /** Finished work has nobody to hand it to. */
+/** A moment as Shanghai wall-clock time, `12月10日 14:05`, for messages. */
+function formatShanghaiTime(iso: string): string {
+  return new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date(iso));
+}
+
 function assertHandlerRoleFits(stage: IssueStatus, role: IssueRole | null): void {
   if (role && (stage === 'done' || stage === 'cancelled')) throw new DomainError(409, 'HANDLER_ROLE_CLOSED_STAGE', '已结束阶段的状态没有处理人');
 }
@@ -2094,6 +2118,7 @@ export class WorkService {
       )).for('update');
       if (!issue) throw new DomainError(404, 'ISSUE_NOT_FOUND', '任务不存在');
       await this.requireWritableProject(actor, issue.projectId, true, tx);
+      assertIssueNotFrozen(issue);
       if (issue.rowVersion !== parsed.version) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
       await this.assertIssueRolesEligible(tx, actor.tenantId, issue.projectId, parsed);
       if (parsed.priority && parsed.priority !== issue.priority) await this.assertPriorityEnabled(tx, actor.tenantId, issue.projectId, parsed.priority);
@@ -2148,6 +2173,8 @@ export class WorkService {
       if (issue.rowVersion !== parsed.version) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '工作项已被其他操作更新，请刷新后重试');
       if (parsed.parentId === issue.parentId) return (await this.toIssueViews(actor, [issue], await this.authorizedProjectIds(actor), tx))[0]!;
       if (parsed.parentId) await this.requireParentCandidate(tx, actor.tenantId, issue.projectId, parsed.parentId);
+      // Taking an item from under a frozen parent changes the parent's children too.
+      if (issue.parentId) await assertIssuesNotFrozen(tx, actor.tenantId, [issue.parentId]);
       const [updated] = await tx.update(issues).set({
         parentId: parsed.parentId, rowVersion: sql`${issues.rowVersion} + 1`, updatedAt: new Date().toISOString(),
       }).where(and(eq(issues.tenantId, actor.tenantId), eq(issues.id, issueId), eq(issues.rowVersion, parsed.version)))
@@ -2206,11 +2233,15 @@ export class WorkService {
     const [parent] = await tx.select().from(issues).where(and(eq(issues.tenantId, tenantId), eq(issues.id, parentId)));
     if (!parent) throw new DomainError(404, 'ISSUE_PARENT_NOT_FOUND', '父项不存在');
     if (parent.projectId !== projectId) throw new DomainError(409, 'ISSUE_PARENT_PROJECT_MISMATCH', '父项必须是同一项目中的工作项');
+    assertIssueNotFrozen(parent);
     return parent;
   }
 
   /** Cancels the unfinished items under an issue, every level of them, each as its own cancellation. */
-  private async cancelOpenDescendants(tx: Transaction, actor: Actor, root: IssueRecord, run: { id: string; token: string } | undefined, via: StatusChangeVia): Promise<number> {
+  private async cancelOpenDescendants(
+    tx: Transaction, actor: Actor, root: IssueRecord, run: { id: string; token: string } | undefined, via: StatusChangeVia, cancellation: IssueCancellationInput,
+    undoCreate: boolean,
+  ): Promise<number> {
     const open: IssueRecord[] = [];
     let level = [root.id];
     for (let depth = 0; depth < 3 && level.length > 0; depth += 1) {
@@ -2218,8 +2249,10 @@ export class WorkService {
       open.push(...children.filter(child => child.status !== 'done' && child.status !== 'cancelled'));
       level = children.map(child => child.id);
     }
+    // Each child is terminated for its parent's sake: the reason says so, with the parent's own reason alongside.
+    const note = `随父项 ${root.key} 一并终止（父项原因：${issueCancelReasonLabels[cancellation.reason]}${cancellation.note ? `，${cancellation.note}` : ''}）`.slice(0, 500);
     for (const child of open.reverse()) {
-      await this.transitionIssue(actor, child.id, { version: child.rowVersion, status: 'cancelled' }, run, via);
+      await this.transitionIssue(actor, child.id, { version: child.rowVersion, status: 'cancelled', cancellation: { reason: 'other', note } }, run, via, { undoCreate });
     }
     return open.length;
   }
@@ -2285,7 +2318,7 @@ export class WorkService {
         await enforceCodeCompletion(tx, actor, issue);
         await this.releaseAllocation(tx, actor.tenantId, issue.id);
       } else if (parsed.status === 'cancelled') {
-        if (parsed.cascadeChildren) await this.cancelOpenDescendants(tx, actor, issue, run, via);
+        if (parsed.cascadeChildren) await this.cancelOpenDescendants(tx, actor, issue, run, via, parsed.cancellation!, options.undoCreate === true);
         await this.releaseAllocation(tx, actor.tenantId, issue.id);
         await tx.update(issueCommitments).set({ state: 'cancelled' }).where(and(
           eq(issueCommitments.tenantId, actor.tenantId),
@@ -2301,8 +2334,14 @@ export class WorkService {
         updatedAt: now,
       }).where(and(eq(issues.tenantId, actor.tenantId), eq(issues.id, issue.id), eq(issues.rowVersion, parsed.version))).returning();
       if (!updated) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
-      await this.recordStatusChange(tx, actor, issue, updated, { via, runId: run?.id ?? null }, plan.note ?? options.rule ?? null, plan.fields);
-      await this.audit(tx, actor, 'issue.transitioned', issue.id, { from: issue.status, to: parsed.status, version: parsed.version, ...(byRule ? { rule: options.rule } : {}) });
+      // A termination's explanation leads the note; a note the cancelled status asks for follows it.
+      const cancelNote = parsed.cancellation?.note ?? null;
+      const note = [cancelNote, plan.note ?? options.rule ?? null].filter((part): part is string => Boolean(part)).join('；') || null;
+      await this.recordStatusChange(tx, actor, issue, updated, { via, runId: run?.id ?? null, cancelReason: parsed.cancellation?.reason ?? null }, note, plan.fields);
+      await this.audit(tx, actor, 'issue.transitioned', issue.id, {
+        from: issue.status, to: parsed.status, version: parsed.version, ...(byRule ? { rule: options.rule } : {}),
+        ...(parsed.cancellation ? { cancelReason: parsed.cancellation.reason } : {}),
+      });
       if (parsed.status === 'review') {
         await this.enqueueNotification(tx, {
           actor,
@@ -2401,6 +2440,197 @@ export class WorkService {
     return returned;
   }
 
+  /**
+   * Freezes an issue (project managers only): it stays visible, but until it is unfrozen every write except comments
+   * is refused with `ISSUE_FROZEN`.
+   */
+  async freezeIssue(actor: Actor, issueId: string, input: IssueFreezeInput): Promise<IssueView> {
+    const parsed = issueFreezeInputSchema.parse(input);
+    return tenantTransaction(this.runtime, actor, 'work', 'work.freeze_issue', async tx => {
+      const issue = await this.lockIssue(tx, actor.tenantId, issueId, { frozen: 'allow' });
+      await this.requireWritableProject(actor, issue.projectId, true, tx);
+      if (issue.rowVersion !== parsed.version) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '工作项已被其他操作更新，请刷新后重试');
+      if (issue.frozenAt) throw new DomainError(409, 'ISSUE_ALREADY_FROZEN', '工作项已经冻结');
+      const now = new Date().toISOString();
+      const [updated] = await tx.update(issues).set({
+        frozenAt: now, frozenBy: actor.personId, frozenReason: parsed.reason, rowVersion: sql`${issues.rowVersion} + 1`, updatedAt: now,
+      }).where(and(eq(issues.tenantId, actor.tenantId), eq(issues.id, issue.id), eq(issues.rowVersion, parsed.version))).returning();
+      if (!updated) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '工作项已被其他操作更新，请刷新后重试');
+      await this.audit(tx, actor, 'issue.frozen', issue.id, { reason: parsed.reason, version: parsed.version });
+      return (await this.toIssueViews(actor, [updated], await this.authorizedProjectIds(actor), tx))[0]!;
+    });
+  }
+
+  /** Unfreezes an issue (project managers only); it can be changed again as before. */
+  async unfreezeIssue(actor: Actor, issueId: string, input: IssueUnfreezeInput): Promise<IssueView> {
+    const parsed = issueUnfreezeInputSchema.parse(input);
+    return tenantTransaction(this.runtime, actor, 'work', 'work.unfreeze_issue', async tx => {
+      const issue = await this.lockIssue(tx, actor.tenantId, issueId, { frozen: 'allow' });
+      await this.requireWritableProject(actor, issue.projectId, true, tx);
+      if (issue.rowVersion !== parsed.version) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '工作项已被其他操作更新，请刷新后重试');
+      if (!issue.frozenAt) throw new DomainError(409, 'ISSUE_NOT_FROZEN', '工作项没有冻结');
+      const [updated] = await tx.update(issues).set({
+        frozenAt: null, frozenBy: null, frozenReason: null, rowVersion: sql`${issues.rowVersion} + 1`, updatedAt: new Date().toISOString(),
+      }).where(and(eq(issues.tenantId, actor.tenantId), eq(issues.id, issue.id), eq(issues.rowVersion, parsed.version))).returning();
+      if (!updated) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '工作项已被其他操作更新，请刷新后重试');
+      await this.audit(tx, actor, 'issue.unfrozen', issue.id, { reason: issue.frozenReason, version: parsed.version });
+      return (await this.toIssueViews(actor, [updated], await this.authorizedProjectIds(actor), tx))[0]!;
+    });
+  }
+
+  /**
+   * A new work item from an existing one: title, text, acceptance criteria, type (and a defect's severity), priority,
+   * labels and module; no people, dates or history. It goes where a new item of the actor's would go, under the same
+   * parent. With `includeChildren`, the children that were not cancelled are copied too, level by level, under the copy.
+   * Labels the library no longer offers and modules no longer in use are left out. All of it is created or none.
+   */
+  async copyIssue(actor: Actor, issueId: string, input: IssueCopyInput): Promise<IssueCopyResult & { issue: IssueView }> {
+    const parsed = issueCopyInputSchema.parse(input);
+    const source = await this.getIssue(actor, issueId);
+    const copied = await tenantTransaction(this.runtime, actor, 'work', 'work.copy_issue', async tx => {
+      const scenario = await this.getScenario(actor, source.projectId, tx);
+      const [[project], labelRows, moduleRows] = await Promise.all([
+        tx.select({ freeLabels: projects.freeLabels }).from(projects).where(and(eq(projects.tenantId, actor.tenantId), eq(projects.id, source.projectId))),
+        tx.select({ name: projectLabels.name, archived: projectLabels.archived }).from(projectLabels)
+          .where(and(eq(projectLabels.tenantId, actor.tenantId), eq(projectLabels.projectId, source.projectId))),
+        tx.select({ id: projectModules.id }).from(projectModules)
+          .where(and(eq(projectModules.tenantId, actor.tenantId), eq(projectModules.projectId, source.projectId), eq(projectModules.archived, false))),
+      ]);
+      const usableLabel = (label: string) => {
+        const row = labelRows.find(entry => entry.name.toLowerCase() === label.toLowerCase());
+        return row ? !row.archived : Boolean(project?.freeLabels);
+      };
+      const activeModules = new Set(moduleRows.map(module => module.id));
+      const copyOne = (from: Pick<IssueRecord, 'title' | 'body' | 'acceptance' | 'priority' | 'kind' | 'severity' | 'labels' | 'moduleId'>, parentId: string | null, title: string) =>
+        this.createIssue(actor, source.projectId, {
+          title, body: from.body, acceptance: from.acceptance, priority: from.priority, kind: from.kind,
+          ...(from.severity ? { severity: from.severity } : {}),
+          labels: from.labels.filter(usableLabel), moduleId: from.moduleId && activeModules.has(from.moduleId) ? from.moduleId : null,
+          scenarioVersion: scenario.version, parentId,
+        });
+      const title = parsed.title ?? `${source.title}（副本）`.slice(0, 200);
+      const root = await copyOne(source, source.parentId, title);
+      let childCount = 0;
+      let level: Array<{ from: string; to: string }> = parsed.includeChildren ? [{ from: source.id, to: root.id }] : [];
+      while (level.length > 0) {
+        const next: typeof level = [];
+        for (const { from, to } of level) {
+          const children = await tx.select().from(issues).where(and(
+            eq(issues.tenantId, actor.tenantId), eq(issues.parentId, from), sql`${issues.status} <> 'cancelled'`,
+          )).orderBy(asc(issues.number));
+          for (const child of children) {
+            const copy = await copyOne(child, to, child.title);
+            childCount += 1;
+            next.push({ from: child.id, to: copy.id });
+          }
+        }
+        level = next;
+      }
+      await this.audit(tx, actor, 'issue.copied', root.id, { sourceId: source.id, sourceKey: source.key, childCount });
+      return { sourceId: source.id, issueId: root.id, key: root.key, title: root.title, childCount, issue: root };
+    });
+    return copied;
+  }
+
+  /** Whether the actor watches the issue, and how many people do; whoever may read the issue may ask. */
+  async getIssueWatch(actor: Actor, issueId: string): Promise<IssueWatchView> {
+    await this.getIssue(actor, issueId);
+    return tenantTransaction(this.runtime, actor, 'work', 'work.get_issue_watch', async tx => {
+      const [issue] = await tx.select().from(issues).where(and(eq(issues.tenantId, actor.tenantId), eq(issues.id, issueId)));
+      if (!issue) throw new DomainError(404, 'ISSUE_NOT_FOUND', '工作项不存在');
+      return this.issueWatchView(tx, actor, issue);
+    });
+  }
+
+  /**
+   * Starts (`true`) or stops (`false`) the actor watching the issue, or with `null` goes back to watching only as its
+   * creator, assignee or handler. Returns what the actor's own choice was before, for undo. Frozen work may be watched.
+   */
+  async setIssueWatch(actor: Actor, issueId: string, watching: boolean | null): Promise<{ view: IssueWatchView; previous: boolean | null }> {
+    await this.getIssue(actor, issueId);
+    return tenantTransaction(this.runtime, actor, 'work', 'work.set_issue_watch', async tx => {
+      const [issue] = await tx.select().from(issues).where(and(eq(issues.tenantId, actor.tenantId), eq(issues.id, issueId))).for('share');
+      if (!issue) throw new DomainError(404, 'ISSUE_NOT_FOUND', '工作项不存在');
+      const where = and(eq(issueWatchers.tenantId, actor.tenantId), eq(issueWatchers.issueId, issueId), eq(issueWatchers.personId, actor.personId));
+      const [current] = await tx.select({ watching: issueWatchers.watching }).from(issueWatchers).where(where).for('update');
+      if (watching === null) await tx.delete(issueWatchers).where(where);
+      else {
+        await tx.insert(issueWatchers).values({ tenantId: actor.tenantId, issueId, personId: actor.personId, watching })
+          .onConflictDoUpdate({ target: [issueWatchers.tenantId, issueWatchers.issueId, issueWatchers.personId], set: { watching, updatedAt: new Date().toISOString() } });
+      }
+      return { view: await this.issueWatchView(tx, actor, issue), previous: current?.watching ?? null };
+    });
+  }
+
+  private async issueWatchView(tx: Transaction, actor: Actor, issue: IssueRecord): Promise<IssueWatchView> {
+    const watchers = await this.issueWatcherIds(tx, issue);
+    const implicit = ([['creator', issue.ownerId], ['assignee', issue.assigneeId], ['handler', issue.handlerId]] as const)
+      .filter(([, personId]) => personId === actor.personId).map(([role]) => role);
+    return { issueId: issue.id, watching: watchers.includes(actor.personId), implicit, watcherCount: watchers.length };
+  }
+
+  /**
+   * Nudges whoever handles the issue now (its assignee while nobody handles it), in the inbox and on Feishu, with the
+   * sender's name and a line of their own. Any member who may write in the project may; the same person may nudge
+   * about the same issue once in 24 hours. The Feishu message goes out once, through the usual delivery.
+   */
+  async nudgeHandler(actor: Actor, issueId: string, input: IssueNudgeInput): Promise<IssueNudgeResult> {
+    const parsed = issueNudgeInputSchema.parse(input);
+    return tenantTransaction(this.runtime, actor, 'work', 'work.nudge_handler', async tx => {
+      const [issue] = await tx.select().from(issues).where(and(eq(issues.tenantId, actor.tenantId), eq(issues.id, issueId)));
+      if (!issue) throw new DomainError(404, 'ISSUE_NOT_FOUND', '工作项不存在');
+      await this.requireWritableProject(actor, issue.projectId, false, tx);
+      if (issue.status === 'done' || issue.status === 'cancelled') throw new DomainError(409, 'ISSUE_CLOSED', '已结束的工作项不需要催办');
+      const recipientId = issue.handlerId ?? issue.assigneeId;
+      if (!recipientId) throw new DomainError(409, 'ISSUE_NO_HANDLER', '这个工作项现在没有处理人，无法催办');
+      if (recipientId === actor.personId) throw new DomainError(409, 'ISSUE_NUDGE_SELF', '当前处理人是你自己，不需要催办');
+      // One nudge at a time per sender and issue, so two at once cannot both pass the 24-hour check.
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`issue_nudge:${actor.tenantId}:${issue.id}:${actor.personId}`}, 0))`);
+      const last = await this.lastNudge(tx, actor, issue.id);
+      if (last && last.nextAllowedAt) {
+        throw new DomainError(409, 'ISSUE_NUDGE_TOO_SOON', `同一工作项 ${ISSUE_NUDGE_INTERVAL_HOURS} 小时内只能催办一次，请在 ${formatShanghaiTime(last.nextAllowedAt)} 之后再试`, { nextAllowedAt: last.nextAllowedAt });
+      }
+      if ((await this.issueReaders(tx, actor.tenantId, issue.projectId, [recipientId])).length === 0) {
+        throw new DomainError(409, 'NOTIFICATION_RECIPIENTS_CHANGED', '当前处理人已停用或不再能查看这个工作项');
+      }
+      const named = await tx.select({ id: people.id, name: people.name }).from(people)
+        .where(and(eq(people.tenantId, actor.tenantId), inArray(people.id, [actor.personId, recipientId])));
+      const name = (personId: string) => named.find(person => person.id === personId)?.name ?? '同事';
+      const [nudge] = await tx.insert(issueNudges).values({
+        tenantId: actor.tenantId, issueId: issue.id, senderId: actor.personId, recipientId, message: parsed.message,
+      }).returning();
+      await this.enqueueNotification(tx, {
+        actor, source: issueNotificationSource(issue.id, issue.rowVersion), eventKey: `issue:${issue.id}:nudge:${nudge!.id}`, kind: 'issue_nudge',
+        message: `${name(actor.personId)} 催你处理 ${issue.key} ${issue.title}${parsed.message ? `：${parsed.message}` : ''}`.slice(0, 1000),
+        personIds: [recipientId],
+      });
+      await this.audit(tx, actor, 'issue.nudged', issue.id, { recipientId, message: parsed.message });
+      const sentAt = nudge!.createdAt;
+      return {
+        issueId: issue.id, recipientId, recipientName: name(recipientId), sentAt,
+        nextAllowedAt: new Date(Date.parse(sentAt) + ISSUE_NUDGE_INTERVAL_HOURS * 3_600_000).toISOString(),
+      };
+    });
+  }
+
+  /** When the actor last nudged about the issue and, while 24 hours have not passed, when they may again. */
+  async nudgeStatus(actor: Actor, issueId: string): Promise<IssueNudgeStatusView> {
+    await this.getIssue(actor, issueId);
+    return tenantTransaction(this.runtime, actor, 'work', 'work.nudge_status', async tx => {
+      const last = await this.lastNudge(tx, actor, issueId);
+      return { issueId, lastSentAt: last?.sentAt ?? null, nextAllowedAt: last?.nextAllowedAt ?? null };
+    });
+  }
+
+  private async lastNudge(tx: Transaction, actor: Actor, issueId: string): Promise<{ sentAt: string; nextAllowedAt: string | null } | null> {
+    const [row] = await tx.select({ createdAt: issueNudges.createdAt }).from(issueNudges).where(and(
+      eq(issueNudges.tenantId, actor.tenantId), eq(issueNudges.issueId, issueId), eq(issueNudges.senderId, actor.personId),
+    )).orderBy(desc(issueNudges.createdAt)).limit(1);
+    if (!row) return null;
+    const next = Date.parse(row.createdAt) + ISSUE_NUDGE_INTERVAL_HOURS * 3_600_000;
+    return { sentAt: row.createdAt, nextAllowedAt: next > Date.now() ? new Date(next).toISOString() : null };
+  }
+
   async reopenIssue(actor: Actor, issueId: string, input: ReopenInput): Promise<IssueView> {
     const parsed = reopenInputSchema.parse(input);
     const reopened = await tenantTransaction(this.runtime, actor, 'work', 'work.reopen_issue', async tx => {
@@ -2440,6 +2670,10 @@ export class WorkService {
       if (!(error instanceof DomainError)) throw error;
       denied = error.message;
       deniedCode = error.code;
+    }
+    if (denied === null && issue.frozenAt) {
+      denied = `工作项 ${issue.key} 已冻结，解冻前只能评论`;
+      deniedCode = 'ISSUE_FROZEN';
     }
     const workflow = await this.workflowView(tx, actor.tenantId, issue.projectId, false);
     const stageLabel = (stage: IssueStatus) => workflow.stages.find(entry => entry.stage === stage)!.label;
@@ -3120,7 +3354,7 @@ export class WorkService {
     return rows.map(row => ({
       id: row.id, issueId: row.issueId, fromStatusId: row.fromStatusId, toStatusId: row.toStatusId, fromStage: row.fromStage,
       toStage: row.toStage, actorId: row.actorId, via: row.via, runId: row.runId, note: row.note, createdAt: row.createdAt,
-      fromHandlerId: row.fromHandlerId, toHandlerId: row.toHandlerId, fields: row.fields, sentBack: row.sentBack,
+      fromHandlerId: row.fromHandlerId, toHandlerId: row.toHandlerId, fields: row.fields, sentBack: row.sentBack, cancelReason: row.cancelReason,
     }));
   }
 
@@ -3192,7 +3426,7 @@ export class WorkService {
       statusChanges: changes.map(row => ({
         id: row.id, issueId: row.issueId, fromStatusId: row.fromStatusId, toStatusId: row.toStatusId, fromStage: row.fromStage,
         toStage: row.toStage, actorId: row.actorId, via: row.via, runId: row.runId, note: row.note, createdAt: row.createdAt,
-        fromHandlerId: row.fromHandlerId, toHandlerId: row.toHandlerId, fields: row.fields, sentBack: row.sentBack,
+        fromHandlerId: row.fromHandlerId, toHandlerId: row.toHandlerId, fields: row.fields, sentBack: row.sentBack, cancelReason: row.cancelReason,
         actorName: name(row.actorId) ?? '', fromStatusName: statusName(row.fromStatusId), toStatusName: statusName(row.toStatusId) ?? '',
         fromHandlerName: name(row.fromHandlerId), toHandlerName: name(row.toHandlerId),
       })),
@@ -3931,11 +4165,12 @@ export class WorkService {
     if (records.length === 0) return [];
     const db: Executor = tx ?? moduleReadDatabase(this.runtime);
     const issueIds = records.map(issue => issue.id);
-    const assigneeIds = [...new Set(records.flatMap(issue => [issue.assigneeId, issue.handlerId]).filter((id): id is string => id !== null))];
+    const assigneeIds = [...new Set(records.flatMap(issue => [issue.assigneeId, issue.handlerId, issue.frozenBy]).filter((id): id is string => id !== null))];
+    const cancelledIds = records.filter(issue => issue.status === 'cancelled').map(issue => issue.id);
     const statusIds = [...new Set(records.map(issue => issue.statusId))];
     const projectIds = [...new Set(records.map(issue => issue.projectId))];
     const parentIds = [...new Set(records.map(issue => issue.parentId).filter((id): id is string => id !== null))];
-    const [assignees, dependencies, statusRows, priorityRows, sendBacks, kindRows, severityRows, parentRows, childRows] = await Promise.all([
+    const [assignees, dependencies, statusRows, priorityRows, sendBacks, kindRows, severityRows, parentRows, childRows, cancellations] = await Promise.all([
       assigneeIds.length > 0
         ? db.select().from(people).where(and(eq(people.tenantId, actor.tenantId), inArray(people.id, assigneeIds)))
         : Promise.resolve([]),
@@ -3963,7 +4198,16 @@ export class WorkService {
         closed: sql<number>`(count(*) filter (where ${issues.status} in ('done', 'cancelled')))::int`,
         estimateHours: sql<number>`coalesce(sum(${issues.estimateHours}), 0)::float8`,
       }).from(issues).where(and(eq(issues.tenantId, actor.tenantId), inArray(issues.parentId, issueIds))).groupBy(issues.parentId),
+      // The latest entry into the cancelled stage of each cancelled item says why it was terminated.
+      cancelledIds.length > 0
+        ? db.selectDistinctOn([issueStatusChanges.issueId], { issueId: issueStatusChanges.issueId, reason: issueStatusChanges.cancelReason, note: issueStatusChanges.note })
+          .from(issueStatusChanges)
+          .where(and(eq(issueStatusChanges.tenantId, actor.tenantId), inArray(issueStatusChanges.issueId, cancelledIds), eq(issueStatusChanges.toStage, 'cancelled'),
+            sql`${issueStatusChanges.fromStage} is distinct from 'cancelled'`))
+          .orderBy(issueStatusChanges.issueId, desc(issueStatusChanges.createdAt), desc(issueStatusChanges.id))
+        : Promise.resolve([]),
     ]);
+    const cancellationMap = new Map(cancellations.map(row => [row.issueId, { reason: row.reason, note: row.note }]));
     const parentMap = new Map(parentRows.map(parent => [parent.id, parent]));
     const childMap = new Map(childRows.map(row => [row.parentId, { total: Number(row.total), closed: Number(row.closed), estimateHours: Number(row.estimateHours) }]));
     const kindSetting = (projectId: string, kind: IssueKind) => kindRows.find(row => row.projectId === projectId && row.kind === kind);
@@ -4009,6 +4253,9 @@ export class WorkService {
         children: childMap.get(issue.id) ?? { total: 0, closed: 0, estimateHours: 0 },
         rowVersion: issue.rowVersion, createdAt: issue.createdAt, updatedAt: issue.updatedAt,
         workflow: issue.workflow,
+        frozen: issue.frozenAt && issue.frozenBy && issue.frozenReason
+          ? { at: issue.frozenAt, byId: issue.frozenBy, byName: assigneeMap.get(issue.frozenBy)?.name ?? '', reason: issue.frozenReason } : null,
+        cancellation: issue.status === 'cancelled' ? cancellationMap.get(issue.id) ?? { reason: null, note: null } : null,
       };
     });
   }
@@ -4234,17 +4481,81 @@ export class WorkService {
   }
 
   /** Records a status change of `after`, or its first status when `before` is null; a save that kept the status records nothing. */
+  /**
+   * Records a status change of `after`, or its first status when `before` is null; a save that kept the status records
+   * nothing. Everyone watching the issue hears of the change, except the actor and a new handler, who is told apart.
+   */
   private async recordStatusChange(
     tx: Transaction, actor: Actor, before: Pick<IssueRecord, 'statusId' | 'status' | 'handlerId'> | null, after: IssueRecord,
-    origin: { via?: StatusChangeVia; runId?: string | null; sentBack?: boolean } = {}, note: string | null = null, fields: HandoffPlan['fields'] = null,
+    origin: { via?: StatusChangeVia; runId?: string | null; sentBack?: boolean; cancelReason?: IssueCancelReason | null } = {},
+    note: string | null = null, fields: HandoffPlan['fields'] = null,
   ): Promise<void> {
     if (before && before.statusId === after.statusId) return;
     const runId = origin.runId ?? null;
+    const cancelReason = after.status === 'cancelled' && before?.status !== 'cancelled' ? origin.cancelReason ?? null : null;
     await tx.insert(issueStatusChanges).values({
       tenantId: after.tenantId, issueId: after.id, fromStatusId: before?.statusId ?? null, toStatusId: after.statusId,
       fromStage: before?.status ?? null, toStage: after.status, actorId: actor.personId,
       via: origin.via ?? (runId ? 'agent' : 'ui'), runId, note, fields, sentBack: origin.sentBack ?? false, fromHandlerId: before?.handlerId ?? null, toHandlerId: after.handlerId,
+      cancelReason,
     });
+    if (!before) return;
+    const names = await tx.select({ id: projectStatuses.id, name: projectStatuses.name }).from(projectStatuses)
+      .where(and(eq(projectStatuses.tenantId, after.tenantId), inArray(projectStatuses.id, [before.statusId, after.statusId])));
+    const name = (id: string) => names.find(status => status.id === id)?.name ?? '';
+    const why = cancelReason ? `，原因：${issueCancelReasonLabels[cancelReason]}` : '';
+    await this.notifyWatchers(tx, actor, after, {
+      kind: 'issue_watch_status', eventKey: `issue:${after.id}:watch-status:${after.rowVersion}`,
+      message: `你关注的 ${after.key} ${after.title} 从「${name(before.statusId)}」变为「${name(after.statusId)}」${why}${note ? `。说明：${note}` : ''}`.slice(0, 2000),
+      skip: after.handlerId !== before.handlerId && after.handlerId ? [after.handlerId] : [],
+    });
+  }
+
+  /**
+   * Who watches the issue: the people who chose to, and its creator, assignee and current handler unless they chose
+   * not to.
+   */
+  async issueWatcherIds(db: Executor, issue: Pick<IssueRecord, 'tenantId' | 'id' | 'ownerId' | 'assigneeId' | 'handlerId'>): Promise<string[]> {
+    const rows = await db.select({ personId: issueWatchers.personId, watching: issueWatchers.watching }).from(issueWatchers)
+      .where(and(eq(issueWatchers.tenantId, issue.tenantId), eq(issueWatchers.issueId, issue.id)));
+    const optedOut = new Set(rows.filter(row => !row.watching).map(row => row.personId));
+    const watchers = new Set([issue.ownerId, issue.assigneeId, issue.handlerId].filter((id): id is string => id !== null && !optedOut.has(id)));
+    for (const row of rows) if (row.watching) watchers.add(row.personId);
+    return [...watchers];
+  }
+
+  /**
+   * Tells the issue's watchers who may still read it, leaving out the actor and `skip`. Watching is best effort: without
+   * a notification service nobody is told, and nobody who lost access holds up the change.
+   */
+  private async notifyWatchers(
+    tx: Transaction, actor: Actor, issue: IssueRecord, notice: { kind: string; eventKey: string; message: string; skip: string[] },
+  ): Promise<void> {
+    if (!this.notifications) return;
+    const skip = new Set([actor.personId, ...notice.skip]);
+    const candidates = (await this.issueWatcherIds(tx, issue)).filter(personId => !skip.has(personId));
+    const readers = await this.issueReaders(tx, actor.tenantId, issue.projectId, candidates);
+    if (readers.length === 0) return;
+    await this.enqueueNotification(tx, {
+      actor, source: issueNotificationSource(issue.id, issue.rowVersion), eventKey: notice.eventKey, kind: notice.kind, message: notice.message, personIds: readers,
+    });
+  }
+
+  /** Those of `personIds` who are active and may read the project's work now. */
+  private async issueReaders(tx: Transaction, tenantId: string, projectId: string, personIds: string[]): Promise<string[]> {
+    if (personIds.length === 0) return [];
+    const active = await tx.select({ id: people.id }).from(people)
+      .where(and(eq(people.tenantId, tenantId), eq(people.active, true), inArray(people.id, personIds)));
+    const readers: string[] = [];
+    for (const { id } of active) {
+      try {
+        await this.requireProject({ tenantId, personId: id }, projectId, false, tx);
+        readers.push(id);
+      } catch (error) {
+        if (!(error instanceof DomainError)) throw error;
+      }
+    }
+    return readers;
   }
 
   private async workflowView(db: Executor, tenantId: string, projectId: string, canEdit: boolean): Promise<ProjectWorkflowView> {
@@ -4743,9 +5054,11 @@ export class WorkService {
     }
   }
 
-  private async lockIssue(tx: Transaction, tenantId: string, issueId: string): Promise<IssueRecord> {
+  /** Locks the issue for a write; frozen work refuses every write but freezing itself (`frozen: 'allow'`). */
+  private async lockIssue(tx: Transaction, tenantId: string, issueId: string, options: { frozen?: 'allow' } = {}): Promise<IssueRecord> {
     const [issue] = await tx.select().from(issues).where(and(eq(issues.tenantId, tenantId), eq(issues.id, issueId))).for('update');
     if (!issue) throw new DomainError(404, 'ISSUE_NOT_FOUND', '任务不存在');
+    if (options.frozen !== 'allow') assertIssueNotFrozen(issue);
     return issue;
   }
 

@@ -4,7 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { FormApi } from "@douyinfe/semi-ui/lib/es/form/interface";
 import { Banner, Button, Card, Dropdown, Form, Input, Modal, TabPane, Tabs, Tag, Toast, useFormState } from "@douyinfe/semi-ui";
 import { IconAlertCircle, IconArrowLeft, IconCalendarClock, IconChevronDown, IconChevronLeft, IconChevronRight, IconCopy, IconEditStroked, IconLink, IconMore, IconPlus, IconTickCircle } from "@douyinfe/semi-icons";
-import { workScenarioDefaults, type IssueRole, type IssueSeverity, type IssueTimelineView, type IssueTransitionOption, type IssueTransitionsView, type MilestoneView, type ProjectModuleView, type WorkScenario } from "@yfp/contracts";
+import { issueCancelReasonLabels, workScenarioDefaults, type IssueRole, type IssueSeverity, type IssueTimelineView, type IssueTransitionOption, type IssueTransitionsView, type MilestoneView, type ProjectModuleView, type WorkScenario } from "@yfp/contracts";
 
 import { MarkdownView, type MarkdownViewSource } from "@/components/markdown-view";
 import { MarkdownEditorField } from "@/components/markdown-editor-field";
@@ -49,6 +49,7 @@ import { ViewBar } from "@/components/view-bar";
 import { IssueActivityLog } from "@/components/issue-activity";
 import { formatStay, IssueStageBar } from "@/components/issue-stage-bar";
 import { TransitionBlockersDialog } from "@/components/transition-blockers";
+import { CopyDialog, FreezeDialog, FrozenBanner, NudgeButton, WatchButton } from "@/components/issue-lifecycle";
 
 
 type IssueFormValues = {
@@ -460,7 +461,7 @@ function optionLabel(option: IssueTransitionOption, simple: boolean): string {
     case "submit": return option.isDefault ? forwardLabels[option.action] : `${forwardLabels[option.action]}（${option.statusName}）`;
     case "complete": return `${simple ? "完成任务" : "验收完成"}${option.isDefault ? "" : `（${option.statusName}）`}`;
     case "triage": return option.isDefault ? "完成分诊" : `完成分诊（${option.statusName}）`;
-    case "cancel": return option.isDefault ? "取消工作项" : `取消为「${option.statusName}」`;
+    case "cancel": return option.isDefault ? "终止工作项" : `终止为「${option.statusName}」`;
     case "move": return `移到「${option.statusName}」`;
     default: return option.statusName;
   }
@@ -632,8 +633,8 @@ function LifecycleActions({ item, onSaved, sendBackRequested = false }: { item: 
     mutation.mutate(reason, { onSuccess: updated => { setCommand(null); setDirty(false); markClean(); onSaved(updated); }, onError: failure => setError(issueError(failure, "无法执行该操作")) });
   }}><Form.TextArea field="reason" label="原因" maxLength={2000} rows={3} rules={[{ required: true, message: "请填写原因。" }]} />
   {error ? <Banner bordered description={error} fullMode={false} title="操作失败" type="danger" /> : null}
-  <Button htmlType="submit" loading={mutation.isPending}>{command.kind === "return" ? "确认退回" : "确认重新打开"}</Button>
-  <Button disabled={mutation.isPending} onClick={() => { setCommand(null); setDirty(false); markClean(); }} theme="borderless">取消</Button></Form> : returnable || reopenable ? <Button onClick={() => setCommand({ kind: returnable ? "return" : "reopen", version: item.rowVersion })} theme="outline">{returnable ? "退回返工" : "重新打开"}</Button> : null}</div>;
+  <Button htmlType="submit" loading={mutation.isPending}>{command.kind === "return" ? "确认退回" : item.status === "cancelled" ? "确认恢复" : "确认重新打开"}</Button>
+  <Button disabled={mutation.isPending} onClick={() => { setCommand(null); setDirty(false); markClean(); }} theme="borderless">取消</Button></Form> : returnable || reopenable ? <Button onClick={() => setCommand({ kind: returnable ? "return" : "reopen", version: item.rowVersion })} theme="outline">{returnable ? "退回返工" : item.status === "cancelled" ? "恢复到待规划" : "重新打开"}</Button> : null}</div>;
 }
 
 function WorkItemHistory({ item }: { item: WorkItem }) {
@@ -722,11 +723,14 @@ async function copyText(text: string, done: string) {
 }
 
 /**
- * The header of a work item: number, status, how long it has stayed in its stage, last update, copy link or number,
- * previous and next in the list it was opened from, and a "···" menu for rare steps such as cancelling.
+ * The header of a work item: number, status, how long it has stayed in its stage, last update, watching, nudging the
+ * handler, copy link or number, previous and next in the list it was opened from, and a "···" menu for rare steps:
+ * terminating, freezing and copying.
  */
-function DetailHeader({ item, timeline, canEdit, canMove, fromList, onSaved, children }: {
+function DetailHeader({ item, timeline, canEdit, canMove, canManage, fromList, onSaved, children }: {
   item: WorkItem; timeline: IssueTimelineView | undefined; canEdit: boolean; canMove: boolean;
+  /** A project manager of the item's project, who may freeze and unfreeze it. */
+  canManage: boolean;
   /** Opened from a list or view, whose loaded results previous and next step through. */
   fromList: boolean;
   onSaved: (next: WorkItem) => void; children?: ReactNode;
@@ -738,7 +742,10 @@ function DetailHeader({ item, timeline, canEdit, canMove, fromList, onSaved, chi
   const index = fromList ? panel.loadedItems.findIndex(entry => entry.id === item.id) : -1;
   const previous = index > 0 ? panel.loadedItems[index - 1] : undefined;
   const next = index >= 0 ? panel.loadedItems[index + 1] : undefined;
-  const cancels = canMove ? nextSteps(item, transitions.data).options.filter(option => option.action === "cancel" && option.available) : [];
+  const frozen = Boolean(item.frozen);
+  const cancels = canMove && !frozen ? nextSteps(item, transitions.data).options.filter(option => option.action === "cancel" && option.available) : [];
+  const [dialog, setDialog] = useState<"freeze" | "copy" | null>(null);
+  const canFreeze = canManage && canMove && !frozen;
   const stay = timeline?.issueId === item.id && timeline.current.stage === item.status ? timeline.current.seconds : undefined;
   return <header className="work-detail-top">
     <div className="work-detail-top__bar">
@@ -751,16 +758,22 @@ function DetailHeader({ item, timeline, canEdit, canMove, fromList, onSaved, chi
         <Button aria-label="上一条" disabled={!previous} icon={<IconChevronLeft />} onClick={() => previous && panel.openDetail(previous.id)} size="small" theme="borderless" title="上一条" />
         <Button aria-label="下一条" disabled={!next} icon={<IconChevronRight />} onClick={() => next && panel.openDetail(next.id)} size="small" theme="borderless" title="下一条" />
       </span> : null}
+      <WatchButton item={item} />
+      {canMove ? <NudgeButton item={item} /> : null}
       <Button aria-label="复制链接" icon={<IconLink />} onClick={() => void copyText(`${window.location.origin}/tasks/${encodeURIComponent(item.id)}`, "已复制链接")} size="small" theme="borderless" title="复制链接" />
       <Button aria-label="复制编号" icon={<IconCopy />} onClick={() => void copyText(item.key, `已复制编号 ${item.key}`)} size="small" theme="borderless" title="复制编号" />
-      {cancels.length ? <Dropdown clickToHide position="bottomRight" trigger="click" render={<Dropdown.Menu>
-        {cancels.map(option => <Dropdown.Item key={option.statusId} onClick={() => Modal.confirm({
-          title: `${optionLabel(option, simple)}？`, content: `「${item.title}」会进入「${option.statusName}」。`, okText: "确定", cancelText: "再想想",
-          okButtonProps: { type: "danger" }, onOk: () => moves.perform(item, option),
-        })} type="danger">{optionLabel(option, simple)}</Dropdown.Item>)}
+      {canMove ? <Dropdown clickToHide position="bottomRight" trigger="click" render={<Dropdown.Menu>
+        <Dropdown.Item onClick={() => setDialog("copy")}>复制工作项</Dropdown.Item>
+        {canFreeze ? <Dropdown.Item onClick={() => setDialog("freeze")}>冻结</Dropdown.Item> : null}
+        {cancels.length ? <Dropdown.Divider /> : null}
+        {/* Terminating asks for the reason in its own form, which is the confirmation. */}
+        {cancels.map(option => <Dropdown.Item key={option.statusId} onClick={() => moves.perform(item, option)} type="danger">{optionLabel(option, simple)}</Dropdown.Item>)}
       </Dropdown.Menu>}><Button aria-label="更多" disabled={moves.saving} icon={<IconMore />} size="small" theme="borderless" title="更多" /></Dropdown> : null}
     </div>
     {moves.reasonDialog}
+    {dialog === "freeze" ? <FreezeDialog item={item} onClose={() => setDialog(null)} onSaved={onSaved} /> : null}
+    {dialog === "copy" ? <CopyDialog item={item} onClose={() => setDialog(null)} /> : null}
+    <FrozenBanner canManage={canManage && canMove} item={item} onSaved={onSaved} />
     {item.parent ? <p className="work-detail-surface__parent">父项：<Button onClick={() => panel.openDetail(item.parent!.id)} size="small" theme="borderless"><IssueKey value={item.parent.key} />{item.parent.title}</Button></p> : null}
     <InlineTitle canEdit={canEdit} item={item} onSaved={onSaved} />
     {children}
@@ -866,7 +879,8 @@ export function TaskDetailSurface({ taskId, initialIntent, embedded = false }: {
   };
 
   const canEditFields = canManage && workAvailable;
-  const actions = <fieldset className="work-detail-actions work-detail-actions--primary" disabled={!workAvailable} style={{ border: 0, padding: 0, minWidth: 0 }}>
+  // Frozen work takes comments only; the server refuses the rest, so the actions are not offered.
+  const actions = <fieldset className="work-detail-actions work-detail-actions--primary" disabled={!workAvailable || Boolean(item.frozen)} style={{ border: 0, padding: 0, minWidth: 0 }}>
     {!isArchivedDetail && detailProject ? <AssignmentActions item={item} onSaved={saved} /> : null}
     {!isArchivedDetail && detailProject ? <StatusActions item={item} onSaved={saved} primary /> : null}
     {canManage && simpleWorkflow && membersReady && (item.status === "backlog" || item.status === "planned") && item.assignmentStatus !== "accepted" ? <SimpleAssignmentActions item={item} onSaved={saved} people={members.data} /> : null}
@@ -885,7 +899,7 @@ export function TaskDetailSurface({ taskId, initialIntent, embedded = false }: {
   </fieldset>;
 
   const content = <div className="work-detail-surface">
-    <DetailHeader canEdit={canEditFields} fromList={embedded || Boolean((location.state as { workspaceDetailOrigin?: unknown } | null)?.workspaceDetailOrigin)} canMove={!isArchivedDetail && Boolean(detailProject) && workAvailable} item={item} onSaved={saved} timeline={timeline.data}>
+    <DetailHeader canEdit={canEditFields && !item.frozen} canManage={canManage} fromList={embedded || Boolean((location.state as { workspaceDetailOrigin?: unknown } | null)?.workspaceDetailOrigin)} canMove={!isArchivedDetail && Boolean(detailProject) && workAvailable} item={item} onSaved={saved} timeline={timeline.data}>
       <div className="work-detail-surface__tags">
         <Tag color={item.kindColor} size="small" type="light">{item.kindLabel}</Tag>
         {item.severity ? <Tag color={item.severityColor ?? "grey"} size="small" type="ghost">{item.severityLabel}</Tag> : null}
@@ -893,6 +907,8 @@ export function TaskDetailSurface({ taskId, initialIntent, embedded = false }: {
         <Tag color={simpleWorkflow ? "cyan" : "purple"} size="small" type="light">{simpleWorkflow ? "简洁协作" : "严格安排"} · 配置 v{item.workflow.scenarioVersion}</Tag>
         {item.assignmentStatus === "pending_ack" ? <Tag color="orange" size="small">待确认安排</Tag> : null}
         {item.blockedReason ? <Tag color="red" size="small">已阻塞</Tag> : null}
+        {item.frozen ? <Tag color="blue" size="small">已冻结</Tag> : null}
+        {item.cancellation?.reason ? <Tag color="grey" size="small">终止原因：{issueCancelReasonLabels[item.cancellation.reason]}{item.cancellation.note ? `（${item.cancellation.note}）` : ""}</Tag> : null}
       </div>
     </DetailHeader>
     {timeline.data?.issueId === item.id ? <IssueStageBar gate={!isArchivedDetail && detailProject && workAvailable ? <NextStepGate item={item} /> : null} timeline={timeline.data} />

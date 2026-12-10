@@ -47,7 +47,7 @@ const saveInputSchema = z.object({
   pinned: z.boolean().optional().describe('钉选到视图切换条'),
 }).strict();
 const runInputSchema = z.object({
-  viewId: z.string().min(1).max(80).optional().describe('已保存视图的 ID 或 preset:open、preset:mine、preset:handling；不填则按 query 临时运行'),
+  viewId: z.string().min(1).max(80).optional().describe('已保存视图的 ID 或 preset:open、preset:mine、preset:handling、preset:terminated（终止池）；不填则按 query 临时运行'),
   query: agentQuerySchema.optional().describe('临时运行的筛选条件，字段同 work_save_view'),
   projectIds: z.array(idSchema).min(1).max(50).optional().describe('临时运行或预置视图读取的项目；在项目会话中不填则为当前项目'),
   includeChildren: z.boolean().optional(),

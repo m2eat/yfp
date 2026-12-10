@@ -680,6 +680,13 @@
       "when": 1796876513343,
       "tag": "0096_f0_6_stage_gates",
       "breakpoints": true
+    },
+    {
+      "idx": 97,
+      "version": "7",
+      "when": 1796879964284,
+      "tag": "0097_f0_8_lifecycle",
+      "breakpoints": true
     }
   ]
 }

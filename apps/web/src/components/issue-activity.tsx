@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { Tag } from "@douyinfe/semi-ui";
-import type { IssueActivityStatusChange, StatusChangeVia } from "@yfp/contracts";
+import { issueCancelReasonLabels, type IssueActivityStatusChange, type StatusChangeVia } from "@yfp/contracts";
 
 import { EmptyPanel, ErrorPanel, LoadingPanel } from "@/components/states";
 import { formatDateTime } from "@/lib/format";
@@ -17,6 +17,7 @@ function StatusChangeEntry({ change }: { change: IssueActivityStatusChange }) {
       <span>{change.actorName || "成员"}</span>
       {via ? <Tag size="small" type="light">{via}</Tag> : null}
       {change.sentBack ? <Tag color="orange" size="small" type="light">打回</Tag> : null}
+      {change.cancelReason ? <Tag color="grey" size="small" type="light">终止原因：{issueCancelReasonLabels[change.cancelReason]}</Tag> : null}
     </div>
     <div>{change.fromStatusName ? `「${change.fromStatusName}」→「${change.toStatusName}」` : `创建于「${change.toStatusName}」`}{handoff ? ` · ${handoff}` : ""}</div>
     {change.note ? <div className="issue-activity__note">附言：{change.note}</div> : null}

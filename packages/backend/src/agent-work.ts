@@ -8,6 +8,7 @@ import {
   personalWorkFocusSchema,
   personalWorkRelationSchema,
   idSchema,
+  issueCancellationSchema,
   issuePrioritySchema,
   issueStatusSchema,
   personalAssistantScopeDataSchema,
@@ -142,6 +143,9 @@ const assignSimpleIssueToolInputSchema = z.object({
   reason: z.string().trim().min(1).max(2_000),
 }).strict();
 const batchLabelsSchema = z.array(z.string().trim().min(1).max(30)).min(1).max(10);
+const agentCancellationSchema = issueCancellationSchema.describe(
+  '终止原因：duplicate 重复、wont_do 不做、cannot_reproduce 无法复现、superseded 被替代、other 其他（other 时 note 必填）；note 为说明，记入状态历史',
+);
 const batchUpdateIssuesToolInputSchema = z.object({
   items: z.array(agentIssueFieldsSchema.partial().extend({
     issueId: idSchema,
@@ -154,8 +158,33 @@ const batchUpdateIssuesToolInputSchema = z.object({
       status: z.enum(['backlog', 'active', 'review', 'done', 'cancelled']).describe('目标阶段'),
       statusId: idSchema.optional().describe('目标阶段中的具体状态；不填则进入该阶段排第一的状态'),
       handoff: agentHandoffSchema.optional(),
+      cancellation: agentCancellationSchema.optional().describe('status 为 cancelled（终止）时必填：终止原因'),
     }).strict().optional().describe('流转到另一个阶段；不能与本项的其他修改同时使用。逐项检查门禁，未满足的项保持原状'),
   }).strict()).min(1).max(ISSUE_BATCH_AGENT_LIMIT),
+}).strict();
+const terminateIssueToolInputSchema = issueVersionToolInputSchema.extend({
+  cancellation: agentCancellationSchema,
+  statusId: idSchema.optional().describe('已取消阶段中的具体状态（来自 work_get_workflow）；不填则进入排第一的状态'),
+  cascadeChildren: z.boolean().optional().describe('同时终止其未结束的子项（各子项记为“其他”，说明随父项终止）'),
+}).strict();
+const restoreIssueToolInputSchema = issueVersionToolInputSchema.extend({
+  reason: z.string().trim().min(1).max(2_000).describe('恢复的原因，记入状态历史'),
+}).strict();
+const freezeIssueToolInputSchema = issueVersionToolInputSchema.extend({
+  reason: z.string().trim().min(1).max(500).describe('冻结原因，会显示在工作项上'),
+}).strict();
+const copyIssueToolInputSchema = z.object({
+  issueId: idSchema,
+  title: z.string().trim().min(1).max(200).optional().describe('副本标题；不填则为原标题加“（副本）”'),
+  includeChildren: z.boolean().optional().describe('同时复制未取消的子项，保持层级'),
+}).strict();
+const watchIssueToolInputSchema = z.object({
+  issueId: idSchema,
+  watching: z.boolean().describe('true 关注，false 取消关注'),
+}).strict();
+const nudgeHandlerToolInputSchema = z.object({
+  issueId: idSchema,
+  message: z.string().trim().max(200).optional().describe('附给处理人的一句话，简短、礼貌、说清需要什么'),
 }).strict();
 const commentIssueToolInputSchema = z.object({
   issueId: idSchema,
@@ -952,6 +981,146 @@ export function createWorkAgentContribution(
               ...(parentId !== undefined ? { parentId } : {}), ...(statusId ? { statusId } : {}), ...(transition ? { transition } : {}),
             })),
           });
+        },
+      },
+      {
+        name: 'work_terminate_issue',
+        contractVersion: CONTRACT_VERSION,
+        risk: 'confirm',
+        action: 'terminate_issue',
+        scopes: [PROJECT_SCOPE],
+        description: '为当前项目中的一个未结束工作项准备“终止”（进入已取消阶段）的待确认操作（仅项目负责人）；不会立即生效，需用户确认。必须给出原因：duplicate 重复、wont_do 不做、cannot_reproduce 无法复现、superseded 被替代、other 其他（须写说明）。终止的工作项不计入吞吐和延期，出现在“终止池”，之后可用 work_restore_issue 恢复。',
+        inputSchema: terminateIssueToolInputSchema,
+        available: (actor, scope) => projectAvailable(work, actor, scope, true),
+        execute: async (context, input) => {
+          const { data } = await requireToolProject(work, context, true);
+          const parsed = terminateIssueToolInputSchema.parse(input);
+          await requireScopedIssue(work, context, data.projectId, parsed.issueId);
+          await context.bindTarget(workResourceRef('project', data.projectId));
+          return prepareAgentCommand(commands, context, 'work.transition_issue', {
+            issueId: parsed.issueId, transition: {
+              version: parsed.version, status: 'cancelled', cancellation: parsed.cancellation,
+              ...(parsed.statusId ? { statusId: parsed.statusId } : {}), ...(parsed.cascadeChildren ? { cascadeChildren: true } : {}),
+            },
+          });
+        },
+      },
+      {
+        name: 'work_restore_issue',
+        contractVersion: CONTRACT_VERSION,
+        risk: 'direct',
+        action: 'restore_issue',
+        scopes: [PROJECT_SCOPE],
+        description: '把已终止（已取消）或已完成的工作项恢复到“待规划”阶段的默认状态（仅项目负责人），清空负责人与排期；必须说明原因。不可撤销，执行前请向用户确认。',
+        inputSchema: restoreIssueToolInputSchema,
+        available: (actor, scope) => projectAvailable(work, actor, scope, true),
+        execute: async (context, input) => {
+          const { data } = await requireToolProject(work, context, true);
+          const parsed = restoreIssueToolInputSchema.parse(input);
+          await requireScopedIssue(work, context, data.projectId, parsed.issueId);
+          await context.bindTarget(workResourceRef('project', data.projectId));
+          const { result: issue, activity } = await runAgentCommand<IssueView>(commands, context, 'work.reopen_issue', {
+            issueId: parsed.issueId, reopen: { version: parsed.version, reason: parsed.reason },
+          });
+          await recordIssueResults(context, work, [issue], { manager: true });
+          return { ...issue, activity };
+        },
+      },
+      {
+        name: 'work_freeze_issue',
+        contractVersion: CONTRACT_VERSION,
+        risk: 'confirm',
+        action: 'freeze_issue',
+        scopes: [PROJECT_SCOPE],
+        description: '为当前项目中的一个工作项准备“冻结”的待确认操作（仅项目负责人）；需用户确认后生效。冻结后工作项仍可见，但除评论和解冻外的修改都会被拒绝（ISSUE_FROZEN）。须给出原因。',
+        inputSchema: freezeIssueToolInputSchema,
+        available: (actor, scope) => projectAvailable(work, actor, scope, true),
+        execute: async (context, input) => {
+          const { data } = await requireToolProject(work, context, true);
+          const parsed = freezeIssueToolInputSchema.parse(input);
+          await requireScopedIssue(work, context, data.projectId, parsed.issueId);
+          await context.bindTarget(workResourceRef('project', data.projectId));
+          return prepareAgentCommand(commands, context, 'work.freeze_issue', { issueId: parsed.issueId, freeze: { version: parsed.version, reason: parsed.reason } });
+        },
+      },
+      {
+        name: 'work_unfreeze_issue',
+        contractVersion: CONTRACT_VERSION,
+        risk: 'direct',
+        action: 'unfreeze_issue',
+        scopes: [PROJECT_SCOPE],
+        description: '解冻当前项目中一个已冻结的工作项（仅项目负责人），之后可以照常修改。可撤销。',
+        inputSchema: issueVersionToolInputSchema,
+        available: (actor, scope) => projectAvailable(work, actor, scope, true),
+        execute: async (context, input) => {
+          const { data } = await requireToolProject(work, context, true);
+          const parsed = issueVersionToolInputSchema.parse(input);
+          await requireScopedIssue(work, context, data.projectId, parsed.issueId);
+          await context.bindTarget(workResourceRef('project', data.projectId));
+          const { result: issue, activity } = await runAgentCommand<IssueView>(commands, context, 'work.unfreeze_issue', {
+            issueId: parsed.issueId, unfreeze: { version: parsed.version },
+          });
+          await recordIssueResults(context, work, [issue], { manager: true });
+          return { ...issue, activity };
+        },
+      },
+      {
+        name: 'work_copy_issue',
+        contractVersion: CONTRACT_VERSION,
+        risk: 'direct',
+        action: 'copy_issue',
+        scopes: [PROJECT_SCOPE],
+        description: '复制当前项目中的一个工作项：复制标题、描述、验收标准、类型、优先级、标签和模块，放在同一父项下；不复制人员、日期和历史。可选同时复制未取消的子项并保持层级。建单规则同 work_create_issue（成员复制的进入待分诊）。可撤销（撤销即终止副本）。',
+        inputSchema: copyIssueToolInputSchema,
+        available: (actor, scope) => projectAvailable(work, actor, scope, false),
+        execute: async (context, input) => {
+          const { data, authorization } = await requireToolProject(work, context, false);
+          const parsed = copyIssueToolInputSchema.parse(input);
+          await requireScopedIssue(work, context, data.projectId, parsed.issueId);
+          await context.bindTarget(workResourceRef('project', data.projectId));
+          const { result, activity } = await runAgentCommand<{ issue: IssueView; childCount: number }>(commands, context, 'work.copy_issue', {
+            issueId: parsed.issueId, copy: { ...(parsed.title ? { title: parsed.title } : {}), includeChildren: parsed.includeChildren ?? false },
+          });
+          await recordIssueResults(context, work, [result.issue], { manager: authorization.membership.role === 'manager' });
+          return { ...result.issue, copiedChildren: result.childCount, activity };
+        },
+      },
+      {
+        name: 'work_watch_issue',
+        contractVersion: CONTRACT_VERSION,
+        risk: 'direct',
+        action: 'watch_issue',
+        scopes: [PROJECT_SCOPE],
+        description: '以用户本人关注或取消关注一个工作项。关注后会收到它的状态变化和新评论通知；创建人、负责人、当前处理人默认关注，也可以取消。可撤销。',
+        inputSchema: watchIssueToolInputSchema,
+        available: (actor, scope) => projectAvailable(work, actor, scope, false),
+        execute: async (context, input) => {
+          const { data } = await requireToolProject(work, context, false);
+          const parsed = watchIssueToolInputSchema.parse(input);
+          await requireScopedIssue(work, context, data.projectId, parsed.issueId);
+          await context.bindTarget(workResourceRef('project', data.projectId));
+          const { result, activity } = await runAgentCommand(commands, context, parsed.watching ? 'work.watch_issue' : 'work.unwatch_issue', { issueId: parsed.issueId });
+          return { watch: result, activity };
+        },
+      },
+      {
+        name: 'work_nudge_handler',
+        contractVersion: CONTRACT_VERSION,
+        risk: 'direct',
+        action: 'nudge_handler',
+        scopes: [PROJECT_SCOPE],
+        description: '以用户本人名义催办工作项的当前处理人（没有处理人时为负责人），通过站内和飞书通知，附上一句话。同一人对同一工作项 24 小时内只能催一次（ISSUE_NUDGE_TOO_SOON）。消息发出后不能撤回：请先替用户起草 message（简短、礼貌、说清需要什么），给用户看过并同意后再调用。',
+        inputSchema: nudgeHandlerToolInputSchema,
+        available: (actor, scope) => projectAvailable(work, actor, scope, false),
+        execute: async (context, input) => {
+          const { data } = await requireToolProject(work, context, false);
+          const parsed = nudgeHandlerToolInputSchema.parse(input);
+          await requireScopedIssue(work, context, data.projectId, parsed.issueId);
+          await context.bindTarget(workResourceRef('project', data.projectId));
+          const { result, activity } = await runAgentCommand(commands, context, 'work.nudge_handler', {
+            issueId: parsed.issueId, nudge: { message: parsed.message ?? '' },
+          });
+          return { nudge: result, activity };
         },
       },
       {

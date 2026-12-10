@@ -27,7 +27,7 @@ function LoginScreen() {
     setError(null);
     setStarting(true);
     try {
-      await api.beginFeishuLogin();
+      await api.beginFeishuLogin(`${window.location.pathname}${window.location.search}`);
     } catch (reason) {
       setStarting(false);
       setError(reason instanceof Error ? reason.message : "无法启动飞书授权");

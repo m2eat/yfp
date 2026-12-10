@@ -12,7 +12,7 @@ import { z } from 'zod';
 import type { AgentContributionRegistry } from './agent-contributions.js';
 import { agentScopeKind } from './agent.js';
 import { commandToolAvailable, commandToolEntries, invokeCommandTool, type CommandToolEntry } from './command-tools.js';
-import type { CommandBus, CommandToolCall, CommandVia } from './commands.js';
+import type { CommandBus, CommandToolCall, ToolVia } from './commands.js';
 import { DomainError } from './errors.js';
 
 /**
@@ -21,7 +21,7 @@ import { DomainError } from './errors.js';
  * are not offered here: they depend on the built-in Agent's run.
  */
 
-/** A channel through which tools are called. F1.5 adds `mcp` to the policy's channels. */
+/** A channel through which tools are called: the Agent policy's channels, including `mcp`. */
 export type ToolChannel = AgentChannel;
 
 export type CatalogTool = {
@@ -34,8 +34,8 @@ export type CatalogTool = {
 
 /** Hooks a channel may supply for a call; without them the call records nothing beyond its command activity. */
 export type CatalogCallOptions = {
-  /** The run the activity (or pending confirmation) is attributed to. F1.5 widens this to its own `via`. */
-  via: Extract<CommandVia, { kind: 'agent' }>;
+  /** The run (or MCP client) the activity or pending confirmation is attributed to. */
+  via: ToolVia;
   checkpoint?: () => Promise<void>;
   emit?: (type: string, payload: Record<string, unknown>) => Promise<void>;
   recordSources?: (refs: AssistantSourceRef[]) => Promise<void>;
@@ -63,6 +63,16 @@ export class CommandToolCatalog {
       scopes: entry.scopes,
       inputSchema: z.toJSONSchema(entry.inputSchema) as Record<string, unknown>,
     }));
+  }
+
+  /** A generated tool's own declaration — scopes, risk and input schema — without checking who may use it. */
+  describe(name: string): CatalogTool | null {
+    const entry = commandToolEntries(this.commands).find(candidate => candidate.name === name);
+    if (!entry) return null;
+    return {
+      name: entry.name, description: entry.description, risk: entry.risk, scopes: entry.scopes,
+      inputSchema: z.toJSONSchema(entry.inputSchema) as Record<string, unknown>,
+    };
   }
 
   /**

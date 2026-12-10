@@ -179,6 +179,14 @@
     "./command-tool-catalog": {
       "types": "./dist/command-tool-catalog.d.ts",
       "default": "./dist/command-tool-catalog.js"
+    },
+    "./access-tokens": {
+      "types": "./dist/access-tokens.d.ts",
+      "default": "./dist/access-tokens.js"
+    },
+    "./mcp": {
+      "types": "./dist/mcp.d.ts",
+      "default": "./dist/mcp.js"
     }
   },
   "scripts": {

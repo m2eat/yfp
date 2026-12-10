@@ -17,6 +17,12 @@ export class CommandsController {
     return this.commands.listActivities(this.auth.requireActor(request), { limit: limitSchema.parse(limit), ...(run ? { runId: run } : {}) });
   }
 
+  /** One of the person's own activities, such as the confirmation an external Agent linked them to. */
+  @Get('activities/:activityId')
+  get(@Req() request: Request, @Param('activityId') activityId: unknown) {
+    return this.commands.getActivity(this.auth.requireActor(request), idSchema.parse(activityId));
+  }
+
   @Post('activities/:activityId/confirm')
   @HttpCode(200)
   async confirm(@Req() request: Request, @Param('activityId') activityId: unknown) {

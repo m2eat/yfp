@@ -173,7 +173,7 @@ type OutboundWebhookInput = { name: string; url: string; eventTypes: string[]; e
 
 export type AuditEntryView = {
   id: string; at: string; actorId: string; actorName: string; source: "audit" | "command"; action: string; summary: string;
-  via: "ui" | "agent" | "automation" | null; runId: string | null; entityId: string | null; details: Record<string, unknown>;
+  via: "ui" | "agent" | "automation" | "mcp" | null; client: string | null; runId: string | null; entityId: string | null; details: Record<string, unknown>;
 };
 
 export type IssueImportResult = {
@@ -187,8 +187,10 @@ export type IssueImportResult = {
 export const api = {
   session: () => request<SessionView>("/session"),
 
-  async beginFeishuLogin(): Promise<never> {
-    const response = await fetch(endpoint("/auth/feishu/start"), {
+  /** Signs in with Feishu; `returnTo` is a path on this site to come back to, such as an external Agent's consent page. */
+  async beginFeishuLogin(returnTo?: string): Promise<never> {
+    const start = returnTo && returnTo !== "/" ? `/auth/feishu/start?${new URLSearchParams({ returnTo })}` : "/auth/feishu/start";
+    const response = await fetch(endpoint(start), {
       credentials: "include",
       redirect: "manual",
     });

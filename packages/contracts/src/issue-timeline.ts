@@ -78,7 +78,7 @@ export type IssueActivityStatusChange = IssueStatusChangeView & {
 };
 /** A recorded command about the work item. */
 export type IssueActivityCommand = {
-  id: string; command: string; via: CommandVia; actorId: string; actorName: string; summary: string; createdAt: string; undoneAt: string | null;
+  id: string; command: string; via: CommandVia; client: string | null; actorId: string; actorName: string; summary: string; createdAt: string; undoneAt: string | null;
 };
 /** `GET /issues/:id/activity`: the status history and the recorded operations on a work item, newest first. */
 export type IssueActivityView = { issueId: string; statusChanges: IssueActivityStatusChange[]; commands: IssueActivityCommand[] };

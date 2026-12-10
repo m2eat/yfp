@@ -291,7 +291,7 @@ export function createWorkCommands(runtime: Runtime, work: WorkService, collabor
     },
     async execute(actor, input, via) {
       const issue = await work.transitionIssue(
-        actor, input.issueId, input.transition, via.kind === 'agent' ? via.run : undefined, via.kind === 'automation' ? 'automation' : undefined,
+        actor, input.issueId, input.transition, via.kind === 'agent' ? via.run : undefined, via.kind === 'automation' || via.kind === 'mcp' ? via.kind : undefined,
       );
       const cascade = input.transition.cascadeChildren ? '，并取消其未结束的子项' : '';
       const why = input.transition.status === 'cancelled' ? cancellationText(input.transition.cancellation) : '';
@@ -576,7 +576,7 @@ export function createWorkCommands(runtime: Runtime, work: WorkService, collabor
     async execute(actor, input, via) {
       const before = await work.getIssue(actor, input.issueId);
       const moved = await work.moveIssueStatus(
-        actor, input.issueId, input.move, via.kind === 'agent' ? via.run : undefined, via.kind === 'automation' ? { via: 'automation' } : {},
+        actor, input.issueId, input.move, via.kind === 'agent' ? via.run : undefined, via.kind === 'automation' || via.kind === 'mcp' ? { via: via.kind } : {},
       );
       const target = (await work.listStatuses(actor, moved.projectId)).find(status => status.id === moved.statusId);
       return {

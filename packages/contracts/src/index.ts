@@ -693,3 +693,4 @@ export * from './views.js';
 export * from './issue-timeline.js';
 export * from './project-overview.js';
 export * from './deliverables.js';
+export * from './connections.js';

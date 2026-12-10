@@ -17,7 +17,7 @@ export type AuditQuery = z.input<typeof auditQuerySchema>;
 export type AuditEntryView = {
   id: string; at: string; actorId: string; actorName: string;
   source: 'audit' | 'command'; action: string; summary: string;
-  via: 'ui' | 'agent' | 'automation' | null; runId: string | null; entityId: string | null; details: Record<string, unknown>;
+  via: 'ui' | 'agent' | 'automation' | 'mcp' | null; client: string | null; runId: string | null; entityId: string | null; details: Record<string, unknown>;
 };
 
 /**
@@ -54,12 +54,12 @@ export class AuditSearchService {
     const entries: AuditEntryView[] = [
       ...audits.map(row => ({
         id: row.id, at: row.createdAt, actorId: row.actorId, actorName: names.get(row.actorId) ?? '未知人员', source: 'audit' as const,
-        action: row.action, summary: row.action, via: null, runId: null, entityId: row.entityId, details: row.details,
+        action: row.action, summary: row.action, via: null, client: null, runId: null, entityId: row.entityId, details: row.details,
       })),
       ...commands.map(row => ({
         id: row.id, at: row.createdAt, actorId: row.actorId, actorName: names.get(row.actorId) ?? '未知人员', source: 'command' as const,
         action: row.command, summary: `${row.summary}${row.status !== 'executed' ? `（${row.status}）` : ''}${row.undoneAt ? '（已撤销）' : ''}`,
-        via: row.via, runId: row.runId, entityId: row.subject.id, details: { subject: row.subject, status: row.status },
+        via: row.via, client: row.clientName, runId: row.runId, entityId: row.subject.id, details: { subject: row.subject, status: row.status },
       })),
     ];
     return entries.sort((left, right) => Date.parse(right.at) - Date.parse(left.at)).slice(0, query.limit);

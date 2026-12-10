@@ -22,6 +22,8 @@ import { AgentManagementService } from './agent-management.js';
 import { createWorkManagementCheckingContribution } from './agent-management-work.js';
 import { createManagementAgentContribution, createManagementQueries } from './agent-management-contribution.js';
 import { AuthService } from './auth.js';
+import { AccessTokenService, validOrigin } from './access-tokens.js';
+import { McpService } from './mcp.js';
 import { CommandBus } from './commands.js';
 import { createWorkCommands } from './work-commands.js';
 import { createViewCommands } from './view-commands.js';
@@ -79,6 +81,10 @@ import { FeishuDocumentMetadataResolver } from './feishu-document-metadata.js';
 export type BackendServices = {
   /** Command-generated tools for external channels (F1.5's MCP server). */
   commandTools: CommandToolCatalog;
+  /** Access tokens and OAuth for external Agents (F1.5). */
+  accessTokens: AccessTokenService;
+  /** The MCP server's tools (F1.5). */
+  mcp: McpService;
   auth: AuthService;
   authorization: AuthorizationService;
   tenantModules: TenantModuleService;
@@ -115,7 +121,7 @@ export type BackendServices = {
 export type BackendServiceKey = keyof BackendServices;
 export type BackendHttpContribution =
   | 'auth' | 'authorization' | 'tenantModules' | 'resources' | 'models' | 'work' | 'administration' | 'collaboration'
-  | 'integrations' | 'notifications' | 'reports' | 'reportNotifications' | 'agent' | 'management' | 'commands';
+  | 'integrations' | 'notifications' | 'reports' | 'reportNotifications' | 'agent' | 'management' | 'commands' | 'mcp' | 'connections';
 export type BackendServiceResolver = <K extends BackendServiceKey>(key: K) => BackendServices[K];
 type BackendWorker = ModuleJobWorkerDefinition & { schedule?: { cron: string; tz: string } };
 type ModuleMetadata = Pick<ModuleDeploymentManifest['modules'][number], 'id' | 'version' | 'contractVersion' | 'protected'>;
@@ -139,7 +145,7 @@ export type BackendOptions = {
 
 const httpContributions = [
   'auth', 'authorization', 'tenantModules', 'resources', 'models', 'work', 'administration', 'collaboration', 'integrations',
-  'notifications', 'reports', 'reportNotifications', 'agent', 'management', 'commands',
+  'notifications', 'reports', 'reportNotifications', 'agent', 'management', 'commands', 'mcp', 'connections',
 ] as const satisfies readonly BackendHttpContribution[];
 
 const roles: readonly AuthorizationRoleDeclaration[] = [
@@ -371,7 +377,11 @@ export function createBackend(runtime: Runtime, options: BackendOptions = {}): B
   commands.register(createIdentityQueries(runtime, organizationDirectory));
   const auth = new AuthService(runtime);
   auth.setAccess(access, agentPolicy);
+  const appOrigin = () => validOrigin(process.env.APP_ORIGIN);
+  const commandTools = new CommandToolCatalog(commands, agentRegistry, agentPolicy);
   Object.assign(services, {
+    accessTokens: new AccessTokenService(runtime, appOrigin),
+    mcp: new McpService(runtime, commandTools, agentPolicy, work, appOrigin),
     auth,
     authorization: new AuthorizationService(runtime, createAuthorizationRegistry(get), get),
     tenantModules: new TenantModuleService(runtime, runtime.moduleManifest, externalOperations),
@@ -394,7 +404,7 @@ export function createBackend(runtime: Runtime, options: BackendOptions = {}): B
     reports, reportNotifications, agent, management, commands, feishuBot, dailyDigest,
     agentFiles: new AgentFileService(runtime),
     views,
-    commandTools: new CommandToolCatalog(commands, agentRegistry, agentPolicy),
+    commandTools,
   } satisfies BackendServices);
 
   externalOperations.setOutcomeProjector('notification_delivery', notifications.settleExternalOperation);

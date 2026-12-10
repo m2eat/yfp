@@ -1,6 +1,6 @@
 import type { Actor, AgentRiskLevel, AssistantScope, AssistantSourceRef, CommandActivityView, ResourceRef } from '@yfp/contracts';
 import { commandActivities, type Runtime } from '@yfp/database';
-import { and, desc, eq, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import type { z } from 'zod';
 import { DomainError } from './errors.js';
 import { recordDomainEvent } from './domain-events.js';
@@ -24,10 +24,22 @@ async function recordCommandEvent(
 import { tenantTransaction, withTenantInvocation, type ModuleTransaction } from './tenant-transaction.js';
 
 /**
- * Who asked for the command: a person in the UI, the Agent on their behalf, or one of their automations. An automation
- * runs as its owner, with the owner's current qualifications, and only direct commands.
+ * Who asked for the command: a person in the UI, the Agent on their behalf, one of their automations, or an external
+ * Agent connected through MCP with one of their access tokens. An automation runs as its owner, with the owner's
+ * current qualifications, and only direct commands. MCP is governed like the built-in Agent: confirm commands are only
+ * prepared, and its direct executions are undoable on the same terms.
  */
-export type CommandVia = { kind: 'ui' } | { kind: 'agent'; run: { id: string; token: string } } | { kind: 'automation'; automationId: string };
+export type CommandVia =
+  | { kind: 'ui' }
+  | { kind: 'agent'; run: { id: string; token: string } }
+  | { kind: 'automation'; automationId: string }
+  | { kind: 'mcp'; client: McpClientRef };
+
+/** The external client an MCP call came from: the access token it used and the client's name. */
+export type McpClientRef = { tokenId: string; name: string };
+
+/** A caller acting on the person's behalf through tools, whose confirm commands are prepared rather than run. */
+export type ToolVia = Extract<CommandVia, { kind: 'agent' | 'mcp' }>;
 
 export type CommandOutcome<O> = {
   result: O;
@@ -54,8 +66,8 @@ export type CommandOutcomeItem = { command: string; subject: ResourceRef; summar
 export type CommandToolCall = {
   actor: Actor;
   scope: AssistantScope;
-  /** How the command is attributed; prepared confirmations and undo belong to this run. */
-  via: Extract<CommandVia, { kind: 'agent' }>;
+  /** How the command is attributed; prepared confirmations and undo belong to this run (or MCP client). */
+  via: ToolVia;
   checkpoint(): Promise<void>;
   emit(type: string, payload: Record<string, unknown>): Promise<void>;
   /** Evidence the answer rests on, re-authorized before it reaches the model again. */
@@ -201,7 +213,7 @@ export class CommandBus {
     const definition = this.definition(name);
     if (definition.risk === 'read') throw new DomainError(409, 'COMMAND_IS_QUERY', `命令 ${name} 是查询，没有可记录的执行`);
     const input = definition.input.parse(rawInput);
-    if (via.kind === 'agent' && (definition.risk !== 'direct' || agentConfirms(definition, input))) {
+    if ((via.kind === 'agent' || via.kind === 'mcp') && (definition.risk !== 'direct' || agentConfirms(definition, input))) {
       throw new DomainError(409, 'COMMAND_CONFIRMATION_REQUIRED', '该操作需要用户确认后才能执行');
     }
     if (via.kind === 'automation' && definition.risk !== 'direct') {
@@ -209,11 +221,11 @@ export class CommandBus {
     }
     return withTenantInvocation(this.runtime, actor, definition.owner, `command.${name}`, async () => {
       const outcome = await definition.execute(actor, input, via) as CommandOutcome<O>;
-      const undo = definition.risk === 'direct' && definition.undo && via.kind === 'agent' ? outcome.undo ?? null : null;
+      const undo = definition.risk === 'direct' && definition.undo && (via.kind === 'agent' || via.kind === 'mcp') ? outcome.undo ?? null : null;
       return tenantTransaction(this.runtime, actor, definition.owner, `command.${name}.record`, async tx => {
         const [row] = await tx.insert(commandActivities).values({
           tenantId: actor.tenantId, actorId: actor.personId, command: name,
-          via: via.kind, runId: via.kind === 'agent' ? via.run.id : null,
+          via: via.kind, runId: via.kind === 'agent' ? via.run.id : null, ...clientColumns(via),
           subject: outcome.subject, summary: outcome.summary, undo,
         }).returning();
         if (outcome.items) await this.recordItems(tx, actor, outcome.items, row!, via.kind, {});
@@ -223,8 +235,8 @@ export class CommandBus {
     });
   }
 
-  /** Records an agent-prepared confirmation without changing business facts. */
-  async prepare(actor: Actor, name: string, rawInput: unknown, via: Extract<CommandVia, { kind: 'agent' }>): Promise<CommandActivityView> {
+  /** Records an Agent- or MCP-prepared confirmation without changing business facts. */
+  async prepare(actor: Actor, name: string, rawInput: unknown, via: ToolVia): Promise<CommandActivityView> {
     const definition = this.definition(name);
     const input = definition.input.parse(rawInput) as Record<string, unknown>;
     if (definition.risk === 'read' || (definition.risk !== 'confirm' && !agentConfirms(definition, input))) {
@@ -233,7 +245,8 @@ export class CommandBus {
     const preview = definition.risk === 'confirm' ? await definition.preview(actor, input) : await definition.agentConfirm!.preview(actor, input);
     return tenantTransaction(this.runtime, actor, definition.owner, `command.${name}.prepare`, async tx => {
       const [row] = await tx.insert(commandActivities).values({
-        tenantId: actor.tenantId, actorId: actor.personId, command: name, via: 'agent', runId: via.run.id,
+        tenantId: actor.tenantId, actorId: actor.personId, command: name, via: via.kind,
+        runId: via.kind === 'agent' ? via.run.id : null, ...clientColumns(via),
         status: 'pending', subject: preview.subject, summary: preview.summary, input,
         expiresAt: new Date(Date.now() + CONFIRMATION_TTL_MS).toISOString(),
       }).returning();
@@ -291,7 +304,18 @@ export class CommandBus {
     });
   }
 
-  /** Undoes the actor's latest agent direct execution; any other activity is refused. */
+  /** One of the actor's own activities, such as a confirmation an external Agent links the person to. */
+  async getActivity(actor: Actor, activityId: string): Promise<CommandActivityView> {
+    return this.runtime.db.transaction(async tx => {
+      const [row] = await tx.select().from(commandActivities).where(and(
+        eq(commandActivities.tenantId, actor.tenantId), eq(commandActivities.id, activityId), eq(commandActivities.actorId, actor.personId),
+      ));
+      if (!row) throw new DomainError(404, 'COMMAND_ACTIVITY_NOT_FOUND', '操作记录不存在');
+      return toView(row, row.id === await this.latestUndoableId(tx, actor));
+    });
+  }
+
+  /** Undoes the actor's latest Agent or MCP direct execution; any other activity is refused. */
   async undo(actor: Actor, activityId: string): Promise<CommandActivityView> {
     return tenantTransaction(this.runtime, actor, 'identity', 'command.undo', async tx => {
       const [row] = await tx.select().from(commandActivities).where(and(
@@ -301,7 +325,7 @@ export class CommandBus {
       if (row.undoneAt) throw new DomainError(409, 'COMMAND_ALREADY_UNDONE', '该操作已经撤销');
       if (!row.undo) throw new DomainError(409, 'COMMAND_NOT_UNDOABLE', '该操作不支持撤销');
       if (await this.latestUndoableId(tx, actor) !== row.id) {
-        throw new DomainError(409, 'COMMAND_UNDO_NOT_LATEST', '只能撤销最近一次由 Agent 执行的操作');
+        throw new DomainError(409, 'COMMAND_UNDO_NOT_LATEST', '只能撤销最近一次由 Agent（含外部 Agent）执行的操作');
       }
       const definition = this.definition(row.command);
       if (definition.risk !== 'direct' || !definition.undo) throw new DomainError(409, 'COMMAND_NOT_UNDOABLE', '该操作不支持撤销');
@@ -329,7 +353,8 @@ export class CommandBus {
     if (items.length === 0) return;
     const rows = await tx.insert(commandActivities).values(items.map(item => ({
       tenantId: actor.tenantId, actorId: actor.personId, command: item.command, via,
-      runId: via === 'agent' ? batch.runId : null, subject: item.subject, summary: item.summary, decidedAt: batch.decidedAt,
+      runId: via === 'agent' ? batch.runId : null,
+      clientName: via === 'mcp' ? batch.clientName : null, accessTokenId: via === 'mcp' ? batch.accessTokenId : null, subject: item.subject, summary: item.summary, decidedAt: batch.decidedAt,
     }))).returning();
     for (const [index, item] of items.entries()) {
       await recordCommandEvent(tx, actor, item.command, via, item, rows[index]!.id, { ...extra, batchActivityId: batch.id });
@@ -347,14 +372,18 @@ export class CommandBus {
   }
 
   private async latestUndoableId(tx: ModuleTransaction | Runtime['db'], actor: Actor): Promise<string | null> {
-    // Single-step undo: only the most recent executed agent activity of any kind can qualify.
+    // Single-step undo: only the most recent executed Agent or MCP activity of any kind can qualify.
     const [latest] = await tx.select({ id: commandActivities.id, undo: commandActivities.undo, undoneAt: commandActivities.undoneAt })
       .from(commandActivities).where(and(
         eq(commandActivities.tenantId, actor.tenantId), eq(commandActivities.actorId, actor.personId),
-        eq(commandActivities.via, 'agent'), eq(commandActivities.status, 'executed'),
+        inArray(commandActivities.via, ['agent', 'mcp']), eq(commandActivities.status, 'executed'),
       )).orderBy(desc(effectiveAt), desc(commandActivities.id)).limit(1);
     return latest && latest.undo && !latest.undoneAt ? latest.id : null;
   }
+}
+
+function clientColumns(via: CommandVia): { clientName: string | null; accessTokenId: string | null } {
+  return via.kind === 'mcp' ? { clientName: via.client.name, accessTokenId: via.client.tokenId } : { clientName: null, accessTokenId: null };
 }
 
 /** Whether a direct command must be confirmed when the Agent asks for it with this input. */
@@ -369,7 +398,7 @@ function isExpired(row: ActivityRow): boolean {
 
 function toView(row: ActivityRow, undoable: boolean): CommandActivityView {
   return {
-    id: row.id, command: row.command, via: row.via,
+    id: row.id, command: row.command, via: row.via, client: row.clientName,
     status: row.status === 'pending' && isExpired(row) ? 'expired' : row.status,
     runId: row.runId, subject: row.subject, summary: row.summary,
     undoable, undoneAt: row.undoneAt, expiresAt: row.expiresAt, decidedAt: row.decidedAt, createdAt: row.createdAt,

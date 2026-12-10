@@ -74,7 +74,8 @@ export type AccessRoleUpdateInput = z.input<typeof accessRoleUpdateInputSchema>;
 
 export const agentRiskLevelSchema = z.enum(['read', 'direct', 'confirm']);
 export const agentScopeKindSchema = z.enum(['personal', 'project', 'team']);
-export const agentChannelSchema = z.enum(['web', 'feishu']);
+/** `mcp`: external Agents connected through the MCP server with the person's token (F1.5). */
+export const agentChannelSchema = z.enum(['web', 'feishu', 'mcp']);
 /** Tool areas; a tool's name starts with its area (`work_…`, `reports_…`). */
 export const agentToolDomainSchema = z.enum(['identity', 'work', 'reports', 'management', 'feishu', 'agent']);
 export type AgentRiskLevel = z.infer<typeof agentRiskLevelSchema>;
@@ -97,7 +98,7 @@ export const agentPolicyInputSchema = z.object({
   scopes: z.array(agentScopeKindSchema).min(1).max(3),
   toolDomains: z.array(agentToolDomainSchema).max(10),
   maxRisk: agentRiskLevelSchema,
-  channels: z.array(agentChannelSchema).max(2),
+  channels: z.array(agentChannelSchema).max(3),
   allowAutomation: z.boolean(),
 }).strict();
 export type AgentPolicyInput = z.input<typeof agentPolicyInputSchema>;

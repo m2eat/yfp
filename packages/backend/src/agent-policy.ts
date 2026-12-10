@@ -12,7 +12,7 @@ import {
   type AgentUsageView,
   type EffectiveAgentPolicyView,
 } from '@yfp/contracts';
-import { agentPolicies, agentRunLinks, assistantModels, auditEvents, people, runs, tenants, type Runtime } from '@yfp/database';
+import { agentPolicies, agentRunLinks, assistantModels, auditEvents, mcpToolCalls, people, runs, tenants, type Runtime } from '@yfp/database';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { EVERYONE_ROLE, type AccessService } from './access.js';
 import { DomainError } from './errors.js';
@@ -125,7 +125,11 @@ export class AgentPolicyService {
     };
   }
 
-  /** Runs started today and this month (interactive runs; background tasks count toward cost only), in the tenant's time zone. */
+  /**
+   * Runs started today and this month (interactive runs; background tasks count toward cost only), in the tenant's time
+   * zone. MCP tool calls that change work or prepare a confirmation each count as one run; MCP reads and the MCP
+   * channel itself have no model cost.
+   */
   async usage(actor: Actor, db: Executor = moduleReadDatabase(this.runtime)): Promise<AgentUsageView> {
     const [tenant] = await db.select({ timezone: tenants.timezone }).from(tenants).where(eq(tenants.id, actor.tenantId));
     const zone = tenant?.timezone ?? 'Asia/Shanghai';
@@ -140,9 +144,16 @@ export class AgentPolicyService {
     }).from(runs)
       .innerJoin(agentRunLinks, and(eq(agentRunLinks.tenantId, runs.tenantId), eq(agentRunLinks.runId, runs.id)))
       .where(and(eq(runs.tenantId, actor.tenantId), eq(runs.actorId, actor.personId), sql`${runs.createdAt} >= ${monthStart}`));
+    const [mcp] = await db.select({
+      today: sql<number>`count(*) filter (where ${mcpToolCalls.createdAt} >= ${dayStart})`,
+      month: sql<number>`count(*)`,
+    }).from(mcpToolCalls).where(and(
+      eq(mcpToolCalls.tenantId, actor.tenantId), eq(mcpToolCalls.personId, actor.personId), eq(mcpToolCalls.counted, true),
+      sql`${mcpToolCalls.createdAt} >= ${monthStart}`,
+    ));
     return {
-      todayRuns: Number(row?.todayRuns ?? 0),
-      monthRuns: Number(row?.monthRuns ?? 0),
+      todayRuns: Number(row?.todayRuns ?? 0) + Number(mcp?.today ?? 0),
+      monthRuns: Number(row?.monthRuns ?? 0) + Number(mcp?.month ?? 0),
       todayCostUsd: Number(row?.todayCost ?? 0),
       monthCostUsd: Number(row?.monthCost ?? 0),
     };
@@ -186,9 +197,24 @@ export class AgentPolicyService {
       ))
       .groupBy(runs.actorId, people.name)
       .orderBy(sql`3 desc`);
-    return rows.map(row => ({
-      personId: row.personId, name: row.name, runs: Number(row.runs), costUsd: Number(row.costUsd),
-      lastRunAt: row.lastRunAt ? new Date(row.lastRunAt).toISOString() : null,
+    const mcpRows = await db.select({
+      personId: mcpToolCalls.personId, name: people.name, calls: sql<number>`count(*)`, lastAt: sql<string | null>`max(${mcpToolCalls.createdAt})`,
+    }).from(mcpToolCalls)
+      .innerJoin(people, and(eq(people.tenantId, mcpToolCalls.tenantId), eq(people.id, mcpToolCalls.personId)))
+      .where(and(
+        eq(mcpToolCalls.tenantId, actor.tenantId), eq(mcpToolCalls.counted, true),
+        sql`${mcpToolCalls.createdAt} >= (date_trunc('month', now() at time zone ${zone}) at time zone ${zone})`,
+        visible === 'all' ? undefined : inArray(mcpToolCalls.personId, visible),
+      ))
+      .groupBy(mcpToolCalls.personId, people.name);
+    const latest = (left: string | null, right: string | null) => !left ? right : !right ? left : Date.parse(left) >= Date.parse(right) ? left : right;
+    const merged = new Map(rows.map(row => [row.personId, { personId: row.personId, name: row.name, runs: Number(row.runs), costUsd: Number(row.costUsd), lastRunAt: row.lastRunAt }]));
+    for (const row of mcpRows) {
+      const current = merged.get(row.personId) ?? { personId: row.personId, name: row.name, runs: 0, costUsd: 0, lastRunAt: null };
+      merged.set(row.personId, { ...current, runs: current.runs + Number(row.calls), lastRunAt: latest(current.lastRunAt, row.lastAt) });
+    }
+    return [...merged.values()].sort((left, right) => right.runs - left.runs).map(row => ({
+      ...row, lastRunAt: row.lastRunAt ? new Date(row.lastRunAt).toISOString() : null,
     }));
   }
 

@@ -4,9 +4,10 @@ import { issueCancelReasonLabels, type IssueActivityStatusChange, type StatusCha
 
 import { EmptyPanel, ErrorPanel, LoadingPanel } from "@/components/states";
 import { formatDateTime } from "@/lib/format";
+import { viaLabel } from "@/lib/via-label";
 import { workApi } from "@/lib/work-api";
 
-const viaLabels: Record<StatusChangeVia, string | null> = { ui: null, agent: "由 Agent", automation: "自动化", webhook: "代码平台", system: "系统" };
+const viaLabels: Record<StatusChangeVia, string | null> = { ui: null, agent: "由 Agent", automation: "自动化", mcp: "经由 MCP", webhook: "代码平台", system: "系统" };
 
 function StatusChangeEntry({ change }: { change: IssueActivityStatusChange }) {
   const via = viaLabels[change.via];
@@ -44,7 +45,7 @@ export function IssueActivityLog({ issueId, version }: { issueId: string; versio
         <div className="issue-activity__head">
           <time dateTime={command.createdAt}>{formatDateTime(command.createdAt)}</time>
           <span>{command.actorName || "成员"}</span>
-          {command.via === "agent" ? <Tag size="small" type="light">由 Agent</Tag> : command.via === "automation" ? <Tag size="small" type="light">自动化</Tag> : null}
+          {command.via === "ui" ? null : <Tag size="small" type="light">{command.via === "agent" ? "由 Agent" : viaLabel(command.via, command.client)}</Tag>}
           {command.undoneAt ? <Tag color="grey" size="small" type="light">已撤销</Tag> : null}
         </div>
         <div>{command.summary}</div>

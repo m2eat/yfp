@@ -44,7 +44,7 @@ export const moveIssueStatusInputSchema = z.object({
 
 export type MoveIssueStatusInput = z.input<typeof moveIssueStatusInputSchema>;
 
-export type StatusChangeVia = 'ui' | 'agent' | 'automation' | 'webhook' | 'system';
+export type StatusChangeVia = 'ui' | 'agent' | 'automation' | 'mcp' | 'webhook' | 'system';
 export type IssueStatusChangeView = {
   id: string; issueId: string; fromStatusId: string | null; toStatusId: string; fromStage: IssueStatus | null; toStage: IssueStatus;
   actorId: string; via: StatusChangeVia; runId: string | null; note: string | null; createdAt: string;

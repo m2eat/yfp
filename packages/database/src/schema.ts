@@ -489,7 +489,7 @@ export const issueStatusChanges = pgTable('issue_status_changes', {
   foreignKey({ columns: [t.tenantId, t.fromStatusId], foreignColumns: [projectStatuses.tenantId, projectStatuses.id] }).onDelete('cascade'),
   foreignKey({ columns: [t.tenantId, t.toStatusId], foreignColumns: [projectStatuses.tenantId, projectStatuses.id] }).onDelete('cascade'),
   foreignKey({ columns: [t.tenantId, t.actorId], foreignColumns: [people.tenantId, people.id] }),
-  check('issue_status_change_via', sql`${t.via} in ('ui','agent','automation','webhook','system')`),
+  check('issue_status_change_via', sql`${t.via} in ('ui','agent','automation','mcp','webhook','system')`),
   check('issue_status_change_from', sql`(${t.fromStatusId} is null) = (${t.fromStage} is null)`),
   check('issue_status_change_note', sql`${t.note} is null or char_length(${t.note}) <= 2000`),
   index('issue_status_changes_issue_idx').on(t.tenantId, t.issueId, t.createdAt),

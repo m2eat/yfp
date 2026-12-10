@@ -23,6 +23,8 @@ import { tenantTransaction, readModuleAvailability } from './tenant-transaction.
 
 const SESSION_COOKIE = 'yfp_session';
 const OAUTH_STATE_COOKIE = 'yfp_oauth_state';
+/** Where to land after signing in, such as the consent page an external Agent sent the person to. */
+const RETURN_TO_COOKIE = 'yfp_return_to';
 const SESSION_LIFETIME_MS = 8 * 60 * 60 * 1000;
 const OAUTH_STATE_LIFETIME_MS = 10 * 60 * 1000;
 
@@ -40,8 +42,8 @@ const oauthUserResponseSchema = z.object({
 
 export type SessionAuthentication = { actor: Actor; csrfToken: string };
 export type AuthenticatedRequest = { headers: unknown; auth?: SessionAuthentication };
-export type OAuthStart = { authorizationUrl: string; stateCookie: string };
-export type OAuthCompletion = { sessionCookie: string; clearStateCookie: string; redirectUrl: string };
+export type OAuthStart = { authorizationUrl: string; stateCookie: string; returnToCookie?: string };
+export type OAuthCompletion = { sessionCookie: string; clearStateCookie: string; redirectUrl: string; clearReturnToCookie?: string };
 export type AuthServiceOptions = { fetcher?: typeof fetch };
 
 
@@ -143,7 +145,7 @@ export class AuthService {
     };
   }
 
-  async start(options: { documents?: boolean } = {}): Promise<OAuthStart> {
+  async start(options: { documents?: boolean; returnTo?: string } = {}): Promise<OAuthStart> {
     const config = this.feishuConfig();
     const documentsRequested = options.documents === true && feishuTokenEncryptionAvailable();
     const state = oauthState(documentsRequested);
@@ -161,9 +163,11 @@ export class AuthService {
       authorize.searchParams.set('scope', 'offline_access docx:document:readonly docx:document drive:drive.metadata:readonly wiki:node:read sheets:spreadsheet:readonly base:app:read');
     }
 
+    const returnTo = options.returnTo === undefined ? null : localPath(options.returnTo);
     return {
       authorizationUrl: authorize.toString(),
       stateCookie: this.cookie(OAUTH_STATE_COOKIE, state, OAUTH_STATE_LIFETIME_MS),
+      ...(returnTo ? { returnToCookie: this.cookie(RETURN_TO_COOKIE, returnTo, OAUTH_STATE_LIFETIME_MS) } : {}),
     };
   }
 
@@ -235,10 +239,12 @@ export class AuthService {
       });
     });
 
+    const returnTo = localPath(readCookie(cookieHeader(headers), RETURN_TO_COOKIE));
     return {
       sessionCookie: this.cookie(SESSION_COOKIE, rawSessionToken, SESSION_LIFETIME_MS),
       clearStateCookie: this.clearCookie(OAUTH_STATE_COOKIE),
-      redirectUrl: config.appOrigin,
+      redirectUrl: returnTo ? new URL(returnTo, config.appOrigin).toString() : config.appOrigin,
+      ...(returnTo ? { clearReturnToCookie: this.clearCookie(RETURN_TO_COOKIE) } : {}),
     };
   }
 
@@ -437,6 +443,13 @@ function readCookie(header: unknown, name: string): string | null {
     }
   }
   return null;
+}
+
+/** A path on this site only: no scheme, host or protocol-relative form, so signing in cannot redirect elsewhere. */
+function localPath(value: string | null): string | null {
+  if (!value || value.length > 2_000 || !value.startsWith('/') || value.startsWith('//') || value.startsWith('/\\')) return null;
+  if (/[\u0000-\u001f\\]/.test(value)) return null;
+  return value;
 }
 
 function queryString(value: unknown): string | null {

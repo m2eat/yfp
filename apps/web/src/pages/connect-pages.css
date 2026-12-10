@@ -1,0 +1,10 @@
+.connect-page { width: 100%; }
+.connect-page__card { display: flex; flex-direction: column; gap: 14px; padding: 20px; border: 1px solid var(--semi-color-border); border-radius: 10px; background: var(--semi-color-bg-1); }
+.connect-page__meta { display: flex; flex-wrap: wrap; gap: 6px; }
+.connect-page__summary { margin: 0; color: var(--semi-color-text-0); font-size: 15px; line-height: 22px; overflow-wrap: anywhere; }
+.connect-page__hint { margin: 0; color: var(--semi-color-text-2); font-size: 13px; line-height: 20px; overflow-wrap: anywhere; }
+.connect-page__facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 16px; margin: 0; color: var(--semi-color-text-2); font-size: 13px; }
+.connect-page__facts dd { margin: 0; color: var(--semi-color-text-1); }
+.connect-page__scopes { display: flex; flex-direction: column; gap: 10px; }
+.connect-page__actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
+.connect-page__actions a { margin-right: auto; }

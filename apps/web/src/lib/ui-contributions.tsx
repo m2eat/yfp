@@ -93,6 +93,8 @@ const AutomationsPage = lazy(() => import("@/pages/automations-page").then(modul
 const AgentPage = lazy(() => import("@/pages/agent-page").then(module => ({ default: module.AgentPage })));
 const AgentHomePage = lazy(() => import("@/pages/agent-home-page").then(module => ({ default: module.AgentHomePage })));
 const NotificationsPage = lazy(() => import("@/pages/notifications-page").then(module => ({ default: module.NotificationsPage })));
+const ConfirmActivityPage = lazy(() => import("@/pages/connect-pages").then(module => ({ default: module.ConfirmActivityPage })));
+const OAuthAuthorizePage = lazy(() => import("@/pages/connect-pages").then(module => ({ default: module.OAuthAuthorizePage })));
 const WorkspaceIndex = lazy(() => import("@/components/workspace").then(module => ({ default: module.WorkspaceIndex })));
 
 const OrganizationPeopleSettings = lazy(() => import("@/components/organization-settings").then(module => ({ default: module.OrganizationPeopleSettings })));
@@ -145,6 +147,8 @@ const routes = [
   { id: "agent.home", owner: "agent", order: 170, path: "/agent", guard: "agent", render: () => <AgentPage /> },
   { id: "agent.automations", owner: "agent", order: 175, path: "/automations", render: () => <AutomationsPage /> },
   { id: "notifications.home", owner: "notifications", order: 180, path: "/notifications", render: () => <NotificationsPage /> },
+  { id: "agent.confirm", owner: "agent", order: 185, path: "/confirm/:activityId", render: () => <ConfirmActivityPage /> },
+  { id: "identity.oauth-authorize", owner: "identity", order: 190, path: "/oauth/authorize", render: () => <OAuthAuthorizePage /> },
 ] as const satisfies readonly UiRouteContribution[];
 
 const navigation = [

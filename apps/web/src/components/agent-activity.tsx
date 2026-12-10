@@ -7,6 +7,7 @@ import { ErrorPanel, LoadingPanel } from "@/components/states";
 import { activityApi, activityQueryKey } from "@/lib/activity-api";
 import { isApiClientError } from "@/lib/api";
 import { formatDateTime } from "@/lib/format";
+import { viaLabel } from "@/lib/via-label";
 import "@/components/agent-activity.css";
 
 type Decision = "confirm" | "reject" | "undo";
@@ -65,7 +66,7 @@ export function LatestAgentAction({ csrfToken }: { csrfToken: string }) {
   return <div className="agent-activity-latest">
     {pending.map(activity => <Banner
       closeIcon={null}
-      description={<span className="agent-activity-latest__body"><span>Agent 准备：{activity.summary}</span><DecisionButtons activity={activity} decision={decision} /></span>}
+      description={<span className="agent-activity-latest__body"><span>{activity.via === "mcp" ? `${viaLabel(activity.via, activity.client)} 准备` : "Agent 准备"}：{activity.summary}</span><DecisionButtons activity={activity} decision={decision} /></span>}
       fullMode={false}
       key={activity.id}
       type="warning"
@@ -128,7 +129,7 @@ export function AgentActivityList({ csrfToken }: { csrfToken: string }) {
         const tag = statusTags[activity.status];
         return <li key={activity.id}>
           <div className="agent-activity-list__main">
-            <Tag color={activity.via === "agent" ? "violet" : "grey"} size="small">{activity.via === "agent" ? "Agent" : activity.via === "automation" ? "自动化" : "手动"}</Tag>
+            <Tag color={activity.via === "agent" ? "violet" : activity.via === "mcp" ? "purple" : "grey"} size="small">{viaLabel(activity.via, activity.client, "手动")}</Tag>
             <span className={activity.undoneAt ? "agent-activity-list__undone" : undefined}>{activity.summary}</span>
             {tag ? <Tag color={tag.color} size="small">{tag.label}</Tag> : null}
             {activity.undoneAt ? <Tag size="small">已撤销</Tag> : null}

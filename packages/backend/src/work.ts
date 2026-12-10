@@ -3649,7 +3649,7 @@ export class WorkService {
         fromHandlerName: name(row.fromHandlerId), toHandlerName: name(row.toHandlerId),
       })),
       commands: commands.map(row => ({
-        id: row.id, command: row.command, via: row.via, actorId: row.actorId, actorName: name(row.actorId) ?? '', summary: row.summary,
+        id: row.id, command: row.command, via: row.via, client: row.clientName, actorId: row.actorId, actorName: name(row.actorId) ?? '', summary: row.summary,
         createdAt: row.decidedAt ?? row.createdAt, undoneAt: row.undoneAt,
       })),
     };

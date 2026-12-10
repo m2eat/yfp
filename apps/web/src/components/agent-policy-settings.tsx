@@ -24,7 +24,7 @@ const riskHints: Record<AgentRiskLevel, string> = {
   direct: "可建、改工作项与周报草稿，执行后可撤销",
   confirm: "还可准备派单、批量修改等需他人确认的操作",
 };
-const channelLabels: Record<AgentChannel, string> = { web: "网页", feishu: "飞书" };
+const channelLabels: Record<AgentChannel, string> = { web: "网页", feishu: "飞书", mcp: "外部 Agent（MCP）" };
 const domainLabels: Record<AgentToolDomain, string> = { identity: "人员组织", work: "工作项", reports: "报告", management: "项目管理", feishu: "飞书存档", agent: "文件生成" };
 const dialogWidth = "min(640px, calc(100vw - 32px))";
 

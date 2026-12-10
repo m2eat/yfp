@@ -722,6 +722,13 @@
       "when": 1796890125984,
       "tag": "0102_f1_3_automation_run_steps",
       "breakpoints": true
+    },
+    {
+      "idx": 103,
+      "version": "7",
+      "when": 1796893582766,
+      "tag": "0103_f1_5_mcp_server",
+      "breakpoints": true
     }
   ]
 }

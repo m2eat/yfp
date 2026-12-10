@@ -11,6 +11,8 @@ const oauthCallbackQuerySchema = z.object({
 
 const oauthStartQuerySchema = z.object({
   documents: z.literal('1').optional(),
+  /** A path on this site to land on after signing in, such as an external Agent's consent page. */
+  returnTo: z.string().max(2_000).optional(),
 }).strict();
 
 @Controller()
@@ -27,8 +29,9 @@ export class AuthController {
 
   @Get('auth/feishu/start')
   async start(@Query() query: unknown, @Res() response: Response): Promise<void> {
-    const start = await this.auth.start({ documents: oauthStartQuerySchema.parse(query).documents === '1' });
-    response.setHeader('Set-Cookie', start.stateCookie);
+    const parsed = oauthStartQuerySchema.parse(query);
+    const start = await this.auth.start({ documents: parsed.documents === '1', ...(parsed.returnTo ? { returnTo: parsed.returnTo } : {}) });
+    response.setHeader('Set-Cookie', start.returnToCookie ? [start.stateCookie, start.returnToCookie] : start.stateCookie);
     response.redirect(302, start.authorizationUrl);
   }
 
@@ -39,7 +42,7 @@ export class AuthController {
     @Res() response: Response,
   ): Promise<void> {
     const completion = await this.auth.callback(oauthCallbackQuerySchema.parse(query), request.headers);
-    response.setHeader('Set-Cookie', [completion.sessionCookie, completion.clearStateCookie]);
+    response.setHeader('Set-Cookie', [completion.sessionCookie, completion.clearStateCookie, ...(completion.clearReturnToCookie ? [completion.clearReturnToCookie] : [])]);
     response.redirect(302, completion.redirectUrl);
   }
 

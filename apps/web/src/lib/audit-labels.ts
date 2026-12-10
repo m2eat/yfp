@@ -1,6 +1,8 @@
 /** Readable names for audit-log action codes; unknown codes fall back to the code itself. */
 const auditActionLabels: Record<string, string> = {
   "access_role.created": "新建角色",
+  "access_token.issued": "签发外部 Agent 令牌",
+  "access_token.revoked": "撤销外部 Agent 令牌",
   "access_role.member_added": "角色添加成员",
   "access_role.member_removed": "角色移除成员",
   "access_role.updated": "更新角色",

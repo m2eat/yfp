@@ -2,7 +2,7 @@ import { sql } from 'drizzle-orm';
 import { pgTable, uuid, text, boolean, integer, doublePrecision, timestamp, date, jsonb, bigserial, primaryKey, unique, uniqueIndex, foreignKey, check, index } from 'drizzle-orm/pg-core';
 import type { PgTableExtraConfigValue } from 'drizzle-orm/pg-core';
 import type { DomainEventVia } from './event-schema.js';
-import type { ProposalContent, IssueStatus, AssignmentStatus, RunStatus, IssueKind, IssuePriority, ProjectStatusColor, CardField, Duty, IssueRole, IssueSeverity, StatusRuleTrigger, Swimlane, AssistantScope, ResourceRef, AssistantCapabilitySnapshot, AssistantTaskInput, NotificationSource, WorkScenario, IssueWorkflow, ViewDisplay, ViewQuery, ViewSource, StageGates, IssueCancelReason } from '@yfp/contracts';
+import type { ProposalContent, IssueStatus, AssignmentStatus, RunStatus, IssueKind, IssuePriority, ProjectStatusColor, CardField, Duty, IssueRole, IssueSeverity, StatusRuleTrigger, Swimlane, AssistantScope, ResourceRef, AssistantCapabilitySnapshot, AssistantTaskInput, NotificationSource, WorkScenario, IssueWorkflow, ViewDisplay, ViewQuery, ViewSource, StageGates, IssueCancelReason, DeliverableKind, DeliverableStage } from '@yfp/contracts';
 
 export const tenants = pgTable('tenants', {
   id: uuid().defaultRandom().primaryKey(), name: text().notNull(),
@@ -264,6 +264,27 @@ export const projectHandlerRules = pgTable('project_handler_rules', {
   check('project_handler_rule_kind', sql`${t.kind} is null or ${t.kind} in ('feature','task','bug')`),
   check('project_handler_rule_label', sql`${t.label} is null or char_length(${t.label}) between 1 and 30`),
   index('project_handler_rules_status_idx').on(t.tenantId, t.statusId, t.position),
+]);
+/**
+ * Deliverables a stage asks for before work leaves it; see `ProjectDeliverableSlotView`. Whether a work item meets a PR
+ * slot is computed from its code evidence on every read, so nothing is stored per work item.
+ */
+export const projectDeliverableSlots = pgTable('project_deliverable_slots', {
+  id: uuid().defaultRandom().primaryKey(), tenantId: uuid('tenant_id').notNull(), projectId: uuid('project_id').notNull(),
+  stage: text().$type<DeliverableStage>().notNull(), name: text().notNull(), kind: text().$type<DeliverableKind>().notNull(),
+  required: boolean().notNull().default(true), description: text().notNull().default(''),
+  /** Null applies to every work item type. */
+  issueKinds: text('issue_kinds').array().$type<IssueKind[]>(),
+  position: integer().notNull(), archived: boolean().notNull().default(false), rowVersion: integer('row_version').notNull().default(1),
+  createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' }).notNull().defaultNow(),
+}, (t): PgTableExtraConfigValue[] => [unique().on(t.tenantId, t.id),
+  foreignKey({ columns: [t.tenantId, t.projectId], foreignColumns: [projects.tenantId, projects.id] }).onDelete('cascade'),
+  check('project_deliverable_slot_stage', sql`${t.stage} in ('backlog','planned','active','review')`),
+  check('project_deliverable_slot_kind', sql`${t.kind} in ('pull_request','link','attachment')`),
+  check('project_deliverable_slot_name', sql`char_length(${t.name}) between 1 and 30`),
+  check('project_deliverable_slot_description', sql`char_length(${t.description}) <= 200`),
+  check('project_deliverable_slot_issue_kinds', sql`${t.issueKinds} is null or (cardinality(${t.issueKinds}) between 1 and 3 and ${t.issueKinds} <@ array['feature','task','bug']::text[])`),
+  index('project_deliverable_slots_project_idx').on(t.tenantId, t.projectId, t.stage, t.position),
 ]);
 /** A project's label library; work items record labels by name, so renaming a label rewrites the items carrying it. */
 export const projectLabels = pgTable('project_labels', {

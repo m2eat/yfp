@@ -94,7 +94,8 @@ import type {
   WorkItemVersionView, MilestoneInput, MilestoneUpdateInput, MilestoneView, ProjectCandidateView, ProjectModuleInput, ProjectModuleUpdateInput, ProjectModuleView,
   BoardPreferencesView, IssuePriority, IssueTransitionsView, PersonalBoardPreferencesInput, ProjectCardFieldsInput, MoveIssueStatusInput, ReorderIssueInput, ProjectPriorityUpdateInput, ProjectStageUpdateInput, ProjectStatusArchiveInput, ProjectStatusCreateInput,
   ProjectStatusReorderInput, ProjectStatusRestoreInput, ProjectStatusUpdateInput, ProjectWorkflowView,
-  SavedViewView, IssueBatchInput, IssueBatchResult, ViewPinInput, ViewRunInput, ViewRunResult, ViewSaveInput, ViewSort, ViewUpdateInput, TransitionCheckView, IssueTimelineView, IssueActivityView } from "@yfp/contracts";
+  SavedViewView, IssueBatchInput, IssueBatchResult, ViewPinInput, ViewRunInput, ViewRunResult, ViewSaveInput, ViewSort, ViewUpdateInput, TransitionCheckView, IssueTimelineView, IssueActivityView,
+  DeliverableSlotCreateInput, DeliverableSlotUpdateInput, DeliverableSlotReorderInput, DeliverableSlotDeleteInput, IssueDeliverablesView } from "@yfp/contracts";
 
 import { request } from "@/lib/api";
 
@@ -313,6 +314,7 @@ export const workApi = {
   batchUpdateIssues: (input: IssueBatchInput, csrfToken: string) => request<IssueBatchResult>("/issues/batch", { method: "POST", csrfToken, body: input }),
   issueTransitions: (issueId: string) => request<IssueTransitionsView>(`/issues/${issueId}/transitions`),
   issueTimeline: (issueId: string) => request<IssueTimelineView>(`/issues/${issueId}/timeline`),
+  issueDeliverables: (issueId: string) => request<IssueDeliverablesView>(`/issues/${issueId}/deliverables`),
   issueActivity: (issueId: string) => request<IssueActivityView>(`/issues/${issueId}/activity`),
   checkTransition: (issueId: string, target: { status?: string; statusId?: string }) => request<TransitionCheckView>(`/issues/${issueId}/transition-check?${new URLSearchParams(target as Record<string, string>).toString()}`),
   moveIssueStatus: (issueId: string, input: MoveIssueStatusInput, csrfToken: string) => request<WorkItem>(`/issues/${issueId}/move-status`, { method: "POST", csrfToken, body: input }),
@@ -395,6 +397,14 @@ export const workApi = {
     request<ProjectWorkflowView>(`/projects/${projectId}/workflow/status-rules/${ruleId}/delete`, { method: "POST", csrfToken, body: input }),
   reorderStatusRules: (projectId: string, input: ProjectStatusRuleReorderInput, csrfToken: string) =>
     request<ProjectWorkflowView>(`/projects/${projectId}/workflow/status-rules/reorder`, { method: "POST", csrfToken, body: input }),
+  createDeliverableSlot: (projectId: string, input: DeliverableSlotCreateInput, csrfToken: string) =>
+    request<ProjectWorkflowView>(`/projects/${projectId}/workflow/deliverable-slots`, { method: "POST", csrfToken, body: input }),
+  updateDeliverableSlot: (projectId: string, slotId: string, input: DeliverableSlotUpdateInput, csrfToken: string) =>
+    request<ProjectWorkflowView>(`/projects/${projectId}/workflow/deliverable-slots/${slotId}`, { method: "PUT", csrfToken, body: input }),
+  reorderDeliverableSlots: (projectId: string, input: DeliverableSlotReorderInput, csrfToken: string) =>
+    request<ProjectWorkflowView>(`/projects/${projectId}/workflow/deliverable-slots/reorder`, { method: "POST", csrfToken, body: input }),
+  deleteDeliverableSlot: (projectId: string, slotId: string, input: DeliverableSlotDeleteInput, csrfToken: string) =>
+    request<ProjectWorkflowView>(`/projects/${projectId}/workflow/deliverable-slots/${slotId}/delete`, { method: "POST", csrfToken, body: input }),
   updateSeverityLevel: (projectId: string, level: IssueSeverity, input: ProjectSeverityUpdateInput, csrfToken: string) =>
     request<ProjectWorkflowView>(`/projects/${projectId}/workflow/severities/${level}`, { method: "PUT", csrfToken, body: input }),
   updateKind: (projectId: string, kind: IssueKind, input: ProjectKindUpdateInput, csrfToken: string) =>

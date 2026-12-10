@@ -658,16 +658,22 @@ export function createWorkAgentContribution(
         contractVersion: CONTRACT_VERSION,
         action: 'read_issue',
         scopes: [PROJECT_SCOPE],
-        description: '读取当前固定项目中的一个工作项的全部字段，并附时间线摘要 timeline：当前阶段与停留天数（since 为进入时间，null 表示早于状态历史、未知），以及七个阶段各自的状态（current 当前、passed 已经过、upcoming 未开始、skipped 跳过或未经过、unknown 早于历史）、进入次数（被打回后再进入会计为多次）、首次进入与最后离开时间、累计停留天数、计划截止 planEnd、是否超期 overdue 与处理人。回答“卡在哪、停了多久、是否延期”时使用。',
+        description: '读取当前固定项目中的一个工作项的全部字段，并附时间线摘要 timeline：当前阶段与停留天数（since 为进入时间，null 表示早于状态历史、未知），以及七个阶段各自的状态（current 当前、passed 已经过、upcoming 未开始、skipped 跳过或未经过、unknown 早于历史）、进入次数（被打回后再进入会计为多次）、首次进入与最后离开时间、累计停留天数、计划截止 planEnd、是否超期 overdue 与处理人；以及交付物清单 deliverables：项目为各阶段设置的、适用于该工作项类型的交付物（目前只有 PR 交付物），每项的阶段、是否必填、是否已满足 satisfied。PR 交付物不需要也不能由人或 Agent 提交：工作项有关联 PR 已合并到交付分支且必需检查通过时自动满足（satisfiedBy 为 code_signal），检查失败或证据需要刷新时恢复为未满足；必填交付物未满足时不能向后流转离开该阶段。pulls 与 detail 只对仓库读者给出，restricted 为 true 时只能告知是否满足。回答“卡在哪、停了多久、是否延期、还差什么交付”时使用。',
         inputSchema: z.object({ issueId: idSchema }).strict(),
         available: (actor, scope) => projectAvailable(work, actor, scope, false),
         execute: async (context, input) => {
           const { data } = await requireToolProject(work, context, false);
           const { issueId } = input as { issueId: string };
           const issue = await requireScopedIssue(work, context, data.projectId, issueId);
-          const timeline = await work.getIssueTimeline(context.actor, issueId);
+          const [timeline, deliverables] = await Promise.all([work.getIssueTimeline(context.actor, issueId), work.getIssueDeliverables(context.actor, issueId)]);
           await recordIssueResults(context, work, [issue], {});
-          return { ...issue, timeline: summarizeIssueTimeline(timeline) };
+          return {
+            ...issue, timeline: summarizeIssueTimeline(timeline),
+            deliverables: deliverables.items.map(item => ({
+              stage: item.stage, name: item.name, kind: item.kind, required: item.required, satisfied: item.satisfied, satisfiedBy: item.satisfiedBy,
+              ...item.restricted ? { restricted: true } : { detail: item.detail, pulls: item.pulls.map(pull => ({ number: pull.number, title: pull.title, url: pull.url })) },
+            })),
+          };
         },
       },
       {

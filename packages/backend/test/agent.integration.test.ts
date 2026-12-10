@@ -656,6 +656,7 @@ describe('Pi-backed persistent agent runtime', () => {
     const agent = backend.get('agent');
     const work = backend.get('work');
     const issue = await work.createIssue(f.manager, f.projectId, { title: '支付对账' });
+    await work.createDeliverableSlot(f.manager, f.projectId, { stage: 'backlog', name: '方案 PR' });
     const session = await agent.createSession(f.manager, { scope: workScope(f.projectId), title: '时间线' });
     provider.queueToolCall('work_get_issue', { issueId: issue.id });
     provider.queueText('在待规划。');
@@ -671,6 +672,8 @@ describe('Pi-backed persistent agent runtime', () => {
       },
     });
     expect(result.timeline.stages).toHaveLength(7);
+    // Met by code signals only: nothing linked yet, so the slot shows as unmet with why.
+    expect(result).toMatchObject({ deliverables: [{ stage: 'backlog', name: '方案 PR', kind: 'pull_request', required: true, satisfied: false, satisfiedBy: null, detail: '还没有关联 PR', pulls: [] }] });
   });
 
   it('reads the project overview, the same data the overview page shows', async () => {

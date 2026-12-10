@@ -48,6 +48,7 @@ import { IssueChildren } from "@/components/issue-children";
 import { ViewBar } from "@/components/view-bar";
 import { IssueActivityLog } from "@/components/issue-activity";
 import { formatStay, IssueStageBar } from "@/components/issue-stage-bar";
+import { IssueDeliverables } from "@/components/issue-deliverables";
 import { TransitionBlockersDialog } from "@/components/transition-blockers";
 import { CopyDialog, FreezeDialog, FrozenBanner, NudgeButton, WatchButton } from "@/components/issue-lifecycle";
 
@@ -453,7 +454,7 @@ function DetailEditor({ item, people, scenario, onSaved }: { item: WorkItem; peo
 
 const forwardLabels = { start: "开始执行", submit: "提交审核", complete: "验收完成" } as const;
 /** The detail tabs besides those modules contribute, such as 代码. */
-const detailTabs = new Set(["overview", "children", "discussion", "activity"]);
+const detailTabs = new Set(["overview", "children", "deliverables", "discussion", "activity"]);
 
 function optionLabel(option: IssueTransitionOption, simple: boolean): string {
   switch (option.action) {
@@ -815,6 +816,11 @@ export function TaskDetailSurface({ taskId, initialIntent, embedded = false }: {
     enabled: Boolean(taskId) && detail.isSuccess, placeholderData: previous => previous,
   });
 
+  // Met by code signals that move without the work item changing, so read afresh rather than by version.
+  const deliverables = useQuery({
+    queryKey: ["issue-deliverables", taskId], queryFn: () => workApi.issueDeliverables(taskId), enabled: Boolean(taskId) && detail.isSuccess,
+  });
+
   useEffect(() => { setScheduleOpen(requestedSchedule); if (requestedSchedule) setScheduleVisited(true); }, [requestedSchedule, taskId]);
   if (detail.isPending) return <LoadingPanel rows={5} />;
   if (detail.isError) return <ErrorPanel error={detail.error} onRetry={() => detail.refetch()} title="无法打开工作项" />;
@@ -911,7 +917,7 @@ export function TaskDetailSurface({ taskId, initialIntent, embedded = false }: {
         {item.cancellation?.reason ? <Tag color="grey" size="small">终止原因：{issueCancelReasonLabels[item.cancellation.reason]}{item.cancellation.note ? `（${item.cancellation.note}）` : ""}</Tag> : null}
       </div>
     </DetailHeader>
-    {timeline.data?.issueId === item.id ? <IssueStageBar gate={!isArchivedDetail && detailProject && workAvailable ? <NextStepGate item={item} /> : null} timeline={timeline.data} />
+    {timeline.data?.issueId === item.id ? <IssueStageBar deliverables={deliverables.data?.issueId === item.id ? deliverables.data.stages : undefined} gate={!isArchivedDetail && detailProject && workAvailable ? <NextStepGate item={item} /> : null} timeline={timeline.data} />
       : timeline.isError ? <p className="work-detail-empty">阶段进度暂时无法读取。</p> : null}
     {intent && ["schedule", "report-conflict", "submit-review", "send-back"].includes(intent) ? <Banner bordered closeIcon={null} description={expectedVersion > 0 && expectedVersion !== item.rowVersion ? "链接中的动作版本已过期。请核对当前事实后重新选择操作；打开链接不会自动执行。" : intent === "report-conflict" ? "请核对当前安排，再填写冲突原因。" : intent === "submit-review" ? "请核对交付内容，再选择提交审核。" : intent === "send-back" ? "请填写打回原因；工作项会回到上一位处理人手中。" : simpleWorkflow ? "此工作项固定为简洁协作，不使用容量安排。由项目管理者直接分派，实际负责人确认后开始和完成。" : "请核对工作项及容量，再生成安排提案。"} fullMode={false} title={expectedVersion > 0 && expectedVersion !== item.rowVersion ? "动作提示已过期" : "待处理动作"} type={expectedVersion > 0 && expectedVersion !== item.rowVersion ? "warning" : "info"} /> : null}
     {outsideCurrentFilter ? <Banner bordered closeIcon={null} description={`该工作项位于 ${projectLabel}，仍按实际项目权限显示；关闭后将回到原筛选集合。`} fullMode={false} title={analysisCollection ? "不在当前已加载的分析来源页中" : "当前筛选外的工作项"} type="info" /> : null}
@@ -955,7 +961,9 @@ export function TaskDetailSurface({ taskId, initialIntent, embedded = false }: {
         <TabPane itemKey="children" tab={item.children.total ? `子项 ${item.children.closed}/${item.children.total}` : "子项"}>
           <IssueChildren canCreate={!workReadOnly && (detailProject?.role === "manager" || detailProject?.role === "member")} canManage={canManage && workAvailable} item={item} scenarioVersion={detailProject?.scenario.version ?? null} />
         </TabPane>
-        {/* 交付物 joins here with deliverables (F0.7). */}
+        <TabPane itemKey="deliverables" tab={deliverables.data?.items.length ? `交付物 ${deliverables.data.items.filter(entry => entry.satisfied).length}/${deliverables.data.items.length}` : "交付物"}>
+          <IssueDeliverables error={deliverables.error} onRetry={() => deliverables.refetch()} pending={deliverables.isPending} stages={workflow.data?.stages} view={deliverables.data} />
+        </TabPane>
         {taskDetailSlots.map(slot => <TabPane itemKey={slot.tabKey} key={slot.id} tab={slot.tab}>
           {slot.render(taskDetailSlotContext)}
         </TabPane>)}

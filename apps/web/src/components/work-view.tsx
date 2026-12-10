@@ -110,6 +110,7 @@ export function invalidateWorkData(queryClient: QueryClient, projectId: string, 
   void queryClient.invalidateQueries({ queryKey: ["capacity"] });
   void queryClient.invalidateQueries({ queryKey: ["notifications"] });
   void queryClient.invalidateQueries({ queryKey: issueId ? ["issue-code-review", issueId] : ["issue-code-review"] });
+  void queryClient.invalidateQueries({ queryKey: issueId ? ["issue-deliverables", issueId] : ["issue-deliverables"] });
   queryClient.setQueryData<number>(["work-board-refresh"], current => (current ?? 0) + 1);
   if (issueId) {
     void queryClient.invalidateQueries({ queryKey: ["issue", issueId] });

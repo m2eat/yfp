@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { Tooltip } from "@douyinfe/semi-ui";
-import type { IssueStageTimelineView, IssueStageVisitView, IssueTimelineHandler, IssueTimelinePlanSource, IssueTimelineTone, IssueTimelineView } from "@yfp/contracts";
+import type { IssueDeliverableStageCount, IssueStageTimelineView, IssueStageVisitView, IssueTimelineHandler, IssueTimelinePlanSource, IssueTimelineTone, IssueTimelineView } from "@yfp/contracts";
 
 import "./issue-stage-bar.css";
 
@@ -59,15 +59,17 @@ function actualText(stage: IssueStageTimelineView): string | null {
 
 /**
  * The seven stages side by side: who handles each, plan against actual entry and exit, and a color for how each reads
- * against its plan. Narrow screens scroll it sideways. `gate` shows under the current stage.
+ * against its plan. Narrow screens scroll it sideways. `gate` shows under the current stage; `deliverables` adds how
+ * many of a stage's deliverables are met, on stages that have any.
  */
-export function IssueStageBar({ timeline, gate }: { timeline: IssueTimelineView; gate?: ReactNode }) {
+export function IssueStageBar({ timeline, gate, deliverables }: { timeline: IssueTimelineView; gate?: ReactNode; deliverables?: IssueDeliverableStageCount[] }) {
   return <section aria-label="阶段进度" className="issue-stage-bar">
     <ol className="issue-stage-bar__track">
       {timeline.stages.map(stage => {
         const handler = handlerText(stage.handler);
         const plan = planText(stage);
         const actual = actualText(stage);
+        const delivered = deliverables?.find(count => count.stage === stage.stage);
         const detail = stage.visits.length > 0 ? <div className="issue-stage-bar__tip">
           <strong>{stage.label}</strong>
           <ul>{stage.visits.map((visit, index) => <li key={index}>第 {index + 1} 次：{visitText(visit)}{visit.statuses.length > 1 ? ` · ${visit.statuses.map(status => status.name).join(" → ")}` : ""}</li>)}</ul>
@@ -84,6 +86,8 @@ export function IssueStageBar({ timeline, gate }: { timeline: IssueTimelineView;
           {stage.totalSeconds !== null && stage.state !== "current" ? <div className="issue-stage-bar__line">停留 {formatStay(stage.totalSeconds)}</div> : null}
           {stage.state === "current" ? <div className="issue-stage-bar__line">已停留 {formatStay(timeline.current.seconds)}</div> : null}
           {stage.state === "skipped" ? <div className="issue-stage-bar__line">未经过</div> : null}
+          {delivered ? <div className="issue-stage-bar__line" data-met={delivered.requiredSatisfied === delivered.required || undefined}
+            title={delivered.required ? `必填 ${delivered.requiredSatisfied}/${delivered.required} 已满足` : undefined}>交付物 {delivered.satisfied}/{delivered.total}</div> : null}
         </div>;
         return <li aria-current={stage.state === "current" ? "step" : undefined} className="issue-stage-bar__stage" data-state={stage.state} data-tone={stage.tone} key={stage.stage}
           title={detail ? undefined : `${stage.label}：${toneLabels[stage.tone]}`}>

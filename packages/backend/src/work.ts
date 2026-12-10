@@ -156,6 +156,12 @@ import {
   type IssueStatusChangeView,
   type IssueActivityView,
   type IssueTimelineView,
+  type IssueDeliverablesView,
+  type DeliverableSlotCreateInput,
+  type DeliverableSlotUpdateInput,
+  type DeliverableSlotReorderInput,
+  type DeliverableSlotDeleteInput,
+  type ProjectDeliverableSlotView,
   type StageGates,
   type TransitionBlocker,
   type TransitionBlockerItem,
@@ -340,6 +346,10 @@ import {
   unlinkCodePull as unlinkCodePullCommand,
   updateCodeConnection as updateCodeConnectionCommand,
 } from './code-review.js';
+import {
+  createDeliverableSlot, deleteDeliverableSlot, deliverableBlocker, issueDeliverables, listDeliverableSlots, reorderDeliverableSlots,
+  restoreDeliverableSlot, updateDeliverableSlot,
+} from './deliverables.js';
 import { previewCodeLinks } from './code-links.js';
 import { assertIssueNotFrozen, assertIssuesNotFrozen } from './issue-guards.js';
 
@@ -3483,6 +3493,34 @@ export class WorkService {
    * The issue's way through the seven stages: each stay with its entry, exit and handler, against the plan dates, as
    * `computeIssueTimeline` reads the status history. Whoever may read the issue may read its timeline.
    */
+  /** The work item's deliverables by stage; whether each is met for everyone, the PRs behind it for repository readers. */
+  async getIssueDeliverables(actor: Actor, issueId: string): Promise<IssueDeliverablesView> {
+    await this.getIssue(actor, issueId);
+    const [issue] = await moduleReadDatabase(this.runtime).select().from(issues).where(and(eq(issues.tenantId, actor.tenantId), eq(issues.id, issueId)));
+    if (!issue) throw new DomainError(404, 'ISSUE_NOT_FOUND', '任务不存在');
+    return issueDeliverables(this.runtime, actor, issue);
+  }
+
+  createDeliverableSlot(actor: Actor, projectId: string, input: DeliverableSlotCreateInput): Promise<ProjectDeliverableSlotView> {
+    return createDeliverableSlot(this.runtime, this, actor, projectId, input);
+  }
+
+  updateDeliverableSlot(actor: Actor, projectId: string, slotId: string, input: DeliverableSlotUpdateInput) {
+    return updateDeliverableSlot(this.runtime, this, actor, projectId, slotId, input);
+  }
+
+  reorderDeliverableSlots(actor: Actor, projectId: string, input: DeliverableSlotReorderInput) {
+    return reorderDeliverableSlots(this.runtime, this, actor, projectId, input);
+  }
+
+  deleteDeliverableSlot(actor: Actor, projectId: string, slotId: string, input: DeliverableSlotDeleteInput): Promise<ProjectDeliverableSlotView> {
+    return deleteDeliverableSlot(this.runtime, this, actor, projectId, slotId, input);
+  }
+
+  restoreDeliverableSlot(actor: Actor, projectId: string, slot: ProjectDeliverableSlotView): Promise<void> {
+    return restoreDeliverableSlot(this.runtime, this, actor, projectId, slot);
+  }
+
   async getIssueTimeline(actor: Actor, issueId: string, now = new Date()): Promise<IssueTimelineView> {
     const issue = await this.getIssue(actor, issueId);
     const db = moduleReadDatabase(this.runtime);
@@ -4473,7 +4511,7 @@ export class WorkService {
    * Every business condition that moving `issue` into `target` does not meet yet, all of them rather than the first:
    * starting needs no block and finished hard prerequisites; simple work skips review; completing needs the acceptor
    * (or a manager) and, for linked code, the code gate; entering review or done needs the project's switched-on gates
-   * (children finished, linked bugs finished); and the target status's entry note, fields and handler when `input` is
+   * (children finished, linked bugs finished); moving forward out of a stage needs its required deliverables; and the target status's entry note, fields and handler when `input` is
    * given. Who may make the move and whether such a move exists are the commands' own checks, thrown as before.
    */
   async checkTransition(tx: Transaction, actor: Actor, issue: IssueRecord, target: TransitionTarget): Promise<TransitionCheck> {
@@ -4522,6 +4560,8 @@ export class WorkService {
           if (bugs) blockers.push({ code: 'LINKED_BUGS_OPEN', message: `还有 ${bugs.length} 个关联缺陷未结束`, items: bugs, resolution: '修复并关闭这些缺陷，或解除关联' });
         }
       }
+      const deliverables = await deliverableBlocker(tx, issue, stage);
+      if (deliverables) blockers.push(deliverables);
     }
     if (target.input) blockers.push(...await this.handoffBlockers(tx, actor, issue, target.status, target.input));
     return { allowed: blockers.length === 0, blockers };
@@ -4684,7 +4724,7 @@ export class WorkService {
   }
 
   private async workflowView(db: Executor, tenantId: string, projectId: string, canEdit: boolean): Promise<ProjectWorkflowView> {
-    const [statusRows, stageRows, priorityRows, roleRows, kindRows, severityRows, ruleRows, handlerRuleRows, counts] = await Promise.all([
+    const [statusRows, stageRows, priorityRows, roleRows, kindRows, severityRows, ruleRows, handlerRuleRows, counts, deliverableSlots] = await Promise.all([
       db.select().from(projectStatuses).where(and(eq(projectStatuses.tenantId, tenantId), eq(projectStatuses.projectId, projectId)))
         .orderBy(asc(projectStatuses.position), asc(projectStatuses.createdAt), asc(projectStatuses.id)),
       db.select().from(projectStageSettings).where(and(eq(projectStageSettings.tenantId, tenantId), eq(projectStageSettings.projectId, projectId))),
@@ -4702,6 +4742,7 @@ export class WorkService {
         .orderBy(asc(projectHandlerRules.position), asc(projectHandlerRules.createdAt)),
       db.select({ statusId: issues.statusId, count: sql<number>`count(*)::int` }).from(issues)
         .where(and(eq(issues.tenantId, tenantId), eq(issues.projectId, projectId))).groupBy(issues.statusId),
+      listDeliverableSlots(db, tenantId, projectId),
     ]);
     const countByStatus = new Map(counts.map(row => [row.statusId, Number(row.count)]));
     const stageOrder = issueStatusSchema.options;
@@ -4756,6 +4797,7 @@ export class WorkService {
       roles: issueRoles.map(role => ({
         role, label: roleRows.find(row => row.role === role)?.label ?? issueRoleLabels[role], defaultLabel: issueRoleLabels[role],
       })),
+      deliverableSlots,
     };
   }
 

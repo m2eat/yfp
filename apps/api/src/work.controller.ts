@@ -58,6 +58,10 @@ import {
   projectHandlerRuleInputSchema,
   projectHandlerRuleUpdateInputSchema,
   projectStatusRuleInputSchema,
+  deliverableSlotCreateInputSchema,
+  deliverableSlotDeleteInputSchema,
+  deliverableSlotReorderInputSchema,
+  deliverableSlotUpdateInputSchema,
   projectStatusRuleReorderInputSchema,
   projectStatusRuleUpdateInputSchema,
   projectLabelCreateInputSchema,
@@ -615,6 +619,32 @@ export class WorkController {
       this.work.deleteStatusRule(actor, idSchema.parse(projectId), idSchema.parse(ruleId), projectStatusRuleDeleteInputSchema.parse(body)));
   }
 
+  @Post('projects/:projectId/workflow/deliverable-slots')
+  createDeliverableSlot(@Req() request: Request, @Param('projectId') projectId: unknown, @Body() body: unknown) {
+    return this.uiCommand(request, 'work.create_deliverable_slot', { projectId: idSchema.parse(projectId), slot: deliverableSlotCreateInputSchema.parse(body) });
+  }
+
+  @Post('projects/:projectId/workflow/deliverable-slots/reorder')
+  @HttpCode(200)
+  reorderDeliverableSlots(@Req() request: Request, @Param('projectId') projectId: unknown, @Body() body: unknown) {
+    return this.uiCommand(request, 'work.reorder_deliverable_slots', { projectId: idSchema.parse(projectId), order: deliverableSlotReorderInputSchema.parse(body) });
+  }
+
+  @Put('projects/:projectId/workflow/deliverable-slots/:slotId')
+  updateDeliverableSlot(@Req() request: Request, @Param('projectId') projectId: unknown, @Param('slotId') slotId: unknown, @Body() body: unknown) {
+    return this.uiCommand(request, 'work.update_deliverable_slot', {
+      projectId: idSchema.parse(projectId), slotId: idSchema.parse(slotId), changes: deliverableSlotUpdateInputSchema.parse(body),
+    });
+  }
+
+  @Post('projects/:projectId/workflow/deliverable-slots/:slotId/delete')
+  @HttpCode(200)
+  deleteDeliverableSlot(@Req() request: Request, @Param('projectId') projectId: unknown, @Param('slotId') slotId: unknown, @Body() body: unknown) {
+    return this.uiCommand(request, 'work.delete_deliverable_slot', {
+      projectId: idSchema.parse(projectId), slotId: idSchema.parse(slotId), delete: deliverableSlotDeleteInputSchema.parse(body),
+    });
+  }
+
   @Put('projects/:projectId/workflow/severities/:level')
   updateSeverityLevel(@Req() request: Request, @Param('projectId') projectId: unknown, @Param('level') level: unknown, @Body() body: unknown) {
     return this.command(request, 'work.updateSeverityLevel', actor =>
@@ -894,6 +924,11 @@ export class WorkController {
   @Get('issues/:issueId/timeline')
   getIssueTimeline(@Req() request: Request, @Param('issueId') issueId: unknown) {
     return this.work.getIssueTimeline(this.auth.requireActor(request), idSchema.parse(issueId));
+  }
+
+  @Get('issues/:issueId/deliverables')
+  getIssueDeliverables(@Req() request: Request, @Param('issueId') issueId: unknown) {
+    return this.work.getIssueDeliverables(this.auth.requireActor(request), idSchema.parse(issueId));
   }
 
   @Get('issues/:issueId/activity')

@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { closeRuntime, createRuntime, domainEvents, memberships, people, projects, roleGrants, teams, tenants, type Runtime } from '@yfp/database';
 import { and, eq, sql } from 'drizzle-orm';
-import { workScenarioDefaults, type Actor, type IssueBatchResult, type IssueView, type ThreadCommentView } from '@yfp/contracts';
+import { workScenarioDefaults, type Actor, type IssueBatchResult, type IssueView, type ProjectWorkflowView, type ThreadCommentView } from '@yfp/contracts';
 import { mergeLabels } from '../src/work-commands.js';
 import { createBackend, type BackendAssembly } from '../src/modules.js';
 import { projectGrant } from '../../../test/authorization-fixtures.js';
@@ -118,6 +118,46 @@ describe('command bus', () => {
     const { activity: again } = await commands().execute<IssueView>(manager, 'work.reorder_issue', { issueId: first.id, place: { nextId: second.id } }, agent());
     await work().reorderIssue(manager, first.id, { previousId: second.id });
     await expect(commands().undo(manager, again.id)).rejects.toMatchObject({ code: 'COMMAND_UNDO_STALE' });
+  });
+
+  it('sets up deliverable slots as undoable direct commands', async () => {
+    const { projectId, manager } = await fixture();
+    const slotsOf = async () => (await work().getWorkflow(manager, projectId)).deliverableSlots;
+    const { result: created, activity } = await commands().execute<ProjectWorkflowView>(manager, 'work.create_deliverable_slot', {
+      projectId, slot: { stage: 'active', name: '代码合并' },
+    }, agent());
+    expect(activity).toMatchObject({ undoable: true, summary: '添加「进行中」阶段的PR交付物「代码合并」' });
+    const slot = created.deliverableSlots[0]!;
+    expect(slot).toMatchObject({ stage: 'active', kind: 'pull_request', required: true, issueKinds: null, archived: false });
+    await commands().undo(manager, activity.id);
+    expect(await slotsOf()).toEqual([]);
+
+    const { result: first } = await commands().execute<ProjectWorkflowView>(manager, 'work.create_deliverable_slot', { projectId, slot: { stage: 'active', name: '一' } }, { kind: 'ui' });
+    const { result: both } = await commands().execute<ProjectWorkflowView>(manager, 'work.create_deliverable_slot', { projectId, slot: { stage: 'active', name: '二', required: false } }, { kind: 'ui' });
+    const [one, two] = both.deliverableSlots;
+    const { activity: renamed } = await commands().execute<ProjectWorkflowView>(manager, 'work.update_deliverable_slot', {
+      projectId, slotId: one!.id, changes: { version: one!.rowVersion, name: '合并 PR', archived: true },
+    }, agent());
+    expect(renamed.summary).toBe('停用「进行中」阶段的PR交付物「合并 PR」');
+    await commands().undo(manager, renamed.id);
+    expect((await slotsOf())[0]).toMatchObject({ id: one!.id, name: '一', archived: false });
+
+    const { activity: reordered } = await commands().execute<ProjectWorkflowView>(manager, 'work.reorder_deliverable_slots', {
+      projectId, order: { stage: 'active', slotIds: [two!.id, one!.id] },
+    }, agent());
+    expect((await slotsOf()).map(entry => entry.name)).toEqual(['二', '一']);
+    await commands().undo(manager, reordered.id);
+    expect((await slotsOf()).map(entry => entry.name)).toEqual(['一', '二']);
+
+    const current = (await slotsOf())[1]!;
+    const { activity: removed } = await commands().execute<ProjectWorkflowView>(manager, 'work.delete_deliverable_slot', {
+      projectId, slotId: current.id, delete: { version: current.rowVersion },
+    }, agent());
+    expect((await slotsOf()).map(entry => entry.name)).toEqual(['一']);
+    await commands().undo(manager, removed.id);
+    expect(await slotsOf()).toEqual([expect.objectContaining({ name: '一' }), expect.objectContaining({ id: current.id, name: '二', required: false })]);
+    expect(first.deliverableSlots).toHaveLength(1);
+    expect(await runtime.db.select().from(domainEvents).where(eq(domainEvents.type, 'work.create_deliverable_slot'))).toEqual([]);
   });
 
   it('allows undoing only the latest agent activity and never a UI action', async () => {

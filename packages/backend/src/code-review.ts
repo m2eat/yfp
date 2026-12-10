@@ -637,26 +637,69 @@ async function pullTimelines(db: Database, tenantId: string, pullRequestIds: rea
   return timelines;
 }
 
+/**
+ * Why the stored evidence of one active link does not show its PR delivered: the connection is off, the last read
+ * failed or a refresh is pending, the connection policy changed since, the PR is not merged, it went into a branch
+ * that is not a delivery branch, or a required check is unknown or did not pass on its head. Empty when delivered.
+ */
+function linkDeliveryBlockers(link: Link, connection: Connection, observation: Observation | null): string[] {
+  const blockers: string[] = [];
+  if (!connection.enabled) blockers.push('CODE_CONNECTION_DISABLED');
+  if (link.lastError) blockers.push('CODE_PLATFORM_REQUEST_FAILED');
+  if (!observation || link.observationGeneration !== link.refreshGeneration) {
+    blockers.push('CODE_EVIDENCE_REFRESH_REQUIRED');
+    return blockers;
+  }
+  if (observation.connectionVersion !== connection.rowVersion) blockers.push('CODE_CONNECTION_POLICY_CHANGED');
+  if (observation.snapshot.state !== 'merged') blockers.push('CODE_PULL_NOT_MERGED');
+  if (!deliveryBranchMatches(connection.deliveryBranches, observation.snapshot.targetBranch)) blockers.push('CODE_TARGET_BRANCH_MISMATCH');
+  if (connection.requiredChecks.length > 0 && !observation.snapshot.checksComplete) blockers.push('CODE_REQUIRED_CHECKS_UNKNOWN');
+  for (const required of connection.requiredChecks) {
+    const matching = observation.snapshot.checks.find(check => check.name === required.name && check.publisher === required.publisher && check.sha === observation.snapshot.headSha);
+    if (!matching || matching.state !== 'success') blockers.push('CODE_REQUIRED_CHECKS_UNSATISFIED');
+  }
+  return blockers;
+}
+
+/** One active link as delivery sees it: the PR's evidence, and why it does not count as delivered (empty when it does). */
+export type CodeDeliveryLink = {
+  connection: Pick<Connection, 'id' | 'name' | 'projectId' | 'readerIds'>;
+  number: number; title: string | null; url: string | null; mergedAt: string | null;
+  blockers: string[];
+};
+
+/**
+ * The work item's active PR links judged on the evidence stored now, as the completion gate judges code evidence
+ * (merged into a delivery branch, required checks passed on the head, fresh under the current policy) but without
+ * the technical review. Computed on every call, so a failed check or a pending refresh shows at once.
+ */
+export async function codeDelivery(db: Database, tenantId: string, issueId: string): Promise<CodeDeliveryLink[]> {
+  const rows = await db.select({ link: codePullLinks, connection: codeConnections, observation: codeObservations }).from(codePullLinks)
+    .innerJoin(codeConnections, and(eq(codeConnections.tenantId, codePullLinks.tenantId), eq(codeConnections.id, codePullLinks.connectionId)))
+    .leftJoin(codeObservations, currentObservation)
+    .where(and(eq(codePullLinks.tenantId, tenantId), eq(codePullLinks.issueId, issueId), eq(codePullLinks.active, true)))
+    .orderBy(asc(codePullLinks.linkedAt), asc(codePullLinks.id))
+    .limit(maxLinks);
+  return rows.map(({ link, connection, observation }) => ({
+    connection: { id: connection.id, name: connection.name, projectId: connection.projectId, readerIds: connection.readerIds },
+    number: link.number,
+    title: observation?.snapshot.title ?? null,
+    url: observation?.snapshot.url ?? null,
+    mergedAt: observation?.snapshot.mergedAt ?? null,
+    blockers: linkDeliveryBlockers(link, connection, observation),
+  }));
+}
+
+/** Whether `actor` reads the connection's repository: an explicit reader who is still a current member of its project. */
+export async function readsCodeConnection(db: Database, actor: Actor, connection: Pick<Connection, 'projectId' | 'readerIds'>): Promise<boolean> {
+  return connection.readerIds.includes(actor.personId) && await currentProjectMember(db, actor, connection.projectId);
+}
+
 async function reviewBlockers(db: Database, issue: Issue, state: ReviewState, contentHash: string | null, approvalCurrent?: boolean): Promise<string[]> {
   const blockers: string[] = [];
   const active = activeState(state);
   if (active.length === 0) return blockers;
-  for (const { link, connection, observation } of active) {
-    if (!connection.enabled) blockers.push('CODE_CONNECTION_DISABLED');
-    if (link.lastError) blockers.push('CODE_PLATFORM_REQUEST_FAILED');
-    if (!observation || link.observationGeneration !== link.refreshGeneration) {
-      blockers.push('CODE_EVIDENCE_REFRESH_REQUIRED');
-      continue;
-    }
-    if (observation.connectionVersion !== connection.rowVersion) blockers.push('CODE_CONNECTION_POLICY_CHANGED');
-    if (observation.snapshot.state !== 'merged') blockers.push('CODE_PULL_NOT_MERGED');
-    if (!deliveryBranchMatches(connection.deliveryBranches, observation.snapshot.targetBranch)) blockers.push('CODE_TARGET_BRANCH_MISMATCH');
-    if (connection.requiredChecks.length > 0 && !observation.snapshot.checksComplete) blockers.push('CODE_REQUIRED_CHECKS_UNKNOWN');
-    for (const required of connection.requiredChecks) {
-      const matching = observation.snapshot.checks.find(check => check.name === required.name && check.publisher === required.publisher && check.sha === observation.snapshot.headSha);
-      if (!matching || matching.state !== 'success') blockers.push('CODE_REQUIRED_CHECKS_UNSATISFIED');
-    }
-  }
+  for (const { link, connection, observation } of active) blockers.push(...linkDeliveryBlockers(link, connection, observation));
   const decision = latestCurrentTechnicalDecision(issue, state.decisions, contentHash);
   if (!decision) blockers.push('CODE_TECHNICAL_REVIEW_REQUIRED');
   else if (decision.kind === 'changes_requested') blockers.push('CODE_CHANGES_REQUESTED');

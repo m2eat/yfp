@@ -5,6 +5,7 @@ import type { IssuePriority } from './priorities.js';
 import { issueRoleSchema, type AppointedIssueRole, type IssueRole, type ProjectRoleView } from './issue-roles.js';
 import type { ProjectKindView, ProjectSeverityView } from './issue-kinds.js';
 import type { ProjectHandlerRuleView, ProjectStatusRuleView } from './status-rules.js';
+import type { ProjectDeliverableSlotView } from './deliverables.js';
 
 /** Tag colors a project status may use. */
 export const projectStatusColors = ['grey', 'blue', 'cyan', 'green', 'orange', 'red', 'purple', 'violet', 'indigo', 'teal', 'amber', 'pink'] as const;
@@ -94,6 +95,8 @@ export type ProjectWorkflowView = {
   statusRules: ProjectStatusRuleView[];
   /** Per status, in the order they are tried. */
   handlerRules: ProjectHandlerRuleView[];
+  /** Per stage, in order, switched-off ones included. */
+  deliverableSlots: ProjectDeliverableSlotView[];
 };
 
 const label = (max: number) => z.string().trim().max(max).nullable().transform(value => value ? value : null);

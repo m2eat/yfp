@@ -1126,3 +1126,93 @@ describe('code link previews', () => {
     expect(await work.previewCodeLinks(f.nonReader, { urls: [pullUrl] })).toEqual([]);
   });
 });
+
+describe('PR deliverables met by code signals', () => {
+  async function activeLinkedIssue(f: Fixture) {
+    const { issue } = await linkedIssue(f);
+    await runtime.db.update(issues).set({ status: 'active', assigneeId: f.manager.personId, assignmentStatus: 'accepted' }).where(eq(issues.id, issue.id));
+    return issue;
+  }
+  const leaveActive = (actor: Actor, issueId: string) => work.checkIssueTransition(actor, issueId, { status: 'review' });
+
+  it('keeps work in its stage until a linked PR is merged with required checks passed, and unmet again when checks fail', async () => {
+    const f = await fixture();
+    await work.createDeliverableSlot(f.manager, f.projectId, { stage: 'active', name: '代码合并', description: '合并到 main 且 CI 通过' });
+    const issue = await activeLinkedIssue(f);
+
+    await work.refreshCodeReview(f.reviewer, issue.id, { version: issue.rowVersion });
+    const blocked = await leaveActive(f.manager, issue.id);
+    expect(blocked.blockers).toEqual(expect.arrayContaining([expect.objectContaining({
+      code: 'DELIVERABLE_MISSING', items: [expect.objectContaining({ title: '代码合并', key: '', stage: 'active' })], resolution: '关联并合并 PR，等待必需检查通过',
+    })]));
+    await expect(work.transitionIssue(f.manager, issue.id, { version: issue.rowVersion, status: 'review' }))
+      .rejects.toMatchObject({ code: 'TRANSITION_BLOCKED', details: { blockers: expect.arrayContaining([expect.objectContaining({ code: 'DELIVERABLE_MISSING' })]) } });
+    expect((await work.getIssueDeliverables(f.reviewer, issue.id)).items[0]).toMatchObject({ satisfied: false, satisfiedBy: null, detail: '#7：尚未合并', pulls: [] });
+
+    protocol.merged = true;
+    protocol.checkConclusion = 'failure';
+    await work.refreshCodeReview(f.reviewer, issue.id, { version: issue.rowVersion });
+    expect((await leaveActive(f.manager, issue.id)).blockers.map(blocker => blocker.code)).toContain('DELIVERABLE_MISSING');
+    expect((await work.getIssueDeliverables(f.reviewer, issue.id)).items[0]).toMatchObject({ satisfied: false, detail: '#7：必需检查未通过' });
+
+    protocol.checkConclusion = 'success';
+    await work.refreshCodeReview(f.reviewer, issue.id, { version: issue.rowVersion });
+    const met = await work.getIssueDeliverables(f.reviewer, issue.id);
+    expect(met.items[0]).toMatchObject({ satisfied: true, satisfiedBy: 'code_signal', detail: null, restricted: false, pulls: [expect.objectContaining({ number: 7, title: protocol.title })] });
+    expect(met.stages).toEqual([{ stage: 'active', total: 1, satisfied: 1, required: 1, requiredSatisfied: 1 }]);
+    // Repository content stays with readers; the member who is not one learns only that it is met.
+    expect((await work.getIssueDeliverables(f.nonReader, issue.id)).items[0]).toMatchObject({ satisfied: true, satisfiedBy: 'code_signal', pulls: [], detail: null, restricted: true });
+    expect((await leaveActive(f.manager, issue.id)).blockers.map(blocker => blocker.code)).not.toContain('DELIVERABLE_MISSING');
+
+    // A failing check on a new head, or evidence waiting for a refresh, puts it back to unmet without anything stored.
+    protocol.headSha = shaB;
+    protocol.checkConclusion = 'failure';
+    await work.refreshCodeReview(f.reviewer, issue.id, { version: issue.rowVersion });
+    expect((await work.getIssueDeliverables(f.nonReader, issue.id)).items[0]).toMatchObject({ satisfied: false, restricted: true, detail: null });
+    protocol.checkConclusion = 'success';
+    await work.refreshCodeReview(f.reviewer, issue.id, { version: issue.rowVersion });
+    await runtime.db.update(codePullLinks).set({ refreshGeneration: sql`${codePullLinks.refreshGeneration} + 1` }).where(eq(codePullLinks.issueId, issue.id));
+    expect((await work.getIssueDeliverables(f.reviewer, issue.id)).items[0]).toMatchObject({ satisfied: false, detail: '#7：代码证据需要刷新' });
+    await work.refreshCodeReview(f.reviewer, issue.id, { version: issue.rowVersion });
+
+    const notificationService = new NotificationService(runtime);
+    const notifyingWork = new WorkService(runtime, notificationService);
+    notificationService.registerSourceOwner(createWorkNotificationSourceOwner(notifyingWork));
+    notificationService.sealSourceOwners();
+    const moved = await notifyingWork.transitionIssue(f.manager, issue.id, { version: issue.rowVersion, status: 'review' });
+    expect(moved.status).toBe('review');
+    // Moving back is not leaving forward: an unmet slot never stops a send-back.
+    protocol.checkConclusion = 'failure';
+    await work.refreshCodeReview(f.reviewer, issue.id, { version: moved.rowVersion });
+    expect((await work.checkIssueTransition(f.manager, issue.id, { status: 'active' })).blockers.map(blocker => blocker.code)).not.toContain('DELIVERABLE_MISSING');
+  });
+
+  it('applies slots only to the types they name, ignores switched-off or optional ones, and still reads on frozen work', async () => {
+    const f = await fixture();
+    const bugsOnly = await work.createDeliverableSlot(f.manager, f.projectId, { stage: 'active', name: '缺陷修复 PR', issueKinds: ['bug'] });
+    const issue = await activeLinkedIssue(f);
+    expect((await work.getIssueDeliverables(f.manager, issue.id)).items).toEqual([]);
+    expect((await leaveActive(f.manager, issue.id)).blockers.map(blocker => blocker.code)).not.toContain('DELIVERABLE_MISSING');
+
+    const widened = await work.updateDeliverableSlot(f.manager, f.projectId, bugsOnly.id, { version: bugsOnly.rowVersion, issueKinds: ['feature', 'bug'] });
+    expect((await leaveActive(f.manager, issue.id)).blockers.map(blocker => blocker.code)).toContain('DELIVERABLE_MISSING');
+    const { after } = await work.updateDeliverableSlot(f.manager, f.projectId, bugsOnly.id, { version: widened.after.rowVersion, required: false });
+    expect((await leaveActive(f.manager, issue.id)).blockers.map(blocker => blocker.code)).not.toContain('DELIVERABLE_MISSING');
+    expect((await work.getIssueDeliverables(f.manager, issue.id)).stages).toEqual([{ stage: 'active', total: 1, satisfied: 0, required: 0, requiredSatisfied: 0 }]);
+    await work.updateDeliverableSlot(f.manager, f.projectId, bugsOnly.id, { version: after.rowVersion, required: true, archived: true });
+    expect((await work.getIssueDeliverables(f.manager, issue.id)).items).toEqual([]);
+    expect((await leaveActive(f.manager, issue.id)).blockers.map(blocker => blocker.code)).not.toContain('DELIVERABLE_MISSING');
+
+    // Members cannot set slots up; leaving forward is held, cancelling is not.
+    await expect(work.createDeliverableSlot(f.reviewer, f.projectId, { stage: 'review', name: '不允许' })).rejects.toMatchObject({ status: 403 });
+    await work.createDeliverableSlot(f.manager, f.projectId, { stage: 'planned', name: '设计评审 PR' });
+    await runtime.db.update(issues).set({ status: 'planned' }).where(eq(issues.id, issue.id));
+    expect((await work.checkIssueTransition(f.manager, issue.id, { status: 'active' })).blockers.map(blocker => blocker.code)).toContain('DELIVERABLE_MISSING');
+    expect((await work.checkIssueTransition(f.manager, issue.id, { status: 'cancelled' })).blockers.map(blocker => blocker.code)).not.toContain('DELIVERABLE_MISSING');
+
+    const current = await work.getIssue(f.manager, issue.id);
+    await work.freezeIssue(f.manager, issue.id, { version: current.rowVersion, reason: '等待客户确认' });
+    const frozen = await work.getIssueDeliverables(f.nonReader, issue.id);
+    expect(frozen.items).toEqual([expect.objectContaining({ name: '设计评审 PR', stage: 'planned', satisfied: false })]);
+  });
+});

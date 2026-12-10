@@ -694,6 +694,13 @@
       "when": 1796882440240,
       "tag": "0098_f0_9_work_badge",
       "breakpoints": true
+    },
+    {
+      "idx": 99,
+      "version": "7",
+      "when": 1796885030601,
+      "tag": "0099_f0_7_deliverable_slots",
+      "breakpoints": true
     }
   ]
 }

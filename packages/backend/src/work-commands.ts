@@ -14,6 +14,14 @@ import {
   simpleIssueAssignmentInputSchema,
   transitionInputSchema,
   issueBatchInputSchema,
+  deliverableSlotCreateInputSchema,
+  deliverableSlotDeleteInputSchema,
+  deliverableSlotReorderInputSchema,
+  deliverableSlotUpdateInputSchema,
+  deliverableKindLabels,
+  issueStageLabels,
+  type ProjectDeliverableSlotView,
+  type ProjectWorkflowView,
   ISSUE_BATCH_AGENT_LIMIT,
   issueCancelReasonLabels,
   issueCopyInputSchema,
@@ -70,6 +78,10 @@ export const reopenIssueCommandInput = z.object({ issueId: id, reopen: reopenInp
 export const messagePeopleCommandInput = z.object({
   issueId: id, personIds: z.array(id).min(1).max(20), message: z.string().trim().min(1).max(500),
 }).strict();
+export const createDeliverableSlotCommandInput = z.object({ projectId: id, slot: deliverableSlotCreateInputSchema }).strict();
+export const updateDeliverableSlotCommandInput = z.object({ projectId: id, slotId: id, changes: deliverableSlotUpdateInputSchema }).strict();
+export const reorderDeliverableSlotsCommandInput = z.object({ projectId: id, order: deliverableSlotReorderInputSchema }).strict();
+export const deleteDeliverableSlotCommandInput = z.object({ projectId: id, slotId: id, delete: deliverableSlotDeleteInputSchema }).strict();
 export const publishCommentCommandInput = z.object({
   resource: resourceRefSchema,
   content: markdownContentSchema,
@@ -84,6 +96,23 @@ function issueRef(issueId: string): ResourceRef {
 function projectRef(projectId: string): ResourceRef {
   return { owner: 'work', type: 'project', id: projectId, contractVersion: 1 };
 }
+
+function slotLabel(slot: Pick<ProjectDeliverableSlotView, 'stage' | 'name' | 'kind'>): string {
+  return `「${issueStageLabels[slot.stage]}」阶段的${deliverableKindLabels[slot.kind]}交付物「${slot.name}」`;
+}
+
+function staleSlotUndo(error: unknown): never {
+  if (error instanceof DomainError && (error.code === 'DELIVERABLE_SLOT_VERSION_CONFLICT' || error.code === 'DELIVERABLE_SLOT_ORDER_STALE')) {
+    throw new DomainError(409, 'COMMAND_UNDO_STALE', '该交付物在这次操作之后已被修改，不能撤销');
+  }
+  throw error;
+}
+
+const slotSnapshotSchema = z.object({
+  id, projectId: id, stage: z.enum(['backlog', 'planned', 'active', 'review']), name: z.string(), kind: z.enum(['pull_request', 'link', 'attachment']),
+  required: z.boolean(), description: z.string(), issueKinds: z.array(z.enum(['feature', 'task', 'bug'])).nullable(), position: z.number().int(),
+  archived: z.boolean(), rowVersion: z.number().int().positive(),
+});
 
 function staleUndo(error: unknown): never {
   if (error instanceof DomainError && error.code === 'ISSUE_VERSION_CONFLICT') {
@@ -528,7 +557,91 @@ export function createWorkCommands(runtime: Runtime, work: WorkService, collabor
     },
   };
 
-  return [createIssue, updateIssue, transitionIssue, reopenIssue, freezeIssue, unfreezeIssue, copyIssue, watchCommand('work.watch_issue', true),
+  // Deliverable slots are project settings for its managers. Each is direct and undoable; the result is the whole workflow.
+  const createDeliverableSlot: CommandDefinition<z.output<typeof createDeliverableSlotCommandInput>, ProjectWorkflowView> = {
+    name: 'work.create_deliverable_slot',
+    owner: 'work',
+    risk: 'direct',
+    quiet: true,
+    input: createDeliverableSlotCommandInput,
+    async execute(actor, input) {
+      const slot = await work.createDeliverableSlot(actor, input.projectId, input.slot);
+      return {
+        result: await work.getWorkflow(actor, input.projectId), subject: projectRef(input.projectId), summary: `添加${slotLabel(slot)}`,
+        undo: { projectId: input.projectId, slotId: slot.id, rowVersion: slot.rowVersion },
+      };
+    },
+    async undo(actor, data) {
+      const { projectId, slotId, rowVersion } = z.object({ projectId: id, slotId: id, rowVersion: z.number().int().positive() }).parse(data);
+      await work.deleteDeliverableSlot(actor, projectId, slotId, { version: rowVersion }).catch(staleSlotUndo);
+    },
+  };
+
+  const updateDeliverableSlot: CommandDefinition<z.output<typeof updateDeliverableSlotCommandInput>, ProjectWorkflowView> = {
+    name: 'work.update_deliverable_slot',
+    owner: 'work',
+    risk: 'direct',
+    quiet: true,
+    input: updateDeliverableSlotCommandInput,
+    async execute(actor, input) {
+      const { before, after } = await work.updateDeliverableSlot(actor, input.projectId, input.slotId, input.changes);
+      const action = input.changes.archived === true ? '停用' : input.changes.archived === false ? '启用' : '修改';
+      return {
+        result: await work.getWorkflow(actor, input.projectId), subject: projectRef(input.projectId), summary: `${action}${slotLabel(after)}`,
+        undo: {
+          projectId: input.projectId, slotId: after.id, rowVersion: after.rowVersion,
+          previous: { name: before.name, required: before.required, description: before.description, issueKinds: before.issueKinds, archived: before.archived },
+        },
+      };
+    },
+    async undo(actor, data) {
+      const { projectId, slotId, rowVersion, previous } = z.object({
+        projectId: id, slotId: id, rowVersion: z.number().int().positive(), previous: z.record(z.string(), z.unknown()),
+      }).parse(data);
+      await work.updateDeliverableSlot(actor, projectId, slotId, { version: rowVersion, ...previous }).catch(staleSlotUndo);
+    },
+  };
+
+  const reorderDeliverableSlots: CommandDefinition<z.output<typeof reorderDeliverableSlotsCommandInput>, ProjectWorkflowView> = {
+    name: 'work.reorder_deliverable_slots',
+    owner: 'work',
+    risk: 'direct',
+    quiet: true,
+    input: reorderDeliverableSlotsCommandInput,
+    async execute(actor, input) {
+      const { before } = await work.reorderDeliverableSlots(actor, input.projectId, input.order);
+      return {
+        result: await work.getWorkflow(actor, input.projectId), subject: projectRef(input.projectId),
+        summary: `调整「${issueStageLabels[input.order.stage]}」阶段交付物的顺序`,
+        undo: { projectId: input.projectId, stage: input.order.stage, slotIds: before },
+      };
+    },
+    async undo(actor, data) {
+      const { projectId, stage, slotIds } = z.object({ projectId: id, stage: z.enum(['backlog', 'planned', 'active', 'review']), slotIds: z.array(id).min(1) }).parse(data);
+      await work.reorderDeliverableSlots(actor, projectId, { stage, slotIds }).catch(staleSlotUndo);
+    },
+  };
+
+  const deleteDeliverableSlot: CommandDefinition<z.output<typeof deleteDeliverableSlotCommandInput>, ProjectWorkflowView> = {
+    name: 'work.delete_deliverable_slot',
+    owner: 'work',
+    risk: 'direct',
+    quiet: true,
+    input: deleteDeliverableSlotCommandInput,
+    async execute(actor, input) {
+      const slot = await work.deleteDeliverableSlot(actor, input.projectId, input.slotId, input.delete);
+      return {
+        result: await work.getWorkflow(actor, input.projectId), subject: projectRef(input.projectId), summary: `删除${slotLabel(slot)}`,
+        undo: { slot },
+      };
+    },
+    async undo(actor, data) {
+      const { slot } = z.object({ slot: slotSnapshotSchema }).parse(data);
+      await work.restoreDeliverableSlot(actor, slot.projectId, slot);
+    },
+  };
+
+  return [createDeliverableSlot, updateDeliverableSlot, reorderDeliverableSlots, deleteDeliverableSlot, createIssue, updateIssue, transitionIssue, reopenIssue, freezeIssue, unfreezeIssue, copyIssue, watchCommand('work.watch_issue', true),
     watchCommand('work.unwatch_issue', false), nudgeHandler, setParent, splitIssue, moveIssueStatus, claimIssue, sendBackIssue, reorderIssue, publishComment, assignSimpleIssue, batchUpdateIssues, setDependencies, messagePeople];
 }
 

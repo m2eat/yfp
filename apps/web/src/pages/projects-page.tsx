@@ -337,7 +337,7 @@ function ProjectEditDialog({ project, triggerLabel = "编辑项目" }: { project
         width={compactModalWidth}
       >
         <div className="flex flex-col gap-5">
-          <p className="text-sm text-muted-foreground">{pendingArchiveStateChange.archived === "archived" ? "归档后，新的需求、成员、职责和集成写入将保持关闭；服务端仍会检查未完成需求、待审批提案和运行中的任务。" : "恢复项目只会解除该项目自身的只读状态，不会自动恢复成员资格、安排或任何未提交的编辑。"}</p>
+          <p className="text-sm text-muted-foreground">{pendingArchiveStateChange.archived === "archived" ? "归档后，新的工作项、成员、职责和集成写入将保持关闭；服务端仍会检查未完成工作项、待审批提案和运行中的任务。" : "恢复项目只会解除该项目自身的只读状态，不会自动恢复成员资格、安排或任何未提交的编辑。"}</p>
           <div className="flex justify-end gap-2">
             <Button disabled={updateProject.isPending} onClick={() => setPendingArchiveStateChange(null)} theme="borderless">取消</Button>
             <Button disabled={updateProject.isPending} loading={updateProject.isPending} onClick={() => submit(pendingArchiveStateChange, true)} type={pendingArchiveStateChange.archived === "archived" ? "danger" : "primary"}>确认{pendingArchiveStateChange.archived === "archived" ? "归档" : "恢复"}</Button>
@@ -871,7 +871,7 @@ function ProjectDirectoryCards({
             ? `/projects?project=${encodeURIComponent(project.id)}`
             : project.role !== null ? projectHref("/tasks", project.id) : `/projects/${encodeURIComponent(project.id)}`;
           return <ProjectCard
-            entryLabel={rootEntries || project.role === null ? "查看子项目" : "查看需求"}
+            entryLabel={rootEntries || project.role === null ? "查看子项目" : "查看工作项"}
             entryTo={entryTo}
             key={project.id}
             project={project}
@@ -1125,7 +1125,7 @@ function ProjectScenarioSettings({ project }: { project: ProjectRecordView }) {
         void queryClient.invalidateQueries({ queryKey: ["projects", ...scope] });
         void queryClient.invalidateQueries({ queryKey: ["project-tree", ...scope] });
         await refreshSession();
-        Toast.success("协作流程配置已保存；只影响后续新建或显式迁移的需求。");
+        Toast.success("协作流程配置已保存；只影响后续新建或显式迁移的工作项。");
       },
       onError: failure => setFormError(errorMessage(failure, "无法保存协作流程配置；当前输入已保留。")),
     });
@@ -1135,7 +1135,7 @@ function ProjectScenarioSettings({ project }: { project: ProjectRecordView }) {
     <div className="project-manage-section__header">
       <div className="project-manage-section__copy">
         <h2 id="project-scenario-heading">协作流程配置</h2>
-        <p>当前版本 v{scenario.version}。流程变更只用于后续新建或显式迁移的需求；既有需求继续按其固定流程和版本显示与执行。默认视图与字段显示会在打开工作区时应用。</p>
+        <p>当前版本 v{scenario.version}。流程变更只用于后续新建或显式迁移的工作项；既有工作项继续按其固定流程和版本显示与执行。默认视图与字段显示会在打开工作区时应用。</p>
       </div>
       <Tag color={scenario.preset === "simple" ? "cyan" : "purple"} type="light">{scenario.preset === "simple" ? "简洁协作" : "严格安排"}</Tag>
     </div>
@@ -1144,9 +1144,9 @@ function ProjectScenarioSettings({ project }: { project: ProjectRecordView }) {
     <Form<ScenarioFormValues> autoScrollToError className="project-dialog__form project-scenario-settings__form" initValues={{ preset: scenario.preset, defaultView: scenario.defaultView, visibleFields: scenario.visibleFields, enabledChecks: scenario.enabledChecks, reason: "" }} key={`${project.id}:${scenario.version}`} onSubmit={submit} onSubmitFail={focusFirstInvalidField}>
       <div className="project-dialog__field-grid">
         <Form.Select disabled={!canEdit} field="preset" label="流程模板" optionList={[{ value: "strict", label: "严格安排（容量、评审、验收）" }, { value: "simple", label: "简洁协作（确认后开始与完成）" }]} />
-        <Form.Select disabled={!canEdit} field="defaultView" label="默认需求视图" optionList={[{ value: "table", label: "列表" }, { value: "board", label: "看板" }, { value: "gantt", label: "排期" }]} />
+        <Form.Select disabled={!canEdit} field="defaultView" label="默认工作项视图" optionList={[{ value: "table", label: "列表" }, { value: "board", label: "看板" }, { value: "gantt", label: "排期" }]} />
       </div>
-      <Form.CheckboxGroup disabled={!canEdit} direction="horizontal" field="visibleFields" label="需求字段显示">
+      <Form.CheckboxGroup disabled={!canEdit} direction="horizontal" field="visibleFields" label="工作项字段显示">
         {(Object.keys(scenarioFieldLabels) as WorkScenarioField[]).map(field => <Form.Checkbox key={field} value={field}>{scenarioFieldLabels[field]}</Form.Checkbox>)}
       </Form.CheckboxGroup>
       <Form.CheckboxGroup disabled={!canEdit} direction="horizontal" field="enabledChecks" label="启用的管理检查">
@@ -1238,7 +1238,7 @@ export function ProjectsPage() {
       />
       {session.isAdmin && teams.length === 0 ? <Banner bordered description="请先在管理页创建团队，才能创建顶级项目。" fullMode={false} title="尚未创建团队" type="warning" /> : null}
       <ProjectDirectoryCards
-        emptyDescription={session.isAdmin ? "创建顶级项目后即可建立子项目或直接处理本项目需求。" : "尚未加入可导航的项目，请联系项目管理员。"}
+        emptyDescription={session.isAdmin ? "创建顶级项目后即可建立子项目或直接处理本项目工作项。" : "尚未加入可导航的项目，请联系项目管理员。"}
         emptyTitle={session.isAdmin ? "还没有顶级项目" : "没有可访问的项目"}
         projects={rootProjects}
         rootEntries
@@ -1259,10 +1259,10 @@ export function ProjectsPage() {
     <PageHeader
       actions={<div className="flex flex-wrap gap-2">
         {canCreateRootChild ? <CreateProjectDialog parentProject={rootProject} /> : null}
-        {canUseRootBusiness ? <Link className="project-page__action-link" to={projectHref("/tasks", rootProject.id)}>本项目需求</Link> : null}
+        {canUseRootBusiness ? <Link className="project-page__action-link" to={projectHref("/tasks", rootProject.id)}>本项目工作项</Link> : null}
         {(session.isAdmin || rootProject.role !== null) ? <Link className="project-page__action-link project-page__action-link--secondary" to={`/projects/${encodeURIComponent(rootProject.id)}/manage`}>项目管理</Link> : null}
       </div>}
-      description={rootProject.role === null ? "当前节点仅用于目录导航；可继续查看子项目。" : rootProject.archived ? "项目已归档，可继续查看历史子项目和需求。" : "选择子项目进入需求，或直接处理本项目需求。"}
+      description={rootProject.role === null ? "当前节点仅用于目录导航；可继续查看子项目。" : rootProject.archived ? "项目已归档，可继续查看历史子项目和工作项。" : "选择子项目进入工作项，或直接处理本项目工作项。"}
       title={rootProject.name}
     />
     {rootProject.archived ? <Banner bordered closeIcon={null} description="归档项目只读；恢复和项目资料维护仍在项目管理中执行。" fullMode={false} title="项目已归档" type="warning" /> : null}
@@ -1272,7 +1272,7 @@ export function ProjectsPage() {
         <p>只显示直接子项目；访问内容按每个项目的权限决定。</p>
       </div>
       <ProjectDirectoryCards
-        emptyDescription={canUseRootBusiness ? "这个项目可以直接处理需求，无需继续建立子项目。" : "当前没有可继续进入的子项目。"}
+        emptyDescription={canUseRootBusiness ? "这个项目可以直接处理工作项，无需继续建立子项目。" : "当前没有可继续进入的子项目。"}
         emptyTitle="还没有子项目"
         projects={rootProject.children}
       />
@@ -1315,10 +1315,10 @@ export function ProjectPage() {
     <PageHeader
       actions={<div className="flex flex-wrap gap-2">
         {canCreateChild ? <CreateProjectDialog parentProject={project} /> : null}
-        {canUseBusiness ? <Link className="project-page__action-link" to={projectHref("/tasks", project.id)}>本项目需求</Link> : null}
+        {canUseBusiness ? <Link className="project-page__action-link" to={projectHref("/tasks", project.id)}>本项目工作项</Link> : null}
         {(session.isAdmin || canUseBusiness) ? <Link className="project-page__action-link project-page__action-link--secondary" to={`/projects/${encodeURIComponent(project.id)}/manage`}>项目管理</Link> : null}
       </div>}
-      description={project.role === null ? "当前节点仅用于目录导航；可继续查看有权限的子项目。" : project.archived ? "项目已归档，可查看历史；新的业务写入保持只读。" : "可访问的子项目会直接打开需求；仅目录可见的项目可继续查看下级项目。"}
+      description={project.role === null ? "当前节点仅用于目录导航；可继续查看有权限的子项目。" : project.archived ? "项目已归档，可查看历史；新的业务写入保持只读。" : "可访问的子项目会直接打开工作项；仅目录可见的项目可继续查看下级项目。"}
       title={project.name}
     />
     {project.archived ? <Banner bordered closeIcon={null} description="归档项目只读；恢复和项目资料维护请前往项目管理。" fullMode={false} title="项目已归档" type="warning" /> : null}
@@ -1328,7 +1328,7 @@ export function ProjectPage() {
         <p>只显示直接子项目；是否可进入由该项目的权限决定。</p>
       </div>
       {treeQuery.isPending ? <LoadingPanel rows={3} /> : treeQuery.isError ? <ErrorPanel error={treeQuery.error} onRetry={() => treeQuery.refetch()} title="无法加载子项目" /> : <ProjectDirectoryCards
-        emptyDescription={canUseBusiness ? "这个节点可以直接处理需求，无需继续建立子项目。" : "当前没有可继续进入的子项目。"}
+        emptyDescription={canUseBusiness ? "这个节点可以直接处理工作项，无需继续建立子项目。" : "当前没有可继续进入的子项目。"}
         emptyTitle="还没有子项目"
         projects={projectNode?.children ?? []}
       />}
@@ -1373,7 +1373,7 @@ export function ProjectManagePage() {
     <PageHeader
       actions={<div className="flex flex-wrap gap-2">
         <Link className="project-page__action-link" to={`/projects/${encodeURIComponent(project.id)}`}>子项目</Link>
-        {canUseBusiness ? <Link className="project-page__action-link" to={projectHref("/tasks", project.id)}>本项目需求</Link> : null}
+        {canUseBusiness ? <Link className="project-page__action-link" to={projectHref("/tasks", project.id)}>本项目工作项</Link> : null}
       </div>}
       description="在这里维护项目资料、成员和协作职责。"
       title={`${project.name} · 项目管理`}

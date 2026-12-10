@@ -99,7 +99,7 @@ function scopeLabel(scope: PlanBaselineScopeInput): string {
 function DependencyValue({ snapshot }: { snapshot: PlanItemSnapshot }) {
   if (snapshot.dependencies.length === 0) return <p>无（已明确未设置依赖）</p>;
   return <ul>{snapshot.dependencies.map((dependency, index) => <li key={`${dependency.issueId ?? "restricted"}:${dependency.projectId ?? "restricted"}:${dependency.kind}:${index}`}>
-    {dependency.restricted ? "受限关联（标识已脱敏）" : `${dependency.kind === "blocks" ? "阻塞" : "关联"} · 需求 ${dependency.issueId ?? "未知"} · 项目 ${dependency.projectId ?? "未知"}`}
+    {dependency.restricted ? "受限关联（标识已脱敏）" : `${dependency.kind === "blocks" ? "阻塞" : "关联"} · 工作项 ${dependency.issueId ?? "未知"} · 项目 ${dependency.projectId ?? "未知"}`}
   </li>)}</ul>;
 }
 
@@ -114,7 +114,7 @@ function SnapshotDetails({ label, snapshot, timezone }: { label: string; snapsho
         <div><dt>项目归档状态</dt><dd>{snapshot.projectArchived ? "已归档" : "未归档"}</dd></div>
         <div><dt>状态</dt><dd>{statusValue(snapshot.status)}</dd></div>
         <div><dt>类型 / 优先级</dt><dd>{issueKindLabels[currentIssueKind(snapshot.kind)]} / {issuePriorityLabels[currentIssuePriority(snapshot.priority)]}</dd></div>
-        <div><dt>需求负责人</dt><dd>{personValue(snapshot.owner)}</dd></div>
+        <div><dt>负责人</dt><dd>{personValue(snapshot.owner)}</dd></div>
         <div><dt>执行负责人</dt><dd>{personValue(snapshot.assignee)}</dd></div>
         <div><dt>评审 / 验收</dt><dd>{personValue(snapshot.reviewer)} / {personValue(snapshot.acceptor)}</dd></div>
         <div><dt>估算工时</dt><dd>{unknownValue(snapshot.estimateHours)}</dd></div>
@@ -129,10 +129,10 @@ function SnapshotDetails({ label, snapshot, timezone }: { label: string; snapsho
         <div><dt>分派状态</dt><dd>{snapshot.assignmentStatus ?? "未知"}</dd></div>
         <div><dt>实际开始</dt><dd>{formatTimestamp(snapshot.actualStartedAt, timezone)}</dd></div>
         <div><dt>实际完成</dt><dd>{formatTimestamp(snapshot.actualCompletedAt, timezone)}</dd></div>
-        <div><dt>需求行版本</dt><dd>v{snapshot.rowVersion}</dd></div>
+        <div><dt>工作项版本</dt><dd>v{snapshot.rowVersion}</dd></div>
         <div><dt>验收版本 / 内容指纹</dt><dd>v{snapshot.acceptanceVersion} / <code>{snapshot.acceptanceHash}</code></dd></div>
       </dl>
-      <section className="plan-baseline__snapshot-text"><h5>需求说明</h5><p>{knownText(snapshot.body)}</p></section>
+      <section className="plan-baseline__snapshot-text"><h5>描述</h5><p>{knownText(snapshot.body)}</p></section>
       <section className="plan-baseline__snapshot-text"><h5>验收标准</h5><p>{knownText(snapshot.acceptance)}</p></section>
       <section className="plan-baseline__dependencies"><h5>依赖快照</h5><DependencyValue snapshot={snapshot} /></section>
     </div>
@@ -141,7 +141,7 @@ function SnapshotDetails({ label, snapshot, timezone }: { label: string; snapsho
 
 function SnapshotCard({ label, snapshot, timezone }: { label: string; snapshot: PlanItemSnapshot | null; timezone: string }) {
   if (snapshot === null) return <section className="plan-baseline__snapshot-card plan-baseline__snapshot-card--missing" aria-label={`${label}快照不可用`}>
-    <h4>{label}</h4><p>{label === "原始基线" ? "基线中未包含此需求。" : "当前快照不可用：已移出当前范围或当前不可读取；不会从缺失数据推断原因。"}</p>
+    <h4>{label}</h4><p>{label === "原始基线" ? "基线中未包含此工作项。" : "当前快照不可用：已移出当前范围或当前不可读取；不会从缺失数据推断原因。"}</p>
   </section>;
   return <section className="plan-baseline__snapshot-card" aria-label={`${label}快照`}>
     <header><div><h4>{label}</h4><p>{snapshot.projectName} · {statusValue(snapshot.status)}</p></div><Tag size="small" type="light">v{snapshot.rowVersion}</Tag></header>
@@ -197,10 +197,10 @@ function ChangeHistory({ changes, changesTruncated, timezone }: { changes: PlanC
 function ComparisonItemCard({ item, onOpenDetail, timezone }: { item: PlanBaselineComparisonItem; onOpenDetail: (issueId: string) => void; timezone: string }) {
   const hasHistoricalChanges = item.changes.length > 0 || item.changesTruncated;
   const changeSummary = item.differences.length ? `${item.differences.length} 项变化` : hasHistoricalChanges ? "有历史变更 / 当前已恢复" : "无字段变化";
-  const title = item.current?.title ?? item.original?.title ?? "未命名需求";
+  const title = item.current?.title ?? item.original?.title ?? "未命名工作项";
   return <article className="plan-baseline__comparison-item">
     <header>
-      <div><Button aria-label={`打开需求：${title}`} onClick={() => onOpenDetail(item.issueId)} theme="borderless">{title}</Button><p><code>{item.issueId}</code></p></div>
+      <div><Button aria-label={`打开工作项：${title}`} onClick={() => onOpenDetail(item.issueId)} theme="borderless">{title}</Button><p><code>{item.issueId}</code></p></div>
       <Tag size="small" type={item.differences.length || hasHistoricalChanges ? "light" : "ghost"}>{changeSummary}</Tag>
     </header>
     <div className="plan-baseline__difference-tags">{item.differences.length ? item.differences.map(difference => <Tag key={difference} size="small" type="light">{differenceLabels[difference]}</Tag>) : hasHistoricalChanges ? <Tag size="small" type="light">有历史变更 / 当前已恢复</Tag> : <span>没有可显示的字段差异。</span>}</div>
@@ -209,7 +209,7 @@ function ComparisonItemCard({ item, onOpenDetail, timezone }: { item: PlanBaseli
       <SnapshotCard label="当前" snapshot={item.current} timezone={timezone} />
       <ActualCard item={item} timezone={timezone} />
     </div>
-    <footer><ChangeHistory changes={item.changes} changesTruncated={item.changesTruncated} timezone={timezone} /><Button onClick={() => onOpenDetail(item.issueId)} size="small" theme="outline">查看来源需求</Button></footer>
+    <footer><ChangeHistory changes={item.changes} changesTruncated={item.changesTruncated} timezone={timezone} /><Button onClick={() => onOpenDetail(item.issueId)} size="small" theme="outline">查看来源工作项</Button></footer>
   </article>;
 }
 
@@ -225,7 +225,7 @@ function PreviewContent({ preview }: { preview: PlanBaselinePreview }) {
     <section className="plan-baseline__preview-items"><h4>完整冻结清单（{preview.items.length} 项）</h4>{preview.items.length ? <div>{preview.items.map(snapshot => <article key={snapshot.issueId}>
       <header><div><strong>{snapshot.title}</strong><p>{snapshot.projectName} · {statusValue(snapshot.status)}</p></div><code>{snapshot.issueId}</code></header>
       <SnapshotDetails label="待冻结" snapshot={snapshot} timezone={preview.timezone} />
-    </article>)}</div> : <p>当前范围没有需求；空范围也会作为明确的基线内容复核。</p>}</section>
+    </article>)}</div> : <p>当前范围没有工作项；空范围也会作为明确的基线内容复核。</p>}</section>
   </section>;
 }
 
@@ -357,7 +357,7 @@ export function PlanBaselinePanel({ comparisonPage, changedOnly, detailSourceAct
 
   return <section className="plan-baseline" aria-labelledby="plan-baseline-title">
     <header className="plan-baseline__header"><div><h2 id="plan-baseline-title">计划基线与实际对比</h2><p>版本固定完整工作台账，而非当前分析列表的筛选结果。</p></div></header>
-    <Banner bordered closeIcon={null} description={`基线范围采用当前“${scopeLabel(scope)}”和统计周 ${scope.weekStart}；它忽略人员、类型、优先级、状态、搜索、指标和分析分页。统计周只是版本周期标签，不筛掉不在该周的需求。空值会显示为“未知”，不会由缺失历史推算预测。`} fullMode={false} title="完整范围说明" type="info" />
+    <Banner bordered closeIcon={null} description={`基线范围采用当前“${scopeLabel(scope)}”和统计周 ${scope.weekStart}；它忽略人员、类型、优先级、状态、搜索、指标和分析分页。统计周只是版本周期标签，不筛掉不在该周的工作项。空值会显示为“未知”，不会由缺失历史推算预测。`} fullMode={false} title="完整范围说明" type="info" />
     {!enabled ? <Banner bordered closeIcon={null} description="管理分析范围尚未有效读取，因此不会读取、保留或创建计划基线。" fullMode={false} title="未读取计划基线" type="warning" /> : null}
     {enabled && baselineList.isPending ? <LoadingPanel rows={3} /> : null}
     {enabled && baselineList.isError ? <ErrorPanel error={baselineList.error} onRetry={() => void baselineList.refetch()} title="无法读取我的范围基线版本列表；此前列表数据已隐藏" /> : null}

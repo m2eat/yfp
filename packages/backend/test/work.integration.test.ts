@@ -145,7 +145,7 @@ describe('真实数据库中的派单和员工反馈', () => {
   it('后台直接调用也拒绝越项目、普通成员写入和跨租户身份', async () => {
     const f = await fixture();
     await expect(work.listIssues(f.manager, f.privateProjectId)).rejects.toMatchObject({ status: 403 });
-    await expect(work.createIssue(f.employee, f.projectId, issueInput)).rejects.toMatchObject({ status: 403 });
+    await expect(work.createIssue(f.outsider, f.projectId, issueInput)).rejects.toMatchObject({ status: 403 });
     await expect(work.listPeople(f.outsider, f.projectId)).rejects.toMatchObject({ status: 403 });
     await expect(work.listIssues({ ...f.manager, tenantId: randomUUID() }, f.projectId)).rejects.toMatchObject({ status: 403 });
   });
@@ -1562,5 +1562,75 @@ describe('卡片配置与列偏好', () => {
     const reset = await work.updatePersonalBoardPreferences(f.employee, f.projectId, { fields: null, hiddenStatusIds: [], collapsedStatusIds: [] });
     expect(reset).toMatchObject({ personalFields: null, fields: ['priority', 'labels', 'module'] });
     await expect(work.getBoardPreferences(f.outsider, f.projectId)).rejects.toMatchObject({ status: 403 });
+  });
+});
+
+describe('成员建单', () => {
+  const setDuties = (f: Fixture, personId: string, duties: Duty[]) => runtime.db.update(memberships).set({ duties })
+    .where(and(eq(memberships.tenantId, f.tenantId), eq(memberships.projectId, f.projectId), eq(memberships.personId, personId)));
+
+  it('成员新建的缺陷落在待分诊，没有负责人，创建人是本人', async () => {
+    const f = await fixture(false);
+    const issue = await work.createIssue(f.employee, f.projectId, { title: '导出按钮无响应', kind: 'bug', severity: 'critical' });
+    expect(issue).toMatchObject({ status: 'triage', statusName: '待分诊', assigneeId: null, assignmentStatus: null, ownerId: f.employee.personId, kind: 'bug', severity: 'critical' });
+    expect(await work.listStatusChanges(f.employee, issue.id)).toEqual([expect.objectContaining({ fromStage: null, toStage: 'triage', actorId: f.employee.personId })]);
+  });
+
+  it('成员只能把其他角色填为自己或留空，指定他人时被拒绝并说明原因', async () => {
+    const f = await fixture(false);
+    await setDuties(f, f.employee.personId, ['executor', 'tester']);
+    await setDuties(f, f.manager.personId, ['executor', 'reviewer']);
+    await expect(work.createIssue(f.employee, f.projectId, { title: '请管理者评审', reviewerId: f.manager.personId }))
+      .rejects.toMatchObject({ status: 403, code: 'ISSUE_CREATE_ASSIGNMENT_RESTRICTED', message: expect.stringContaining('只能填自己或留空') });
+    const own = await work.createIssue(f.employee, f.projectId, { title: '我来测', testerId: f.employee.personId });
+    expect(own).toMatchObject({ status: 'triage', testerId: f.employee.personId, reviewerId: null, assigneeId: null });
+    // There is no way to name an assignee when creating; assigning stays a separate, confirmed decision.
+    await expect(work.createIssue(f.employee, f.projectId, { title: '指派给管理者', assigneeId: f.manager.personId } as never)).rejects.toThrow();
+  });
+
+  it('成员不能指定待分诊以外的阶段', async () => {
+    const f = await fixture(false);
+    await expect(work.createIssue(f.employee, f.projectId, { title: '直接进待规划', stage: 'backlog' }))
+      .rejects.toMatchObject({ status: 403, code: 'ISSUE_CREATE_STAGE_RESTRICTED', message: expect.stringContaining('待分诊') });
+    await expect(work.createIssue(f.employee, f.projectId, { title: '明确进待分诊', stage: 'triage' })).resolves.toMatchObject({ status: 'triage' });
+  });
+
+  it('项目不经过待分诊时，成员新建的工作项落在待规划', async () => {
+    const f = await fixture(false);
+    await work.updateStage(f.manager, f.projectId, 'triage', { label: null, enabled: false });
+    expect(await work.createIssue(f.employee, f.projectId, { title: '待分诊已停用' })).toMatchObject({ status: 'backlog', assigneeId: null });
+    const scenario = await work.updateScenario(f.manager, f.projectId, { expectedVersion: 1, settings: workScenarioDefaults('simple'), reason: '改为简洁协作' });
+    await work.updateStage(f.manager, f.projectId, 'triage', { label: null, enabled: true });
+    expect(await work.createIssue(f.employee, f.projectId, { title: '简洁协作', scenarioVersion: scenario.version })).toMatchObject({ status: 'backlog', workflow: { preset: 'simple' } });
+    await expect(work.createIssue(f.manager, f.projectId, { title: '简洁协作进待分诊', scenarioVersion: scenario.version, stage: 'triage' }))
+      .rejects.toMatchObject({ code: 'ISSUE_STAGE_UNAVAILABLE' });
+  });
+
+  it('项目负责人建单的行为不变，也可以选择放进待分诊', async () => {
+    const f = await fixture(false);
+    await setDuties(f, f.employee.personId, ['executor', 'reviewer', 'tester']);
+    const issue = await work.createIssue(f.manager, f.projectId, { ...issueInput, reviewerId: f.employee.personId, testerId: f.employee.personId });
+    expect(issue).toMatchObject({ status: 'backlog', statusName: '待规划', reviewerId: f.employee.personId, testerId: f.employee.personId, assigneeId: null, ownerId: f.manager.personId });
+    expect(await work.createIssue(f.manager, f.projectId, { title: '先分诊', stage: 'triage' })).toMatchObject({ status: 'triage' });
+  });
+
+  it('只有项目负责人可以完成分诊，转入待规划后可以安排', async () => {
+    const f = await fixture(false);
+    const issue = await work.createIssue(f.employee, f.projectId, { title: '补充导入模板' });
+    const offered = (await work.listTransitions(f.employee, issue.id)).options.find(option => option.stage === 'backlog')!;
+    expect(offered).toMatchObject({ action: 'triage', available: false, reason: '仅项目负责人可以完成分诊' });
+    await expect(work.transitionIssue(f.employee, issue.id, { version: issue.rowVersion, status: 'backlog' })).rejects.toMatchObject({ code: 'MANAGER_ROLE_REQUIRED' });
+    await expect(work.transitionIssue(f.employee, issue.id, { version: issue.rowVersion, status: 'cancelled' })).rejects.toMatchObject({ code: 'MANAGER_ROLE_REQUIRED' });
+    expect((await work.listTransitions(f.manager, issue.id)).options.find(option => option.stage === 'backlog')).toMatchObject({ action: 'triage', available: true });
+    const triaged = await work.transitionIssue(f.manager, issue.id, { version: issue.rowVersion, status: 'backlog' });
+    expect(triaged).toMatchObject({ status: 'backlog', statusName: '待规划' });
+    await expect(work.transitionIssue(f.manager, issue.id, { version: triaged.rowVersion, status: 'backlog' })).rejects.toMatchObject({ code: 'INVALID_ISSUE_TRANSITION' });
+  });
+
+  it('归档项目仍不能建单', async () => {
+    const f = await fixture(false);
+    await runtime.db.update(projects).set({ archived: true }).where(and(eq(projects.tenantId, f.tenantId), eq(projects.id, f.projectId)));
+    await expect(work.createIssue(f.employee, f.projectId, { title: '归档后新建' })).rejects.toMatchObject({ code: 'PROJECT_ARCHIVED' });
+    await expect(work.createIssue(f.manager, f.projectId, { title: '归档后新建' })).rejects.toMatchObject({ code: 'PROJECT_ARCHIVED' });
   });
 });

@@ -84,7 +84,8 @@ export function createWorkCommands(runtime: Runtime, work: WorkService, collabor
       const { issueId, rowVersion } = z.object({ issueId: id, rowVersion: z.number().int().positive() }).parse(data);
       const current = await work.getIssue(actor, issueId);
       if (current.rowVersion !== rowVersion) staleUndo(new DomainError(409, 'ISSUE_VERSION_CONFLICT', ''));
-      await work.transitionIssue(actor, issueId, { version: rowVersion, status: 'cancelled' }).catch(staleUndo);
+      // A member may take back their own untouched item, though cancelling is otherwise a manager's.
+      await work.transitionIssue(actor, issueId, { version: rowVersion, status: 'cancelled' }, undefined, 'ui', { undoCreate: true }).catch(staleUndo);
     },
   };
 

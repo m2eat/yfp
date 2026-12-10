@@ -350,10 +350,10 @@ export function WorkspacePanelProvider({ children }: { children: ReactNode }) {
     </div>
     <SideSheet
       title={<div className="workspace-panel-heading">
-        <span>{mode === 'create' ? (createMode === 'intake' ? '提交需求' : '新建需求') : '需求详情'}</span>
+        <span>{mode === 'create' ? (createMode === 'intake' ? '提交需求请求' : '新建工作项') : '工作项详情'}</span>
         {mode === 'detail' && detailId ? <div className="workspace-panel-navigation">
-          <Button size="small" theme="borderless" disabled={!previousItem} aria-label="上一条已加载需求" onClick={() => previousItem && openDetail(previousItem.id)}>上一条</Button>
-          <Button size="small" theme="borderless" disabled={!nextItem} aria-label="下一条已加载需求" onClick={() => nextItem && openDetail(nextItem.id)}>下一条</Button>
+          <Button size="small" theme="borderless" disabled={!previousItem} aria-label="上一条已加载工作项" onClick={() => previousItem && openDetail(previousItem.id)}>上一条</Button>
+          <Button size="small" theme="borderless" disabled={!nextItem} aria-label="下一条已加载工作项" onClick={() => nextItem && openDetail(nextItem.id)}>下一条</Button>
           <Link to={{ pathname: `/tasks/${encodeURIComponent(detailId)}`, search: detailPageParams.toString(), hash: location.hash }} state={{ workspaceDetailOrigin: detailPageOrigin }}>进入详情页</Link>
         </div> : null}
       </div>}

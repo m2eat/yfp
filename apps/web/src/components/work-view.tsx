@@ -525,7 +525,7 @@ function WorkBoard({ projectId, filters, summary, canSchedule, onOpenDetail, onS
       optionList={statuses.map(status => ({ value: status.id, label: `${stageOf(status)} · ${status.name} · ${countOf(status) ?? "—"}` }))} value={mobileStatus ?? undefined} />
     {swimlane ? <LaneBoard columns={columns} countOf={countOf} dragging={Boolean(dragging)} dropTarget={dropTarget} laneOf={laneOf} onDragLeave={key => setDropTarget(current => current === key ? null : current)}
       onDragOver={key => setDropTarget(key)} onDrop={dropInLane} renderCard={renderCard} requestPage={requestPage} stageOf={stageOf} statuses={statuses} swimlane={swimlane} /> : null}
-    {swimlane ? null : <div className="workbench-board" role="region" aria-label="需求看板">
+    {swimlane ? null : <div className="workbench-board" role="region" aria-label="工作项看板">
       {statuses.map((status, index) => {
         const column = columns[status.id] ?? emptyColumn();
         const total = countOf(status);
@@ -554,10 +554,10 @@ function WorkBoard({ projectId, filters, summary, canSchedule, onOpenDetail, onS
             </span>
           </header>
           {collapsed.has(status.id) ? null : <><div className="workbench-column__cards">{column.items.map(item => renderCard(item, status))}</div>
-          {column.error ? <Banner bordered description={<div className="flex flex-wrap items-center gap-2"><span>{apiError(column.error, "无法加载该状态的需求")}</span><Button onClick={() => requestPage(status, column.nextPage)} size="small" theme="outline">重试</Button></div>} fullMode={false} title="此列加载失败" type="danger" /> : null}
+          {column.error ? <Banner bordered description={<div className="flex flex-wrap items-center gap-2"><span>{apiError(column.error, "无法加载该状态的工作项")}</span><Button onClick={() => requestPage(status, column.nextPage)} size="small" theme="outline">重试</Button></div>} fullMode={false} title="此列加载失败" type="danger" /> : null}
           {column.loading ? <p className="p-3 text-xs text-muted-foreground">正在加载…</p> : null}
           {!column.loading && column.total !== null && column.items.length < column.total ? <Button onClick={() => requestPage(status, column.nextPage)} theme="borderless">加载更多（已加载 {column.items.length} / {column.total}）</Button> : null}
-          {!column.loading && !column.error && column.items.length === 0 && column.total === 0 ? <p className="p-3 text-sm text-muted-foreground">此状态暂无需求。</p> : null}
+          {!column.loading && !column.error && column.items.length === 0 && column.total === 0 ? <p className="p-3 text-sm text-muted-foreground">此状态暂无工作项。</p> : null}
           </>}
         </section>;
       })}
@@ -596,7 +596,7 @@ function LaneBoard({ statuses, columns, swimlane, laneOf, stageOf, countOf, rend
     lanes.set(lane.key, { ...lane, count: (lanes.get(lane.key)?.count ?? 0) + 1 });
   }
   const ordered = [...lanes.values()].sort((left, right) => left.order - right.order || left.label.localeCompare(right.label));
-  return <div className="workbench-lanes" role="region" aria-label={`需求看板，按${swimlaneLabels[swimlane]}分组`} style={{ gridTemplateColumns: `repeat(${statuses.length}, minmax(220px, 1fr))` }}>
+  return <div className="workbench-lanes" role="region" aria-label={`工作项看板，按${swimlaneLabels[swimlane]}分组`} style={{ gridTemplateColumns: `repeat(${statuses.length}, minmax(220px, 1fr))` }}>
     {statuses.map((status, index) => {
       const total = countOf(status);
       const firstOfStage = index === 0 || statuses[index - 1]!.stage !== status.stage;
@@ -612,7 +612,7 @@ function LaneBoard({ statuses, columns, swimlane, laneOf, stageOf, countOf, rend
         </span>
       </header>;
     })}
-    {ordered.length === 0 ? <p className="workbench-lanes__label text-sm text-muted-foreground">暂无需求。</p> : null}
+    {ordered.length === 0 ? <p className="workbench-lanes__label text-sm text-muted-foreground">暂无工作项。</p> : null}
     {ordered.map(lane => <Fragment key={lane.key}>
       <div className="workbench-lanes__label">{lane.label}<span className="text-xs text-muted-foreground">{lane.count} 项</span></div>
       {statuses.map(status => {
@@ -681,12 +681,12 @@ export function ScheduleProposalSurface({ item, people, canApprove, initialDates
   const allowedStatus = item.status !== "triage" && item.status !== "done" && item.status !== "cancelled";
   const changed = confirmedVersion !== item.rowVersion;
   if (item.workflow.preset !== "strict") {
-    return <section className="work-schedule-surface"><Banner bordered closeIcon={null} description="简洁协作不使用容量或工时提案。请返回需求详情，由项目管理者直接分派，再由实际负责人确认、开始并完成。" fullMode={false} title="此需求固定为简洁协作流程" type="info" /><Button onClick={onDone} theme="outline">返回详情</Button></section>;
+    return <section className="work-schedule-surface"><Banner bordered closeIcon={null} description="简洁协作不使用容量或工时提案。请返回工作项详情，由项目管理者直接分派，再由实际负责人确认、开始并完成。" fullMode={false} title="此工作项固定为简洁协作流程" type="info" /><Button onClick={onDone} theme="outline">返回详情</Button></section>;
   }
 
   function submit(input: ScheduleFormValues) {
     if (submitting) return;
-    if (!allowedStatus || missing.length || changed) return setError("请先核对最新需求并补齐交付信息。");
+    if (!allowedStatus || missing.length || changed) return setError("请先核对最新工作项并补齐交付信息。");
     const plannedStart = dateValue(input.plannedStart);
     const plannedEnd = dateValue(input.plannedEnd);
     const dueAt = input.dueAt ?? "";
@@ -725,7 +725,7 @@ export function ScheduleProposalSurface({ item, people, canApprove, initialDates
 
   return <section className="work-schedule-surface">
     {proposal ? <div className="flex flex-col gap-4">
-      <Banner bordered closeIcon={null} description="审批会重新核对需求版本、容量与资格；成员接受后才形成正式承诺。" fullMode={false} title="核对安排提案" type="info" />
+      <Banner bordered closeIcon={null} description="审批会重新核对工作项版本、容量与资格；成员接受后才形成正式承诺。" fullMode={false} title="核对安排提案" type="info" />
       <dl className="work-plan-dates">
         <div><dt>负责人</dt><dd>{proposal.content.personName}</dd></div>
         <div><dt>容量周</dt><dd>{proposal.content.weekStart}</dd></div>
@@ -740,9 +740,9 @@ export function ScheduleProposalSurface({ item, people, canApprove, initialDates
         <Button disabled={submitting} onClick={onDone} theme="outline">返回详情</Button>
       </div>
     </div> : <Form<ScheduleFormValues> autoScrollToError onSubmitFail={focusFirstInvalidField} initValues={initialValues} onValueChange={next => { setValues({ ...next }); setDirty(true); }} onSubmit={submit}><Banner bordered closeIcon={null} description="先生成提案，核对后批准，再由成员确认；不会自动派单。" fullMode={false} title="安排执行" type="info" />
-    {!allowedStatus ? <Banner closeIcon={null} fullMode={false} title="当前状态不能安排" description="待分诊或已结束的需求不能直接安排。" type="warning" /> : null}
+    {!allowedStatus ? <Banner closeIcon={null} fullMode={false} title="当前状态不能安排" description="待分诊或已结束的工作项不能直接安排。" type="warning" /> : null}
     {missing.length ? <Banner closeIcon={null} fullMode={false} title="安排信息尚不完整" description={`返回详情编辑，补齐：${missing.join("、")}。`} type="warning" /> : null}
-    {changed ? <Banner closeIcon={null} fullMode={false} title="需求已更新" description={<><p>请先返回详情核对最新事实；当前安排输入仍保留。</p><Button onClick={() => setConfirmedVersion(item.rowVersion)} theme="borderless">已核对最新需求</Button></>} type="warning" /> : null}
+    {changed ? <Banner closeIcon={null} fullMode={false} title="工作项已更新" description={<><p>请先返回详情核对最新事实；当前安排输入仍保留。</p><Button onClick={() => setConfirmedVersion(item.rowVersion)} theme="borderless">已核对最新工作项</Button></>} type="warning" /> : null}
     <div className="grid gap-4 sm:grid-cols-2">
       <Form.Select field="personId" filter label="负责人" optionList={people.filter(person => person.active).map(person => ({ value: person.id, label: person.name }))} rules={[{ required: true, message: "请选择负责人。" }]} />
       <Form.Input field="weekStart" label="容量周（周一）" type="date" rules={[{ required: true, message: "请选择容量周。" }]} />
@@ -819,7 +819,7 @@ export function WorkSurface({ projectId, value, onChange, canUseManager, canIncl
   return <section className="workbench-surface">
     <div className="work-view-toolbar">
       <div className="work-view-toolbar__main">
-        <div className="work-view-tabs" role="group" aria-label="需求视图">
+        <div className="work-view-tabs" role="group" aria-label="工作项视图">
           <Button aria-pressed={value.view === "table"} className="work-view-tab" data-active={value.view === "table" || undefined} onClick={() => onChange({ ...value, view: "table", page: 1 })} theme="borderless">列表</Button>
           <Button aria-pressed={value.view === "board"} className="work-view-tab" data-active={value.view === "board" || undefined} onClick={() => onChange({ ...value, view: "board", page: 1 })} theme="borderless">看板</Button>
           <Button aria-pressed={value.view === "gantt"} className="work-view-tab" data-active={value.view === "gantt" || undefined} onClick={() => onChange({ ...value, view: "gantt", page: 1 })} theme="borderless">排期</Button>
@@ -838,7 +838,7 @@ export function WorkSurface({ projectId, value, onChange, canUseManager, canIncl
     </div>
     <FilterControls canIncludeDescendants={canIncludeDescendants} canUseManager={canUseManager} onChange={updateFilters} people={people} value={filters} workflow={workflow.data} />
     <div className="work-view-content">
-      {value.view === "table" ? table.isPending ? <LoadingPanel rows={5} /> : table.isError ? <ErrorPanel error={table.error} onRetry={() => table.refetch()} title="无法加载需求列表" /> : <>{table.data.items.length === 0 ? <div className="work-empty">没有符合当前筛选条件的需求。可清除筛选或改变范围。</div> : <WorkTable key={`${projectId}:${workFiltersKey(filters)}:${value.page}`} canSchedule={canSchedule} includeDescendants={value.includeDescendants} items={table.data.items} onOpenDetail={onOpenDetail} onSchedule={schedule} visibleFields={visibleFields} />}{table.data.total > 0 ? <div className="work-pagination"><Pagination currentPage={value.page} onPageChange={page => onChange({ ...value, page })} pageSize={50} showQuickJumper showTotal total={table.data.total} /></div> : null}{table.data.items.length === 0 && table.data.total > 0 ? <Banner bordered description="当前页已超出可用范围；请返回最后一个有效页。" fullMode={false} title="当前页无结果" type="warning" /> : null}</> : null}
+      {value.view === "table" ? table.isPending ? <LoadingPanel rows={5} /> : table.isError ? <ErrorPanel error={table.error} onRetry={() => table.refetch()} title="无法加载工作项列表" /> : <>{table.data.items.length === 0 ? <div className="work-empty">没有符合当前筛选条件的工作项。可清除筛选或改变范围。</div> : <WorkTable key={`${projectId}:${workFiltersKey(filters)}:${value.page}`} canSchedule={canSchedule} includeDescendants={value.includeDescendants} items={table.data.items} onOpenDetail={onOpenDetail} onSchedule={schedule} visibleFields={visibleFields} />}{table.data.total > 0 ? <div className="work-pagination"><Pagination currentPage={value.page} onPageChange={page => onChange({ ...value, page })} pageSize={50} showQuickJumper showTotal total={table.data.total} /></div> : null}{table.data.items.length === 0 && table.data.total > 0 ? <Banner bordered description="当前页已超出可用范围；请返回最后一个有效页。" fullMode={false} title="当前页无结果" type="warning" /> : null}</> : null}
       {value.view === "board" ? <WorkBoard canSchedule={canSchedule} filters={filters} onLoadedItems={onLoadedItems} onOpenDetail={onOpenDetail} onSchedule={schedule} projectId={projectId} refreshNonce={refreshNonce + (boardRefresh.data ?? 0)} summary={summary.data} /> : null}
       {boardSettingsOpen && workflow.data && boardPreferences.data ? <BoardSettingsDialog onClose={() => setBoardSettingsOpen(false)} preferences={boardPreferences.data} projectId={projectId} workflow={workflow.data} /> : null}
       {value.view === "gantt" ? (

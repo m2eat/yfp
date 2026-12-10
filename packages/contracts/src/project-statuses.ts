@@ -123,11 +123,12 @@ export const projectStatusRestoreInputSchema = z.object({ version: z.number().in
 export type ProjectStatusRestoreInput = z.input<typeof projectStatusRestoreInputSchema>;
 
 /**
- * What moving to a status would do: `start`, `submit` and `complete` advance the work, `return` sends reviewed work back,
+ * What moving to a status would do: `triage` takes work out of triage into backlog, `start`, `submit` and `complete`
+ * advance the work, `return` sends reviewed work back,
  * `reopen` brings finished work back, `cancel` closes it and `move` changes status within the stage. `null` means the
  * status cannot be reached from where the work is.
  */
-export type IssueTransitionAction = 'start' | 'submit' | 'complete' | 'cancel' | 'return' | 'reopen' | 'move';
+export type IssueTransitionAction = 'triage' | 'start' | 'submit' | 'complete' | 'cancel' | 'return' | 'reopen' | 'move';
 export type IssueTransitionOption = {
   statusId: string; statusName: string; statusColor: ProjectStatusColor; stage: IssueStatus;
   /** The stage's first status, where work lands when no status is named. */

@@ -108,7 +108,9 @@ const agentIssueFieldsSchema = z.object({
   acceptorId: idSchema.nullable().optional().describe('验收人，须有验收职责'),
   releaserId: idSchema.nullable().optional().describe('发布人，须有发布职责'),
 }).strict();
-const createIssueToolInputSchema = agentIssueFieldsSchema;
+const createIssueToolInputSchema = agentIssueFieldsSchema.extend({
+  stage: z.enum(['triage', 'backlog']).optional().describe('进入的阶段：triage 待分诊、backlog 待规划。项目负责人默认待规划；成员新建的一律进入待分诊（项目不经过待分诊时为待规划），不要为成员填写'),
+}).strict();
 const updateIssueToolInputSchema = agentIssueFieldsSchema.partial().extend({
   issueId: idSchema,
   version: z.number().int().positive(),
@@ -719,18 +721,18 @@ export function createWorkAgentContribution(runtime: Runtime, work: WorkService,
         risk: 'direct',
         action: 'create_issue',
         scopes: [PROJECT_SCOPE],
-        description: '在当前固定项目中直接创建一个工作项（仅项目负责人）。创建后立即生效并记入活动流，用户可撤销最近一次 Agent 操作；不要用它分派负责人。',
+        description: '在当前固定项目中直接创建一个工作项，项目负责人和项目成员都可以使用。创建后立即生效并记入活动流，用户可撤销。不能指定负责人，分派另行处理。项目成员新建的工作项进入待分诊，由项目负责人安排；成员只能把评审、测试、验收、发布等角色填为自己或留空。',
         inputSchema: createIssueToolInputSchema,
-        available: (actor, scope) => projectAvailable(work, actor, scope, true),
+        available: (actor, scope) => projectAvailable(work, actor, scope, false),
         execute: async (context, input) => {
-          const { data } = await requireToolProject(work, context, true);
+          const { data, authorization } = await requireToolProject(work, context, false);
           const parsed = input as z.infer<typeof createIssueToolInputSchema>;
           const scenario = await work.getScenario(context.actor, data.projectId);
           await context.bindTarget(workResourceRef('project', data.projectId));
           const { result: issue, activity } = await runAgentCommand<IssueView>(commands, context, 'work.create_issue', {
             projectId: data.projectId, issue: { ...parsed, scenarioVersion: scenario.version },
           });
-          await recordIssueResults(context, work, [issue], { manager: true });
+          await recordIssueResults(context, work, [issue], { manager: authorization.membership.role === 'manager' });
           return { ...issue, activity };
         },
       },

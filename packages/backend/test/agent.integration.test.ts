@@ -567,6 +567,31 @@ describe('Pi-backed persistent agent runtime', () => {
     expect(await work.getIssue(f.manager, issue.id)).toMatchObject({ status: 'cancelled' });
   });
 
+  it('lets a project member create a work item that waits in triage, and undo it', async () => {
+    const f = await fixture();
+    const backend = createBackend(runtime);
+    const agent = backend.get('agent');
+    const work = backend.get('work');
+    const commands = backend.get('commands');
+    provider.queueToolCall('work_create_issue', { title: '登录页偶发白屏', kind: 'bug', severity: 'critical' });
+    provider.queueText('已创建缺陷，等待项目负责人分诊。');
+
+    const session = await agent.createSession(f.employee, { scope: workScope(f.projectId), title: '成员建单' });
+    const submitted = await agent.sendMessage(f.employee, session.id, {
+      content: '登录页偶尔白屏，帮我记一个缺陷。', clientMessageId: randomUUID(), expectedScopeVersion: session.scopeVersion,
+    });
+    await runAgentJob(agent, submitted.run.id);
+
+    await expect(agent.getRun(f.employee, submitted.run.id)).resolves.toMatchObject({ status: 'succeeded' });
+    const [activity] = await commands.listActivities(f.employee);
+    expect(activity).toMatchObject({ command: 'work.create_issue', via: 'agent', runId: submitted.run.id, undoable: true });
+    const issue = await work.getIssue(f.employee, activity!.subject.id);
+    expect(issue).toMatchObject({ title: '登录页偶发白屏', kind: 'bug', status: 'triage', statusName: '待分诊', assigneeId: null, ownerId: f.employee.personId });
+
+    await commands.undo(f.employee, activity!.id);
+    expect(await work.getIssue(f.manager, issue.id)).toMatchObject({ status: 'cancelled' });
+  });
+
   it('reads the workflow, filters by status name and moves an item within its stage, and the move can be undone', async () => {
     const f = await fixture();
     const backend = createBackend(runtime);
@@ -883,7 +908,7 @@ describe('Pi-backed persistent agent runtime', () => {
     await runAgentJob(agent, submitted.run.id);
     const tools = exposedToolNames(provider.requests[0]!);
     expect(tools).toContain('work_comment_issue');
-    expect(tools).not.toContain('work_create_issue');
+    expect(tools).toContain('work_create_issue');
     expect(tools).not.toContain('work_update_issue');
     expect(tools).not.toContain('work_assign_simple_issue');
     expect(tools).not.toContain('work_batch_update_issues');

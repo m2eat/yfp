@@ -521,7 +521,7 @@ export function CodeConnections({ canManage, projectId }: { canManage: boolean; 
     <header className="code-connections__header">
       <div>
         <h2 id="code-connections-heading">代码平台连接</h2>
-        <p>可选的代码平台实例由组织管理员登记。每个连接固定实例和仓库身份；更换身份请创建新连接，既有需求证据不会被重写。</p>
+        <p>可选的代码平台实例由组织管理员登记。每个连接固定实例和仓库身份；更换身份请创建新连接，既有工作项证据不会被重写。</p>
       </div>
       {activeManager ? <ConnectionDialog canCreate={canManage} connection={null} credentialsReady={data.credentialsReady} instances={data.instances} members={members.data ?? []} platforms={data.providers} projectId={projectId} scopeKey={scopeKey} /> : null}
     </header>

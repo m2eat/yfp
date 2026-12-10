@@ -180,7 +180,7 @@ export function parseWorkUrlState(params: URLSearchParams, options: {
   const invalidOverdue = rawOverdue !== null && rawOverdue !== "1";
   if (invalidOverdue) normalized = true;
   const corrections = [
-    requestedMode === "project" && !options.canUseManager ? "当前资格只能查看“我负责的”需求，已改为个人范围。" : null,
+    requestedMode === "project" && !options.canUseManager ? "当前资格只能查看“我负责的”工作项，已改为个人范围。" : null,
     requestedDescendants && !includeDescendants ? "当前没有包含获授权子项目的范围资格，已关闭该条件。" : null,
     (!parsedStatuses && params.get("status") !== null) || invalidMode || invalidDescendants || invalidOverdue || (rawPriority !== null && !priority) || (rawKind !== null && !kind) || (rawAssignment !== null && !assignmentStatus) || (rawAssignee !== null && !assigneeId) || (rawPage !== null && page === 1 && rawPage !== "1") || ((rawStart !== null || rawEnd !== null) && !datesValid) || (requestedView !== null && requestedView !== view) || (rawScale !== null && rawScale !== scale)
       ? "已修正无效的筛选、日期、视图或页码参数。"

@@ -43,6 +43,11 @@ export const issueInputSchema = z.object({
   milestoneId: idSchema.nullable().default(null),
   labels: issueLabelsSchema.default([]),
   scenarioVersion: z.number().int().positive().default(1),
+  /**
+   * Where the new item starts. A manager's starts in `backlog` unless `triage` is chosen; a member's always starts in
+   * `triage` (in `backlog` where the work has no triage stage), and naming another stage is refused.
+   */
+  stage: z.enum(['triage', 'backlog']).optional(),
 }).strict();
 export const issueUpdateInputSchema = z.object({
   version: z.number().int().positive(), title: text(200).min(1).optional(), body: text(12_000).optional(),
@@ -112,7 +117,8 @@ export const responseInputSchema = z.object({
   version: z.number().int().positive(), response: z.enum(['accept', 'conflict']), note: text(2000),
 }).strict().refine(value => value.response !== 'conflict' || value.note.length > 0, '反馈冲突时请填写原因');
 export const transitionInputSchema = z.object({
-  version: z.number().int().positive(), status: z.enum(['active', 'review', 'done', 'cancelled']),
+  /** `backlog` only takes work out of triage. */
+  version: z.number().int().positive(), status: z.enum(['backlog', 'active', 'review', 'done', 'cancelled']),
   /** A status of the target stage; without one the issue lands on the stage's first status. */
   statusId: idSchema.optional(),
   handoff: handoffInputSchema.optional(),

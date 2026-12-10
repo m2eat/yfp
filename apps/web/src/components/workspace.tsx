@@ -408,8 +408,8 @@ function WorkspaceHeader() {
   if (pathname === "/agent") return null;
   if (workAvailable && /^\/tasks\/[^/]+$/.test(pathname)) return <header className="workspace-header workspace-header--focused">
     <div className="workspace-focusbar">
-      <Button aria-label="返回需求列表" icon={<IconArrowLeft />} onClick={returnToCollection} theme="borderless" type="tertiary">返回</Button>
-      <span>需求详情</span>
+      <Button aria-label="返回工作项列表" icon={<IconArrowLeft />} onClick={returnToCollection} theme="borderless" type="tertiary">返回</Button>
+      <span>工作项详情</span>
     </div>
   </header>;
   return <header className="workspace-header">
@@ -449,7 +449,7 @@ function WorkspaceHeader() {
       </nav>
       {contextProjectId ? <nav className="workspace-context-tabs" aria-label="项目工作区">
         <Link aria-current={!taskSection && !memberSection && pathname !== "/people" ? "page" : undefined} to={overviewHref}>概览</Link>
-        {project ? <Link aria-current={taskSection ? "page" : undefined} to={projectHref("/tasks", project.id)}>任务</Link> : null}
+        {project ? <Link aria-current={taskSection ? "page" : undefined} to={projectHref("/tasks", project.id)}>工作项</Link> : null}
         <Link aria-current={memberSection ? "page" : undefined} to={`/projects/${encodeURIComponent(contextProjectId)}/manage?tab=members`}>成员与设置</Link>
       </nav> : null}
     </div> : null}

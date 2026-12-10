@@ -116,6 +116,7 @@ import {
   issuePrioritySchema,
   issueStageLabels,
   issueStatusSchema,
+  workWorkflowDefinitions,
   moveIssueStatusInputSchema,
   personalBoardPreferencesInputSchema,
   projectCardFieldsInputSchema,
@@ -1911,8 +1912,13 @@ export class WorkService {
   async createIssue(actor: Actor, projectId: string, input: IssueInput): Promise<IssueView> {
     const parsed = issueInputSchema.parse(input);
     const created = await tenantTransaction(this.runtime, actor, 'work', 'work.create_issue', async tx => {
-      const authorization = await this.requireWritableProject(actor, projectId, true, tx);
+      const authorization = await this.requireWritableProject(actor, projectId, false, tx);
       const workflow = this.captureIssueWorkflow(authorization.project, parsed.scenarioVersion);
+      const manager = authorization.membership.role === 'manager';
+      const stage = await this.creationStage(tx, actor.tenantId, projectId, workflow, parsed.stage, manager);
+      if (!manager && appointedIssueRoles.some(role => parsed[`${role}Id`] !== null && parsed[`${role}Id`] !== actor.personId)) {
+        throw new DomainError(403, 'ISSUE_CREATE_ASSIGNMENT_RESTRICTED', '项目成员新建工作项时，评审、测试、验收、发布等角色只能填自己或留空；由谁来做由项目负责人安排');
+      }
       await this.assertPriorityEnabled(tx, actor.tenantId, projectId, parsed.priority);
       await this.assertKindEnabled(tx, actor.tenantId, projectId, parsed.kind);
       const module = parsed.moduleId ? await this.requireActiveModule(tx, actor.tenantId, projectId, parsed.moduleId) : null;
@@ -1927,11 +1933,11 @@ export class WorkService {
         title: parsed.title, body: parsed.body, acceptance: parsed.acceptance, ownerId: actor.personId, priority: parsed.priority, kind: parsed.kind,
         severity: severityFor(parsed.kind, parsed.severity, null),
         estimateHours: parsed.estimateHours, targetDate: parsed.targetDate, reviewerId, testerId: parsed.testerId, acceptorId: parsed.acceptorId,
-        releaserId: parsed.releaserId, status: 'backlog', assigneeId: null, assignmentStatus: null,
+        releaserId: parsed.releaserId, status: stage, assigneeId: null, assignmentStatus: null,
         workflow,
       }).returning();
       await this.recordStatusChange(tx, actor, null, issue!);
-      await this.audit(tx, actor, 'issue.created', issue.id, { projectId });
+      await this.audit(tx, actor, 'issue.created', issue.id, { projectId, stage });
       return (await this.toIssueViews(actor, [issue], await this.authorizedProjectIds(actor), tx))[0]!;
     });
     await this.requestManagementScan(actor, projectId, `issue:${created.id}:created:${created.rowVersion}`);
@@ -1991,7 +1997,7 @@ export class WorkService {
    */
   async transitionIssue(
     actor: Actor, issueId: string, input: TransitionInput, run?: { id: string; token: string }, via: StatusChangeVia = run ? 'agent' : 'ui',
-    options: { rule?: string } = {},
+    options: { rule?: string; undoCreate?: boolean } = {},
   ): Promise<IssueView> {
     const parsed = transitionInputSchema.parse(input);
     const transition = () => tenantTransaction(this.runtime, actor, 'work', 'work.transition_issue', async tx => {
@@ -2019,6 +2025,9 @@ export class WorkService {
         }
       } else if (byRule) {
         throw new DomainError(409, 'RULE_TARGET_INVALID', '状态规则只能推进到进行中或待验收');
+      } else if (parsed.status === 'backlog') {
+        if (issue.status !== 'triage') throw new DomainError(409, 'INVALID_ISSUE_TRANSITION', '只有待分诊的工作项可以转入待规划');
+        if (authorization.membership.role !== 'manager') throw new DomainError(403, 'MANAGER_ROLE_REQUIRED', '仅项目负责人可以完成分诊');
       } else if (parsed.status === 'done') {
         if (issue.workflow.preset === 'simple') {
           const executor = issue.assigneeId === actor.personId && issue.assignmentStatus === 'accepted';
@@ -2041,7 +2050,10 @@ export class WorkService {
         }
         if (issue.blockedReason) throw new DomainError(409, 'ISSUE_BLOCKED', '阻塞中的工作项不能完成');
       } else {
-        if (authorization.membership.role !== 'manager' || issue.status === 'done' || issue.status === 'cancelled') {
+        // Undoing a creation takes back the creator's own item while nothing else has touched it.
+        const undoingOwnCreation = options.undoCreate === true && issue.ownerId === actor.personId && !issue.assigneeId
+          && (issue.status === 'triage' || issue.status === 'backlog');
+        if ((authorization.membership.role !== 'manager' && !undoingOwnCreation) || issue.status === 'done' || issue.status === 'cancelled') {
           throw new DomainError(403, 'MANAGER_ROLE_REQUIRED', '仅项目负责人可以取消未结束任务');
         }
         await this.releaseAllocation(tx, actor.tenantId, issue.id);
@@ -2219,6 +2231,7 @@ export class WorkService {
           return { action: null, reason: '已结束的工作项需先重新打开' };
         }
         if (stage === 'cancelled') return { action: 'cancel', reason: manager ? null : '仅项目负责人可以取消未结束任务' };
+        if (stage === 'backlog' && issue.status === 'triage') return { action: 'triage', reason: manager ? null : '仅项目负责人可以完成分诊' };
         if (stage === 'active' && issue.status === 'review') {
           return { action: 'return', reason: manager || issue.reviewerId === actor.personId || issue.acceptorId === actor.personId ? null : '仅指定审核/验收人或项目负责人可以退回任务' };
         }
@@ -4211,6 +4224,30 @@ export class WorkService {
     )).for('share');
     if (!issue) throw new DomainError(404, 'NOTIFICATION_SOURCE_NOT_FOUND', '通知预览关联的任务不存在。');
     return issue;
+  }
+
+  /**
+   * Where new work starts. A manager's starts in backlog unless they choose triage. A member's waits in triage for a
+   * manager to arrange it, or in backlog where the work's workflow or the project has no triage stage.
+   */
+  private async creationStage(
+    tx: Transaction, tenantId: string, projectId: string, workflow: IssueWorkflow, chosen: 'triage' | 'backlog' | undefined, manager: boolean,
+  ): Promise<'triage' | 'backlog'> {
+    const settings = await tx.select().from(projectStageSettings).where(and(
+      eq(projectStageSettings.tenantId, tenantId), eq(projectStageSettings.projectId, projectId), inArray(projectStageSettings.stage, ['triage', 'backlog']),
+    ));
+    const setting = (stage: 'triage' | 'backlog') => settings.find(row => row.stage === stage);
+    const label = (stage: 'triage' | 'backlog') => setting(stage)?.label ?? issueStageLabels[stage];
+    const triage = (workWorkflowDefinitions[workflow.preset].statuses as readonly IssueStatus[]).includes('triage') && (setting('triage')?.enabled ?? true);
+    if (manager) {
+      if (chosen === 'triage' && !triage) throw new DomainError(409, 'ISSUE_STAGE_UNAVAILABLE', `该项目的工作项当前不经过「${label('triage')}」`);
+      return chosen ?? 'backlog';
+    }
+    const entry = triage ? 'triage' : 'backlog';
+    if (chosen && chosen !== entry) {
+      throw new DomainError(403, 'ISSUE_CREATE_STAGE_RESTRICTED', `项目成员新建的工作项先进入「${label(entry)}」，由项目负责人安排后续阶段`);
+    }
+    return entry;
   }
 
   private captureIssueWorkflow(project: ProjectRecord, scenarioVersion: number): IssueWorkflow {

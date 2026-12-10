@@ -212,13 +212,13 @@ function ScopeFacts({ view, formatTime, formatDay }: { view: WorkAnalysisView; f
 
 function MetricCards({ view, query, onMetric }: { view: WorkAnalysisView; query: AnalysisFilters; onMetric: (metric: WorkAnalysisMetric) => void }) {
   return <section aria-labelledby="work-analysis-metrics-title" className="work-analysis__section">
-    <header className="work-analysis__section-heading"><div><h2 id="work-analysis-metrics-title">生命周期指标</h2><p>点击任一指标，以完全相同的服务器筛选条件查看来源需求。</p></div></header>
+    <header className="work-analysis__section-heading"><div><h2 id="work-analysis-metrics-title">生命周期指标</h2><p>点击任一指标，以完全相同的服务器筛选条件查看来源工作项。</p></div></header>
     <div className="work-analysis__metric-grid">
       {metricCards.map(card => {
         const description = card.metric === "targetRisk"
           ? `已过期或未来 ${view.rules.targetRiskDays} 天`
           : card.metric === "stale"
-            ? `非终结需求超过 ${view.rules.issueStaleDays} 天未更新`
+            ? `非终结工作项超过 ${view.rules.issueStaleDays} 天未更新`
             : card.description;
         return <Button aria-pressed={query.metric === card.metric} className="work-analysis__metric" data-active={query.metric === card.metric || undefined} key={card.metric} onClick={() => onMetric(card.metric)} theme="borderless">
           <span>{card.label}</span><strong>{view.counts[card.metric]}</strong><small>{description}</small>
@@ -230,14 +230,14 @@ function MetricCards({ view, query, onMetric }: { view: WorkAnalysisView; query:
 
 function DistributionCards({ view, onPriority, onStatus }: { view: WorkAnalysisView; onPriority: (priority: IssuePriority) => void; onStatus: (status: WorkAnalysisIssue["status"]) => void }) {
   return <section aria-label="状态和优先级分布" className="work-analysis__distribution">
-    <article><h2>按阶段</h2><div>{Object.entries(workStatusMeta).map(([status, metadata]) => <Button aria-label={`查看${metadata.label}需求`} key={status} onClick={() => onStatus(status as WorkAnalysisIssue["status"])} theme="borderless"><span>{metadata.label}</span><strong>{view.byStatus[status as WorkAnalysisIssue["status"]]}</strong></Button>)}</div></article>
+    <article><h2>按阶段</h2><div>{Object.entries(workStatusMeta).map(([status, metadata]) => <Button aria-label={`查看${metadata.label}工作项`} key={status} onClick={() => onStatus(status as WorkAnalysisIssue["status"])} theme="borderless"><span>{metadata.label}</span><strong>{view.byStatus[status as WorkAnalysisIssue["status"]]}</strong></Button>)}</div></article>
     {view.byProjectStatus.length > 0 ? <article><h2>按项目状态</h2><div>{view.byProjectStatus.map(entry => {
       const projectName = view.scope.projects.length > 1 ? view.scope.projects.find(project => project.id === entry.projectId)?.name : null;
       return <span className="work-analysis__status-count" key={entry.statusId} title={`阶段：${workStatusMeta[entry.stage].label}`}>
         <Tag color={entry.color} size="small" type="light">{projectName ? `${projectName} · ${entry.name}` : entry.name}</Tag><strong>{entry.count}</strong>
       </span>;
     })}</div></article> : null}
-    <article><h2>按优先级</h2><div>{Object.entries(workPriorityMeta).map(([priority, metadata]) => <Button aria-label={`查看${metadata.label}优先级需求`} key={priority} onClick={() => onPriority(priority as IssuePriority)} theme="borderless"><span>{metadata.label}</span><strong>{view.byPriority[priority as IssuePriority]}</strong></Button>)}</div></article>
+    <article><h2>按优先级</h2><div>{Object.entries(workPriorityMeta).map(([priority, metadata]) => <Button aria-label={`查看${metadata.label}优先级工作项`} key={priority} onClick={() => onPriority(priority as IssuePriority)} theme="borderless"><span>{metadata.label}</span><strong>{view.byPriority[priority as IssuePriority]}</strong></Button>)}</div></article>
   </section>;
 }
 
@@ -299,7 +299,7 @@ function CompletenessFacts({ view, formatTime }: { view: WorkAnalysisView; forma
     <header className="work-analysis__section-heading"><div><h2 id="work-analysis-completeness-title">完整性与来源</h2><p>这些字段说明数据是否完整，不推断缺失的历史、工时或活动。</p></div></header>
     <div className="work-analysis__completeness"><dl>
       <div><dt>缺少估算</dt><dd>{completeness.missingEstimates}</dd></div>
-      <div><dt>陈旧需求</dt><dd>{completeness.staleIssues}</dd></div>
+      <div><dt>陈旧工作项</dt><dd>{completeness.staleIssues}</dd></div>
       <div><dt>评审起点未知</dt><dd>{completeness.unknownReviewStarts}</dd></div>
       <div><dt>阻塞起点未知</dt><dd>{completeness.unknownBlockStarts}</dd></div>
       <div><dt>来源水位</dt><dd>{completeness.sourceWatermark ? <time dateTime={completeness.sourceWatermark}>{formatTime(completeness.sourceWatermark)}</time> : "未知 / 未提供"}</dd></div>
@@ -315,7 +315,7 @@ function capacityStateLabel(state: WorkAnalysisLoad["capacityState"]): string {
 
 function PersonnelLoads({ capacityStaleDays, loads, formatTime, onPerson }: { capacityStaleDays: number; loads: WorkAnalysisLoad[]; formatTime: FormatTime; onPerson: (personId: string) => void }) {
   return <section aria-labelledby="work-analysis-load-title" className="work-analysis__section">
-    <header className="work-analysis__section-heading"><div><h2 id="work-analysis-load-title">人员负荷</h2><p>人员负荷始终基于所选管理范围，不随需求类型、状态、优先级、搜索或指标筛选改变。</p></div></header>
+    <header className="work-analysis__section-heading"><div><h2 id="work-analysis-load-title">人员负荷</h2><p>人员负荷始终基于所选管理范围，不随工作项类型、状态、优先级、搜索或指标筛选改变。</p></div></header>
     <Banner bordered closeIcon={null} description={`跨项目占用仅汇总当前获授权的信息；无法披露的外部占用会使最终剩余容量显示为未知。容量超过 ${capacityStaleDays} 天未更新同样需要重新确认。负数表示已知工作已超过可用容量，不是自动修正的 0。`} fullMode={false} title="容量限制" type="info" />
     {loads.length ? <div className="work-analysis__load-grid">{loads.map(load => <article key={load.person.id}>
       <header><div><h3>{load.person.name}</h3><p>{load.person.active ? "在职" : "已停用"}</p></div><Tag size="small" type="light">{capacityStateLabel(load.capacityState)}</Tag></header>
@@ -332,8 +332,8 @@ function PersonnelLoads({ capacityStaleDays, loads, formatTime, onPerson }: { ca
         <div><dt>最终剩余</dt><dd>{formatHours(load.remainingHours)}</dd></div>
         <div><dt>当前评审数量</dt><dd>{load.reviewCount}</dd></div>
         <div><dt>评审工时</dt><dd>{formatHours(load.reviewHours)}</dd></div>
-        <div><dt>未估算需求</dt><dd>{load.unestimatedCount}</dd></div>
-        <div><dt>未排期需求</dt><dd>{load.unscheduledCount}</dd></div>
+        <div><dt>未估算工作项</dt><dd>{load.unestimatedCount}</dd></div>
+        <div><dt>未排期工作项</dt><dd>{load.unscheduledCount}</dd></div>
         <div><dt>容量更新</dt><dd>{load.capacityUpdatedAt ? <time dateTime={load.capacityUpdatedAt}>{formatTime(load.capacityUpdatedAt)}</time> : "未知 / 未提供"}</dd></div>
       </dl>
       <section className="work-analysis__load-unknown"><h4>未知或受限原因</h4>{load.unknownReasons.length ? <ul>{load.unknownReasons.map(reason => <li key={reason}>{reason}</li>)}</ul> : <p>未报告额外未知原因。</p>}</section>
@@ -343,9 +343,9 @@ function PersonnelLoads({ capacityStaleDays, loads, formatTime, onPerson }: { ca
 }
 
 function IssueSourceRows({ items, onOpenDetail, formatTime }: { items: WorkAnalysisIssue[]; onOpenDetail: (issueId: string) => void; formatTime: FormatTime }) {
-  if (!items.length) return <p className="work-analysis__empty">当前指标和筛选条件下没有来源需求。</p>;
+  if (!items.length) return <p className="work-analysis__empty">当前指标和筛选条件下没有来源工作项。</p>;
   return <div className="work-analysis__issue-list">{items.map(item => <article key={item.id}>
-    <header><div><Button aria-label={`打开需求：${item.title}`} onClick={() => onOpenDetail(item.id)} theme="borderless">{item.title}</Button><p>{item.projectName} · {workKindMeta[item.kind]} · <span className={`work-analysis__priority work-analysis__priority--${item.priority}`}>{item.priorityLabel}</span></p></div><ItemStatusTag item={item} /></header>
+    <header><div><Button aria-label={`打开工作项：${item.title}`} onClick={() => onOpenDetail(item.id)} theme="borderless">{item.title}</Button><p>{item.projectName} · {workKindMeta[item.kind]} · <span className={`work-analysis__priority work-analysis__priority--${item.priority}`}>{item.priorityLabel}</span></p></div><ItemStatusTag item={item} /></header>
     <dl>
       <div><dt>实际负责人</dt><dd>{personName(item.assignee, "未分派")}</dd></div>
       <div><dt>评审 / 验收</dt><dd>{personName(item.reviewer, "未指定评审")}{item.acceptor ? ` / ${personName(item.acceptor, "")}` : ""}</dd></div>
@@ -362,7 +362,7 @@ function IssueSourceRows({ items, onOpenDetail, formatTime }: { items: WorkAnaly
     <footer><details><summary>查看等待与周期来源</summary>
       {([["当前评审", item.reviewWait], ["当前阻塞", item.blockedWait]] as const).map(([label, wait]) => wait ? <p key={label}>{label}：{wait.since ? formatTime(wait.since) : "起点未知"} · 事件 {wait.sourceEventId ?? "未记录"}</p> : null)}
       {item.periodEvents.length ? item.periodEvents.map(event => <p key={event.id}><time dateTime={event.at}>{formatTime(event.at)}</time> · {event.action} · {event.id}</p>) : <p>本统计周没有可显示的生命周期事件。</p>}
-    </details><Button aria-label={`查看来源需求：${item.title}`} onClick={() => onOpenDetail(item.id)} size="small" theme="outline">查看来源需求</Button></footer>
+    </details><Button aria-label={`查看来源工作项：${item.title}`} onClick={() => onOpenDetail(item.id)} size="small" theme="outline">查看来源工作项</Button></footer>
   </article>)}</div>;
 }
 
@@ -535,7 +535,7 @@ export function WorkAnalysisSurface({ currentProject, onOpenDetail, onLoadedItem
   if (!workAvailable) return <section className="work-analysis"><Banner bordered closeIcon={null} description="Work 当前不可用，因此不会读取或保留管理分析数据。" fullMode={false} title="管理分析当前不可用" type="warning" /></section>;
 
   return <section className="work-analysis">
-    <header className="work-analysis__header"><div><h1>管理分析</h1><p>只读汇总当前获授权的工作范围。需求总数、生命周期和人员负荷均由服务端计算。</p></div><div className="work-analysis__header-actions"><Button onClick={() => document.getElementById("plan-baseline-title")?.scrollIntoView({ block: "start" })} theme="borderless">计划基线</Button><Button icon={<IconRefresh />} loading={analysis.isFetching} onClick={() => void analysis.refetch()} theme="borderless">刷新</Button></div></header>
+    <header className="work-analysis__header"><div><h1>管理分析</h1><p>只读汇总当前获授权的工作范围。工作项总数、生命周期和人员负荷均由服务端计算。</p></div><div className="work-analysis__header-actions"><Button onClick={() => document.getElementById("plan-baseline-title")?.scrollIntoView({ block: "start" })} theme="borderless">计划基线</Button><Button icon={<IconRefresh />} loading={analysis.isFetching} onClick={() => void analysis.refetch()} theme="borderless">刷新</Button></div></header>
     {controls}
     {parsed.invalidReason ? <Banner bordered closeIcon={null} description={<span>{parsed.invalidReason}<Button onClick={() => update({ analysisScope: "project", analysisProject: currentProject.id, analysisTeam: null, analysisDescendants: null, analysisWeek: currentWeek(session.tenant.timezone), analysisPerson: null, analysisKind: null, analysisPriority: null, analysisStatus: null, analysisQ: null, analysisMetric: "all", analysisPage: "1" }, false)} size="small" theme="borderless">恢复当前项目范围</Button></span>} fullMode={false} title="未读取管理分析" type="warning" /> : null}
     {!parsed.invalidReason && analysis.isPending ? <LoadingPanel rows={8} /> : null}
@@ -573,7 +573,7 @@ function AnalysisView({ onMetric, onOpenDetail, onPageChange, onPerson, onPriori
     <CompletenessFacts view={view} formatTime={formatTime} />
     <PersonnelLoads capacityStaleDays={view.rules.capacityStaleDays} loads={view.loads} formatTime={formatTime} onPerson={onPerson} />
     <section aria-labelledby="work-analysis-source-title" className="work-analysis__section">
-      <header className="work-analysis__section-heading"><div><h2 id="work-analysis-source-title">来源需求</h2><p>共 {view.total} 项 · 第 {query.page} 页。点击标题或“查看来源需求”使用现有需求详情面板。</p></div></header>
+      <header className="work-analysis__section-heading"><div><h2 id="work-analysis-source-title">来源工作项</h2><p>共 {view.total} 项 · 第 {query.page} 页。点击标题或“查看来源工作项”使用现有工作项详情面板。</p></div></header>
       <IssueSourceRows items={view.items} onOpenDetail={onOpenDetail} formatTime={formatTime} />
       {view.total > query.pageSize ? <div className="work-analysis__pagination"><Pagination currentPage={query.page} onPageChange={onPageChange} pageSize={query.pageSize} showQuickJumper showTotal total={view.total} /></div> : null}
     </section>

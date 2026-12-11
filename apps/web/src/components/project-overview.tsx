@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { Button, Progress, Tag } from "@douyinfe/semi-ui";
+import { Progress, Tag } from "@douyinfe/semi-ui";
 import { type FlowDurations, type IssueStatus, type ManagementActionKind, type ManagementSeverity, type ProjectOverviewMilestone, type ProjectOverviewView } from "@yfp/contracts";
 
 import { ErrorPanel, IssueKey, LoadingPanel } from "@/components/states";
@@ -58,35 +58,60 @@ function StagesCard({ view }: { view: ProjectOverviewView }) {
   const workflow = useProjectWorkflow(view.projectId);
   const enabled = (stage: IssueStatus) => workflow.data?.stages.find(entry => entry.stage === stage)?.enabled ?? true;
   const shown = openStages.filter(stage => enabled(stage) || view.stages.byStage[stage] > 0);
+  const open = shown.reduce((sum, stage) => sum + view.stages.byStage[stage], 0);
+  const name = (stage: IssueStatus) => stageName(workflow.data, stage) ?? issueStatusLabel(stage);
   return <Card title="阶段分布" extra={<Link className="overview-card__more" to={workListHref(view.projectId, {})}>全部工作项</Link>}>
-    <div className="overview-stages">
-      {shown.map(stage => <Link className="overview-stat" key={stage} to={workListHref(view.projectId, { status: stage })}>
-        <strong>{view.stages.byStage[stage]}</strong><span>{stageName(workflow.data, stage) ?? issueStatusLabel(stage)}</span>
-      </Link>)}
+    <div className="overview-stack" role="img" aria-label={shown.map(stage => `${name(stage)} ${view.stages.byStage[stage]} 项`).join("，")}>
+      {open === 0 ? null : shown.filter(stage => view.stages.byStage[stage] > 0).map(stage =>
+        <span data-stage={stage} key={stage} style={{ flexGrow: view.stages.byStage[stage] }} title={`${name(stage)} ${view.stages.byStage[stage]} 项`} />)}
     </div>
-    <p className="overview-card__foot">
-      <Link to={workListHref(view.projectId, {})}>未结束 {view.stages.open} 项</Link>
-      <Link data-alert={view.stages.overdue > 0 || undefined} to={workListHref(view.projectId, { overdue: "1" })}>已延期 {view.stages.overdue} 项</Link>
-      <Link to={workListHref(view.projectId, { status: "done", sort: "updated" })}>已完成 {view.stages.byStage.done} 项</Link>
-    </p>
+    <ul className="overview-legend">
+      {shown.map(stage => <li key={stage}>
+        <Link data-empty={view.stages.byStage[stage] === 0 || undefined} to={workListHref(view.projectId, { status: stage })}>
+          <i data-stage={stage} aria-hidden="true" /><span>{name(stage)}</span><strong>{view.stages.byStage[stage]}</strong>
+        </Link>
+      </li>)}
+    </ul>
   </Card>;
 }
 
 function FlowCard({ view, analysisHref }: { view: ProjectOverviewView; analysisHref: string | null }) {
   const peak = Math.max(1, ...view.flow.throughput.map(week => week.done));
   return <Card title={`近 ${view.flow.weeks} 周吞吐`} extra={analysisHref ? <Link className="overview-card__more" to={analysisHref}>管理分析</Link> : null}>
-    <div className="overview-flow">
-      <div className="overview-flow__total"><strong>{view.flow.done}</strong><span>项完成</span></div>
-      <ol className="overview-flow__weeks" aria-label="每周完成数">
-        {view.flow.throughput.map(week => <li key={week.weekStart} title={`${formatDate(week.weekStart)} 起一周完成 ${week.done} 项`}>
-          <span className="overview-flow__bar" style={{ height: `${Math.max(4, week.done / peak * 48)}px` }} />
-          <small>{week.done}</small>
-          <small>{week.weekStart.slice(5).replace("-", "/")}</small>
-        </li>)}
-      </ol>
-    </div>
-    <p className="overview-card__foot"><span>周期时间：{cycleText(view.flow.cycle)}</span></p>
+    {view.flow.done === 0 ? <p className="overview-card__empty">近 {view.flow.weeks} 周没有完成的工作项。</p> : <ol className="overview-chart" aria-label="每周完成数">
+      {view.flow.throughput.map(week => <li key={week.weekStart} title={`${formatDate(week.weekStart)} 起一周完成 ${week.done} 项`}>
+        <div className="overview-chart__track">
+          <small data-zero={week.done === 0 || undefined}>{week.done}</small>
+          {week.done > 0 ? <span className="overview-chart__bar" style={{ height: `${week.done / peak * 100}%` }} /> : null}
+        </div>
+        <span className="overview-chart__label">{week.weekStart.slice(5).replace("-", "/")}</span>
+      </li>)}
+    </ol>}
+    {view.flow.done === 0 ? null : <p className="overview-card__foot"><span>共完成 {view.flow.done} 项 · 周期时间 {cycleText(view.flow.cycle)}</span></p>}
   </Card>;
+}
+
+/** The handful of numbers someone checks first, each opening the list behind it. */
+function Summary({ view, analysisHref }: { view: ProjectOverviewView; analysisHref: string | null }) {
+  const median = view.flow.cycle.medianSeconds;
+  const items: Array<{ label: string; value: ReactNode; to?: string; alert?: boolean; hint?: string }> = [
+    { label: "未结束", value: view.stages.open, to: workListHref(view.projectId, {}) },
+    { label: "进行中", value: view.stages.byStage.active, to: workListHref(view.projectId, { status: "active" }) },
+    { label: "已延期", value: view.stages.overdue, to: workListHref(view.projectId, { overdue: "1" }), alert: view.stages.overdue > 0 },
+    { label: "近 7 天完成", value: view.recent.completed.total, to: workListHref(view.projectId, { status: "done", sort: "updated" }) },
+    { label: "周期时间中位", value: median === null ? "—" : days(median), hint: median === null ? cycleText(view.flow.cycle) : undefined },
+  ];
+  if (view.decisions) items.push({ label: "待处理事项", value: view.decisions.total, alert: view.decisions.total > 0 });
+  return <div className="overview-summary">
+    <dl>
+      {items.map(item => {
+        const body = <><dt>{item.label}</dt><dd data-alert={item.alert || undefined}>{item.value}</dd></>;
+        return item.to ? <Link className="overview-summary__item" key={item.label} title={item.hint} to={item.to}>{body}</Link>
+          : <div className="overview-summary__item" key={item.label} title={item.hint}>{body}</div>;
+      })}
+    </dl>
+    {analysisHref ? <Link className="overview-summary__action" to={analysisHref}>打开管理分析</Link> : null}
+  </div>;
 }
 
 function MilestonesCard({ view }: { view: ProjectOverviewView }) {
@@ -191,7 +216,6 @@ function RecentCard({ view }: { view: ProjectOverviewView }) {
  */
 export function ProjectOverviewPanel({ projectId }: { projectId: string }) {
   const { project } = useWorkspace();
-  const navigate = useNavigate();
   const overview = useQuery({ queryKey: ["project-overview", projectId], queryFn: () => workApi.projectOverview(projectId), staleTime: 30_000 });
   if (overview.isPending) return <LoadingPanel rows={4} />;
   if (overview.isError) return <ErrorPanel error={overview.error} onRetry={() => overview.refetch()} title="无法加载项目概览" />;
@@ -200,10 +224,8 @@ export function ProjectOverviewPanel({ projectId }: { projectId: string }) {
   const analysisHref = view.viewer.manager && !(project?.id === projectId && project.archived)
     ? `/tasks?${new URLSearchParams({ project: projectId, analysis: "1" }).toString()}` : null;
   return <section className="project-overview" aria-label="项目概览">
-    {analysisHref || view.restrictions.length ? <div className="project-overview__bar">
-      {view.restrictions.length ? <p>{view.restrictions.join(" ")}</p> : <span />}
-      {analysisHref ? <Button onClick={() => navigate(analysisHref)} size="small" theme="light">打开管理分析</Button> : null}
-    </div> : null}
+    <Summary analysisHref={analysisHref} view={view} />
+    {view.restrictions.length ? <p className="project-overview__note">{view.restrictions.join(" ")}</p> : null}
     <div className="project-overview__grid">
       <StagesCard view={view} />
       <FlowCard analysisHref={analysisHref} view={view} />

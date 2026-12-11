@@ -137,11 +137,11 @@ function ViewResults({ view, mode }: { view: SavedViewView; mode: ViewMode }) {
   if (current.isError) return <ErrorPanel error={current.error} onRetry={() => current.refetch()} title="无法运行视图" />;
   const result = current.data;
   const skipped = result.skippedProjects;
-  return <div className="flex flex-col gap-3">
+  return <div className="views-results" data-mode={mode}>
     {skipped.length ? <Banner closeIcon={null} fullMode={false} type="warning" title={`${skipped.length} 个项目因你当前无权查看已略过`}
       description={skipped.map(project => project.name ?? "子项目").join("、")} /> : null}
     {mode === "list" ? result.items.length === 0 ? <EmptyPanel description="没有符合这个视图条件的工作项。" title="暂无工作项" /> : <>
-      <WorkTable canSchedule={false} columns={columns} groupBy={view.query.groupBy} includeDescendants={false} items={result.items} names={{ projects: projectNames }} nested={view.display.nested} onOpenDetail={openDetail} onSchedule={item => openDetail(item.id)} visibleFields={["priority", "targetDate"]} />
+      <div className="views-results__scroll" role="region" aria-label="视图工作项列表" tabIndex={0}><WorkTable canSchedule={false} columns={columns} groupBy={view.query.groupBy} includeDescendants={false} items={result.items} names={{ projects: projectNames }} nested={view.display.nested} onOpenDetail={openDetail} onSchedule={item => openDetail(item.id)} visibleFields={["priority", "targetDate"]} /></div>
       {result.total > 50 ? <Pagination currentPage={page} onPageChange={setPage} pageSize={50} showTotal total={result.total} /> : null}
     </> : null}
     {mode === "board" ? <>
@@ -151,16 +151,18 @@ function ViewResults({ view, mode }: { view: SavedViewView; mode: ViewMode }) {
           const items = result.items.filter(item => item.status === stage);
           return <section className="views-board__column" key={stage}>
             <header><strong>{issueStageLabels[stage]}</strong><span>{items.length} 项</span></header>
-            {items.map(item => <WorkCard context={<span className="text-xs text-muted-foreground">{projectNames.get(item.projectId) ?? ""}</span>} item={item} key={item.id} onOpenDetail={openDetail} />)}
+            <div className="views-board__cards">
+              {items.map(item => <WorkCard context={<span className="text-xs text-muted-foreground">{projectNames.get(item.projectId) ?? ""}</span>} item={item} key={item.id} onOpenDetail={openDetail} />)}
+            </div>
           </section>;
         })}
       </div>
     </> : null}
-    {mode === "gantt" ? unscheduled.isPending ? <LoadingPanel rows={3} /> : unscheduled.isError ? <ErrorPanel error={unscheduled.error} onRetry={() => unscheduled.refetch()} title="无法读取未排期工作项" /> : <GanttView
+    {mode === "gantt" ? unscheduled.isPending ? <LoadingPanel rows={3} /> : unscheduled.isError ? <ErrorPanel error={unscheduled.error} onRetry={() => unscheduled.refetch()} title="无法读取未排期工作项" /> : <div className="views-results__scroll views-results__scroll--plain"><GanttView
       canSchedule={false} earliestPlannedStart={null} onOpenDetail={openDetail} onSchedule={item => openDetail(item.id)}
       onScheduledPageChange={setPage} onToday={() => setWindow(defaultGanttWindow())} onUnscheduledPageChange={setUnscheduledPage}
       onWindowChange={(start, end, nextScale) => { setWindow({ start, end }); setScale(nextScale); setPage(1); }}
-      scale={scale} scheduled={asQueryResult(result)} scheduledPage={page} unscheduled={asQueryResult(unscheduled.data)} unscheduledPage={unscheduledPage} window={window} /> : null}
+      scale={scale} scheduled={asQueryResult(result)} scheduledPage={page} unscheduled={asQueryResult(unscheduled.data)} unscheduledPage={unscheduledPage} window={window} /></div> : null}
   </div>;
 }
 

@@ -1109,7 +1109,7 @@ export function TasksPage() {
     else next.set("analysis", "1");
     setParams(next);
   };
-  return <div className="flex flex-col gap-4">
+  return <div className="page-layout page-layout--compact">
     <PageHeader
       actions={<>
         {canAnalyze ? <Button aria-pressed={analysisOpen} onClick={toggleAnalysis} theme={analysisOpen ? "solid" : "outline"}>管理分析</Button> : null}

@@ -131,6 +131,7 @@ body[theme-mode="dark"] {
 
 .page-layout { display: flex; width: 100%; max-width: 1280px; min-width: 0; margin-inline: auto; flex-direction: column; gap: 24px; padding-bottom: 32px; }
 .page-layout--narrow { max-width: 1040px; }
+.page-layout--compact { gap: 16px; }
 
 .page-header {
   display: flex;

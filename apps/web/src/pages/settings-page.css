@@ -1,22 +1,17 @@
-.settings-page { width: 100%; }
-.settings-page__content { display: grid; grid-template-columns: minmax(0, 1fr) minmax(260px, 0.42fr); gap: 24px; align-items: start; }
-.settings-page__form-surface, .settings-page__info-panel, .settings-page__secondary { min-width: 0; padding: 20px; border: 1px solid var(--semi-color-border); border-radius: 10px; background: var(--semi-color-bg-1); }
-.settings-page__form-heading { margin-bottom: 16px; }
-.settings-page__secondary-heading { margin: 0; }
-.settings-page__form-heading h2, .settings-page__info-panel h2, .settings-page__secondary-heading h2 { margin: 0; color: var(--semi-color-text-0); font-size: 16px; font-weight: 600; line-height: 24px; }
-.settings-page__form-heading p, .settings-page__secondary-heading p { margin: 4px 0 0; color: var(--semi-color-text-2); font-size: 13px; line-height: 20px; }
+/* Personal settings share the admin console frame: a fixed side menu and one section at a time. */
+.settings-page .management-layout__content { max-width: 920px; }
+.settings-stack { display: flex; flex-direction: column; gap: 16px; }
+.settings-card { display: flex; min-width: 0; flex-direction: column; gap: 12px; padding: 20px 24px; border: 1px solid var(--semi-color-border); border-radius: 10px; background: var(--semi-color-bg-1); }
+.settings-card__title { margin: 0; color: var(--semi-color-text-0); font-size: 15px; font-weight: 600; line-height: 22px; }
+.settings-card__description { margin: -6px 0 0; color: var(--semi-color-text-2); font-size: 13px; line-height: 20px; }
+.settings-page__facts { display: flex; flex-direction: column; gap: 8px; }
+.settings-page__facts p { margin: 0; color: var(--semi-color-text-2); font-size: 13px; line-height: 20px; }
 .settings-page__form { display: flex; flex-direction: column; gap: 16px; }
 .settings-page__field-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
 .settings-page__field-grid > .semi-form-field { min-width: 0; }
 .settings-page__form .semi-form-field { min-width: 0; margin-bottom: 0; padding-block: 0; }
-.settings-page__form-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; padding-top: 4px; }
-.settings-page__side-info { display: flex; flex-direction: column; gap: 12px; }
-.settings-page__info-panel { padding: 16px; }
-.settings-page__info-panel h2 { font-size: 14px; line-height: 20px; }
-.settings-page__info-panel > div { display: flex; flex-direction: column; gap: 10px; margin-top: 10px; }
-.settings-page__info-panel p { margin: 0; color: var(--semi-color-text-2); font-size: 13px; line-height: 20px; }
+.settings-page__form-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; border-top: 1px solid var(--semi-color-border); padding-top: 16px; }
 .settings-page__timezone { color: var(--semi-color-text-1); font-size: 14px; font-weight: 600; line-height: 20px; overflow-wrap: anywhere; }
-.settings-page__secondary { display: flex; flex-direction: column; gap: 16px; }
 .settings-page__integration-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0; border: 1px solid var(--semi-color-border); border-radius: 8px; overflow: hidden; }
 .settings-page__integration { min-width: 0; padding: 14px; background: var(--semi-color-bg-0); }
 .settings-page__integration + .settings-page__integration { border-left: 1px solid var(--semi-color-border); }
@@ -38,15 +33,14 @@
 .external-agent__list-title { margin: 0 0 8px; color: var(--semi-color-text-0); font-size: 14px; font-weight: 600; line-height: 20px; }
 .external-agent__prefix { color: var(--semi-color-text-2); }
 
-@media (max-width: 800px) {
-  .settings-page__content { grid-template-columns: 1fr; }
-  .settings-page__side-info { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
-}
-
 @media (max-width: 560px) {
-  .settings-page__form-surface, .settings-page__secondary { padding: 16px; }
-  .settings-page__field-grid, .settings-page__side-info, .settings-page__integration-list { grid-template-columns: 1fr; }
+  .settings-card { padding: 16px; }
+  .settings-page__field-grid, .settings-page__integration-list { grid-template-columns: 1fr; }
   .settings-page__integration + .settings-page__integration { border-top: 1px solid var(--semi-color-border); border-left: 0; }
   .settings-page__form-actions { justify-content: stretch; }
   .settings-page__form-actions .semi-button { flex: 1 1 auto; }
 }
+
+/* Long option lists, such as notification kinds, flow into columns instead of one tall stack. */
+.settings-card .semi-checkboxGroup-vertical { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px 24px; }
+.settings-card .semi-checkboxGroup-vertical > .semi-checkbox { margin: 0; }

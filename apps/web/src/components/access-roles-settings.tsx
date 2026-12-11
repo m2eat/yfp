@@ -2,11 +2,12 @@ import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { IconDelete, IconEditStroked, IconPlus } from "@douyinfe/semi-icons";
 import { Banner, Button, Checkbox, Form, Modal, Select, Tag, Toast, Tooltip } from "@douyinfe/semi-ui";
-import { accessCapabilityLabels, type AccessCapability, type AccessRoleSource, type AccessRoleView } from "@yfp/contracts";
+import { accessCapabilityLabels, type AccessCapability, type AccessRoleSource, type AccessRoleView, type AuthorizationRoleAction } from "@yfp/contracts";
 
 import { useWorkspace } from "@/components/workspace";
 import { ErrorPanel, LoadingPanel } from "@/components/states";
 import { ApiClientError, api } from "@/lib/api";
+import { resourceTypeLabel } from "@/lib/audit-labels";
 import { focusFirstInvalidField, modalBodyStyle } from "@/lib/form";
 import "@/components/access-roles-settings.css";
 
@@ -18,6 +19,14 @@ const sourceLabels: Record<AccessRoleSource, { label: string; color: "blue" | "g
   custom: { label: "自定义", color: "violet" },
 };
 const dialogWidth = "min(560px, calc(100vw - 32px))";
+const actionLabels: Record<AuthorizationRoleAction, string> = {
+  manage: "管理", query: "查询全部", single: "读取", write: "修改", reference: "引用", history: "查看历史",
+};
+
+/** Where a grant-held role applies and what it allows there, e.g. "项目内：查询全部、读取、修改". */
+function grantText(grant: NonNullable<AccessRoleView["grant"]>) {
+  return `${resourceTypeLabel(grant.resourceType)}内：${grant.actions.map((action) => actionLabels[action]).join("、")}`;
+}
 
 function errorText(error: unknown, fallback: string) {
   if (error instanceof ApiClientError && error.status === 409) return `${error.message}`;
@@ -190,6 +199,7 @@ export function AccessRolesSettings() {
             {!role.editable ? <span>固定拥有全部能力</span> : null}
           </span>
           {role.description ? <small>{role.description}</small> : null}
+          {role.grant ? <small className="access-roles__grant">{grantText(role.grant)}</small> : null}
         </span>
         <span role="cell"><RoleHoldersDialog role={role} /></span>
         {capabilities.map((capability) => <span className="access-roles__check" key={capability} role="cell"><CapabilityCell capability={capability} role={role} /></span>)}

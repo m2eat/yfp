@@ -307,6 +307,7 @@ export function createWorkQueries(work: WorkService): CommandDefinition[] {
     },
     tool: {
       name: 'work_list_issues',
+      bulk: true,
       action: 'list_project_issues',
       scopes: [PROJECT_SCOPE],
       description: '分页读取当前固定项目的工作项（项目成员可读取项目全部工作项，mine 只看自己负责的）；分析完整项目时必须逐页读取到覆盖完成。',
@@ -617,6 +618,7 @@ export function createWorkQueries(work: WorkService): CommandDefinition[] {
     execute: (actor, input) => work.listCapacity(actor, input.projectId, input.weekStart),
     tool: {
       name: 'work_list_capacity',
+      bulk: true,
       action: 'list_project_capacity',
       scopes: [PROJECT_SCOPE],
       description: '读取指定周一开始的一周容量，最多返回 50 人；未知容量不能用于派单。',

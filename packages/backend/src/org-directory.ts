@@ -6,7 +6,7 @@ import {
   type ReportingChainView,
   type SkillLevel,
 } from '@yfp/contracts';
-import { departments, grades, memberships, people, positions, type Runtime } from '@yfp/database';
+import { departments, grades, memberships, people, positions, roleGrants, type Runtime } from '@yfp/database';
 import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import { DomainError } from './errors.js';
@@ -14,6 +14,7 @@ import { hasOrganizationAdmin } from './grants.js';
 import { moduleReadDatabase } from './tenant-transaction.js';
 import type { WorkService } from './work.js';
 import type { AccessService } from './access.js';
+import { currentMembershipGrant } from './work-memberships.js';
 
 /** Unlisted skill levels count as proficient. */
 const DEFAULT_SKILL_LEVEL: SkillLevel = 2;
@@ -113,6 +114,7 @@ export class OrganizationDirectoryService {
     const projectIds = (await this.work.listProjects(actor)).map(project => project.id);
     if (projectIds.length > 0) {
       const members = await db.select({ personId: memberships.personId }).from(memberships)
+        .innerJoin(roleGrants, currentMembershipGrant(actor.tenantId))
         .where(and(eq(memberships.tenantId, actor.tenantId), inArray(memberships.projectId, projectIds)));
       for (const member of members) ids.add(member.personId);
     }

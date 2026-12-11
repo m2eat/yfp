@@ -59,6 +59,10 @@
   line-height: 18px;
 }
 
+.access-roles__role small.access-roles__grant {
+  color: var(--semi-color-text-1);
+}
+
 .access-roles__meta {
   display: flex;
   flex-wrap: wrap;

@@ -50,6 +50,7 @@ import type {
   AutomationDryRunView,
   ScheduledJobSettingsInput,
   ScheduledJobView,
+  AgentOrganizationSettings,
   AgentPolicyInput,
   AgentPolicyView,
   AgentUsageRowView,
@@ -278,6 +279,9 @@ export const api = {
   setCodeRepositoryAssignments: (id: string, csrfToken: string, input: CodeRepositoryAssignmentInput) =>
     write<CodeRepositoryAssignmentView[]>("PUT", `/admin/code-platforms/${id}/assignments`, csrfToken, input),
   codePlatformDeliveries: (id: string) => request<CodeWebhookDeliveryView[]>(`/admin/code-platforms/${id}/deliveries`),
+  agentOrganization: () => request<AgentOrganizationSettings>("/admin/agent-organization"),
+  setAgentOrganization: (csrfToken: string, input: AgentOrganizationSettings) =>
+    write<AgentOrganizationSettings>("PUT", "/admin/agent-organization", csrfToken, input),
   agentPolicies: () => request<AgentPolicyView[]>("/admin/agent-policies"),
   setAgentPolicy: (subjectType: "role" | "person", subjectKey: string, csrfToken: string, input: AgentPolicyInput) =>
     write<AgentPolicyView>("PUT", `/admin/agent-policies/${subjectType}/${encodeURIComponent(subjectKey)}`, csrfToken, input),

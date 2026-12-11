@@ -6,7 +6,6 @@ import {
   type AccessCapability,
   type AccessRoleCreateInput,
   type AccessRoleHolderView,
-  type AccessRoleSource,
   type AccessRoleUpdateInput,
   type AccessRoleView,
   type Actor,
@@ -27,43 +26,14 @@ import {
 import { and, eq, gt, inArray, isNull, like, or, sql } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
 import { DomainError } from './errors.js';
+import { builtinRoleByKey, builtinRoles, EVERYONE_ROLE, ORGANIZATION_ADMIN_ROLE } from './builtin-roles.js';
 import { hasOrganizationAdmin } from './grants.js';
 import type { ReportService } from './reports.js';
 import { moduleReadDatabase, tenantTransaction, type ModuleTransaction } from './tenant-transaction.js';
 
 type Executor = Runtime['db'] | ModuleTransaction;
-type BuiltinRole = {
-  key: string;
-  name: string;
-  description: string;
-  source: Exclude<AccessRoleSource, 'custom'>;
-  defaults: readonly AccessCapability[];
-  editable: boolean;
-};
-
 const ALL_CAPABILITIES = accessCapabilitySchema.options;
-export const EVERYONE_ROLE = 'identity.everyone';
-export const ORGANIZATION_ADMIN_ROLE = 'identity.organization-admin';
 const CUSTOM_PREFIX = 'custom.';
-
-/** Built-in roles in display order. Organization admins always hold every capability. */
-export const builtinAccessRoles: readonly BuiltinRole[] = [
-  { key: ORGANIZATION_ADMIN_ROLE, name: '组织管理员', source: 'grant', defaults: ALL_CAPABILITIES, editable: false,
-    description: '管理组织人员、角色和设置；不自动获得项目、任务或报告正文。' },
-  { key: 'identity.department-head', name: '部门负责人', source: 'derived', defaults: ['agent.usage.read', 'data.export'], editable: true,
-    description: '飞书部门负责人自动获得；可查看本部门（含子部门）人员的组织资料。' },
-  { key: 'identity.team-lead', name: '团队负责人', source: 'derived', defaults: ['automation.create'], editable: true,
-    description: '团队设置的负责人自动获得。' },
-  { key: 'work.project-manager', name: '项目负责人', source: 'grant', defaults: ['automation.create', 'data.export', 'code.repository.connect'], editable: true,
-    description: '在获授的项目范围内管理成员和项目工作。' },
-  { key: 'work.project-member', name: '项目成员', source: 'grant', defaults: [], editable: true,
-    description: '在获授的项目范围内参与工作。' },
-  { key: 'reports.team-manager', name: '报告管理员', source: 'grant', defaults: [], editable: true,
-    description: '按当前报告策略读取指定团队报告。' },
-  { key: EVERYONE_ROLE, name: '全员', source: 'baseline', defaults: [], editable: true,
-    description: '所有在职人员共有的基础角色。' },
-];
-const builtinByKey = new Map(builtinAccessRoles.map(role => [role.key, role]));
 
 /**
  * Roles as the organization sees them: built-in roles held through grants or organization facts, plus custom roles.
@@ -105,12 +75,13 @@ export class AccessService {
       this.holderCounts(actor.tenantId, db),
     ]);
     const storedByKey = new Map(stored.map(row => [row.key, row]));
-    const builtin = builtinAccessRoles.map(role => {
+    const builtin = builtinRoles.map(role => {
       const row = storedByKey.get(role.key);
       return {
         key: role.key, name: role.name, description: role.description, source: role.source,
-        capabilities: role.editable && row ? validCapabilities(row.capabilities) : [...role.defaults],
+        capabilities: role.editable && row ? validCapabilities(row.capabilities) : [...role.capabilities],
         editable: role.editable, archived: false, holderCount: holders.get(role.key) ?? 0, version: row?.rowVersion ?? 0,
+        grant: role.grant ? { resourceType: role.grant.resourceType, actions: [...role.grant.actions] } : null,
       } satisfies AccessRoleView;
     });
     const custom = stored.filter(row => row.key.startsWith(CUSTOM_PREFIX))
@@ -118,7 +89,7 @@ export class AccessService {
       .map(row => ({
         key: row.key, name: row.name, description: row.description, source: 'custom' as const,
         capabilities: validCapabilities(row.capabilities), editable: true, archived: row.archived,
-        holderCount: holders.get(row.key) ?? 0, version: row.rowVersion,
+        holderCount: holders.get(row.key) ?? 0, version: row.rowVersion, grant: null,
       }));
     return [...builtin, ...custom];
   }
@@ -134,7 +105,7 @@ export class AccessService {
       }).returning();
       await this.audit(tx, actor, 'access_role.created', { key, capabilities: row!.capabilities });
       return { key, name: row!.name, description: row!.description, source: 'custom', capabilities: validCapabilities(row!.capabilities),
-        editable: true, archived: false, holderCount: 0, version: row!.rowVersion };
+        editable: true, archived: false, holderCount: 0, version: row!.rowVersion, grant: null };
     });
   }
 
@@ -142,7 +113,7 @@ export class AccessService {
     const parsed = accessRoleUpdateInputSchema.parse(input);
     await tenantTransaction(this.runtime, actor, 'identity', 'identity.update_access_role', async tx => {
       await this.requireAdmin(actor, tx);
-      const builtin = builtinByKey.get(key);
+      const builtin = builtinRoleByKey.get(key);
       const capabilities = unique(parsed.capabilities);
       if (builtin) {
         if (!builtin.editable) throw new DomainError(400, 'ACCESS_ROLE_FIXED', '组织管理员始终拥有全部能力，不能调整');
@@ -176,18 +147,60 @@ export class AccessService {
     return (await this.listRoles(actor)).find(role => role.key === key)!;
   }
 
-  /** People holding a role and the scopes they hold it in. */
+  /**
+   * People holding a role and the scopes they hold it in: the same rules as `effectiveRoles`, answered for one role
+   * across the organization in a few queries rather than once per person.
+   */
   async roleHolders(actor: Actor, key: string): Promise<AccessRoleHolderView[]> {
     const db = moduleReadDatabase(this.runtime);
     await this.requireAdmin(actor, db);
+    const tenantId = actor.tenantId;
     const active = await db.select({ id: people.id, name: people.name }).from(people)
-      .where(and(eq(people.tenantId, actor.tenantId), eq(people.active, true)));
-    const holders: AccessRoleHolderView[] = [];
-    for (const person of active) {
-      const role = (await this.effectiveRoles(actor.tenantId, person.id, db)).find(candidate => candidate.key === key);
-      if (role) holders.push({ personId: person.id, name: person.name, scopes: role.scopes.map(scope => scope.name) });
+      .where(and(eq(people.tenantId, tenantId), eq(people.active, true)));
+    const names = new Map(active.map(person => [person.id, person.name]));
+    const scopes = new Map<string, string[]>();
+    const add = (personId: string, scope?: string) => {
+      if (!names.has(personId)) return;
+      const list = scopes.get(personId) ?? [];
+      if (scope !== undefined && !list.includes(scope)) list.push(scope);
+      scopes.set(personId, list);
+    };
+    const now = new Date().toISOString();
+    const grantsOf = (roleKey: string) => db.select({ personId: roleGrants.personId, resourceId: roleGrants.resourceId, scopeVersion: roleGrants.scopeVersion })
+      .from(roleGrants).where(and(
+        eq(roleGrants.tenantId, tenantId), eq(roleGrants.roleKey, roleKey), or(isNull(roleGrants.validUntil), gt(roleGrants.validUntil, now)),
+      ));
+
+    if (key === EVERYONE_ROLE) {
+      for (const person of active) add(person.id);
+    } else if (key === ORGANIZATION_ADMIN_ROLE) {
+      for (const grant of await grantsOf(key)) if (grant.resourceId === tenantId) add(grant.personId);
+    } else if (key === 'work.project-manager' || key === 'work.project-member') {
+      const rows = await db.select({ personId: roleGrants.personId, project: projects.name }).from(roleGrants)
+        .innerJoin(projects, and(eq(projects.tenantId, roleGrants.tenantId), eq(projects.id, roleGrants.resourceId), eq(projects.archived, false)))
+        .where(and(eq(roleGrants.tenantId, tenantId), eq(roleGrants.roleKey, key), or(isNull(roleGrants.validUntil), gt(roleGrants.validUntil, now))));
+      for (const row of rows) add(row.personId, row.project);
+    } else if (key === 'reports.team-manager') {
+      const [grants, policies] = await Promise.all([grantsOf(key), this.reports().listAuthorizationPolicies(tenantId)]);
+      for (const grant of grants) {
+        const policy = policies.find(candidate => candidate.teamId === grant.resourceId && candidate.scopeVersion === grant.scopeVersion);
+        if (policy?.status === 'current') add(grant.personId, policy.teamName);
+      }
+    } else if (key === 'identity.department-head') {
+      const rows = await db.select({ personId: departments.leaderId, name: departments.name }).from(departments)
+        .where(and(eq(departments.tenantId, tenantId), eq(departments.active, true)));
+      for (const row of rows) if (row.personId) add(row.personId, row.name);
+    } else if (key === 'identity.team-lead') {
+      const rows = await db.select({ personId: teams.leaderId, name: teams.name }).from(teams).where(eq(teams.tenantId, tenantId));
+      for (const row of rows) if (row.personId) add(row.personId, row.name);
+    } else if (key.startsWith(CUSTOM_PREFIX)) {
+      const rows = await db.select({ personId: accessRoleMembers.personId }).from(accessRoleMembers)
+        .innerJoin(accessRoles, and(eq(accessRoles.tenantId, accessRoleMembers.tenantId), eq(accessRoles.key, accessRoleMembers.roleKey)))
+        .where(and(eq(accessRoleMembers.tenantId, tenantId), eq(accessRoleMembers.roleKey, key), eq(accessRoles.archived, false)));
+      for (const row of rows) add(row.personId);
     }
-    return holders.sort((left, right) => left.name.localeCompare(right.name, 'zh-CN'));
+    return [...scopes].map(([personId, list]) => ({ personId, name: names.get(personId)!, scopes: list }))
+      .sort((left, right) => left.name.localeCompare(right.name, 'zh-CN'));
   }
 
   async addMember(actor: Actor, key: string, input: { personId: string }): Promise<void> {
@@ -262,9 +275,9 @@ export class AccessService {
     for (const role of customRows) add(role.key);
 
     const customNames = new Map(customRows.map(row => [row.key, row.name]));
-    const ordered = [...builtinAccessRoles.map(role => role.key), ...customRows.map(row => row.key)];
+    const ordered = [...builtinRoles.map(role => role.key), ...customRows.map(row => row.key)];
     return ordered.filter(key => scopes.has(key)).map(key => {
-      const builtin = builtinByKey.get(key);
+      const builtin = builtinRoleByKey.get(key);
       return {
         key,
         name: builtin?.name ?? customNames.get(key) ?? key,
@@ -279,9 +292,9 @@ export class AccessService {
       .where(and(eq(accessRoles.tenantId, tenantId), inArray(accessRoles.key, keys)));
     const storedByKey = new Map(stored.map(row => [row.key, validCapabilities(row.capabilities)]));
     return new Map(keys.map(key => {
-      const builtin = builtinByKey.get(key);
-      if (builtin && !builtin.editable) return [key, [...builtin.defaults]];
-      return [key, storedByKey.get(key) ?? [...(builtin?.defaults ?? [])]];
+      const builtin = builtinRoleByKey.get(key);
+      if (builtin && !builtin.editable) return [key, [...builtin.capabilities]];
+      return [key, storedByKey.get(key) ?? [...(builtin?.capabilities ?? [])]];
     }));
   }
 
@@ -310,7 +323,7 @@ export class AccessService {
   }
 
   private async assertNameFree(tx: ModuleTransaction, tenantId: string, name: string, exceptKey: string | null): Promise<void> {
-    if (builtinAccessRoles.some(role => role.name === name)) throw new DomainError(409, 'ACCESS_ROLE_NAME_TAKEN', `“${name}”是内置角色名称`);
+    if (builtinRoles.some(role => role.name === name)) throw new DomainError(409, 'ACCESS_ROLE_NAME_TAKEN', `“${name}”是内置角色名称`);
     const [taken] = await tx.select({ key: accessRoles.key }).from(accessRoles).where(and(
       eq(accessRoles.tenantId, tenantId), eq(accessRoles.name, name), like(accessRoles.key, `${CUSTOM_PREFIX}%`),
     ));

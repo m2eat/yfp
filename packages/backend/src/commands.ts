@@ -126,6 +126,11 @@ export type CommandTool<O = any, T = any> = {
   bind?(call: CommandToolCall, input: T): Promise<CommandToolBinding<O>>;
   /** A transition: unmet gates come back as `status: 'blocked'` with every blocker instead of an error. */
   blocked?: boolean;
+  /**
+   * Reads business records page by page, so an external client can pull everything the person may see. Outside the
+   * built-in Agent (whose reads stay in the conversation) it is offered only to people with the `data.export` capability.
+   */
+  bulk?: boolean;
   /** Overrides the note (and whether the expiry is shown) on the awaiting-confirmation answer. */
   pending?: { note: string; expiresAt?: boolean };
 };

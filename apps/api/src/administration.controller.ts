@@ -16,6 +16,7 @@ import {
   accessRoleCreateInputSchema,
   accessRoleMemberInputSchema,
   accessRoleUpdateInputSchema,
+  agentOrganizationSettingsInputSchema,
   agentPolicyInputSchema,
   agentCustomCommandInputSchema,
   automationInputSchema,
@@ -364,6 +365,16 @@ export class AdministrationController {
   @Get('admin/agent-policies/effective/:personId')
   effectiveAgentPolicy(@Req() request: Request, @Param('personId') personId: unknown) {
     return this.agentPolicy.effectiveFor(this.auth.requireActor(request), idSchema.parse(personId));
+  }
+
+  @Get('admin/agent-organization')
+  agentOrganization(@Req() request: Request) {
+    return this.agentPolicy.organization(this.auth.requireActor(request));
+  }
+
+  @Put('admin/agent-organization')
+  setAgentOrganization(@Req() request: Request, @Body() body: unknown) {
+    return this.agentPolicy.setOrganization(this.auth.requireActor(request), agentOrganizationSettingsInputSchema.parse(body));
   }
 
   @Get('admin/agent-policies')

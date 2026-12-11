@@ -50,6 +50,15 @@ export function workProjectGrantPredicate(
   `;
 }
 
+/**
+ * Join condition from a `memberships` row to that member's grant on the same project, still in force. A membership row
+ * outlives its grant (expiry only touches the grant), so inner-join this wherever "project member" means someone who
+ * may act in the project now; read `memberships` alone only to manage the rows themselves.
+ */
+export function currentMembershipGrant(tenantId: string | SQLWrapper) {
+  return workProjectGrantPredicate(tenantId, memberships.projectId, memberships.personId, true);
+}
+
 export function toEffectiveProjectMembership(
   grant: WorkGrantRecord,
   businessMembership: WorkMembershipRecord | null,

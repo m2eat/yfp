@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { AuthorizationRoleAction } from './authorization.js';
 
 /**
  * Cross-cutting capabilities granted through roles. Business data (projects, tasks, reports) keeps its own
@@ -42,6 +43,8 @@ export type AccessRoleView = {
   capabilities: AccessCapability[];
   /** Whether administrators may change the capabilities (organization admin always has all of them). */
   editable: boolean;
+  /** For roles held through grants: the resource they are granted on and the actions they allow there. */
+  grant: { resourceType: string; actions: AuthorizationRoleAction[] } | null;
   archived: boolean;
   holderCount: number;
   version: number;
@@ -112,6 +115,10 @@ export type AgentPolicyView = AgentPolicySettings & {
   configured: boolean;
   version: number;
 };
+
+/** The organization-wide Agent switch; off overrides every role and personal policy. */
+export const agentOrganizationSettingsInputSchema = z.object({ enabled: z.boolean() }).strict();
+export type AgentOrganizationSettings = z.infer<typeof agentOrganizationSettingsInputSchema>;
 
 export type AgentUsageView = { todayRuns: number; monthRuns: number; todayCostUsd: number; monthCostUsd: number };
 

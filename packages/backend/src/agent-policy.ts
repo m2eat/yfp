@@ -1,10 +1,12 @@
 import {
+  agentOrganizationSettingsInputSchema,
   agentPolicyInputSchema,
   agentRiskLevelSchema,
   agentScopeKindSchema,
   agentChannelSchema,
   agentToolDomainSchema,
   type Actor,
+  type AgentOrganizationSettings,
   type AgentPolicyInput,
   type AgentPolicySettings,
   type AgentPolicyView,
@@ -14,7 +16,8 @@ import {
 } from '@yfp/contracts';
 import { agentPolicies, agentRunLinks, assistantModels, auditEvents, mcpToolCalls, people, runs, tenants, type Runtime } from '@yfp/database';
 import { and, eq, inArray, sql } from 'drizzle-orm';
-import { EVERYONE_ROLE, type AccessService } from './access.js';
+import type { AccessService } from './access.js';
+import { builtinRoleByKey, builtinRoles, ORGANIZATION_ADMIN_ROLE } from './builtin-roles.js';
 import { DomainError } from './errors.js';
 import { hasOrganizationAdmin } from './grants.js';
 import { moduleReadDatabase, tenantTransaction, type ModuleTransaction } from './tenant-transaction.js';
@@ -26,27 +29,12 @@ const RISK_ORDER = agentRiskLevelSchema.options;
 const ALL_SCOPES = agentScopeKindSchema.options;
 const ALL_CHANNELS = agentChannelSchema.options;
 
-const managing: AgentPolicySettings = {
-  enabled: true, modelIds: [], dailyRuns: null, monthlyRuns: null, dailyCostUsd: null, monthlyCostUsd: null,
-  scopes: [...ALL_SCOPES], toolDomains: [], maxRisk: 'confirm', channels: [...ALL_CHANNELS], allowAutomation: true,
-};
+/** Built-in defaults per role, declared with the roles; organizations change them per role or per person. */
+const defaultPolicies: Record<string, AgentPolicySettings> = Object.fromEntries(builtinRoles.map(role => [role.key, role.agentPolicy]));
 
-/**
- * Built-in defaults: people who manage get the full Agent; everyone else gets the self-service Agent on their own
- * work with a daily run quota. Organizations change these per role or per person.
- */
-const defaultPolicies: Record<string, AgentPolicySettings> = {
-  'identity.organization-admin': managing,
-  'identity.department-head': managing,
-  'identity.team-lead': managing,
-  'work.project-manager': managing,
-  'reports.team-manager': { ...managing, scopes: ['personal', 'team'] },
-  // Members may ask about their own tasks in the project; manager-only tools stay unavailable to them.
-  'work.project-member': { ...managing, scopes: ['personal', 'project'], maxRisk: 'direct', allowAutomation: false, dailyRuns: 50 },
-  [EVERYONE_ROLE]: { ...managing, scopes: ['personal'], maxRisk: 'direct', allowAutomation: false, dailyRuns: 50 },
-};
+const ORGANIZATION_OFF = '组织已暂停使用 Agent，请联系管理员。';
 
-const disabled: AgentPolicySettings = { ...managing, enabled: false, scopes: ['personal'], maxRisk: 'read', allowAutomation: false };
+const disabled: AgentPolicySettings = { ...builtinRoleByKey.get(ORGANIZATION_ADMIN_ROLE)!.agentPolicy, enabled: false, scopes: ['personal'], maxRisk: 'read', allowAutomation: false };
 
 function fromRow(row: PolicyRow): AgentPolicySettings {
   return {
@@ -99,6 +87,9 @@ export class AgentPolicyService {
   constructor(private readonly runtime: Runtime, private readonly access: AccessService) {}
 
   async effective(actor: Actor, db: Executor = moduleReadDatabase(this.runtime)): Promise<EffectiveAgentPolicyView> {
+    if (!await this.organizationEnabled(actor.tenantId, db)) {
+      return { ...disabled, source: { kind: 'roles', roles: [] }, usage: await this.usage(actor, db), blockedReason: ORGANIZATION_OFF };
+    }
     const [personRow] = await db.select().from(agentPolicies).where(and(
       eq(agentPolicies.tenantId, actor.tenantId), eq(agentPolicies.subjectType, 'person'), eq(agentPolicies.subjectKey, actor.personId),
     ));
@@ -286,6 +277,31 @@ export class AgentPolicyService {
         tenantId: actor.tenantId, actorId: actor.personId, action: 'agent_policy.reset', entityId: actor.tenantId, details: { subjectType, subjectKey },
       });
     });
+  }
+
+  /** The organization-wide switch, for administrators. */
+  async organization(actor: Actor): Promise<AgentOrganizationSettings> {
+    const db = moduleReadDatabase(this.runtime);
+    await this.requireAdmin(actor, db);
+    return { enabled: await this.organizationEnabled(actor.tenantId, db) };
+  }
+
+  /** Turns the Agent on or off for the whole organization; off stops new runs, MCP calls and Agent automations. */
+  async setOrganization(actor: Actor, input: AgentOrganizationSettings): Promise<AgentOrganizationSettings> {
+    const { enabled } = agentOrganizationSettingsInputSchema.parse(input);
+    await tenantTransaction(this.runtime, actor, 'agent', 'agent.set_organization', async tx => {
+      await this.requireAdmin(actor, tx);
+      await tx.update(tenants).set({ agentEnabled: enabled }).where(eq(tenants.id, actor.tenantId));
+      await tx.insert(auditEvents).values({
+        tenantId: actor.tenantId, actorId: actor.personId, action: 'agent_policy.organization_switched', entityId: actor.tenantId, details: { enabled },
+      });
+    });
+    return { enabled };
+  }
+
+  private async organizationEnabled(tenantId: string, db: Executor): Promise<boolean> {
+    const [tenant] = await db.select({ agentEnabled: tenants.agentEnabled }).from(tenants).where(eq(tenants.id, tenantId));
+    return tenant?.agentEnabled ?? false;
   }
 
   private async requireAdmin(actor: Actor, db: Executor): Promise<void> {

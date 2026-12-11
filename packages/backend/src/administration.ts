@@ -74,6 +74,7 @@ import { and, asc, desc, eq, ilike, inArray, not, or, sql } from 'drizzle-orm';
 import { DomainError } from './errors.js';
 import { captureModuleInvocationSource, moduleReadDatabase, tenantTransaction } from './tenant-transaction.js';
 import {
+  activeOrganizationAdminCount,
   advanceAuthorizationVersion,
   hasOrganizationAdmin,
   organizationAdminPredicate,
@@ -542,7 +543,7 @@ export class AdministrationService {
     return tenantTransaction(this.runtime, actor, 'work', 'work.set_member', async tx => {
       const project = await this.lockProject(tx, actor.tenantId, projectId);
       this.requireWritableProject(project);
-      const access = await this.requireProjectManagerOrAdmin(actor, projectId, tx);
+      const access = await this.requireMembershipAuthority(actor, projectId, parsed.personId, tx);
 
       const [person] = await tx.select().from(people).where(and(
         eq(people.tenantId, actor.tenantId),
@@ -592,7 +593,9 @@ export class AdministrationService {
           validUntil: parsed.validUntil ?? null,
         }).returning();
         await advanceAuthorizationVersion(tx, actor.tenantId);
-        await this.audit(tx, actor, 'project.member_added', parsed.personId, { projectId, role: parsed.role });
+        await this.audit(tx, actor, 'project.member_added', parsed.personId, {
+          projectId, role: parsed.role, ...(access.selfGrant ? { selfGrant: true } : {}),
+        });
         return toMemberView(person, created, grant);
       }
       if (!current || !currentGrant || current.rowVersion !== parsed.expectedVersion) {
@@ -641,7 +644,9 @@ export class AdministrationService {
         : currentGrant;
       if (!grant) throw new DomainError(409, 'MEMBERSHIP_VERSION_CONFLICT', '成员关系已被其他操作更新，请刷新后重试');
       if (authorityChanged) await advanceAuthorizationVersion(tx, actor.tenantId);
-      await this.audit(tx, actor, 'project.member_updated', parsed.personId, { projectId, role: parsed.role });
+      await this.audit(tx, actor, 'project.member_updated', parsed.personId, {
+        projectId, role: parsed.role, ...(access.selfGrant ? { selfGrant: true } : {}),
+      });
       return toMemberView(person, updated, grant);
     }, { authorization: 'write' });
   }
@@ -1066,6 +1071,32 @@ export class AdministrationService {
     }
     const authorization = await this.work.requireProject(actor, projectId, true, tx);
     return { membership: authorization.membership, isOrganizationAdmin: false };
+  }
+
+  /**
+   * Who may set a person's membership in a project: a project manager, or an organization admin. Being an admin does
+   * not include project content, so an admin changing their own membership needs the authority a project manager would
+   * have (and its delegation ceiling); only the sole active admin, whom nobody else could grant, may do it as admin,
+   * and that is audited as a self-grant.
+   */
+  private async requireMembershipAuthority(
+    actor: Actor,
+    projectId: string,
+    personId: string,
+    tx: Transaction,
+  ): Promise<{ membership: EffectiveProjectMembership | null; isOrganizationAdmin: boolean; selfGrant: boolean }> {
+    const access = await this.requireProjectManagerOrAdmin(actor, projectId, tx);
+    if (!access.isOrganizationAdmin || personId !== actor.personId) return { ...access, selfGrant: false };
+    try {
+      const authorization = await this.work.requireProject(actor, projectId, true, tx);
+      return { membership: authorization.membership, isOrganizationAdmin: false, selfGrant: false };
+    } catch (error) {
+      if (!(error instanceof DomainError) || error.status !== 403) throw error;
+    }
+    if (await activeOrganizationAdminCount(tx, actor.tenantId) > 1) {
+      throw new DomainError(403, 'ADMIN_SELF_GRANT_DENIED', '组织管理员不能给自己授予项目权限，请由其他组织管理员或该项目负责人授予');
+    }
+    return { ...access, selfGrant: true };
   }
 
   private assertGrantDelegationCeiling(

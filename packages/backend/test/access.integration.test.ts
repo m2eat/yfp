@@ -10,6 +10,7 @@ import { createBackend } from '../src/modules.js';
 import type { AccessService } from '../src/access.js';
 import type { AdministrationService } from '../src/administration.js';
 import type { AuthService } from '../src/auth.js';
+import type { AuthorizationService } from '../src/authorization.js';
 import { organizationAdminGrant, projectGrant } from '../../../test/authorization-fixtures.js';
 import { clearTestModuleState } from './module-fixtures.js';
 
@@ -17,6 +18,7 @@ let runtime: Runtime;
 let access: AccessService;
 let administration: AdministrationService;
 let auth: AuthService;
+let authorization: AuthorizationService;
 const tenantsToClean = new Set<string>();
 
 beforeAll(async () => {
@@ -25,6 +27,7 @@ beforeAll(async () => {
   }
   runtime = await createRuntime(process.env.TEST_DATABASE_URL);
   const backend = createBackend(runtime);
+  authorization = backend.get('authorization');
   access = backend.get('access');
   administration = backend.get('administration');
   auth = backend.get('auth');
@@ -102,6 +105,15 @@ describe('role catalog and effective access', () => {
     await runtime.db.update(teams).set({ leaderId: f.member.personId }).where(eq(teams.id, f.teamId));
     expect((await access.effective(f.member)).roles.find(role => role.key === 'identity.team-lead')?.scopes[0]?.name).toBe('交付团队');
     expect((await auth.session(f.member, 'csrf')).capabilities).toEqual(['automation.create']);
+  });
+
+  it('shows each grant-held role the same way on the roles page and the authorization page', async () => {
+    const f = await fixture();
+    const catalog = (await access.listRoles(f.admin)).filter(role => role.grant);
+    const registry = (await authorization.overview(f.admin)).roles;
+    expect(catalog.map(role => ({ key: role.key, name: role.name, description: role.description, ...role.grant })))
+      .toEqual(registry.map(role => ({ key: role.key, name: role.name, description: role.description, resourceType: role.resourceType, actions: role.actions })));
+    expect(catalog.map(role => role.key)).toEqual(['identity.organization-admin', 'work.project-manager', 'work.project-member', 'reports.team-manager']);
   });
 
   it('lets administrators tune built-in roles and assign custom roles', async () => {

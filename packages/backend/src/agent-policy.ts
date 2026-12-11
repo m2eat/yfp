@@ -16,7 +16,8 @@ import {
 } from '@yfp/contracts';
 import { agentPolicies, agentRunLinks, assistantModels, auditEvents, mcpToolCalls, people, runs, tenants, type Runtime } from '@yfp/database';
 import { and, eq, inArray, sql } from 'drizzle-orm';
-import { EVERYONE_ROLE, type AccessService } from './access.js';
+import type { AccessService } from './access.js';
+import { builtinRoleByKey, builtinRoles, ORGANIZATION_ADMIN_ROLE } from './builtin-roles.js';
 import { DomainError } from './errors.js';
 import { hasOrganizationAdmin } from './grants.js';
 import { moduleReadDatabase, tenantTransaction, type ModuleTransaction } from './tenant-transaction.js';
@@ -28,33 +29,12 @@ const RISK_ORDER = agentRiskLevelSchema.options;
 const ALL_SCOPES = agentScopeKindSchema.options;
 const ALL_CHANNELS = agentChannelSchema.options;
 
-const managing: AgentPolicySettings = {
-  enabled: true, modelIds: [], dailyRuns: null, monthlyRuns: null, dailyCostUsd: null, monthlyCostUsd: null,
-  scopes: [...ALL_SCOPES], toolDomains: [], maxRisk: 'confirm', channels: [...ALL_CHANNELS], allowAutomation: true,
-};
-
-/** Built-in quota for people who do not manage: runs and model cost, so a new organization's spend has a ceiling. */
-const selfService = { maxRisk: 'direct', allowAutomation: false, dailyRuns: 50, dailyCostUsd: 2, monthlyCostUsd: 20 } as const;
-
-/**
- * Built-in defaults: people who manage get the full Agent; everyone else gets the self-service Agent on their own
- * work with daily run and daily/monthly cost quotas. Organizations change these per role or per person, and can turn
- * the Agent off for everyone with the organization switch.
- */
-const defaultPolicies: Record<string, AgentPolicySettings> = {
-  'identity.organization-admin': managing,
-  'identity.department-head': managing,
-  'identity.team-lead': managing,
-  'work.project-manager': managing,
-  'reports.team-manager': { ...managing, scopes: ['personal', 'team'] },
-  // Members may ask about their own tasks in the project; manager-only tools stay unavailable to them.
-  'work.project-member': { ...managing, ...selfService, scopes: ['personal', 'project'] },
-  [EVERYONE_ROLE]: { ...managing, ...selfService, scopes: ['personal'] },
-};
+/** Built-in defaults per role, declared with the roles; organizations change them per role or per person. */
+const defaultPolicies: Record<string, AgentPolicySettings> = Object.fromEntries(builtinRoles.map(role => [role.key, role.agentPolicy]));
 
 const ORGANIZATION_OFF = '组织已暂停使用 Agent，请联系管理员。';
 
-const disabled: AgentPolicySettings = { ...managing, enabled: false, scopes: ['personal'], maxRisk: 'read', allowAutomation: false };
+const disabled: AgentPolicySettings = { ...builtinRoleByKey.get(ORGANIZATION_ADMIN_ROLE)!.agentPolicy, enabled: false, scopes: ['personal'], maxRisk: 'read', allowAutomation: false };
 
 function fromRow(row: PolicyRow): AgentPolicySettings {
   return {

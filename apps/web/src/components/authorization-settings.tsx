@@ -13,7 +13,6 @@ import { ApiClientError, api } from "@/lib/api";
 import { focusFirstInvalidField, modalBodyStyle } from "@/lib/form";
 import { formatDateTime } from "@/lib/format";
 
-import "@/components/authorization-settings.css";
 const compactModalWidth = "min(560px, calc(100vw - 32px))";
 const directoryPageSize = 25;
 
@@ -117,30 +116,6 @@ function OrganizationRoleDialog({ overview, onAuthorizationChanged }: {
   </>;
 }
 
-function RoleCatalog({ overview }: { overview: AuthorizationOverview }) {
-  return <section aria-labelledby="authorization-roles-title" className="authorization-catalog">
-    <details>
-      <summary id="authorization-roles-title">查看角色模板与技术策略</summary>
-      <div className="authorization-section__header">
-        <div>
-          <h3>角色模板</h3>
-          <p>模板定义最小权限和技术作用域；实际人员、角色与业务范围以上方授权记录为准。</p>
-        </div>
-      </div>
-      <div className="authorization-catalog__grid">
-        {overview.roles.map(role => <article className="authorization-role" key={role.key}>
-          <div className="authorization-role__heading"><h4>{role.name}</h4><Tag color="blue" size="small" type="ghost">{role.owner}</Tag></div>
-          <p>{role.description}</p>
-          <dl>
-            <div><dt>技术作用域</dt><dd>{role.resourceType}</dd></div>
-            <div><dt>允许操作</dt><dd>{role.actions.length ? role.actions.join("、") : "无"}</dd></div>
-          </dl>
-        </article>)}
-      </div>
-    </details>
-  </section>;
-}
-
 function GrantManagementLink({ grant }: { grant: AuthorizationGrantView }) {
   if (!grant.managementPath.startsWith("/")) return <span className="authorization-grant__unavailable">请联系管理员</span>;
   const label = grant.resourceType === "reports.team-policy" ? "编辑报告策略" : grant.resourceType === "work.project" ? "管理项目成员" : "在本页管理";
@@ -221,6 +196,5 @@ export function AuthorizationSettings() {
     <AccessRolesSettings />
     <GrantList overview={overview} />
     <Banner bordered closeIcon={null} description="组织管理员只在本页授予或撤销。项目成员资格、后代项目范围和有效期请到对应项目的成员/职责页维护；报告管理员请从报告设置保存新策略版本。历史报告策略授权不会在此直接删除。" fullMode={false} title="授权按资源范围生效" type="info" />
-    <RoleCatalog overview={overview} />
   </section>;
 }

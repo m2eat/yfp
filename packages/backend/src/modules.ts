@@ -46,6 +46,7 @@ import { ReportNotificationService } from './report-notifications.js';
 import { createReportsAgentContribution } from './agent-reports.js';
 import { OrganizationDirectoryService } from './org-directory.js';
 import { AccessService } from './access.js';
+import { builtinRoles } from './builtin-roles.js';
 import { DomainEventDispatcher } from './domain-events.js';
 import { CodeWebhookService } from './code-webhooks.js';
 import { CodeRepositorySync } from './code-repositories.js';
@@ -151,24 +152,10 @@ const httpContributions = [
   'notifications', 'reports', 'reportNotifications', 'agent', 'management', 'commands', 'mcp', 'connections',
 ] as const satisfies readonly BackendHttpContribution[];
 
-const roles: readonly AuthorizationRoleDeclaration[] = [
-  {
-    key: 'identity.organization-admin', owner: 'identity', name: '组织管理员', resourceType: 'identity.organization', actions: ['manage'],
-    description: '管理组织人员、角色和设置；不自动获得业务正文读取权限。',
-  },
-  {
-    key: 'work.project-manager', owner: 'work', name: '项目负责人', resourceType: 'work.project',
-    actions: ['query', 'single', 'write', 'reference', 'history'], description: '在明确获授的项目范围内管理成员和项目工作。',
-  },
-  {
-    key: 'work.project-member', owner: 'work', name: '项目成员', resourceType: 'work.project',
-    actions: ['single', 'reference', 'history'], description: '在明确获授的项目范围内参与工作；不获得项目管理范围。',
-  },
-  {
-    key: 'reports.team-manager', owner: 'reports', name: '报告管理员', resourceType: 'reports.team-policy',
-    actions: ['query', 'single', 'reference', 'history'], description: '按当前生效的报告策略读取指定团队报告；不自动获得其他业务正文权限。',
-  },
-];
+const roles: readonly AuthorizationRoleDeclaration[] = builtinRoles.flatMap(role => role.grant ? [{
+  key: role.key, name: role.name, description: role.description,
+  owner: role.grant.owner, resourceType: role.grant.resourceType, actions: role.grant.actions,
+}] : []);
 const businessActions = ['query', 'single', 'write', 'reference', 'history'];
 
 function createAuthorizationRegistry(get: BackendServiceResolver): AuthorizationRegistry {

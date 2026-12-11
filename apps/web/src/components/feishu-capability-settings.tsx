@@ -265,7 +265,9 @@ export function FeishuCapabilitySettings() {
         {send.data ? <Banner fullMode={false} type={send.data.status === "accepted" ? "success" : "warning"} title={send.data.status === "accepted" ? "飞书已接受" : send.data.status === "rejected" ? "发送被拒绝" : "外部结果未知"}
           description={`${send.data.message}${send.data.messageId ? ` 消息 ID：${send.data.messageId}` : ""} 本次结果已固定；发布权限后再次测试需重新打开页面，未知结果务必先核对。`} /> : null}
         <Banner bordered fullMode={false} type="warning" title="回调与接收事件需要单独验收"
-          description={`${catalog.callbackConfigured ? "回调验签变量已配置" : "回调验签变量尚未配置完整"}，不代表公网 URL 可达、事件已订阅或卡片回调成功。到飞书后台配置 card.action.trigger，并用真实测试卡片验证；本页不监听全企业消息。`} />
+          description={catalog.callbackTransport === "long_connection"
+            ? `事件经 Worker 的长连接接收，无需公网地址。${catalog.callbackConfigured ? "应用凭据已配置" : "应用凭据尚未配置完整"}，不代表连接已建立、事件已订阅或卡片回调成功。到飞书后台把事件与回调的订阅方式设为长连接，添加 card.action.trigger 等事件，并用真实测试卡片验证；本页不监听全企业消息。`
+            : `${catalog.callbackConfigured ? "回调验签变量已配置" : "回调验签变量尚未配置完整"}，不代表公网 URL 可达、事件已订阅或卡片回调成功。到飞书后台配置 card.action.trigger，并用真实测试卡片验证；本页不监听全企业消息。`} />
       </div>
     </section>
     <section className="administration-feishu__section" aria-label="通讯录同步入口">

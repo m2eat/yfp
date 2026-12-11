@@ -50,6 +50,8 @@ export type FeishuCapabilityCatalog = {
   configured: boolean;
   configurationMessage: string;
   callbackConfigured: boolean;
+  /** webhook: Feishu pushes to the public callback URL; long_connection: the Worker receives over an outbound WebSocket. */
+  callbackTransport: 'webhook' | 'long_connection';
   capabilities: FeishuCapabilityDefinition[];
   selfMessageText: string;
 };

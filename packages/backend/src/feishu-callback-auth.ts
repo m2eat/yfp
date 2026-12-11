@@ -2,15 +2,41 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import * as lark from '@larksuiteoapi/node-sdk';
 import { DomainError } from './errors.js';
 
+/** The Feishu application and tenant whose events this deployment accepts, however they arrive. */
 export type FeishuCallbackConfig = {
   appId: string;
-  encryptKey: string;
   tenantKey: string;
+};
+/** Events pushed to `/api/v1/integrations/feishu/callback` are also signed and encrypted with these. */
+export type FeishuWebhookConfig = FeishuCallbackConfig & {
+  encryptKey: string;
   verificationToken: string;
 };
 export type FeishuCallbackHeaderValue = string | string[] | undefined;
+/**
+ * How Feishu events and card callbacks reach this deployment: `webhook` (default) pushes them to the public callback
+ * URL; `long_connection` has the Worker open the SDK's outbound WebSocket, for deployments Feishu cannot reach.
+ * The Feishu console subscribes one way or the other, so only one ingress is accepted at a time.
+ */
+export type FeishuEventTransport = 'webhook' | 'long_connection';
 
+export function feishuEventTransport(): FeishuEventTransport {
+  const value = process.env.FEISHU_EVENT_TRANSPORT?.trim() || 'webhook';
+  if (value !== 'webhook' && value !== 'long_connection') {
+    throw new Error('FEISHU_EVENT_TRANSPORT must be webhook or long_connection');
+  }
+  return value;
+}
+
+/** The application and tenant events are accepted for, or null while the chosen transport is not fully configured. */
 export function callbackConfig(): FeishuCallbackConfig | null {
+  if (feishuEventTransport() === 'webhook') return webhookConfig();
+  const config = longConnectionConfig();
+  return config && { appId: config.appId, tenantKey: config.tenantKey };
+}
+
+export function webhookConfig(): FeishuWebhookConfig | null {
+  if (feishuEventTransport() !== 'webhook') return null;
   const appId = process.env.FEISHU_APP_ID?.trim();
   const encryptKey = process.env.FEISHU_ENCRYPT_KEY?.trim();
   const tenantKey = process.env.FEISHU_TENANT_KEY?.trim();
@@ -19,11 +45,20 @@ export function callbackConfig(): FeishuCallbackConfig | null {
   return { appId, encryptKey, tenantKey, verificationToken };
 }
 
+export function longConnectionConfig(): (FeishuCallbackConfig & { appSecret: string }) | null {
+  if (feishuEventTransport() !== 'long_connection') return null;
+  const appId = process.env.FEISHU_APP_ID?.trim();
+  const appSecret = process.env.FEISHU_APP_SECRET?.trim();
+  const tenantKey = process.env.FEISHU_TENANT_KEY?.trim();
+  if (!appId || !appSecret || !tenantKey) return null;
+  return { appId, appSecret, tenantKey };
+}
+
 export function parseCallbackEnvelope(rawBody: Buffer): Record<string, unknown> {
   return parseObject(rawBody.toString('utf8'), '飞书卡片回调不是有效 JSON。');
 }
 
-export function verifiedChallenge(payload: Record<string, unknown>, config: FeishuCallbackConfig): { challenge: string } {
+export function verifiedChallenge(payload: Record<string, unknown>, config: FeishuWebhookConfig): { challenge: string } {
   const token = stringField(payload.token);
   const challenge = stringField(payload.challenge);
   if (!token || !challenge || !sameSecret(token, config.verificationToken)) {
@@ -36,7 +71,7 @@ export function decryptVerifiedCallbackPayload(
   rawBody: Buffer,
   headers: Record<string, FeishuCallbackHeaderValue>,
   envelope: Record<string, unknown>,
-  config: FeishuCallbackConfig,
+  config: FeishuWebhookConfig,
 ): Record<string, unknown> {
   verifySignature(rawBody, headers, config.encryptKey);
   const encrypted = stringField(envelope.encrypt);
@@ -51,10 +86,16 @@ export function decryptVerifiedCallbackPayload(
   }
 }
 
-export function verifyCallbackEventHeader(header: Record<string, unknown>, config: FeishuCallbackConfig): void {
-  if (!sameSecret(stringField(header.token) ?? '', config.verificationToken)
-    || stringField(header.app_id) !== config.appId
-    || stringField(header.tenant_key) !== config.tenantKey) {
+/** A pushed event also carries the verification token; the long connection is already authenticated by the app secret. */
+export function verifyCallbackEventHeader(header: Record<string, unknown>, config: FeishuWebhookConfig): void {
+  if (!sameSecret(stringField(header.token) ?? '', config.verificationToken)) {
+    throw new DomainError(403, 'FEISHU_CALLBACK_REJECTED', '飞书卡片回调的应用、租户或验证令牌不匹配。');
+  }
+  verifyCallbackEventSource(header, config);
+}
+
+export function verifyCallbackEventSource(header: Record<string, unknown>, config: FeishuCallbackConfig): void {
+  if (stringField(header.app_id) !== config.appId || stringField(header.tenant_key) !== config.tenantKey) {
     throw new DomainError(403, 'FEISHU_CALLBACK_REJECTED', '飞书卡片回调的应用、租户或验证令牌不匹配。');
   }
 }

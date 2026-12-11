@@ -1,14 +1,19 @@
 import { createBackend } from '@yfp/backend/modules';
+import { FeishuLongConnection } from '@yfp/backend/feishu-long-connection';
 import { ModuleJobWorkerHost } from '@yfp/backend/module-job-worker';
 import { closeRuntime, createRuntime } from '@yfp/database';
 
 const runtime = await createRuntime(undefined, { role: 'worker' });
 let host: ModuleJobWorkerHost | undefined;
+let feishuEvents: FeishuLongConnection | undefined;
 let stopping: Promise<void> | undefined;
 
 const stop = (): Promise<void> => {
   stopping ??= (async () => {
-    try { await host?.stop(); } finally { await closeRuntime(runtime); }
+    try {
+      feishuEvents?.stop();
+      await host?.stop();
+    } finally { await closeRuntime(runtime); }
   })();
   return stopping;
 };
@@ -27,8 +32,13 @@ try {
     host = new ModuleJobWorkerHost(backend.runtime, backend.workers);
     await host.start();
   }
+  let feishuLongConnection = false;
   if (!stopping) {
-    console.log(JSON.stringify({ event: 'worker_ready', instanceId: runtime.instanceId, modules: backend.modules, tenantControl }));
+    feishuEvents = new FeishuLongConnection(backend.get('integrations'));
+    feishuLongConnection = feishuEvents.start();
+  }
+  if (!stopping) {
+    console.log(JSON.stringify({ event: 'worker_ready', instanceId: runtime.instanceId, modules: backend.modules, tenantControl, feishuLongConnection }));
   }
 } catch (error) {
   await stop().catch(reportShutdownFailure);

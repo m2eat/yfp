@@ -15,6 +15,7 @@ import {
 } from '@yfp/contracts';
 import { auditEvents, externalIdentities, people, tenants, type ExternalOperationRecord, type Runtime } from '@yfp/database';
 import { DomainError } from './errors.js';
+import { callbackConfig, feishuEventTransport } from './feishu-callback-auth.js';
 import {
   authorizeExternalOperation,
   dispatchExternalOperation,
@@ -101,7 +102,8 @@ export class FeishuCapabilityService {
       consoleUrl: appId ? `https://open.feishu.cn/app/${encodeURIComponent(appId)}` : 'https://open.feishu.cn/app',
       configured: Boolean(config),
       configurationMessage: config ? '应用凭据与当前租户匹配；尚未证明鉴权、授权或目标资源可用。' : '缺少应用凭据/租户标识，或部署的飞书租户与当前组织不匹配。请由部署管理员检查环境配置。',
-      callbackConfigured: Boolean(config && process.env.FEISHU_VERIFICATION_TOKEN?.trim() && process.env.FEISHU_ENCRYPT_KEY?.trim()),
+      callbackConfigured: Boolean(config && callbackConfig()),
+      callbackTransport: feishuEventTransport(),
       capabilities,
       selfMessageText,
     };

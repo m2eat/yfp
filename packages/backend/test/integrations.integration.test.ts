@@ -51,7 +51,7 @@ const appOrigin = 'https://notifications.test';
 const tenantKey = `notification_${randomUUID()}`;
 const encryptKey = 'notification-regression-encrypt-key';
 const verificationToken = 'notification-regression-token';
-const environmentNames = ['APP_ORIGIN', 'FEISHU_APP_ID', 'FEISHU_APP_SECRET', 'FEISHU_ENCRYPT_KEY', 'FEISHU_TENANT_KEY', 'FEISHU_VERIFICATION_TOKEN'] as const;
+const environmentNames = ['APP_ORIGIN', 'FEISHU_APP_ID', 'FEISHU_APP_SECRET', 'FEISHU_ENCRYPT_KEY', 'FEISHU_EVENT_TRANSPORT', 'FEISHU_TENANT_KEY', 'FEISHU_VERIFICATION_TOKEN'] as const;
 type EnvironmentName = typeof environmentNames[number];
 
 let runtime: Runtime;
@@ -99,6 +99,7 @@ beforeEach(() => {
   process.env.FEISHU_ENCRYPT_KEY = encryptKey;
   process.env.FEISHU_TENANT_KEY = tenantKey;
   process.env.FEISHU_VERIFICATION_TOKEN = verificationToken;
+  delete process.env.FEISHU_EVENT_TRANSPORT;
 });
 
 afterEach(async () => {
@@ -511,6 +512,39 @@ describe('受控飞书提醒和卡片回调边界', () => {
     ))).toHaveLength(1);
     expect(await runtime.db.select({ status: feishuCallbackEvents.status }).from(feishuCallbackEvents)
       .where(and(eq(feishuCallbackEvents.tenantId, f.tenantId), eq(feishuCallbackEvents.eventId, eventId)))).toEqual([{ status: 'accepted' }]);
+  });
+
+  it('takes card actions over the long connection with only the app secret, checks app and tenant, and closes the webhook', async () => {
+    const f = await fixture();
+    const version = await preparePendingAssignment(f);
+    const delivery = await createDelivery(f, { action: 'respond_assignment', objectVersion: version, status: 'accepted' });
+    const pushed = callbackRequest(randomUUID(), f.recipientOpenId, { action: 'accept_assignment', idempotencyKey: delivery.id, objectId: f.issueId, version });
+    process.env.FEISHU_EVENT_TRANSPORT = 'long_connection';
+    delete process.env.FEISHU_ENCRYPT_KEY;
+    delete process.env.FEISHU_VERIFICATION_TOKEN;
+    const eventId = randomUUID();
+    const envelope = (header: Record<string, unknown>) => ({
+      schema: '2.0',
+      header: { app_id: appId, event_id: eventId, event_type: 'card.action.trigger', tenant_key: tenantKey, ...header },
+      event: {
+        action: { value: { action: 'accept_assignment', idempotencyKey: delivery.id, objectId: f.issueId, version } },
+        operator: { open_id: f.recipientOpenId, tenant_key: tenantKey },
+      },
+    });
+
+    await expect(integrations.handleFeishuCallback(pushed.body, pushed.headers)).rejects.toMatchObject({ code: 'FEISHU_CALLBACK_NOT_CONFIGURED' });
+    await expect(integrations.handleFeishuLongConnectionEvent(envelope({ app_id: 'cli_other_app' }))).rejects.toMatchObject({ code: 'FEISHU_CALLBACK_REJECTED' });
+    await expect(integrations.handleFeishuLongConnectionEvent(envelope({ tenant_key: 'other_tenant' }))).rejects.toMatchObject({ code: 'FEISHU_CALLBACK_REJECTED' });
+    expect((await integrations.handleFeishuLongConnectionEvent(envelope({}))).toast?.type).toBe('success');
+    expect((await integrations.handleFeishuLongConnectionEvent(envelope({}))).toast?.type).toBe('info');
+    await runModuleJobForTest(runtime, 'feishu-callback', { eventId }, () => integrations.processFeishuCallback());
+
+    const [issue] = await runtime.db.select({ assignmentStatus: issues.assignmentStatus }).from(issues)
+      .where(and(eq(issues.tenantId, f.tenantId), eq(issues.id, f.issueId)));
+    expect(issue).toEqual({ assignmentStatus: 'accepted' });
+
+    process.env.FEISHU_EVENT_TRANSPORT = 'webhook';
+    await expect(integrations.handleFeishuLongConnectionEvent(envelope({}))).rejects.toMatchObject({ code: 'FEISHU_CALLBACK_NOT_CONFIGURED' });
   });
 
   it('lets the acceptor accept a work item in review from the card, once, and refuses mismatched card actions', async () => {

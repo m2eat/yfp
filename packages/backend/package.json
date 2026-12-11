@@ -4,6 +4,10 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./feishu-long-connection": {
+      "types": "./dist/feishu-long-connection.d.ts",
+      "default": "./dist/feishu-long-connection.js"
+    },
     "./modules": {
       "types": "./dist/modules.d.ts",
       "default": "./dist/modules.js"

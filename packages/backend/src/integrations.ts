@@ -15,6 +15,9 @@ import type { WorkService } from './work.js';
 import {
   callbackConfig,
   decryptVerifiedCallbackPayload,
+  feishuEventTransport,
+  verifyCallbackEventSource,
+  webhookConfig,
   objectField,
   parseCallbackEnvelope,
   stringField,
@@ -42,6 +45,15 @@ function appliedAfterValidation(action: string): boolean {
   return action === 'accept_review' || action === 'pass_handoff';
 }
 
+function callbackEnvelope(payload: Record<string, unknown>): { header: Record<string, unknown>; event: Record<string, unknown> } {
+  const header = objectField(payload.header);
+  const event = objectField(payload.event);
+  if (!header || !event || payload.schema !== '2.0') {
+    throw new DomainError(400, 'FEISHU_CALLBACK_INVALID', '不是受支持的飞书回调 v2 事件。');
+  }
+  return { header, event };
+}
+
 const receivedToast: Record<string, string> = {
   accept_review: '已收到验收请求，正在处理。', pass_handoff: '已收到，正在推进到下一步。', accept_assignment: '已收到确认请求，正在处理。',
 };
@@ -58,9 +70,10 @@ export class IntegrationService {
     this.bot = bot;
   }
 
+  /** An event or card callback Feishu pushed to the public callback URL: signed, encrypted and token-bearing. */
   async handleFeishuCallback(rawBody: Buffer | undefined, headers: Record<string, HeaderValue>): Promise<CallbackResult> {
-    const config = callbackConfig();
-    if (!config) throw new DomainError(503, 'FEISHU_CALLBACK_NOT_CONFIGURED', '飞书卡片回调尚未配置验证令牌、加密密钥、应用或租户标识。');
+    const config = webhookConfig();
+    if (!config) throw new DomainError(503, 'FEISHU_CALLBACK_NOT_CONFIGURED', '飞书卡片回调尚未配置验证令牌、加密密钥、应用或租户标识，或部署改用长连接接收事件。');
     if (!rawBody || rawBody.length === 0) throw new DomainError(400, 'FEISHU_CALLBACK_INVALID', '飞书卡片回调缺少原始请求体。');
     const envelope = parseCallbackEnvelope(rawBody);
 
@@ -72,12 +85,26 @@ export class IntegrationService {
     if (payload.type === 'url_verification') {
       return verifiedChallenge(payload, config);
     }
-    const header = objectField(payload.header);
-    const event = objectField(payload.event);
-    if (!header || !event || payload.schema !== '2.0') {
-      throw new DomainError(400, 'FEISHU_CALLBACK_INVALID', '不是受支持的飞书回调 v2 事件。');
-    }
+    const { header, event } = callbackEnvelope(payload);
     verifyCallbackEventHeader(header, config);
+    return this.handleVerifiedEvent(header, event, config);
+  }
+
+  /**
+   * An event or card callback received over the Worker's long connection. The connection itself is authenticated with
+   * the app secret, so only the application and tenant are checked before the same handling as a pushed event.
+   */
+  async handleFeishuLongConnectionEvent(payload: Record<string, unknown>): Promise<CallbackResult> {
+    const config = callbackConfig();
+    if (!config || feishuEventTransport() !== 'long_connection') {
+      throw new DomainError(503, 'FEISHU_CALLBACK_NOT_CONFIGURED', '当前部署未启用飞书长连接。');
+    }
+    const { header, event } = callbackEnvelope(payload);
+    verifyCallbackEventSource(header, config);
+    return this.handleVerifiedEvent(header, event, config);
+  }
+
+  private async handleVerifiedEvent(header: Record<string, unknown>, event: Record<string, unknown>, config: CallbackConfig): Promise<CallbackResult> {
     if (header.event_type === 'im.message.message_read_v1') {
       await recordFeishuReadReceipts(this.runtime, config, parseFeishuReadReceiptEvent(header, event, config));
       return {};

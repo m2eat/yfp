@@ -1,0 +1,25 @@
+# Production on a server that pulls the images CI publishes instead of building them, keeping all state in the
+# project directory. Add it last, after compose.yaml, compose.production.yaml and compose.production.attachments.yaml.
+# YFP_IMAGE_TAG picks the build (sha-<full commit> or a release version); YFP_REGISTRY can point at a GHCR mirror.
+services:
+  postgres:
+    volumes: !override
+      - ./postgres:/var/lib/postgresql/data
+  migrate:
+    image: ${YFP_REGISTRY:-ghcr.io}/m2eat/yfp/runtime:${YFP_IMAGE_TAG:?Set YFP_IMAGE_TAG to the image tag to deploy}
+    build: !reset null
+  bootstrap:
+    image: ${YFP_REGISTRY:-ghcr.io}/m2eat/yfp/runtime:${YFP_IMAGE_TAG:?Set YFP_IMAGE_TAG to the image tag to deploy}
+  api:
+    image: ${YFP_REGISTRY:-ghcr.io}/m2eat/yfp/runtime:${YFP_IMAGE_TAG:?Set YFP_IMAGE_TAG to the image tag to deploy}
+  worker:
+    image: ${YFP_REGISTRY:-ghcr.io}/m2eat/yfp/runtime:${YFP_IMAGE_TAG:?Set YFP_IMAGE_TAG to the image tag to deploy}
+  web:
+    image: ${YFP_REGISTRY:-ghcr.io}/m2eat/yfp/web:${YFP_IMAGE_TAG:?Set YFP_IMAGE_TAG to the image tag to deploy}
+    build: !reset null
+    # The HTTPS reverse proxy runs on another machine, so listen on the address it reaches.
+    ports: !override
+      - "${WEB_BIND:-127.0.0.1}:${WEB_PORT:-8080}:80"
+  rustfs:
+    volumes: !override
+      - ./attachments:/data

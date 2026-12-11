@@ -184,6 +184,10 @@
       "types": "./dist/access-tokens.d.ts",
       "default": "./dist/access-tokens.js"
     },
+    "./org-setup": {
+      "types": "./dist/org-setup.d.ts",
+      "default": "./dist/org-setup.js"
+    },
     "./mcp": {
       "types": "./dist/mcp.d.ts",
       "default": "./dist/mcp.js"

@@ -5,6 +5,7 @@ import { ViewService } from '@yfp/backend/views';
 import { CommandToolCatalog } from '@yfp/backend/command-tool-catalog';
 import { AccessTokenService } from '@yfp/backend/access-tokens';
 import { McpService } from '@yfp/backend/mcp';
+import { OrgSetupService } from '@yfp/backend/org-setup';
 import { AuthService } from '@yfp/backend/auth';
 import { ExternalOperationControlService } from '@yfp/backend/external-operation-control';
 import { AuthorizationService } from '@yfp/backend/authorization';
@@ -90,6 +91,7 @@ const serviceTokens: { [K in BackendServiceKey]: Type<BackendServices[K]> } = {
   notifications: NotificationService,
   work: WorkService,
   administration: AdministrationService,
+  orgSetup: OrgSetupService,
   access: AccessService,
   agentPolicy: AgentPolicyService,
   domainEvents: DomainEventDispatcher,

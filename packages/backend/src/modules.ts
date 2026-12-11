@@ -24,6 +24,8 @@ import { createManagementAgentContribution, createManagementQueries } from './ag
 import { AuthService } from './auth.js';
 import { AccessTokenService, validOrigin } from './access-tokens.js';
 import { McpService } from './mcp.js';
+import { OrgSetupService } from './org-setup.js';
+import { createOrgSetupCommands } from './org-setup-commands.js';
 import { CommandBus } from './commands.js';
 import { createWorkCommands } from './work-commands.js';
 import { createViewCommands } from './view-commands.js';
@@ -93,6 +95,7 @@ export type BackendServices = {
   notifications: NotificationService;
   work: WorkService;
   administration: AdministrationService;
+  orgSetup: OrgSetupService;
   access: AccessService;
   agentPolicy: AgentPolicyService;
   domainEvents: DomainEventDispatcher;
@@ -375,6 +378,9 @@ export function createBackend(runtime: Runtime, options: BackendOptions = {}): B
   commands.register(createAutomationCommands(automations));
   commands.register(createManagementQueries(management));
   commands.register(createIdentityQueries(runtime, organizationDirectory));
+  const administration = new AdministrationService(runtime, work, organizationDirectory);
+  const orgSetup = new OrgSetupService(runtime, administration, work);
+  commands.register(createOrgSetupCommands(orgSetup));
   const auth = new AuthService(runtime);
   auth.setAccess(access, agentPolicy);
   const appOrigin = () => validOrigin(process.env.APP_ORIGIN);
@@ -386,7 +392,7 @@ export function createBackend(runtime: Runtime, options: BackendOptions = {}): B
     authorization: new AuthorizationService(runtime, createAuthorizationRegistry(get), get),
     tenantModules: new TenantModuleService(runtime, runtime.moduleManifest, externalOperations),
     externalOperations, modelRegistry, notifications, work,
-    administration: new AdministrationService(runtime, work, organizationDirectory),
+    administration, orgSetup,
     access,
     agentPolicy,
     domainEvents,

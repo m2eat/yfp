@@ -1193,6 +1193,541 @@ exports[`Agent tool catalogue > keeps every tool name, risk, action, description
     ],
   },
   {
+    "action": "apply_org_setup",
+    "contractVersion": 1,
+    "description": "按已审阅的计划执行组织初始化清单（仅组织管理员）。先用 identity_plan_org_setup 生成计划并给用户过目，再带上同一份 manifest 与 planHash 调用。调用只生成一条待确认操作，用户在网页上确认后整批执行；现状在此期间改变会被拒绝。执行中某步失败会停止并报告已完成的步数，修正后重新生成计划即可继续。",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "manifest": {
+          "additionalProperties": false,
+          "properties": {
+            "grades": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "description": {
+                    "maxLength": 500,
+                    "type": "string",
+                  },
+                  "name": {
+                    "maxLength": 40,
+                    "minLength": 1,
+                    "type": "string",
+                  },
+                  "rank": {
+                    "maximum": 1000,
+                    "minimum": 0,
+                    "type": "integer",
+                  },
+                },
+                "required": [
+                  "name",
+                  "rank",
+                ],
+                "type": "object",
+              },
+              "maxItems": 200,
+              "type": "array",
+            },
+            "people": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "grade": {
+                    "anyOf": [
+                      {
+                        "maxLength": 40,
+                        "minLength": 1,
+                        "type": "string",
+                      },
+                      {
+                        "type": "null",
+                      },
+                    ],
+                  },
+                  "jobTitle": {
+                    "maxLength": 100,
+                    "type": "string",
+                  },
+                  "manager": {
+                    "anyOf": [
+                      {
+                        "maxLength": 200,
+                        "minLength": 1,
+                        "type": "string",
+                      },
+                      {
+                        "type": "null",
+                      },
+                    ],
+                  },
+                  "name": {
+                    "maxLength": 100,
+                    "minLength": 1,
+                    "type": "string",
+                  },
+                  "person": {
+                    "maxLength": 200,
+                    "minLength": 1,
+                    "type": "string",
+                  },
+                  "position": {
+                    "anyOf": [
+                      {
+                        "maxLength": 60,
+                        "minLength": 1,
+                        "type": "string",
+                      },
+                      {
+                        "type": "null",
+                      },
+                    ],
+                  },
+                  "responsibilities": {
+                    "maxLength": 2000,
+                    "type": "string",
+                  },
+                  "skills": {
+                    "items": {
+                      "maxLength": 80,
+                      "minLength": 1,
+                      "type": "string",
+                    },
+                    "maxItems": 30,
+                    "type": "array",
+                  },
+                  "weeklyHours": {
+                    "anyOf": [
+                      {
+                        "maximum": 168,
+                        "minimum": 0,
+                        "type": "number",
+                      },
+                      {
+                        "type": "null",
+                      },
+                    ],
+                  },
+                },
+                "required": [
+                  "person",
+                ],
+                "type": "object",
+              },
+              "maxItems": 5000,
+              "type": "array",
+            },
+            "positions": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "defaultDuties": {
+                    "items": {
+                      "enum": [
+                        "executor",
+                        "reviewer",
+                        "tester",
+                        "acceptor",
+                        "releaser",
+                        "backup",
+                      ],
+                      "type": "string",
+                    },
+                    "maxItems": 6,
+                    "type": "array",
+                  },
+                  "description": {
+                    "maxLength": 500,
+                    "type": "string",
+                  },
+                  "name": {
+                    "maxLength": 60,
+                    "minLength": 1,
+                    "type": "string",
+                  },
+                  "skills": {
+                    "items": {
+                      "maxLength": 80,
+                      "minLength": 1,
+                      "type": "string",
+                    },
+                    "maxItems": 30,
+                    "type": "array",
+                  },
+                  "sortOrder": {
+                    "maximum": 10000,
+                    "minimum": 0,
+                    "type": "integer",
+                  },
+                },
+                "required": [
+                  "name",
+                ],
+                "type": "object",
+              },
+              "maxItems": 500,
+              "type": "array",
+            },
+            "projects": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "description": {
+                    "maxLength": 4000,
+                    "type": "string",
+                  },
+                  "endDate": {
+                    "anyOf": [
+                      {
+                        "format": "date",
+                        "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$",
+                        "type": "string",
+                      },
+                      {
+                        "type": "null",
+                      },
+                    ],
+                  },
+                  "freeLabels": {
+                    "type": "boolean",
+                  },
+                  "goal": {
+                    "maxLength": 500,
+                    "type": "string",
+                  },
+                  "key": {
+                    "pattern": "^[A-Z][A-Z0-9]{1,9}$",
+                    "type": "string",
+                  },
+                  "labels": {
+                    "items": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "color": {
+                          "enum": [
+                            "grey",
+                            "blue",
+                            "cyan",
+                            "green",
+                            "orange",
+                            "red",
+                            "purple",
+                            "violet",
+                            "indigo",
+                            "teal",
+                            "amber",
+                            "pink",
+                          ],
+                          "type": "string",
+                        },
+                        "description": {
+                          "maxLength": 200,
+                          "type": "string",
+                        },
+                        "group": {
+                          "anyOf": [
+                            {
+                              "maxLength": 20,
+                              "type": "string",
+                            },
+                            {
+                              "type": "null",
+                            },
+                          ],
+                        },
+                        "name": {
+                          "maxLength": 30,
+                          "minLength": 1,
+                          "type": "string",
+                        },
+                      },
+                      "required": [
+                        "name",
+                      ],
+                      "type": "object",
+                    },
+                    "maxItems": 200,
+                    "type": "array",
+                  },
+                  "lead": {
+                    "anyOf": [
+                      {
+                        "maxLength": 200,
+                        "minLength": 1,
+                        "type": "string",
+                      },
+                      {
+                        "type": "null",
+                      },
+                    ],
+                  },
+                  "members": {
+                    "items": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "acceptingWork": {
+                          "type": "boolean",
+                        },
+                        "duties": {
+                          "items": {
+                            "enum": [
+                              "executor",
+                              "reviewer",
+                              "tester",
+                              "acceptor",
+                              "releaser",
+                              "backup",
+                            ],
+                            "type": "string",
+                          },
+                          "maxItems": 6,
+                          "type": "array",
+                        },
+                        "includeDescendants": {
+                          "type": "boolean",
+                        },
+                        "person": {
+                          "maxLength": 200,
+                          "minLength": 1,
+                          "type": "string",
+                        },
+                        "responsibleModules": {
+                          "maxLength": 1000,
+                          "type": "string",
+                        },
+                        "role": {
+                          "enum": [
+                            "manager",
+                            "member",
+                          ],
+                          "type": "string",
+                        },
+                      },
+                      "required": [
+                        "person",
+                        "role",
+                      ],
+                      "type": "object",
+                    },
+                    "maxItems": 500,
+                    "type": "array",
+                  },
+                  "milestones": {
+                    "items": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "description": {
+                          "maxLength": 1000,
+                          "type": "string",
+                        },
+                        "dueDate": {
+                          "format": "date",
+                          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$",
+                          "type": "string",
+                        },
+                        "name": {
+                          "maxLength": 80,
+                          "minLength": 1,
+                          "type": "string",
+                        },
+                      },
+                      "required": [
+                        "name",
+                        "dueDate",
+                      ],
+                      "type": "object",
+                    },
+                    "maxItems": 200,
+                    "type": "array",
+                  },
+                  "modules": {
+                    "items": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "description": {
+                          "maxLength": 500,
+                          "type": "string",
+                        },
+                        "name": {
+                          "maxLength": 60,
+                          "minLength": 1,
+                          "type": "string",
+                        },
+                        "owner": {
+                          "anyOf": [
+                            {
+                              "maxLength": 200,
+                              "minLength": 1,
+                              "type": "string",
+                            },
+                            {
+                              "type": "null",
+                            },
+                          ],
+                        },
+                        "repoPaths": {
+                          "items": {
+                            "maxLength": 200,
+                            "minLength": 1,
+                            "type": "string",
+                          },
+                          "maxItems": 20,
+                          "type": "array",
+                        },
+                        "reviewer": {
+                          "anyOf": [
+                            {
+                              "maxLength": 200,
+                              "minLength": 1,
+                              "type": "string",
+                            },
+                            {
+                              "type": "null",
+                            },
+                          ],
+                        },
+                      },
+                      "required": [
+                        "name",
+                      ],
+                      "type": "object",
+                    },
+                    "maxItems": 200,
+                    "type": "array",
+                  },
+                  "name": {
+                    "maxLength": 200,
+                    "minLength": 1,
+                    "type": "string",
+                  },
+                  "parent": {
+                    "anyOf": [
+                      {
+                        "pattern": "^[A-Z][A-Z0-9]{1,9}$",
+                        "type": "string",
+                      },
+                      {
+                        "type": "null",
+                      },
+                    ],
+                  },
+                  "startDate": {
+                    "anyOf": [
+                      {
+                        "format": "date",
+                        "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$",
+                        "type": "string",
+                      },
+                      {
+                        "type": "null",
+                      },
+                    ],
+                  },
+                  "status": {
+                    "enum": [
+                      "planning",
+                      "active",
+                      "paused",
+                    ],
+                    "type": "string",
+                  },
+                  "team": {
+                    "maxLength": 200,
+                    "minLength": 1,
+                    "type": "string",
+                  },
+                },
+                "required": [
+                  "key",
+                ],
+                "type": "object",
+              },
+              "maxItems": 1000,
+              "type": "array",
+            },
+            "teams": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "department": {
+                    "anyOf": [
+                      {
+                        "maxLength": 200,
+                        "minLength": 1,
+                        "type": "string",
+                      },
+                      {
+                        "type": "null",
+                      },
+                    ],
+                  },
+                  "leader": {
+                    "anyOf": [
+                      {
+                        "maxLength": 200,
+                        "minLength": 1,
+                        "type": "string",
+                      },
+                      {
+                        "type": "null",
+                      },
+                    ],
+                  },
+                  "name": {
+                    "maxLength": 200,
+                    "minLength": 1,
+                    "type": "string",
+                  },
+                },
+                "required": [
+                  "name",
+                ],
+                "type": "object",
+              },
+              "maxItems": 500,
+              "type": "array",
+            },
+          },
+          "type": "object",
+        },
+        "planHash": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string",
+        },
+      },
+      "required": [
+        "manifest",
+        "planHash",
+      ],
+      "type": "object",
+    },
+    "name": "identity_apply_org_setup",
+    "owner": "identity",
+    "risk": "confirm",
+    "scopes": [
+      "identity.personal",
+    ],
+  },
+  {
+    "action": "export_org_setup",
+    "contractVersion": 1,
+    "description": "导出当前组织为初始化清单（仅组织管理员）：岗位、职级、在职人员、团队、项目树与成员，以及本人可访问项目的标签、里程碑、模块。可作为编写或修改清单的起点。清单结构：positions[{name,description,defaultDuties,skills,sortOrder}]、grades[{name,rank,description}]、people[{person,name,jobTitle,skills,responsibilities,position,grade,manager,weeklyHours}]、teams[{name,leader,department}]、projects[{key,name,description,team,parent,status,lead,startDate,endDate,goal,members[{person,role,duties,responsibleModules,acceptingWork,includeDescendants}],freeLabels,labels[{name,color,description,group}],milestones[{name,dueDate,description}],modules[{name,description,owner,reviewer,repoPaths}]}]。引用用自然键：岗位/职级/团队/部门写名称，项目写编号前缀 key，人员写 open_id（ou_ 开头）或唯一姓名；manager 可写 directory 表示跟随飞书上级。未写的字段保持现状；清单只新建和修改，不删除、不停用。",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object",
+    },
+    "name": "identity_export_org_setup",
+    "owner": "identity",
+    "risk": "read",
+    "scopes": [
+      "identity.personal",
+    ],
+  },
+  {
     "action": "get_person_profile",
     "contractVersion": 1,
     "description": "读取可见人员的组织资料：部门、岗位、职级、直属上级、技能与熟练度。不填参数时读取本人。",
@@ -1316,6 +1851,520 @@ exports[`Agent tool catalogue > keeps every tool name, risk, action, description
       "identity.personal",
       "work.project",
       "reports.team",
+    ],
+  },
+  {
+    "action": "plan_org_setup",
+    "contractVersion": 1,
+    "description": "对比组织初始化清单与现状（仅组织管理员），不修改任何数据：逐条列出将新建或修改的对象与字段、不变的数量和全部问题，并返回 planHash。有问题时 planHash 为空，需先修正清单。清单结构：positions[{name,description,defaultDuties,skills,sortOrder}]、grades[{name,rank,description}]、people[{person,name,jobTitle,skills,responsibilities,position,grade,manager,weeklyHours}]、teams[{name,leader,department}]、projects[{key,name,description,team,parent,status,lead,startDate,endDate,goal,members[{person,role,duties,responsibleModules,acceptingWork,includeDescendants}],freeLabels,labels[{name,color,description,group}],milestones[{name,dueDate,description}],modules[{name,description,owner,reviewer,repoPaths}]}]。引用用自然键：岗位/职级/团队/部门写名称，项目写编号前缀 key，人员写 open_id（ou_ 开头）或唯一姓名；manager 可写 directory 表示跟随飞书上级。未写的字段保持现状；清单只新建和修改，不删除、不停用。",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "manifest": {
+          "additionalProperties": false,
+          "description": "组织初始化清单",
+          "properties": {
+            "grades": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "description": {
+                    "maxLength": 500,
+                    "type": "string",
+                  },
+                  "name": {
+                    "maxLength": 40,
+                    "minLength": 1,
+                    "type": "string",
+                  },
+                  "rank": {
+                    "maximum": 1000,
+                    "minimum": 0,
+                    "type": "integer",
+                  },
+                },
+                "required": [
+                  "name",
+                  "rank",
+                ],
+                "type": "object",
+              },
+              "maxItems": 200,
+              "type": "array",
+            },
+            "people": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "grade": {
+                    "anyOf": [
+                      {
+                        "maxLength": 40,
+                        "minLength": 1,
+                        "type": "string",
+                      },
+                      {
+                        "type": "null",
+                      },
+                    ],
+                  },
+                  "jobTitle": {
+                    "maxLength": 100,
+                    "type": "string",
+                  },
+                  "manager": {
+                    "anyOf": [
+                      {
+                        "maxLength": 200,
+                        "minLength": 1,
+                        "type": "string",
+                      },
+                      {
+                        "type": "null",
+                      },
+                    ],
+                  },
+                  "name": {
+                    "maxLength": 100,
+                    "minLength": 1,
+                    "type": "string",
+                  },
+                  "person": {
+                    "maxLength": 200,
+                    "minLength": 1,
+                    "type": "string",
+                  },
+                  "position": {
+                    "anyOf": [
+                      {
+                        "maxLength": 60,
+                        "minLength": 1,
+                        "type": "string",
+                      },
+                      {
+                        "type": "null",
+                      },
+                    ],
+                  },
+                  "responsibilities": {
+                    "maxLength": 2000,
+                    "type": "string",
+                  },
+                  "skills": {
+                    "items": {
+                      "maxLength": 80,
+                      "minLength": 1,
+                      "type": "string",
+                    },
+                    "maxItems": 30,
+                    "type": "array",
+                  },
+                  "weeklyHours": {
+                    "anyOf": [
+                      {
+                        "maximum": 168,
+                        "minimum": 0,
+                        "type": "number",
+                      },
+                      {
+                        "type": "null",
+                      },
+                    ],
+                  },
+                },
+                "required": [
+                  "person",
+                ],
+                "type": "object",
+              },
+              "maxItems": 5000,
+              "type": "array",
+            },
+            "positions": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "defaultDuties": {
+                    "items": {
+                      "enum": [
+                        "executor",
+                        "reviewer",
+                        "tester",
+                        "acceptor",
+                        "releaser",
+                        "backup",
+                      ],
+                      "type": "string",
+                    },
+                    "maxItems": 6,
+                    "type": "array",
+                  },
+                  "description": {
+                    "maxLength": 500,
+                    "type": "string",
+                  },
+                  "name": {
+                    "maxLength": 60,
+                    "minLength": 1,
+                    "type": "string",
+                  },
+                  "skills": {
+                    "items": {
+                      "maxLength": 80,
+                      "minLength": 1,
+                      "type": "string",
+                    },
+                    "maxItems": 30,
+                    "type": "array",
+                  },
+                  "sortOrder": {
+                    "maximum": 10000,
+                    "minimum": 0,
+                    "type": "integer",
+                  },
+                },
+                "required": [
+                  "name",
+                ],
+                "type": "object",
+              },
+              "maxItems": 500,
+              "type": "array",
+            },
+            "projects": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "description": {
+                    "maxLength": 4000,
+                    "type": "string",
+                  },
+                  "endDate": {
+                    "anyOf": [
+                      {
+                        "format": "date",
+                        "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$",
+                        "type": "string",
+                      },
+                      {
+                        "type": "null",
+                      },
+                    ],
+                  },
+                  "freeLabels": {
+                    "type": "boolean",
+                  },
+                  "goal": {
+                    "maxLength": 500,
+                    "type": "string",
+                  },
+                  "key": {
+                    "pattern": "^[A-Z][A-Z0-9]{1,9}$",
+                    "type": "string",
+                  },
+                  "labels": {
+                    "items": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "color": {
+                          "enum": [
+                            "grey",
+                            "blue",
+                            "cyan",
+                            "green",
+                            "orange",
+                            "red",
+                            "purple",
+                            "violet",
+                            "indigo",
+                            "teal",
+                            "amber",
+                            "pink",
+                          ],
+                          "type": "string",
+                        },
+                        "description": {
+                          "maxLength": 200,
+                          "type": "string",
+                        },
+                        "group": {
+                          "anyOf": [
+                            {
+                              "maxLength": 20,
+                              "type": "string",
+                            },
+                            {
+                              "type": "null",
+                            },
+                          ],
+                        },
+                        "name": {
+                          "maxLength": 30,
+                          "minLength": 1,
+                          "type": "string",
+                        },
+                      },
+                      "required": [
+                        "name",
+                      ],
+                      "type": "object",
+                    },
+                    "maxItems": 200,
+                    "type": "array",
+                  },
+                  "lead": {
+                    "anyOf": [
+                      {
+                        "maxLength": 200,
+                        "minLength": 1,
+                        "type": "string",
+                      },
+                      {
+                        "type": "null",
+                      },
+                    ],
+                  },
+                  "members": {
+                    "items": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "acceptingWork": {
+                          "type": "boolean",
+                        },
+                        "duties": {
+                          "items": {
+                            "enum": [
+                              "executor",
+                              "reviewer",
+                              "tester",
+                              "acceptor",
+                              "releaser",
+                              "backup",
+                            ],
+                            "type": "string",
+                          },
+                          "maxItems": 6,
+                          "type": "array",
+                        },
+                        "includeDescendants": {
+                          "type": "boolean",
+                        },
+                        "person": {
+                          "maxLength": 200,
+                          "minLength": 1,
+                          "type": "string",
+                        },
+                        "responsibleModules": {
+                          "maxLength": 1000,
+                          "type": "string",
+                        },
+                        "role": {
+                          "enum": [
+                            "manager",
+                            "member",
+                          ],
+                          "type": "string",
+                        },
+                      },
+                      "required": [
+                        "person",
+                        "role",
+                      ],
+                      "type": "object",
+                    },
+                    "maxItems": 500,
+                    "type": "array",
+                  },
+                  "milestones": {
+                    "items": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "description": {
+                          "maxLength": 1000,
+                          "type": "string",
+                        },
+                        "dueDate": {
+                          "format": "date",
+                          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$",
+                          "type": "string",
+                        },
+                        "name": {
+                          "maxLength": 80,
+                          "minLength": 1,
+                          "type": "string",
+                        },
+                      },
+                      "required": [
+                        "name",
+                        "dueDate",
+                      ],
+                      "type": "object",
+                    },
+                    "maxItems": 200,
+                    "type": "array",
+                  },
+                  "modules": {
+                    "items": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "description": {
+                          "maxLength": 500,
+                          "type": "string",
+                        },
+                        "name": {
+                          "maxLength": 60,
+                          "minLength": 1,
+                          "type": "string",
+                        },
+                        "owner": {
+                          "anyOf": [
+                            {
+                              "maxLength": 200,
+                              "minLength": 1,
+                              "type": "string",
+                            },
+                            {
+                              "type": "null",
+                            },
+                          ],
+                        },
+                        "repoPaths": {
+                          "items": {
+                            "maxLength": 200,
+                            "minLength": 1,
+                            "type": "string",
+                          },
+                          "maxItems": 20,
+                          "type": "array",
+                        },
+                        "reviewer": {
+                          "anyOf": [
+                            {
+                              "maxLength": 200,
+                              "minLength": 1,
+                              "type": "string",
+                            },
+                            {
+                              "type": "null",
+                            },
+                          ],
+                        },
+                      },
+                      "required": [
+                        "name",
+                      ],
+                      "type": "object",
+                    },
+                    "maxItems": 200,
+                    "type": "array",
+                  },
+                  "name": {
+                    "maxLength": 200,
+                    "minLength": 1,
+                    "type": "string",
+                  },
+                  "parent": {
+                    "anyOf": [
+                      {
+                        "pattern": "^[A-Z][A-Z0-9]{1,9}$",
+                        "type": "string",
+                      },
+                      {
+                        "type": "null",
+                      },
+                    ],
+                  },
+                  "startDate": {
+                    "anyOf": [
+                      {
+                        "format": "date",
+                        "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$",
+                        "type": "string",
+                      },
+                      {
+                        "type": "null",
+                      },
+                    ],
+                  },
+                  "status": {
+                    "enum": [
+                      "planning",
+                      "active",
+                      "paused",
+                    ],
+                    "type": "string",
+                  },
+                  "team": {
+                    "maxLength": 200,
+                    "minLength": 1,
+                    "type": "string",
+                  },
+                },
+                "required": [
+                  "key",
+                ],
+                "type": "object",
+              },
+              "maxItems": 1000,
+              "type": "array",
+            },
+            "teams": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "department": {
+                    "anyOf": [
+                      {
+                        "maxLength": 200,
+                        "minLength": 1,
+                        "type": "string",
+                      },
+                      {
+                        "type": "null",
+                      },
+                    ],
+                  },
+                  "leader": {
+                    "anyOf": [
+                      {
+                        "maxLength": 200,
+                        "minLength": 1,
+                        "type": "string",
+                      },
+                      {
+                        "type": "null",
+                      },
+                    ],
+                  },
+                  "name": {
+                    "maxLength": 200,
+                    "minLength": 1,
+                    "type": "string",
+                  },
+                },
+                "required": [
+                  "name",
+                ],
+                "type": "object",
+              },
+              "maxItems": 500,
+              "type": "array",
+            },
+          },
+          "type": "object",
+        },
+      },
+      "required": [
+        "manifest",
+      ],
+      "type": "object",
+    },
+    "name": "identity_plan_org_setup",
+    "owner": "identity",
+    "risk": "read",
+    "scopes": [
+      "identity.personal",
     ],
   },
   {
@@ -5150,9 +6199,12 @@ exports[`Agent tool catalogue > offers each typical person the same tools in eac
       "agent_list_automations": true,
       "agent_prepare_automation": true,
       "feishu_archive_document": true,
+      "identity_apply_org_setup": false,
+      "identity_export_org_setup": false,
       "identity_get_person_profile": true,
       "identity_get_reporting_chain": true,
       "identity_list_people": true,
+      "identity_plan_org_setup": false,
       "reports_get_context": true,
       "reports_list_my_reports": true,
       "reports_prepare_draft": true,
@@ -5200,9 +6252,12 @@ exports[`Agent tool catalogue > offers each typical person the same tools in eac
       "agent_list_automations": false,
       "agent_prepare_automation": false,
       "feishu_archive_document": true,
+      "identity_apply_org_setup": false,
+      "identity_export_org_setup": false,
       "identity_get_person_profile": true,
       "identity_get_reporting_chain": true,
       "identity_list_people": true,
+      "identity_plan_org_setup": false,
       "reports_get_context": true,
       "reports_list_my_reports": true,
       "reports_prepare_draft": true,

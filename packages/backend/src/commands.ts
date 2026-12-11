@@ -140,6 +140,13 @@ type CommandBase<I, O> = {
   tool?: CommandTool<O> | readonly CommandTool<O>[];
   /** Why an execution cannot be undone, told to the person when a change set is undone around it. */
   irreversible?: string;
+  /**
+   * Runs as a series of steps that each admit themselves, instead of inside one invocation pinned to the authorization
+   * version it started with. For commands whose steps change who may do what (organization setup creates projects and
+   * members): a pinned invocation would refuse every step after the first such change. Each step is checked against
+   * the person's qualifications current at that step, as if they had made the changes one by one.
+   */
+  stepwise?: boolean;
 };
 
 /** One named business operation shared by the UI and Agent tools (ADR 0001). */
@@ -231,7 +238,8 @@ export class CommandBus {
     if (via.kind === 'automation' && definition.risk !== 'direct') {
       throw new DomainError(409, 'COMMAND_CONFIRMATION_REQUIRED', '该操作需要用户确认，自动化不能执行');
     }
-    return withTenantInvocation(this.runtime, actor, definition.owner, `command.${name}`, async () => {
+    const invoke = <T>(callback: () => Promise<T>) => definition.stepwise ? callback() : withTenantInvocation(this.runtime, actor, definition.owner, `command.${name}`, callback);
+    return invoke(async () => {
       const outcome = await definition.execute(actor, input, via) as CommandOutcome<O>;
       const undo = definition.risk === 'direct' && definition.undo && (via.kind === 'agent' || via.kind === 'mcp') ? outcome.undo ?? null : null;
       return tenantTransaction(this.runtime, actor, definition.owner, `command.${name}.record`, async tx => {
@@ -277,8 +285,8 @@ export class CommandBus {
     if (definition.risk === 'read' || (definition.risk !== 'confirm' && !definition.agentConfirm)) throw new DomainError(409, 'COMMAND_NOT_CONFIRMABLE', '该操作无需确认');
     let outcome: CommandOutcome<O>;
     try {
-      outcome = await withTenantInvocation(this.runtime, actor, definition.owner, `command.${claimed.command}.confirm`,
-        () => definition.execute(actor, definition.input.parse(claimed.input), { kind: 'ui' }) as Promise<CommandOutcome<O>>);
+      const run = () => definition.execute(actor, definition.input.parse(claimed.input), { kind: 'ui' }) as Promise<CommandOutcome<O>>;
+      outcome = definition.stepwise ? await run() : await withTenantInvocation(this.runtime, actor, definition.owner, `command.${claimed.command}.confirm`, run);
     } catch (error) {
       await this.runtime.db.update(commandActivities).set({ status: 'pending' })
         .where(and(eq(commandActivities.id, claimed.id), eq(commandActivities.status, 'confirming')));

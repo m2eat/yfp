@@ -694,3 +694,4 @@ export * from './issue-timeline.js';
 export * from './project-overview.js';
 export * from './deliverables.js';
 export * from './connections.js';
+export * from './org-setup.js';

@@ -16,7 +16,8 @@
     "dev:worker": "node --env-file-if-exists=.env --env-file-if-exists=.env.attachments --env-file-if-exists=.env.models --env-file-if-exists=.env.feishu apps/worker/dist/main.js",
     "dev:web": "pnpm --filter @yfp/web dev",
     "dev": "concurrently -k -n api,worker,web \"pnpm dev:api\" \"pnpm dev:worker\" \"pnpm dev:web\"",
-    "test": "node --env-file-if-exists=.env packages/database/dist/migrate.js --test && node --env-file-if-exists=.env node_modules/vitest/vitest.mjs run"
+    "test": "node --env-file-if-exists=.env packages/database/dist/migrate.js --test && node --env-file-if-exists=.env node_modules/vitest/vitest.mjs run",
+    "yfp": "node packages/cli/dist/main.js"
   },
   "devDependencies": {
     "typescript": "5.9.3",

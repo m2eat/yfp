@@ -1,4 +1,4 @@
-import { Controller, Get, HttpCode, Param, Post, Query, Req } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, Param, Post, Query, Req } from '@nestjs/common';
 import { idSchema } from '@yfp/contracts';
 import { AuthService } from '@yfp/backend/auth';
 import { CommandBus } from '@yfp/backend/commands';
@@ -10,6 +10,27 @@ const limitSchema = z.coerce.number().int().min(1).max(100).optional();
 @Controller()
 export class CommandsController {
   constructor(private readonly auth: AuthService, private readonly commands: CommandBus) {}
+
+  /** The organization as a setup manifest (F1.6a; organization administrators only). */
+  @Get('admin/setup/export')
+  exportSetup(@Req() request: Request) {
+    return this.commands.query(this.auth.requireActor(request), 'identity.export_org_setup', {});
+  }
+
+  /** What applying a setup manifest would change; changes nothing. Body: `{ manifest }`. */
+  @Post('admin/setup/plan')
+  @HttpCode(200)
+  planSetup(@Req() request: Request, @Body() body: unknown) {
+    return this.commands.query(this.auth.requireActor(request), 'identity.plan_org_setup', body);
+  }
+
+  /** Applies a reviewed plan. Body: `{ manifest, planHash }`. */
+  @Post('admin/setup/apply')
+  @HttpCode(200)
+  async applySetup(@Req() request: Request, @Body() body: unknown) {
+    const { result, activity } = await this.commands.execute(this.auth.requireActor(request), 'identity.apply_org_setup', body, { kind: 'ui' });
+    return { result, activity };
+  }
 
   @Get('activities')
   list(@Req() request: Request, @Query('limit') limit: unknown, @Query('runId') runId: unknown) {

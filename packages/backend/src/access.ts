@@ -147,18 +147,60 @@ export class AccessService {
     return (await this.listRoles(actor)).find(role => role.key === key)!;
   }
 
-  /** People holding a role and the scopes they hold it in. */
+  /**
+   * People holding a role and the scopes they hold it in: the same rules as `effectiveRoles`, answered for one role
+   * across the organization in a few queries rather than once per person.
+   */
   async roleHolders(actor: Actor, key: string): Promise<AccessRoleHolderView[]> {
     const db = moduleReadDatabase(this.runtime);
     await this.requireAdmin(actor, db);
+    const tenantId = actor.tenantId;
     const active = await db.select({ id: people.id, name: people.name }).from(people)
-      .where(and(eq(people.tenantId, actor.tenantId), eq(people.active, true)));
-    const holders: AccessRoleHolderView[] = [];
-    for (const person of active) {
-      const role = (await this.effectiveRoles(actor.tenantId, person.id, db)).find(candidate => candidate.key === key);
-      if (role) holders.push({ personId: person.id, name: person.name, scopes: role.scopes.map(scope => scope.name) });
+      .where(and(eq(people.tenantId, tenantId), eq(people.active, true)));
+    const names = new Map(active.map(person => [person.id, person.name]));
+    const scopes = new Map<string, string[]>();
+    const add = (personId: string, scope?: string) => {
+      if (!names.has(personId)) return;
+      const list = scopes.get(personId) ?? [];
+      if (scope !== undefined && !list.includes(scope)) list.push(scope);
+      scopes.set(personId, list);
+    };
+    const now = new Date().toISOString();
+    const grantsOf = (roleKey: string) => db.select({ personId: roleGrants.personId, resourceId: roleGrants.resourceId, scopeVersion: roleGrants.scopeVersion })
+      .from(roleGrants).where(and(
+        eq(roleGrants.tenantId, tenantId), eq(roleGrants.roleKey, roleKey), or(isNull(roleGrants.validUntil), gt(roleGrants.validUntil, now)),
+      ));
+
+    if (key === EVERYONE_ROLE) {
+      for (const person of active) add(person.id);
+    } else if (key === ORGANIZATION_ADMIN_ROLE) {
+      for (const grant of await grantsOf(key)) if (grant.resourceId === tenantId) add(grant.personId);
+    } else if (key === 'work.project-manager' || key === 'work.project-member') {
+      const rows = await db.select({ personId: roleGrants.personId, project: projects.name }).from(roleGrants)
+        .innerJoin(projects, and(eq(projects.tenantId, roleGrants.tenantId), eq(projects.id, roleGrants.resourceId), eq(projects.archived, false)))
+        .where(and(eq(roleGrants.tenantId, tenantId), eq(roleGrants.roleKey, key), or(isNull(roleGrants.validUntil), gt(roleGrants.validUntil, now))));
+      for (const row of rows) add(row.personId, row.project);
+    } else if (key === 'reports.team-manager') {
+      const [grants, policies] = await Promise.all([grantsOf(key), this.reports().listAuthorizationPolicies(tenantId)]);
+      for (const grant of grants) {
+        const policy = policies.find(candidate => candidate.teamId === grant.resourceId && candidate.scopeVersion === grant.scopeVersion);
+        if (policy?.status === 'current') add(grant.personId, policy.teamName);
+      }
+    } else if (key === 'identity.department-head') {
+      const rows = await db.select({ personId: departments.leaderId, name: departments.name }).from(departments)
+        .where(and(eq(departments.tenantId, tenantId), eq(departments.active, true)));
+      for (const row of rows) if (row.personId) add(row.personId, row.name);
+    } else if (key === 'identity.team-lead') {
+      const rows = await db.select({ personId: teams.leaderId, name: teams.name }).from(teams).where(eq(teams.tenantId, tenantId));
+      for (const row of rows) if (row.personId) add(row.personId, row.name);
+    } else if (key.startsWith(CUSTOM_PREFIX)) {
+      const rows = await db.select({ personId: accessRoleMembers.personId }).from(accessRoleMembers)
+        .innerJoin(accessRoles, and(eq(accessRoles.tenantId, accessRoleMembers.tenantId), eq(accessRoles.key, accessRoleMembers.roleKey)))
+        .where(and(eq(accessRoleMembers.tenantId, tenantId), eq(accessRoleMembers.roleKey, key), eq(accessRoles.archived, false)));
+      for (const row of rows) add(row.personId);
     }
-    return holders.sort((left, right) => left.name.localeCompare(right.name, 'zh-CN'));
+    return [...scopes].map(([personId, list]) => ({ personId, name: names.get(personId)!, scopes: list }))
+      .sort((left, right) => left.name.localeCompare(right.name, 'zh-CN'));
   }
 
   async addMember(actor: Actor, key: string, input: { personId: string }): Promise<void> {

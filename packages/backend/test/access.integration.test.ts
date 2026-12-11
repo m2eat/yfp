@@ -116,6 +116,33 @@ describe('role catalog and effective access', () => {
     expect(catalog.map(role => role.key)).toEqual(['identity.organization-admin', 'work.project-manager', 'work.project-member', 'reports.team-manager']);
   });
 
+  it('lists each role\'s holders exactly as their own effective roles say', async () => {
+    const f = await fixture();
+    await runtime.db.update(teams).set({ leaderId: f.manager.personId }).where(eq(teams.id, f.teamId));
+    // An expired grant and an archived project hold nothing.
+    const archivedId = randomUUID();
+    await runtime.db.insert(projects).values({ id: archivedId, tenantId: f.tenantId, teamId: f.teamId, name: '归档项目', archived: true });
+    await runtime.db.insert(roleGrants).values([
+      projectGrant(f.tenantId, f.outsider.personId, f.projectId, 'manager', { validUntil: new Date(Date.now() - 60_000).toISOString() }),
+      projectGrant(f.tenantId, f.outsider.personId, archivedId, 'member'),
+    ]);
+    const custom = await access.createRole(f.admin, { name: '审计员', description: '', capabilities: ['audit.read'] });
+    await access.addMember(f.admin, custom.key, { personId: f.outsider.personId });
+
+    const everyone = [f.admin, f.manager, f.member, f.head, f.outsider];
+    const effective = await Promise.all(everyone.map(async person => ({ person, roles: (await access.effective(person)).roles })));
+    for (const role of await access.listRoles(f.admin)) {
+      const expected = effective.flatMap(({ person, roles }) => {
+        const held = roles.find(candidate => candidate.key === role.key);
+        return held ? [{ personId: person.personId, scopes: held.scopes.map(scope => scope.name).sort() }] : [];
+      }).sort((left, right) => left.personId.localeCompare(right.personId));
+      const actual = (await access.roleHolders(f.admin, role.key))
+        .map(holder => ({ personId: holder.personId, scopes: [...holder.scopes].sort() }))
+        .sort((left, right) => left.personId.localeCompare(right.personId));
+      expect(actual, role.key).toEqual(expected);
+    }
+  });
+
   it('lets administrators tune built-in roles and assign custom roles', async () => {
     const f = await fixture();
     await expect(access.updateRole(f.admin, 'identity.organization-admin', { version: 0, capabilities: [] }))

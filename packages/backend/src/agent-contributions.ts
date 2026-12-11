@@ -381,6 +381,10 @@ export class AgentContributionRegistry {
       await context.checkpoint();
       await this.authorizeScope(actor, parsedScope, 'read');
       await this.requireOwnerEnabled(actor, tool.owner);
+      // Policy may have changed since the run started (the Agent turned off, risk or tool areas narrowed).
+      if (this.toolGate && !(await this.toolGate(actor))(tool.owner, tool.definition)) {
+        throw unavailable(`工具 "${name}" 已不在你当前的 Agent 策略允许范围内`);
+      }
       if (!await tool.definition.available(actor, parsedScope)) {
         throw unavailable(`工具 "${name}" 当前不可用`);
       }

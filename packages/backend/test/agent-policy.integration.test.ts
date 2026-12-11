@@ -162,6 +162,23 @@ describe('organization-wide Agent controls', () => {
     expect((await policy.effective(f.admin)).enabled).toBe(true);
   });
 
+  it('re-checks policy on every tool call of a run already under way', async () => {
+    const f = await fixture();
+    const registry = backend.agentRegistry;
+    const snapshot = await registry.snapshot(f.staff, personalScope);
+    const context = {
+      actor: f.staff, scope: personalScope, run: { id: randomUUID(), token: randomUUID() }, signal: new AbortController().signal,
+      checkpoint: async () => {}, emit: async () => {}, recordSources: async () => {}, recordArtifact: async () => {}, bindTarget: async () => {},
+      invoke: async () => null,
+    };
+    const tools = await registry.tools(f.staff, personalScope, snapshot, context);
+    const summary = tools.find(tool => tool.name === 'work_get_personal_summary')!;
+    await expect(summary.execute('call-1', {}, context.signal)).resolves.toBeDefined();
+
+    await backend.get('agentPolicy').setOrganization(f.admin, { enabled: false });
+    await expect(summary.execute('call-2', {}, context.signal)).rejects.toMatchObject({ code: 'ASSISTANT_CAPABILITY_UNAVAILABLE' });
+  });
+
   it('offers bulk reads to external Agents only with the export capability', async () => {
     const f = await fixture();
     const catalog = backend.get('commandTools');

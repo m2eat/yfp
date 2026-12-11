@@ -101,7 +101,7 @@ export function OAuthAuthorizePage() {
       <p className="connect-page__summary"><strong>{preview.data.clientName}</strong> 请求访问你在 {session.tenant.name} 的工作。</p>
       <p className="connect-page__hint">登录身份：{session.person.name}。授权完成后会回到 {redirectHost}。</p>
       <div className="connect-page__scopes">
-        <Checkbox checked disabled>读取：查看工作项、规则、统计与报告</Checkbox>
+        <Checkbox checked disabled>读取：查看工作项、规则、统计与报告{session.capabilities.includes("data.export") ? "" : "（批量分页读取需要“导出数据”能力）"}</Checkbox>
         <Checkbox checked={granted} onChange={event => setWrite(Boolean(event.target.checked))}>
           写入：创建、修改、流转工作项（分派给他人等仍需你在网页确认）
         </Checkbox>

@@ -1113,4 +1113,6 @@
 
 .audit-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 12px 20px; border-bottom: 1px solid var(--semi-color-border); }
 .audit-entry { display: flex; min-width: 0; flex-direction: column; }
+.audit-entry__note { color: var(--semi-color-text-1); font-size: 12px; line-height: 18px; overflow-wrap: anywhere; }
+.audit-entry__note.is-warning { color: var(--semi-color-warning); }
 .audit-entry > code { color: var(--semi-color-text-3); font-family: var(--semi-font-family-code, ui-monospace, SFMono-Regular, Menlo, monospace); font-size: 11px; line-height: 16px; }

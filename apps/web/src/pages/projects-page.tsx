@@ -3,10 +3,10 @@ import type { ReactNode } from "react";
 import { Link, Navigate, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { IconEditStroked, IconFolderOpenStroked, IconPlus, IconUserAdd } from "@douyinfe/semi-icons";
-import { Banner, Button, Card, Form, Input, Modal, Pagination, Select, Table, Tabs, Tag, Toast } from "@douyinfe/semi-ui";
+import { Banner, Button, Card, Form, Input, Modal, Pagination, Select, Table, Tabs, Tag, TextArea, Toast } from "@douyinfe/semi-ui";
 import type { ColumnProps } from "@douyinfe/semi-ui/lib/es/table/interface";
 import { duties, dutyLabels } from "@yfp/contracts";
-import type { MembershipInput, PersonInput, ProjectCreateInput, ProjectMemberView, ProjectRecordView, ProjectStatus, ProjectUpdateInput, ProjectView, TeamView, WorkScenarioCheck, WorkScenarioField, WorkScenarioUpdateInput } from "@yfp/contracts";
+import type { MembershipInput, PersonInput, SessionView, ProjectCreateInput, ProjectMemberView, ProjectRecordView, ProjectStatus, ProjectUpdateInput, ProjectView, TeamView, WorkScenarioCheck, WorkScenarioField, WorkScenarioUpdateInput } from "@yfp/contracts";
 
 import { getProjectIntegrationSlots } from "@/lib/ui-contributions";
 import { projectHref, useWorkContext, useWorkspace } from "@/components/workspace";
@@ -37,7 +37,7 @@ type ProjectFormValues = {
   name?: string;
   teamId?: string;
 };
-type MemberRoleValues = { role?: ProjectMemberView["role"] };
+type MemberRoleValues = { role?: ProjectMemberView["role"]; selfGrantReason?: string };
 type PersonFormValues = {
   jobTitle?: string;
   name?: string;
@@ -427,6 +427,17 @@ function InviteMemberDialog({ project }: { project: ProjectRecordView }) {
   );
 }
 
+const SELF_GRANT_DENIED_HINT = "组织管理员不能给自己授予项目权限，请由其他组织管理员或该项目负责人操作。";
+
+/**
+ * How an organization admin who does not manage this project may change their own access to it: not at all while
+ * another admin could do it, or, as the only admin, with a reason the audit keeps. Null when ordinary rules apply.
+ */
+function selfGrantRule(session: SessionView, project: ProjectRecordView): "denied" | "reason" | null {
+  if (!session.isAdmin || project.role === "manager") return null;
+  return session.soleAdmin ? "reason" : "denied";
+}
+
 function MemberRoleDialog({ member, project }: { member: ProjectMemberView; project: ProjectRecordView }) {
   const { refreshSession, session } = useWorkspace();
   const queryClient = useQueryClient();
@@ -447,10 +458,13 @@ function MemberRoleDialog({ member, project }: { member: ProjectMemberView; proj
     onError: (error) => setFormError(errorMessage(error, "更新项目角色失败")),
   });
 
+  const selfRule = member.id === session.person.id ? selfGrantRule(session, project) : null;
+
   function submit(values: MemberRoleValues) {
     const role = values.role ?? member.role;
     setFormError(null);
     saveRole.mutate({
+      ...(selfRule === "reason" ? { selfGrantReason: values.selfGrantReason?.trim() } : {}),
       expectedVersion: member.membershipVersion,
       personId: member.id,
       role,
@@ -484,11 +498,14 @@ function MemberRoleDialog({ member, project }: { member: ProjectMemberView; proj
         initValues={{ role: member.role }}
         key={`${member.membershipVersion}:${open ? "open" : "closed"}`}
         onSubmit={submit}><p className="project-dialog__intro">至少保留一位在职项目管理员。服务端会拒绝会造成最后一位活跃管理员降级的并发更改。</p>
-        <Form.Select field="role" label="项目角色" optionList={[{ label: "项目管理员", value: "manager" }, { label: "项目成员", value: "member" }]} />
+        <Form.Select disabled={selfRule === "denied"} field="role" label="项目角色" optionList={[{ label: "项目管理员", value: "manager" }, { label: "项目成员", value: "member" }]} />
+        {selfRule === "denied" ? <Banner bordered closeIcon={null} description={SELF_GRANT_DENIED_HINT} fullMode={false} type="info" /> : null}
+        {selfRule === "reason" ? <Form.TextArea field="selfGrantReason" label="理由（你是唯一的组织管理员，调整自己的项目权限会记入审计）" maxLength={300} rows={2}
+          rules={[{ required: true, whitespace: true, message: "请填写理由。" }]} /> : null}
         {formError ? <Banner bordered description={formError} fullMode={false} title="无法更改角色" type="danger" /> : null}
         <div className="project-dialog__actions">
           <Button disabled={saveRole.isPending} onClick={() => setOpen(false)} theme="borderless">取消</Button>
-          <Button disabled={saveRole.isPending} htmlType="submit" loading={saveRole.isPending}>保存角色</Button>
+          <Button disabled={saveRole.isPending || selfRule === "denied"} htmlType="submit" loading={saveRole.isPending}>保存角色</Button>
         </div></Form>
       </Modal>
     </>
@@ -555,6 +572,9 @@ function AddDirectoryMemberDialog({ project, members }: { project: ProjectRecord
   const [page, setPage] = useState(1);
   const [personId, setPersonId] = useState<string | null>(null);
   const [role, setRole] = useState<"manager" | "member">("member");
+  const [reason, setReason] = useState("");
+  const selfRule = selfGrantRule(session, project);
+  const choosingSelf = personId === session.person.id && selfRule === "reason";
   const directory = useQuery({
     queryKey: ["adminPeople", session.tenant.id, session.person.id, page, search],
     queryFn: () => api.adminPeople(page, search), enabled: open,
@@ -569,6 +589,7 @@ function AddDirectoryMemberDialog({ project, members }: { project: ProjectRecord
       responsibleModules: "",
       acceptingWork: true,
       validUntil: null,
+      ...(choosingSelf ? { selfGrantReason: reason.trim() } : {}),
     }),
     onSuccess: async () => {
       queryClient.invalidateQueries({ queryKey: ["projectMembers", ...scope, project.id] });
@@ -580,13 +601,15 @@ function AddDirectoryMemberDialog({ project, members }: { project: ProjectRecord
       Toast.success("已添加项目成员");
     },
   });
-  const available = (directory.data?.items ?? []).filter(person => person.active && !members.some(member => member.id === person.id));
+  const available = (directory.data?.items ?? []).filter(person => person.active && !members.some(member => member.id === person.id)
+    && !(selfRule === "denied" && person.id === session.person.id));
   return <>
-    <Button icon={<IconUserAdd />} onClick={() => { add.reset(); setPersonId(null); setOpen(true); }}>添加组织成员</Button>
+    <Button icon={<IconUserAdd />} onClick={() => { add.reset(); setPersonId(null); setReason(""); setOpen(true); }}>添加组织成员</Button>
     <Modal title="添加组织成员" visible={open} width={wideModalWidth} bodyStyle={modalBodyStyle} centered
       closable={!add.isPending} maskClosable={!add.isPending} footer={null} onCancel={() => { if (!add.isPending) setOpen(false); }}>
       <div className="project-dialog">
         <p className="project-dialog__intro">选择已有的在职人员并授予项目角色。未预置人员请先到后台管理中添加；组织管理员本身不自动获得项目业务权限。</p>
+        {selfRule === "denied" ? <Banner bordered closeIcon={null} description={`${SELF_GRANT_DENIED_HINT}候选中已隐藏你自己。`} fullMode={false} type="info" /> : null}
         <Input aria-label="搜索组织成员" placeholder="按姓名搜索" value={search} onChange={value => { setSearch(value); setPage(1); setPersonId(null); }} />
         {directory.isError ? <ErrorPanel error={directory.error} onRetry={() => directory.refetch()} /> : <>
           <Select aria-label="选择组织成员" placeholder="选择在职且未加入项目的成员" loading={directory.isFetching}
@@ -600,10 +623,14 @@ function AddDirectoryMemberDialog({ project, members }: { project: ProjectRecord
         </>}
         <Select aria-label="授予项目角色" value={role} onChange={value => setRole(value as "manager" | "member")}
           optionList={[{ label: "项目成员", value: "member" }, { label: "项目管理员", value: "manager" }]} style={{ width: "100%" }} />
+        {choosingSelf ? <>
+          <Banner bordered closeIcon={null} description="你是唯一的组织管理员，可以把自己加入项目，但需要填写理由，理由会记入审计记录。" fullMode={false} type="warning" />
+          <TextArea aria-label="授权理由" maxLength={300} placeholder="例如：排查线上故障需要查看该项目工作项" rows={2} value={reason} onChange={setReason} />
+        </> : null}
         {add.isError ? <Banner type="danger" fullMode={false} title="添加失败" description={errorMessage(add.error, "无法添加成员")} /> : null}
         <div className="project-dialog__actions">
           <Button theme="borderless" disabled={add.isPending} onClick={() => setOpen(false)}>取消</Button>
-          <Button disabled={!personId || directory.isFetching || add.isPending} loading={add.isPending} onClick={() => add.mutate()}>添加成员</Button>
+          <Button disabled={!personId || directory.isFetching || add.isPending || (choosingSelf && !reason.trim())} loading={add.isPending} onClick={() => add.mutate()}>添加成员</Button>
         </div>
       </div>
     </Modal>

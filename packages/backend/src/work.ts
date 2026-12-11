@@ -311,6 +311,7 @@ import { bucketCalendar, bucketOf, calendarFor, compareBucketed, dueDateOf, empt
 import type { NotificationEventInput } from './notification-events.js';
 import { requireModuleJob } from './module-jobs.js';
 import {
+  currentMembershipGrant,
   type EffectiveProjectMembership,
   isCurrentWorkGrant,
   toEffectiveProjectMembership,
@@ -2223,6 +2224,7 @@ export class WorkService {
     if (ownerId) {
       const [member] = await tx.select({ personId: memberships.personId }).from(memberships)
         .innerJoin(people, and(eq(people.tenantId, memberships.tenantId), eq(people.id, memberships.personId), eq(people.active, true)))
+        .innerJoin(roleGrants, currentMembershipGrant(tenantId))
         .where(and(eq(memberships.tenantId, tenantId), eq(memberships.projectId, projectId), eq(memberships.personId, ownerId)));
       if (!member) throw new DomainError(400, 'MODULE_PERSON_NOT_MEMBER', '模块负责人必须是项目的在职成员');
     }
@@ -5158,6 +5160,7 @@ export class WorkService {
     if (!role || after.handlerId || after.statusId === before.statusId) return;
     const members = await tx.select({ personId: memberships.personId }).from(memberships)
       .innerJoin(people, and(eq(people.tenantId, memberships.tenantId), eq(people.id, memberships.personId)))
+      .innerJoin(roleGrants, currentMembershipGrant(actor.tenantId))
       .where(and(
         eq(memberships.tenantId, actor.tenantId), eq(memberships.projectId, after.projectId), eq(memberships.acceptingWork, true),
         eq(people.active, true), sql`${role} = any(${memberships.duties})`,

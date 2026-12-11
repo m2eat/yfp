@@ -384,7 +384,7 @@ export function createBackend(runtime: Runtime, options: BackendOptions = {}): B
   const auth = new AuthService(runtime);
   auth.setAccess(access, agentPolicy);
   const appOrigin = () => validOrigin(process.env.APP_ORIGIN);
-  const commandTools = new CommandToolCatalog(commands, agentRegistry, agentPolicy);
+  const commandTools = new CommandToolCatalog(commands, agentRegistry, agentPolicy, access);
   Object.assign(services, {
     accessTokens: new AccessTokenService(runtime, appOrigin),
     mcp: new McpService(runtime, commandTools, agentPolicy, work, appOrigin),

@@ -261,6 +261,7 @@ export function createViewCommands(views: ViewService, work: WorkService): Comma
     },
     tool: {
       name: 'work_run_view',
+      bulk: true,
       action: 'run_view',
       scopes: SCOPES,
       description: '运行一个视图并分页返回结果（每页 50 项）；可按 viewId 运行已保存或预置视图，也可直接给 query 临时运行。每个项目按用户当前的读取权限读取，无权的项目会被略过并在 skippedProjects 中列出。',

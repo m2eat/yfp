@@ -10,6 +10,8 @@ export const tenants = pgTable('tenants', {
   authorizationVersion: integer('authorization_version').notNull().default(1),
   /** Weekly hours used to prefill capacity for people without their own value. */
   defaultWeeklyHours: doublePrecision('default_weekly_hours').notNull().default(40),
+  /** Organization-wide Agent switch: off stops every Agent run, MCP call and Agent automation, whatever the policies say. */
+  agentEnabled: boolean('agent_enabled').notNull().default(true),
 }, t => [check('tenants_default_weekly_hours', sql`${t.defaultWeeklyHours} between 0 and 168`)]);
 export const people = pgTable('people', {
   id: uuid().defaultRandom().primaryKey(), tenantId: uuid('tenant_id').notNull().references(() => tenants.id),

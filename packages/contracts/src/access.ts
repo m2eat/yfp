@@ -113,6 +113,10 @@ export type AgentPolicyView = AgentPolicySettings & {
   version: number;
 };
 
+/** The organization-wide Agent switch; off overrides every role and personal policy. */
+export const agentOrganizationSettingsInputSchema = z.object({ enabled: z.boolean() }).strict();
+export type AgentOrganizationSettings = z.infer<typeof agentOrganizationSettingsInputSchema>;
+
 export type AgentUsageView = { todayRuns: number; monthRuns: number; todayCostUsd: number; monthCostUsd: number };
 
 export type EffectiveAgentPolicyView = AgentPolicySettings & {

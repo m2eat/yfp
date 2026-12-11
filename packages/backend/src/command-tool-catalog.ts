@@ -42,12 +42,14 @@ export type CatalogCallOptions = {
 };
 
 type PolicyReader = { effective(actor: Actor): Promise<EffectiveAgentPolicyView> };
+type CapabilityReader = { hasCapability(actor: Actor, capability: 'data.export'): Promise<boolean> };
 
 export class CommandToolCatalog {
   constructor(
     private readonly commands: CommandBus,
     private readonly registry: AgentContributionRegistry,
     private readonly policy: PolicyReader | null = null,
+    private readonly capabilities: CapabilityReader | null = null,
   ) {}
 
   /**
@@ -85,6 +87,9 @@ export class CommandToolCatalog {
   ): Promise<unknown> {
     const { scope, entries } = await this.allowed(actor, channel, scopeInput);
     const entry = entries.find(candidate => candidate.name === name);
+    if (!entry && await this.bulkDenied(actor, channel, name)) {
+      throw new DomainError(403, 'CAPABILITY_REQUIRED', `工具 "${name}" 会批量读取数据，需要“导出数据”能力，请联系管理员`);
+    }
     if (!entry) throw new DomainError(403, 'ASSISTANT_CAPABILITY_UNAVAILABLE', `工具 "${name}" 当前不可用`);
     const call: CommandToolCall = {
       actor, scope, via: options.via,
@@ -107,13 +112,29 @@ export class CommandToolCatalog {
     const maxRisk = policy ? agentRiskLevelSchema.options.indexOf(policy.maxRisk) : Number.POSITIVE_INFINITY;
     const owners = new Set(await this.registry.toolOwners(actor, scope));
     const key = `${scope.owner}.${scope.type}`;
+    const bulkAllowed = !this.bulkRestricted(channel) || await this.canExport(actor);
     const entries: CommandToolEntry[] = [];
     for (const entry of commandToolEntries(this.commands)) {
       if (!entry.scopes.includes(key) || !owners.has(entry.owner)) continue;
+      if (entry.tool.bulk && !bulkAllowed) continue;
       if (policy && policy.toolDomains.length > 0 && !policy.toolDomains.some(domain => domain === entry.owner)) continue;
       if (agentRiskLevelSchema.options.indexOf(entry.risk) > maxRisk) continue;
       if (await commandToolAvailable(entry, { actor, scope })) entries.push(entry);
     }
     return { scope, entries };
+  }
+
+  /** Bulk reads leave the platform only through external channels; the built-in Agent's reads stay in its conversation. */
+  private bulkRestricted(channel: ToolChannel): boolean {
+    return channel === 'mcp';
+  }
+
+  private async canExport(actor: Actor): Promise<boolean> {
+    return this.capabilities ? this.capabilities.hasCapability(actor, 'data.export') : true;
+  }
+
+  private async bulkDenied(actor: Actor, channel: ToolChannel, name: string): Promise<boolean> {
+    const declared = commandToolEntries(this.commands).find(candidate => candidate.name === name);
+    return Boolean(declared?.tool.bulk) && this.bulkRestricted(channel) && !await this.canExport(actor);
   }
 }

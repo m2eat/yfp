@@ -58,7 +58,7 @@ export class McpService {
   /** Refuses the whole connection when the person's Agent is off or their policy does not include the MCP channel. */
   async assertAllowed(principal: AccessTokenPrincipal): Promise<void> {
     const policy = await this.policy.effective(principal.actor);
-    if (!policy.enabled) throw new DomainError(403, 'AGENT_DISABLED', '你的账号未开通 Agent，请联系管理员。');
+    if (!policy.enabled) throw new DomainError(403, 'AGENT_DISABLED', policy.blockedReason ?? '你的账号未开通 Agent，请联系管理员。');
     if (!policy.channels.includes('mcp')) throw new DomainError(403, 'AGENT_CHANNEL_NOT_ALLOWED', '你的 Agent 策略未开通外部 Agent（MCP）渠道，请联系管理员。');
   }
 

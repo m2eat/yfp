@@ -26,6 +26,16 @@ export async function hasOrganizationAdmin(db: GrantExecutor, actor: Actor): Pro
   return Boolean(person);
 }
 
+/** Active people currently holding the organization admin grant. */
+export async function activeOrganizationAdminCount(db: GrantExecutor, tenantId: string): Promise<number> {
+  const [count] = await db.select({ total: sql<number>`count(*)` }).from(people).where(and(
+    eq(people.tenantId, tenantId),
+    eq(people.active, true),
+    organizationAdminPredicate(tenantId, people.id),
+  ));
+  return Number(count?.total ?? 0);
+}
+
 /** Callers must hold the tenant authorization write lock before qualification rows. */
 export async function setOrganizationAdminGrant(
   db: ModuleTransaction,
@@ -80,12 +90,7 @@ export async function setOrganizationAdminGrant(
   if (!grant) return false;
   const currentlyActive = grant.validUntil === null || Date.parse(grant.validUntil) > Date.now();
   if (target.active && currentlyActive) {
-    const [count] = await db.select({ total: sql<number>`count(*)` }).from(people).where(and(
-      eq(people.tenantId, actor.tenantId),
-      eq(people.active, true),
-      organizationAdminPredicate(actor.tenantId, people.id),
-    ));
-    if (Number(count?.total ?? 0) <= 1) {
+    if (await activeOrganizationAdminCount(db, actor.tenantId) <= 1) {
       throw new DomainError(409, 'LAST_ACTIVE_ADMIN', '至少需要保留一名在职组织管理员');
     }
   }

@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { eq } from 'drizzle-orm';
 import {
-  agentPolicies, agentRunLinks, agentSessions, auditEvents, closeRuntime, createRuntime, memberships, people, projects,
+  accessRoles, agentPolicies, agentRunLinks, agentSessions, auditEvents, closeRuntime, createRuntime, memberships, people, projects,
   roleGrants, runs, teams, tenants, type Runtime,
 } from '@yfp/database';
 import type { Actor, AgentPolicySettings } from '@yfp/contracts';
@@ -31,6 +31,7 @@ afterEach(async () => {
     await runtime.db.delete(runs).where(eq(runs.tenantId, tenantId));
     await runtime.db.delete(agentSessions).where(eq(agentSessions.tenantId, tenantId));
     await runtime.db.delete(agentPolicies).where(eq(agentPolicies.tenantId, tenantId));
+    await runtime.db.delete(accessRoles).where(eq(accessRoles.tenantId, tenantId));
     await runtime.db.delete(auditEvents).where(eq(auditEvents.tenantId, tenantId));
     await runtime.db.delete(roleGrants).where(eq(roleGrants.tenantId, tenantId));
     await runtime.db.delete(memberships).where(eq(memberships.tenantId, tenantId));
@@ -138,5 +139,44 @@ describe('Agent policy enforcement', () => {
     expect(readOnly).toContain('work_get_personal_summary');
     await policy.setPolicy(f.admin, 'person', f.staff.personId, policyInput({ maxRisk: 'confirm', toolDomains: ['identity'] }, 1));
     expect((await toolNames()).every(name => name.startsWith('identity_'))).toBe(true);
+  });
+});
+
+describe('organization-wide Agent controls', () => {
+  it('caps self-service cost by default and stops everyone with the organization switch', async () => {
+    const f = await fixture();
+    const policy = backend.get('agentPolicy');
+    expect(await policy.effective(f.staff)).toMatchObject({ dailyRuns: 50, dailyCostUsd: 2, monthlyCostUsd: 20 });
+    expect(await policy.effective(f.member)).toMatchObject({ dailyCostUsd: 2, monthlyCostUsd: 20 });
+
+    await expect(policy.setOrganization(f.member, { enabled: false })).rejects.toMatchObject({ code: 'ORG_ADMIN_REQUIRED' });
+    await policy.setOrganization(f.admin, { enabled: false });
+    expect(await policy.organization(f.admin)).toEqual({ enabled: false });
+    for (const actor of [f.staff, f.member, f.admin]) {
+      expect(await policy.effective(actor)).toMatchObject({ enabled: false, allowAutomation: false, blockedReason: '组织已暂停使用 Agent，请联系管理员。' });
+    }
+    await expect(backend.get('agent').createSession(f.admin, { scope: personalScope })).rejects.toMatchObject({ code: 'AGENT_DISABLED' });
+    await expect(backend.get('commandTools').listToolsFor(f.member, 'mcp', personalScope)).rejects.toMatchObject({ code: 'AGENT_DISABLED' });
+
+    await policy.setOrganization(f.admin, { enabled: true });
+    expect((await policy.effective(f.admin)).enabled).toBe(true);
+  });
+
+  it('offers bulk reads to external Agents only with the export capability', async () => {
+    const f = await fixture();
+    const catalog = backend.get('commandTools');
+    const projectScope = { owner: 'work', type: 'project', contractVersion: 1, data: { projectId: f.projectId, issueId: null, managerOnly: false } };
+    const names = async (channel: 'web' | 'mcp') => (await catalog.listToolsFor(f.member, channel, projectScope)).map(tool => tool.name);
+
+    expect(await names('web')).toContain('work_list_issues');
+    const external = await names('mcp');
+    expect(external).not.toContain('work_list_issues');
+    expect(external).toContain('work_get_issue');
+    await expect(catalog.callTool(f.member, 'mcp', projectScope, 'work_list_issues', {}, {
+      via: { kind: 'mcp', client: { tokenId: randomUUID(), name: '测试客户端' }, changeSetId: randomUUID() },
+    })).rejects.toMatchObject({ code: 'CAPABILITY_REQUIRED', status: 403 });
+
+    await backend.get('access').updateRole(f.admin, 'work.project-member', { version: 0, capabilities: ['data.export'] });
+    expect(await names('mcp')).toContain('work_list_issues');
   });
 });

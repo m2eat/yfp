@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import type { ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { IconEditStroked, IconPlus, IconRefresh } from "@douyinfe/semi-icons";
-import { Banner, Button, Form, Modal, Popconfirm, Select, Table, Tag, Toast } from "@douyinfe/semi-ui";
+import { Banner, Button, Form, Modal, Popconfirm, Select, Switch, Table, Tag, Toast } from "@douyinfe/semi-ui";
 import type { ColumnProps } from "@douyinfe/semi-ui/lib/es/table/interface";
 import type {
   AgentChannel, AgentPolicySettings as PolicySettings, AgentPolicyView, AgentRiskLevel, AgentScopeKind, AgentToolDomain, AgentUsageRowView,
@@ -199,6 +199,35 @@ function EffectivePreview() {
   </section>;
 }
 
+/** The organization-wide switch: off stops every Agent conversation, MCP call and Agent automation. */
+function OrganizationSwitch() {
+  const { refreshSession, session } = useWorkspace();
+  const queryClient = useQueryClient();
+  const settings = useQuery({ queryKey: ["agentOrganization"], queryFn: api.agentOrganization });
+  const save = useMutation({
+    mutationFn: (enabled: boolean) => api.setAgentOrganization(session.csrfToken, { enabled }),
+    onSuccess: async (result) => {
+      queryClient.setQueryData(["agentOrganization"], result);
+      await queryClient.invalidateQueries({ queryKey: ["agentPolicyEffective"] });
+      await refreshSession();
+      Toast.success(result.enabled ? "已恢复全组织 Agent" : "已暂停全组织 Agent");
+    },
+    onError: (error) => Toast.error(error instanceof Error ? error.message : "保存失败"),
+  });
+  const enabled = settings.data?.enabled ?? true;
+  return <section className="agent-policy__section" aria-labelledby="agent-organization-title">
+    <header className="authorization-section__header">
+      <div><h3 id="agent-organization-title">全组织开关</h3><p>关闭后所有人都不能使用 Agent（网页、飞书、外部 Agent 与 Agent 自动化），角色和个人策略保留，重新开启后恢复。</p></div>
+      {enabled
+        ? <Popconfirm content="所有人将立即无法发起新的 Agent 对话或调用。" onConfirm={() => save.mutate(false)} title="暂停全组织 Agent？">
+          <Switch aria-label="全组织 Agent" checked disabled={settings.isPending} loading={save.isPending} />
+        </Popconfirm>
+        : <Switch aria-label="全组织 Agent" checked={false} loading={save.isPending} onChange={() => save.mutate(true)} />}
+    </header>
+    {!enabled ? <Banner bordered closeIcon={null} description="全组织 Agent 已暂停，下面的策略暂不生效。" fullMode={false} type="warning" /> : null}
+  </section>;
+}
+
 function UsageSection() {
   const usage = useQuery({ queryKey: ["agentUsage"], queryFn: api.agentUsage });
   const columns: ColumnProps<AgentUsageRowView>[] = [
@@ -256,9 +285,10 @@ export function AgentPolicySettings() {
     <header className="administration-surface__header">
       <div className="administration-surface__heading">
         <h2 id="agent-policy-title">使用规则</h2>
-        <p>按角色决定谁可以使用 Agent、在哪些范围和渠道、能做到哪一步、可用哪些模型与配额。普通员工默认只能在个人范围自助使用，并有每日次数上限。</p>
+        <p>按角色决定谁可以使用 Agent、在哪些范围和渠道、能做到哪一步、可用哪些模型与配额。普通员工默认只能在个人范围自助使用，并有每日次数和每日、每月费用上限。</p>
       </div>
     </header>
+    <OrganizationSwitch />
     <section className="agent-policy__section" aria-labelledby="agent-policy-roles-title">
       <header className="authorization-section__header"><div><h3 id="agent-policy-roles-title">角色策略</h3><p>角色来自「访问授权」中的角色目录；自定义角色未设置策略时不影响 Agent。</p></div></header>
       <Table columns={roleColumns} dataSource={roles} pagination={false} rowKey="subjectKey" />

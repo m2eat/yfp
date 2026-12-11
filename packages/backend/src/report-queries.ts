@@ -179,6 +179,7 @@ export function createReportQueries(reports: ReportService): CommandDefinition[]
     }),
     tool: {
       name: 'reports_list_team_reports',
+      bulk: true,
       action: 'list_team_reports',
       scopes: [TEAM_SCOPE],
       description: '分页读取固定团队、周期和人员范围内的已提交报告正文与提交状态；不读取任何草稿。',

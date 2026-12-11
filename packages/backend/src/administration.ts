@@ -544,6 +544,13 @@ export class AdministrationService {
       const project = await this.lockProject(tx, actor.tenantId, projectId);
       this.requireWritableProject(project);
       const access = await this.requireMembershipAuthority(actor, projectId, parsed.personId, tx);
+      const selfGrantReason = parsed.selfGrantReason?.trim() ?? '';
+      // Only granting or changing access needs the reason; the sole admin's own duties are not access.
+      const requireSelfGrantReason = () => {
+        if (access.selfGrant && !selfGrantReason) {
+          throw new DomainError(400, 'SELF_GRANT_REASON_REQUIRED', '你是唯一的组织管理员，给自己授予项目权限需要填写理由');
+        }
+      };
 
       const [person] = await tx.select().from(people).where(and(
         eq(people.tenantId, actor.tenantId),
@@ -569,6 +576,7 @@ export class AdministrationService {
       ]);
       if (parsed.expectedVersion === null) {
         if (current || currentGrant) throw new DomainError(409, 'MEMBERSHIP_VERSION_CONFLICT', '该人员已在项目中，请刷新后重试');
+        requireSelfGrantReason();
         const includeDescendants = parsed.includeDescendants ?? false;
         this.assertGrantDelegationCeiling(access, {
           includeDescendants,
@@ -594,7 +602,7 @@ export class AdministrationService {
         }).returning();
         await advanceAuthorizationVersion(tx, actor.tenantId);
         await this.audit(tx, actor, 'project.member_added', parsed.personId, {
-          projectId, role: parsed.role, ...(access.selfGrant ? { selfGrant: true } : {}),
+          projectId, role: parsed.role, ...(access.selfGrant ? { selfGrant: true, selfGrantReason } : {}),
         });
         return toMemberView(person, created, grant);
       }
@@ -615,6 +623,7 @@ export class AdministrationService {
         || currentGrant.includeDescendants !== includeDescendants
         || currentGrant.validUntil !== validUntil;
       if (authorityChanged) {
+        requireSelfGrantReason();
         this.assertGrantDelegationCeiling(access, currentGrant);
         this.assertGrantDelegationCeiling(access, { includeDescendants, validUntil });
       }
@@ -645,7 +654,7 @@ export class AdministrationService {
       if (!grant) throw new DomainError(409, 'MEMBERSHIP_VERSION_CONFLICT', '成员关系已被其他操作更新，请刷新后重试');
       if (authorityChanged) await advanceAuthorizationVersion(tx, actor.tenantId);
       await this.audit(tx, actor, 'project.member_updated', parsed.personId, {
-        projectId, role: parsed.role, ...(access.selfGrant ? { selfGrant: true } : {}),
+        projectId, role: parsed.role, ...(access.selfGrant && authorityChanged ? { selfGrant: true, selfGrantReason } : {}),
       });
       return toMemberView(person, updated, grant);
     }, { authorization: 'write' });

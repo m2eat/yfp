@@ -4,6 +4,7 @@ import { Banner, Button, Form, Popconfirm, Table, Tag, Toast } from "@douyinfe/s
 import type { AccessTokenAccess, AccessTokenCreatedView, AccessTokenView } from "@yfp/contracts";
 
 import { ErrorPanel, LoadingPanel } from "@/components/states";
+import { useWorkspace } from "@/components/workspace";
 import { connectionsApi, connectionsQueryKey, mcpEndpoint } from "@/lib/connections-api";
 import { formatDateTime } from "@/lib/format";
 
@@ -48,6 +49,8 @@ function tokenState(token: AccessTokenView): { label: string; color: "green" | "
  * them, and list (and revoke) every token and authorized client.
  */
 export function ExternalAgentSettings({ csrfToken }: { csrfToken: string }) {
+  const { session } = useWorkspace();
+  const canExport = session.capabilities.includes("data.export");
   const queryClient = useQueryClient();
   const tokens = useQuery({ queryKey: connectionsQueryKey, queryFn: connectionsApi.tokens });
   const [created, setCreated] = useState<AccessTokenCreatedView | null>(null);
@@ -87,6 +90,8 @@ export function ExternalAgentSettings({ csrfToken }: { csrfToken: string }) {
       外部 Agent 以你的身份、按你当前的权限工作，不会多出任何权限。分派给他人、批量修改等操作只会生成待确认项，需要你在网页上确认后才生效。
       地址：<code>{url}</code> <Button onClick={() => void copy(url, "地址")} size="small" theme="borderless">复制</Button>
     </p>
+    {canExport ? null : <Banner closeIcon={null} fullMode={false} type="info"
+      description="你的角色没有“导出数据”能力，外部 Agent 不能使用分页批量读取的工具（列出项目工作项、运行视图、读取团队容量）；逐项查看不受影响。需要时请联系组织管理员。" />}
 
     <Form<TokenFormValues> className="settings-page__form" initValues={{ access: "read", expiresInDays: "90" }} onSubmit={values => create.mutate(values)}>
       <div className="settings-page__field-grid">

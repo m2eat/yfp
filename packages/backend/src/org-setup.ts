@@ -21,7 +21,7 @@ import {
 } from '@yfp/database';
 import type { AdministrationService } from './administration.js';
 import { DomainError } from './errors.js';
-import { hasOrganizationAdmin } from './grants.js';
+import { activeOrganizationAdminCount, hasOrganizationAdmin } from './grants.js';
 import { moduleReadDatabase } from './tenant-transaction.js';
 import type { WorkService } from './work.js';
 
@@ -428,6 +428,8 @@ export class OrgSetupService {
     const order = projectOrder(entries, problems);
     /** Project keys whose configuration the administrator may change once the members are in place. */
     const managed = new Set<string>();
+    /** Only the sole organization admin may add themselves to a project they do not manage (see `setMember`). */
+    const soleAdmin = await activeOrganizationAdminCount(db, actor.tenantId) === 1;
     const members = new Map<string, Map<string, MemberState>>();
     for (const index of order) {
       const entry = entries[index]!;
@@ -514,9 +516,16 @@ export class OrgSetupService {
           acceptingWork: member.acceptingWork ?? before?.acceptingWork ?? true,
           includeDescendants: member.includeDescendants ?? (member.role === 'member' ? false : before?.includeDescendants ?? false),
         };
+        const changes = before ? diff(before, after) : created(after);
+        if (personId === actor.personId && !managed.has(entry.key) && changes.length > 0 && !soleAdmin) {
+          problems.push({
+            path: `${path}.members[${memberIndex}].person`,
+            message: '组织管理员不能给自己授予项目权限；请由其他组织管理员或该项目负责人把你加入项目',
+          });
+          continue;
+        }
         roster.set(personId, after);
         if (personId === actor.personId && member.role === 'manager') managed.add(entry.key);
-        const changes = before ? diff(before, after) : created(after);
         if (changes.length === 0) { unchanged += 1; continue; }
         if (!active.has(personId)) { problems.push({ path: `${path}.members[${memberIndex}].person`, message: `人员“${member.person}”已停用，不能加入或调整项目角色` }); continue; }
         step({ action: before ? 'update' : 'create', entity: 'member', project: entry.key, key: member.person, changes }, null, async () => {
@@ -526,13 +535,15 @@ export class OrgSetupService {
           await this.administration.setMember(actor, realProject, {
             personId: realPerson, role: after.role, expectedVersion: existing?.membershipVersion ?? null,
             duties: after.duties, responsibleModules: after.responsibleModules, acceptingWork: after.acceptingWork, includeDescendants: after.includeDescendants,
+            // The sole admin adding themselves: the reviewed manifest is the reason the audit keeps.
+            ...(realPerson === actor.personId ? { selfGrantReason: '组织初始化清单' } : {}),
           });
         });
       }
       const configures = entry.freeLabels !== undefined || entry.labels !== undefined || entry.milestones !== undefined || entry.modules !== undefined;
       if (!configures) continue;
       if (!managed.has(entry.key)) {
-        problems.push({ path, message: `修改项目 ${entry.key} 的标签、里程碑或模块需要你是该项目负责人；可在 members 中把自己设为 manager` });
+        problems.push({ path, message: `修改项目 ${entry.key} 的标签、里程碑或模块需要你是该项目负责人；唯一的组织管理员可在 members 中把自己设为 manager，否则请该项目负责人操作` });
         continue;
       }
       const existing = projectId.startsWith(NEW) ? null : projectId;

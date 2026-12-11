@@ -173,6 +173,16 @@ describe('organization setup manifests', () => {
     await expect(apply(admin, { projects: [{ key: 'NEW', name: '缺团队' }] }, '0'.repeat(64))).rejects.toMatchObject({ code: 'ORG_SETUP_INVALID' });
   });
 
+  it('stops an administrator from adding themselves while another administrator could', async () => {
+    const { tenantId, admin, colleague } = await fixture();
+    await runtime.db.insert(roleGrants).values(organizationAdminGrant(tenantId, colleague.personId));
+    const manifest: OrgSetupManifestInput = { projects: [{ key: 'OLD', members: [{ person: '管理员', role: 'manager' }], milestones: [{ name: '上线', dueDate: '2027-01-15' }] }] };
+    const reviewed = await plan(admin, manifest);
+    expect(reviewed.planHash).toBeNull();
+    expect(reviewed.problems.map(problem => problem.path)).toEqual(['projects[0].members[0].person', 'projects[0]']);
+    expect(reviewed.problems[0]!.message).toContain('不能给自己授予项目权限');
+  });
+
   it('lets the administrator take a project over in the same manifest before configuring it', async () => {
     const { admin, legacyId } = await fixture();
     const manifest: OrgSetupManifestInput = { projects: [{ key: 'OLD', members: [{ person: '管理员', role: 'manager' }], milestones: [{ name: '上线', dueDate: '2027-01-15' }] }] };

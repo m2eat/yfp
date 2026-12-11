@@ -18,7 +18,7 @@ import {
 import { DomainError } from './errors.js';
 import type { AccessService } from './access.js';
 import type { AgentPolicyService } from './agent-policy.js';
-import { organizationAdminPredicate } from './grants.js';
+import { activeOrganizationAdminCount, organizationAdminPredicate } from './grants.js';
 import { tenantTransaction, readModuleAvailability } from './tenant-transaction.js';
 
 const SESSION_COOKIE = 'yfp_session';
@@ -136,6 +136,7 @@ export class AuthService {
       },
       tenant: { id: identity.tenantId, name: identity.tenantName, timezone: identity.timezone },
       isAdmin: identity.isAdmin,
+      soleAdmin: identity.isAdmin && await activeOrganizationAdminCount(this.runtime.db, actor.tenantId) === 1,
       preferences: { defaultPage: identity.defaultPage, workBadge: identity.workBadge },
       csrfToken,
       integrations: { feishu: this.hasFeishuConfiguration(), model: modelConfigured },

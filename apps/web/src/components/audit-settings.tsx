@@ -5,7 +5,7 @@ import { Button, DatePicker, Input, Select, Table, Tag } from "@douyinfe/semi-ui
 import { useWorkspace } from "@/components/workspace";
 import { ErrorPanel, LoadingPanel } from "@/components/states";
 import { api, type AuditEntryView } from "@/lib/api";
-import { auditActionLabel } from "@/lib/audit-labels";
+import { auditActionLabel, auditDetailNote } from "@/lib/audit-labels";
 import { formatDateTime } from "@/lib/format";
 import { viaLabel } from "@/lib/via-label";
 
@@ -46,7 +46,14 @@ export function AuditSettings() {
         { dataIndex: "at", render: (value: string) => formatDateTime(value), title: "时间", width: 160 },
         { dataIndex: "actorName", title: "人员", width: 110 },
         { dataIndex: "source", render: (_value: string, row: AuditEntryView) => row.source === "command" ? <Tag color={row.via === "agent" ? "violet" : row.via === "automation" ? "cyan" : row.via === "mcp" ? "purple" : "blue"} size="small">{viaLabel(row.via ?? "ui", row.client)}</Tag> : <Tag size="small">管理</Tag>, title: "经由", width: 140 },
-        { dataIndex: "summary", render: (value: string, row: AuditEntryView) => <div className="audit-entry"><span>{row.source === "audit" ? auditActionLabel(row.action) : value}</span><code>{row.action}</code></div>, title: "操作" },
+        { dataIndex: "summary", render: (value: string, row: AuditEntryView) => {
+          const note = row.source === "audit" ? auditDetailNote(row.action, row.details) : null;
+          return <div className="audit-entry">
+            <span>{row.source === "audit" ? auditActionLabel(row.action) : value}</span>
+            {note ? <small className={`audit-entry__note${note.warning ? " is-warning" : ""}`}>{note.text}</small> : null}
+            <code>{row.action}</code>
+          </div>;
+        }, title: "操作" },
       ]}
       dataSource={entries.data}
       pagination={{ pageSize: 20 }}

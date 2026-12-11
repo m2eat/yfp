@@ -6,6 +6,7 @@ const auditActionLabels: Record<string, string> = {
   "access_role.member_added": "角色添加成员",
   "access_role.member_removed": "角色移除成员",
   "access_role.updated": "更新角色",
+  "agent_policy.organization_switched": "切换全组织 Agent",
   "agent_policy.reset": "重置 Agent 策略",
   "agent_policy.updated": "更新 Agent 策略",
   "assignment.responded": "回应工作安排",
@@ -89,6 +90,18 @@ const auditActionLabels: Record<string, string> = {
 
 export function auditActionLabel(action: string): string {
   return auditActionLabels[action] ?? action;
+}
+
+/** A detail worth seeing without opening the record: an admin's self-grant and its reason, or which way a switch went. */
+export function auditDetailNote(action: string, details: Record<string, unknown>): { text: string; warning: boolean } | null {
+  if (details.selfGrant === true) {
+    const reason = typeof details.selfGrantReason === "string" && details.selfGrantReason ? `：${details.selfGrantReason}` : "";
+    return { text: `组织管理员给自己授权${reason}`, warning: true };
+  }
+  if (action === "agent_policy.organization_switched") {
+    return details.enabled === false ? { text: "已暂停", warning: true } : { text: "已开启", warning: false };
+  }
+  return null;
 }
 
 const resourceTypeLabels: Record<string, string> = {

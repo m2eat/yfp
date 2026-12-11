@@ -85,16 +85,23 @@ describe('organization admins granting themselves project access', () => {
       personId: other.personId, role: 'manager', expectedVersion: added.membershipVersion!, duties: ['executor', 'reviewer'],
     });
     await expect(backend.get('work').requireProject(admin, f.projectId)).rejects.toMatchObject({ code: 'PROJECT_ACCESS_DENIED' });
+    expect((await backend.get('auth').session(admin, 'csrf')).soleAdmin).toBe(false);
   });
 
   it('lets the sole admin grant themselves and audits it as a self-grant', async () => {
     const f = await fixture(1);
     const [admin] = f.admins as [Actor];
-    await backend.get('administration').setMember(admin, f.projectId, { personId: admin.personId, role: 'member', expectedVersion: null });
+    const administration = backend.get('administration');
+    await expect(administration.setMember(admin, f.projectId, { personId: admin.personId, role: 'member', expectedVersion: null, selfGrantReason: '  ' }))
+      .rejects.toMatchObject({ code: 'SELF_GRANT_REASON_REQUIRED', status: 400 });
+    await administration.setMember(admin, f.projectId, {
+      personId: admin.personId, role: 'member', expectedVersion: null, selfGrantReason: '排查线上故障',
+    });
     await backend.get('work').requireProject(admin, f.projectId);
+    expect((await backend.get('auth').session(admin, 'csrf')).soleAdmin).toBe(true);
     const [event] = await runtime.db.select().from(auditEvents)
       .where(and(eq(auditEvents.tenantId, f.tenantId), eq(auditEvents.action, 'project.member_added')));
-    expect(event?.details).toMatchObject({ projectId: f.projectId, selfGrant: true });
+    expect(event?.details).toMatchObject({ projectId: f.projectId, selfGrant: true, selfGrantReason: '排查线上故障' });
   });
 });
 

@@ -257,6 +257,8 @@ export const membershipInputSchema = z.object({
   personId: idSchema, role: z.enum(['manager', 'member']), expectedVersion: z.number().int().positive().nullable(),
   includeDescendants: z.boolean().optional(), duties: z.array(dutySchema).max(6).optional(),
   responsibleModules: text(1000).optional(), acceptingWork: z.boolean().optional(), validUntil: dateTimeSchema.nullable().optional(),
+  /** Why the sole organization admin grants themselves project access; required then, recorded in the audit. */
+  selfGrantReason: text(300).optional(),
 }).strict().refine(input => input.role === 'manager' || input.includeDescendants !== true, '只有项目负责人可以获得子项目管理范围');
 export const adminPersonCreateInputSchema = personInputSchema.extend({ isAdmin: z.boolean() }).strict();
 export const adminPersonUpdateInputSchema = z.object({
@@ -477,7 +479,10 @@ export type WorkContextView = {
 };
 export type SessionView = {
   person: PersonView; tenant: { id: string; name: string; timezone: string };
-  isAdmin: boolean; preferences: { defaultPage: 'agent' | 'home' | 'projects' | 'tasks'; workBadge: boolean };
+  isAdmin: boolean;
+  /** The organization's only active admin: the one admin who may grant themselves project access (with a reason). */
+  soleAdmin: boolean;
+  preferences: { defaultPage: 'agent' | 'home' | 'projects' | 'tasks'; workBadge: boolean };
   csrfToken: string; integrations: { feishu: boolean; model: boolean };
   /** Cross-cutting capabilities from the person's roles; business data access is checked per resource. */
   capabilities: import('./access.js').AccessCapability[];

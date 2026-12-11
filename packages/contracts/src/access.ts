@@ -19,7 +19,7 @@ export const accessCapabilityLabels: Record<AccessCapability, { name: string; de
   'directory.read_all': { name: '查看全员组织资料', description: '可查看所有人员的部门、岗位、职级、上级与技能，不含项目或任务内容。' },
   'agent.usage.read': { name: '查看 Agent 用量', description: '可查看所辖人员的 Agent 调用次数与费用。' },
   'automation.create': { name: '创建自动化', description: '可创建定时或事件触发的自动化与 Agent 任务，以本人身份运行。' },
-  'data.export': { name: '导出数据', description: '可按自身权限范围导出工作项、周报与工时。' },
+  'data.export': { name: '导出数据', description: '可按自身权限范围导出工作项、周报与工时；外部 Agent（MCP）批量分页读取同样需要此能力。' },
   'audit.read': { name: '查看审计记录', description: '可检索组织内的操作与 Agent 执行记录。' },
   'code.repository.connect': {
     name: '连接组织仓库',

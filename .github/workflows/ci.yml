@@ -15,7 +15,7 @@ permissions:
 
 jobs:
   test:
-    name: Typecheck, build and test
+    name: Build and test
     runs-on: ubuntu-latest
     timeout-minutes: 30
     services:
@@ -36,14 +36,14 @@ jobs:
     env:
       TEST_DATABASE_URL: postgresql://yfp:yfp@127.0.0.1:5432/yfp_test
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version-file: .node-version
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: pnpm typecheck
+      # Typechecks every package (tsc) in dependency order; packages import each other's dist, so this replaces pnpm typecheck.
       # Tests run compiled packages and the compiled Worker, so build before testing.
       - run: pnpm build
       - run: pnpm test
@@ -53,7 +53,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: docker/setup-buildx-action@v3
       - name: Build runtime image
         uses: docker/build-push-action@v6

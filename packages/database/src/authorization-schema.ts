@@ -79,5 +79,5 @@ export const agentPolicies = pgTable('agent_policies', {
   check('agent_policies_subject', sql`${table.subjectType} in ('role','person')`),
   check('agent_policies_risk', sql`${table.maxRisk} in ('read','direct','confirm')`),
   check('agent_policies_scopes', sql`${table.scopes} <@ array['personal','project','team']::text[] and cardinality(${table.scopes}) > 0`),
-  check('agent_policies_channels', sql`${table.channels} <@ array['web','feishu']::text[]`),
+  check('agent_policies_channels', sql`${table.channels} <@ array['web','feishu','mcp']::text[]`),
 ]);

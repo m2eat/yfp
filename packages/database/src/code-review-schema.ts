@@ -10,7 +10,9 @@ export type CodeDecisionEvidenceReference = {
   connectionName: string;
   provider: CodePlatformId;
   number: number;
-  targetBranch: string;
+  /** The one branch required before delivery branches; references frozen since carry `deliveryBranches`. */
+  targetBranch?: string;
+  deliveryBranches?: string[];
   requiredChecks: CodeRequiredCheck[];
   checksExemptionReason: string;
 };
@@ -115,7 +117,8 @@ export const codeConnections = pgTable('code_connections', {
   /** Empty when the connection reads with its instance's shared organization token. */
   credentialEncrypted: text('credential_encrypted').notNull(),
   readerIds: uuid('reader_ids').array().notNull(),
-  targetBranch: text('target_branch').notNull(),
+  /** Branches (exact names or `*` patterns) a merged PR counts as delivered into; empty means any branch. */
+  deliveryBranches: text('delivery_branches').array().notNull().default(sql`'{}'::text[]`),
   requiredChecks: jsonb('required_checks').$type<CodeRequiredCheck[]>().notNull().default(sql`'[]'::jsonb`),
   checksExemptionReason: text('checks_exemption_reason').notNull().default(''),
   repositoryInfo: jsonb('repository_info').$type<CodeRepository | null>(),
@@ -142,10 +145,11 @@ export const codeConnections = pgTable('code_connections', {
   check('code_connection_instance_url', sql`length(${table.instanceUrl}) between 1 and 2048`),
   check('code_connection_repository', sql`length(${table.repository}) between 1 and 500`),
   check('code_connection_readers', sql`cardinality(${table.readerIds}) between 1 and 500`),
-  check('code_connection_target_branch', sql`length(${table.targetBranch}) between 1 and 500`),
+  check('code_connection_delivery_branches', sql`cardinality(${table.deliveryBranches}) <= 20`),
   check('code_connection_required_checks', sql`jsonb_typeof(${table.requiredChecks}) = 'array'`),
+  // No checks and no reason: checks not configured yet. No checks with a reason: explicitly exempt.
   check('code_connection_checks_policy', sql`(jsonb_array_length(${table.requiredChecks}) > 0 and length(${table.checksExemptionReason}) = 0)
-    or (jsonb_array_length(${table.requiredChecks}) = 0 and length(${table.checksExemptionReason}) between 1 and 2000)`),
+    or (jsonb_array_length(${table.requiredChecks}) = 0 and length(${table.checksExemptionReason}) between 0 and 2000)`),
   check('code_connection_repository_info', sql`${table.repositoryInfo} is null or jsonb_typeof(${table.repositoryInfo}) = 'object'`),
   check('code_connection_version', sql`${table.rowVersion} > 0`),
   index('code_connections_project_idx').on(table.tenantId, table.projectId),

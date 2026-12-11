@@ -251,9 +251,9 @@ export function ReminderDialog({
               <Form.Select disabled={!canManage || membersQuery.isPending} field="personIds" label="私聊收件人" multiple optionList={peopleOptions} />
               <Form.Select disabled={!canManage || integrationQuery.isPending} field="bindingIds" label="项目群收件人" multiple optionList={groupOptions} />
               {sourceAttachments.length > 0 ? <Form.Select disabled={!canManage} field="attachmentIds" label="显式转发附件（仅私聊）" multiple optionList={attachmentOptions} /> : null}
-              <Form.Select disabled={!canManage} field="action" label="行动链接" optionList={[{ label: "打开工作项", value: "open" }, { label: "确认任务分派", value: "respond_assignment" }, { label: "提交审核", value: "review" }]} />
+              <Form.Select disabled={!canManage} field="action" label="行动链接" optionList={[{ label: "打开工作项", value: "open" }, { label: "确认工作分派", value: "respond_assignment" }, { label: "提交验收", value: "review" }]} />
               {attachmentTimelineQuery.isError ? <Banner bordered description="附件列表暂不可用；不会转发任何附件。请稍后重新打开提醒。" fullMode={false} title="附件状态不可用" type="warning" /> : null}
-              <Banner bordered description="“确认任务分派”只会为当前唯一待确认负责人创建私聊卡；服务端会拒绝群发或不匹配负责人。" fullMode={false} title="动作卡限制" type="info" />
+              <Banner bordered description="“确认工作分派”只会为当前唯一待确认负责人创建私聊卡；服务端会拒绝群发或不匹配负责人。" fullMode={false} title="动作卡限制" type="info" />
               {formError ? <Banner bordered description={formError} fullMode={false} title="无法生成提醒预览" type="danger" /> : null}
               <div className="integration-dialog__actions"><Button disabled={previewReminder.isPending} onClick={() => setOpen(false)} theme="borderless">取消</Button><Button disabled={!canManage} htmlType="submit" loading={previewReminder.isPending}>预览最终内容</Button></div>
             </Form>

@@ -638,6 +638,104 @@
       "when": 1794391815709,
       "tag": "0090_m6_8_scheduled_jobs",
       "breakpoints": true
+    },
+    {
+      "idx": 91,
+      "version": "7",
+      "when": 1795167004091,
+      "tag": "0091_m12_1_checks_configured_later",
+      "breakpoints": true
+    },
+    {
+      "idx": 92,
+      "version": "7",
+      "when": 1795168556865,
+      "tag": "0092_m12_2_delivery_branches",
+      "breakpoints": true
+    },
+    {
+      "idx": 93,
+      "version": "7",
+      "when": 1795168575915,
+      "tag": "0093_m12_3_drop_target_branch",
+      "breakpoints": true
+    },
+    {
+      "idx": 94,
+      "version": "7",
+      "when": 1796872371575,
+      "tag": "0094_f0_2_issue_parents",
+      "breakpoints": true
+    },
+    {
+      "idx": 95,
+      "version": "7",
+      "when": 1796874032777,
+      "tag": "0095_f0_3_saved_views",
+      "breakpoints": true
+    },
+    {
+      "idx": 96,
+      "version": "7",
+      "when": 1796876513343,
+      "tag": "0096_f0_6_stage_gates",
+      "breakpoints": true
+    },
+    {
+      "idx": 97,
+      "version": "7",
+      "when": 1796879964284,
+      "tag": "0097_f0_8_lifecycle",
+      "breakpoints": true
+    },
+    {
+      "idx": 98,
+      "version": "7",
+      "when": 1796882440240,
+      "tag": "0098_f0_9_work_badge",
+      "breakpoints": true
+    },
+    {
+      "idx": 99,
+      "version": "7",
+      "when": 1796885030601,
+      "tag": "0099_f0_7_deliverable_slots",
+      "breakpoints": true
+    },
+    {
+      "idx": 100,
+      "version": "7",
+      "when": 1796887027437,
+      "tag": "0100_f1_1_automation_actions",
+      "breakpoints": true
+    },
+    {
+      "idx": 101,
+      "version": "7",
+      "when": 1796888619827,
+      "tag": "0101_f1_2_due_triggers",
+      "breakpoints": true
+    },
+    {
+      "idx": 102,
+      "version": "7",
+      "when": 1796890125984,
+      "tag": "0102_f1_3_automation_run_steps",
+      "breakpoints": true
+    },
+    {
+      "idx": 103,
+      "version": "7",
+      "when": 1796893582766,
+      "tag": "0103_f1_5_mcp_server",
+      "breakpoints": true
+    },
+    {
+      "idx": 104,
+      "version": "7",
+      "when": 1796894947185,
+      "tag": "0104_f2_1_change_sets",
+      "breakpoints": true
     }
   ]
 }

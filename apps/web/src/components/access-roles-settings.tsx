@@ -77,7 +77,7 @@ function CustomRoleDialog({ role }: { role?: AccessRoleView }) {
       : <Button icon={<IconPlus />} onClick={() => { setFormError(null); setOpen(true); }} theme="solid">新建角色</Button>}
     <Modal bodyStyle={modalBodyStyle} centered closable={!save.isPending} footer={null} maskClosable={!save.isPending} onCancel={() => { if (!save.isPending) setOpen(false); }} title={role ? `编辑角色 ${role.name}` : "新建角色"} visible={open} width={dialogWidth}>
       <div className="administration-dialog">
-        <p className="administration-dialog__intro">自定义角色用于给特定人员开通跨模块能力，如 HRBP 查看全员组织资料。项目、任务和报告内容仍按各自授权决定。</p>
+        <p className="administration-dialog__intro">自定义角色用于给特定人员开通跨模块能力，如 HRBP 查看全员组织资料。项目、工作项和报告内容仍按各自授权决定。</p>
         <Form
           autoScrollToError
           className="administration-dialog__form"
@@ -170,7 +170,7 @@ export function AccessRolesSettings() {
     <header className="authorization-section__header">
       <div>
         <h3 id="access-roles-title">角色与能力</h3>
-        <p>角色决定跨模块能力（如查看全员资料、创建自动化）；项目、任务与报告内容仍按下方授权范围生效。勾选后立即保存。</p>
+        <p>角色决定跨模块能力（如查看全员资料、创建自动化）；项目、工作项与报告内容仍按下方授权范围生效。勾选后立即保存。</p>
       </div>
       <CustomRoleDialog />
     </header>

@@ -54,7 +54,7 @@ export const builtinAccessRoles: readonly BuiltinRole[] = [
     description: '飞书部门负责人自动获得；可查看本部门（含子部门）人员的组织资料。' },
   { key: 'identity.team-lead', name: '团队负责人', source: 'derived', defaults: ['automation.create'], editable: true,
     description: '团队设置的负责人自动获得。' },
-  { key: 'work.project-manager', name: '项目负责人', source: 'grant', defaults: ['automation.create', 'data.export'], editable: true,
+  { key: 'work.project-manager', name: '项目负责人', source: 'grant', defaults: ['automation.create', 'data.export', 'code.repository.connect'], editable: true,
     description: '在获授的项目范围内管理成员和项目工作。' },
   { key: 'work.project-member', name: '项目成员', source: 'grant', defaults: [], editable: true,
     description: '在获授的项目范围内参与工作。' },

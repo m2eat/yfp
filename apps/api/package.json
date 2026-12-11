@@ -8,12 +8,13 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
-    "@yfp/contracts": "workspace:*",
-    "@yfp/database": "workspace:*",
-    "@yfp/backend": "workspace:*",
+    "@modelcontextprotocol/sdk": "1.32.2",
     "@nestjs/common": "12.2.0",
     "@nestjs/core": "12.2.0",
     "@nestjs/platform-express": "12.2.0",
+    "@yfp/backend": "workspace:*",
+    "@yfp/contracts": "workspace:*",
+    "@yfp/database": "workspace:*",
     "reflect-metadata": "0.2.2",
     "rxjs": "7.8.2",
     "zod": "4.6.7"

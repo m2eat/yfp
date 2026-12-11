@@ -4,6 +4,7 @@ import { and, eq } from 'drizzle-orm';
 import {
   allocations,
   auditEvents,
+  commandActivities,
   capacityWindows,
   closeRuntime,
   createRuntime,
@@ -109,6 +110,8 @@ async function assignment(f: Fixture, title = issueInput.title) {
   return { issue, proposal };
 }
 const approval = (proposal: ProposalView) => ({ version: proposal.version, contentHash: proposal.contentHash });
+/** A transition refused for exactly these unmet conditions, in this order. */
+const blockedBy = (...codes: string[]) => ({ code: 'TRANSITION_BLOCKED', status: 409, details: { blockers: codes.map(code => expect.objectContaining({ code })) } });
 
 async function cleanupTenant(tenantId: string): Promise<void> {
   await runtime.db.transaction(async tx => {
@@ -145,7 +148,7 @@ describe('真实数据库中的派单和员工反馈', () => {
   it('后台直接调用也拒绝越项目、普通成员写入和跨租户身份', async () => {
     const f = await fixture();
     await expect(work.listIssues(f.manager, f.privateProjectId)).rejects.toMatchObject({ status: 403 });
-    await expect(work.createIssue(f.employee, f.projectId, issueInput)).rejects.toMatchObject({ status: 403 });
+    await expect(work.createIssue(f.outsider, f.projectId, issueInput)).rejects.toMatchObject({ status: 403 });
     await expect(work.listPeople(f.outsider, f.projectId)).rejects.toMatchObject({ status: 403 });
     await expect(work.listIssues({ ...f.manager, tenantId: randomUUID() }, f.projectId)).rejects.toMatchObject({ status: 403 });
   });
@@ -192,15 +195,16 @@ describe('真实数据库中的派单和员工反馈', () => {
 
     await expect(work.projectWorkSummaries(f.manager, [f.projectId, f.privateProjectId]))
       .rejects.toMatchObject({ status: 403, code: 'PROJECT_SCOPE_DENIED' });
-    await expect(work.summarizeIssues(f.employee, f.projectId, { mode: 'project', status: [] }))
-      .rejects.toMatchObject({ status: 403, code: 'MANAGER_ROLE_REQUIRED' });
+    // Every member reads all of the project; `personal` is only the "mine" filter.
+    await expect(work.summarizeIssues(f.employee, f.projectId, { mode: 'project', status: [] })).resolves.toMatchObject({ total: 3 });
+    await expect(work.summarizeIssues(f.employee, f.projectId, { mode: 'personal', status: [] })).resolves.toMatchObject({ total: 2 });
     await expect(work.queryIssues(f.manager, f.projectId, { mode: 'project', includeDescendants: true }))
       .rejects.toMatchObject({ status: 403, code: 'DESCENDANT_SCOPE_DENIED' });
     await expect(work.projectWorkSummaries(f.manager, [f.projectId])).resolves.toMatchObject({
-      items: [{ projectId: f.projectId, scope: 'project', open: 3, active: 1, overdue: 1 }],
+      items: [{ projectId: f.projectId, open: 3, active: 1, overdue: 1 }],
     });
     await expect(work.projectWorkSummaries(f.employee, [f.projectId])).resolves.toMatchObject({
-      items: [{ projectId: f.projectId, scope: 'personal', open: 2, active: 1, overdue: 1 }],
+      items: [{ projectId: f.projectId, open: 3, active: 1, overdue: 1 }],
     });
   });
 
@@ -249,7 +253,7 @@ describe('真实数据库中的派单和员工反馈', () => {
     expect(conflict.committedDueAt).toBeNull();
     expect((await work.listCapacity(f.manager, f.projectId, weekStart)).find(row => row.person.id === f.employee.personId)?.allocatedHours).toBe(0);
     await expect(work.respondToIssue(f.employee, issue.id, { version: issue.rowVersion, response: 'accept', note: '' })).rejects.toMatchObject({ status: 409 });
-    await work.transitionIssue(f.manager, issue.id, { version: conflict.rowVersion, status: 'cancelled' });
+    await work.transitionIssue(f.manager, issue.id, { version: conflict.rowVersion, status: 'cancelled', cancellation: { reason: 'wont_do' } });
     expect((await work.listCommitments(f.manager, issue.id))[0]).toMatchObject({ state: 'cancelled' });
   });
 
@@ -264,7 +268,7 @@ describe('真实数据库中的派单和员工反馈', () => {
     expect(new Date(accepted.committedDueAt!).toISOString()).toBe(dueAt);
     const active = await work.transitionIssue(f.employee, issue.id, { version: accepted.rowVersion, status: 'active' });
     const review = await work.transitionIssue(f.employee, issue.id, { version: active.rowVersion, status: 'review' });
-    await expect(work.transitionIssue(f.employee, issue.id, { version: review.rowVersion, status: 'done' })).rejects.toMatchObject({ status: 403 });
+    await expect(work.transitionIssue(f.employee, issue.id, { version: review.rowVersion, status: 'done' })).rejects.toMatchObject(blockedBy('ISSUE_ACCEPTANCE_REQUIRED'));
     const done = await work.transitionIssue(f.manager, issue.id, { version: review.rowVersion, status: 'done' });
     expect(done.status).toBe('done');
     expect((await work.listCapacity(f.manager, f.projectId, weekStart)).find(row => row.person.id === f.employee.personId)?.remainingHours).toBe(16);
@@ -755,10 +759,10 @@ describe('真实数据库中的派单和员工反馈', () => {
     await expect(work.transitionIssue(f.employee, accepted.id, { version: accepted.rowVersion, status: 'active' })).rejects.toMatchObject({ status: 409 });
     const unlinked = await work.setDependencies(f.manager, accepted.id, { version: accepted.rowVersion, dependencies: [] });
     const active = await work.transitionIssue(f.employee, unlinked.id, { version: unlinked.rowVersion, status: 'active' });
-    await expect(work.transitionIssue(f.employee, active.id, { version: active.rowVersion, status: 'review' })).rejects.toMatchObject({ code: 'WORKFLOW_REVIEW_NOT_SUPPORTED' });
+    await expect(work.transitionIssue(f.employee, active.id, { version: active.rowVersion, status: 'review' })).rejects.toMatchObject(blockedBy('WORKFLOW_REVIEW_NOT_SUPPORTED'));
     await expect(work.transitionIssue(f.manager, active.id, { version: active.rowVersion, status: 'done' })).rejects.toMatchObject({ code: 'ISSUE_ASSIGNEE_COMPLETION_REQUIRED' });
     const blocked = await work.blockIssue(f.employee, active.id, { version: active.rowVersion, reason: '场地方尚未确认' });
-    await expect(work.transitionIssue(f.employee, blocked.id, { version: blocked.rowVersion, status: 'done' })).rejects.toMatchObject({ code: 'ISSUE_BLOCKED' });
+    await expect(work.transitionIssue(f.employee, blocked.id, { version: blocked.rowVersion, status: 'done' })).rejects.toMatchObject(blockedBy('ISSUE_BLOCKED'));
     const cleared = await work.blockIssue(f.employee, blocked.id, { version: blocked.rowVersion, reason: null });
     const done = await work.transitionIssue(f.employee, cleared.id, { version: cleared.rowVersion, status: 'done' });
     expect(done).toMatchObject({ status: 'done', estimateHours: null, committedDueAt: null });
@@ -942,10 +946,14 @@ describe('项目状态与状态历史', () => {
       action: 'move', available: true, handoff: { role: 'tester', personId: null, mustChoose: true, claimable: false }, requiresNote: true, entryFields: ['测试说明'],
     });
     const move = (handoff: HandoffInput) => work.moveIssueStatus(f.employee, issue.id, { version: issue.rowVersion, statusId: testing.id, handoff });
-    await expect(move({})).rejects.toMatchObject({ code: 'HANDOFF_NOTE_REQUIRED', message: '进入「测试中」需要填写附言' });
-    await expect(move({ note: '已自测' })).rejects.toMatchObject({ code: 'HANDOFF_FIELDS_REQUIRED', message: '进入「测试中」需要填写：测试说明' });
+    // Every missing piece is listed at once.
+    await expect(move({})).rejects.toMatchObject({
+      ...blockedBy('HANDOFF_NOTE_REQUIRED', 'HANDOFF_FIELDS_REQUIRED', 'HANDLER_REQUIRED'),
+      message: '进入「测试中」需要填写附言；进入「测试中」需要填写：测试说明；进入「测试中」需要指定测试人',
+    });
+    await expect(move({ note: '已自测' })).rejects.toMatchObject({ ...blockedBy('HANDOFF_FIELDS_REQUIRED', 'HANDLER_REQUIRED'), details: { blockers: [{ message: '进入「测试中」需要填写：测试说明', resolution: '填写测试说明' }, {}] } });
     await expect(move({ note: '已自测', fields: { 测试说明: '登录与支付', 版本: '1.2' } })).rejects.toMatchObject({ code: 'HANDOFF_FIELD_UNKNOWN' });
-    await expect(move({ note: '已自测', fields: { 测试说明: '登录与支付' } })).rejects.toMatchObject({ code: 'HANDLER_REQUIRED', message: '进入「测试中」需要指定测试人' });
+    await expect(move({ note: '已自测', fields: { 测试说明: '登录与支付' } })).rejects.toMatchObject({ ...blockedBy('HANDLER_REQUIRED'), message: '进入「测试中」需要指定测试人' });
     await expect(move({ note: '已自测', fields: { 测试说明: '登录与支付' }, handlerId: f.employee.personId })).rejects.toMatchObject({ code: 'ASSIGNEE_NOT_ELIGIBLE' });
     const moved = await move({ note: '已自测', fields: { 测试说明: '登录与支付' }, handlerId: tester.personId });
     expect(moved).toMatchObject({ testerId: tester.personId, handlerId: tester.personId, rowVersion: issue.rowVersion + 1 });
@@ -1039,6 +1047,71 @@ describe('项目状态与状态历史', () => {
     expect((await work.queryPersonalWork(tester, { relation: 'handling' })).items.map(item => [item.id, item.relations])).toEqual([[claimed.id, ['handling']]]);
   });
 
+  it('我的工作分桶：按组织时区把每项未结束工作归入唯一的桶，标出阻塞与前序处理人，红点数与列表一致', async () => {
+    const f = await fixture(false);
+    const tester = await addMember(f, '测试工程师', ['tester']);
+    // Friday 2026-11-06 09:30 in Shanghai.
+    const now = new Date('2026-11-06T01:30:00Z');
+    const [project] = await runtime.db.select({ teamId: projects.teamId }).from(projects).where(eq(projects.id, f.projectId));
+    const row = (title: string, values: Partial<typeof issues.$inferInsert>) => ({
+      id: randomUUID(), tenantId: f.tenantId, projectId: f.projectId, teamId: project!.teamId, title, body: '', acceptance: '',
+      priority: 'medium' as const, kind: 'feature' as const, status: 'active' as const, assigneeId: f.employee.personId, assignmentStatus: 'accepted' as const, ...values,
+    });
+    const rows = {
+      // 11-05 23:00 in Shanghai: overdue there, but still "today" in New York (11-05 10:00 there, now 11-05 20:30).
+      overdue: row('昨晚到期', { committedDueAt: '2026-11-05T15:00:00Z' }),
+      // 11-06 00:30 in Shanghai: today, although the UTC date is 11-05.
+      today: row('今天到期', { committedDueAt: '2026-11-05T16:30:00Z', assigneeId: f.manager.personId, reviewerId: f.employee.personId }),
+      // The earlier of the two dates counts: the target date 11-08 (Sunday) beats the commitment on 11-12.
+      thisWeek: row('周日前', { targetDate: '2026-11-08', committedDueAt: '2026-11-12T02:00:00Z' }),
+      later: row('下周一', { targetDate: '2026-11-09', blockedReason: '等外部接口', assigneeId: f.manager.personId, reviewerId: f.employee.personId }),
+      unscheduled: row('没排期', { status: 'planned', assignmentStatus: 'pending_ack' }),
+      done: row('已完成的旧事', { status: 'done', targetDate: '2026-10-01' }),
+      predecessor: row('前序接口', { assigneeId: tester.personId, ownerId: tester.personId }),
+    };
+    await runtime.db.insert(issues).values(Object.values(rows));
+    await runtime.db.insert(issueDependencies).values({ tenantId: f.tenantId, issueId: rows.thisWeek.id, dependsOnIssueId: rows.predecessor.id, kind: 'blocks' });
+
+    const view = await work.personalWorkBuckets(f.employee, {}, { now });
+    expect(view).toMatchObject({ today: '2026-11-06', weekEnd: '2026-11-08', timeZone: 'Asia/Shanghai', truncated: false });
+    expect(view.items.map(item => [item.title, item.bucket, item.dueDate, item.blocked])).toEqual([
+      ['昨晚到期', 'overdue', '2026-11-05', false],
+      ['今天到期', 'today', '2026-11-06', false],
+      ['周日前', 'this_week', '2026-11-08', true],
+      ['下周一', 'later', '2026-11-09', true],
+      ['没排期', 'unscheduled', null, false],
+    ]);
+    expect(view.counts).toMatchObject({ overdue: 1, today: 1, this_week: 1, later: 1, unscheduled: 1, total: 5, pendingConfirmation: 1, blocked: 2, handling: 3 });
+    expect(view.items.find(item => item.id === rows.thisWeek.id)).toMatchObject({
+      predecessors: [{ id: rows.predecessor.id, title: '前序接口', status: 'active', handlerId: tester.personId, handlerName: '测试工程师' }], hiddenPredecessors: 0,
+    });
+
+    // The navigation count (the summary's "handling") is the list's own: the items the person handles now (the assignee
+    // while planned or active; the reviewer does not handle an active item).
+    const summary = await work.summarizePersonalWork(f.employee, {});
+    expect(summary.counts.handling).toBe(view.counts.handling);
+    expect(view.items.filter(item => item.handlerId === f.employee.personId).map(item => item.id).sort()).toEqual([rows.overdue.id, rows.thisWeek.id, rows.unscheduled.id].sort());
+
+    const onlyToday = await work.personalWorkBuckets(f.employee, { bucket: 'today' }, { now });
+    expect(onlyToday.items.map(item => item.id)).toEqual([rows.today.id]);
+    expect(onlyToday.counts.total).toBe(5);
+    const limited = await work.personalWorkBuckets(f.employee, { limit: 2 }, { now });
+    expect(limited).toMatchObject({ truncated: true, items: [{ id: rows.overdue.id }, { id: rows.today.id }] });
+    // 首页的“已延期”与我的工作的“已延期”卡片读同一个分桶计数：它覆盖全部未结束工作，不随 limit 或桶筛选变化，
+    // 且等于“已延期”一组列出的条目数（不是摘要里按承诺截止时刻算的“承诺已逾期”）。
+    const onlyOverdue = await work.personalWorkBuckets(f.employee, { bucket: 'overdue' }, { now });
+    expect(onlyOverdue.items.map(item => item.id)).toEqual([rows.overdue.id]);
+    expect([limited.counts.overdue, onlyToday.counts.overdue, onlyOverdue.counts.overdue, onlyOverdue.items.length]).toEqual(Array(4).fill(view.counts.overdue));
+
+    // The organization's time zone decides the day: in New York it is still 11-05, so last night's commitment is today.
+    await runtime.db.update(tenants).set({ timezone: 'America/New_York' }).where(eq(tenants.id, f.tenantId));
+    const newYork = await work.personalWorkBuckets(f.employee, {}, { now });
+    expect(newYork).toMatchObject({ today: '2026-11-05', weekEnd: '2026-11-08' });
+    expect(newYork.items.find(item => item.id === rows.overdue.id)?.bucket).toBe('today');
+    expect(newYork.items.find(item => item.id === rows.today.id)?.bucket).toBe('today');
+    await expect(work.personalWorkBuckets(f.outsider, {}, { now })).resolves.toMatchObject({ counts: { total: 0 }, items: [] });
+  });
+
   it('状态规则按顺序取第一条匹配的执行，以保存人的身份推进，免去执行人要求但保留门禁', async () => {
     const f = await fixture(false);
     const statuses = await work.listStatuses(f.manager, f.projectId);
@@ -1111,6 +1184,36 @@ describe('项目状态与状态历史', () => {
     expect(metrics.throughput).toHaveLength(2);
   });
 
+  it('时间线与状态历史一致：重新打开后再次进入的阶段列出两次；操作记录列出状态历史与操作；项目外的人都不能读取', async () => {
+    const f = await fixture(false);
+    const issue = await started(f, '时间线');
+    const finished = await work.transitionIssue(f.employee, issue.id, { version: issue.rowVersion, status: 'done' });
+    const reopened = await work.reopenIssue(f.manager, finished.id, { version: finished.rowVersion, reason: '验收未通过' });
+    const history = await work.listStatusChanges(f.manager, issue.id);
+    expect(history.map(change => change.toStage)).toEqual(['backlog', 'planned', 'active', 'done', 'backlog']);
+    await expect(work.getIssueTimeline(f.outsider, issue.id)).rejects.toMatchObject({ status: 403 });
+    await expect(work.getIssueActivity(f.outsider, issue.id)).rejects.toMatchObject({ status: 403 });
+
+    const timeline = await work.getIssueTimeline(f.employee, issue.id);
+    expect(timeline).toMatchObject({ issueId: issue.id, historyComplete: true, historySince: history[0]!.createdAt, current: { stage: 'backlog', statusId: reopened.statusId, enteredAt: history[4]!.createdAt } });
+    const byStage = Object.fromEntries(timeline.stages.map(stage => [stage.stage, stage]));
+    expect(byStage.backlog!.visits.map(visit => [visit.enteredAt, visit.leftAt])).toEqual([[history[0]!.createdAt, history[1]!.createdAt], [history[4]!.createdAt, null]]);
+    expect(byStage.active).toMatchObject({ state: 'passed', visits: [{ enteredAt: history[2]!.createdAt, leftAt: history[3]!.createdAt }] });
+    expect(byStage.active!.visits[0]!.handler).toMatchObject({ role: 'assignee', personId: f.employee.personId, personName: '工程师' });
+    expect(byStage.done).toMatchObject({ state: 'passed', visits: [{ enteredAt: history[3]!.createdAt, leftAt: history[4]!.createdAt }] });
+    expect(byStage.triage!.state).toBe('skipped');
+    expect(byStage.backlog!.state).toBe('current');
+
+    await runtime.db.insert(commandActivities).values({
+      tenantId: f.tenantId, actorId: f.manager.personId, command: 'work.update_issue', via: 'ui',
+      subject: { owner: 'work', type: 'issue', id: issue.id }, summary: '修改工作项「时间线」的 标题',
+    });
+    const activity = await work.getIssueActivity(f.employee, issue.id);
+    expect(activity.statusChanges.map(change => change.toStage)).toEqual(['backlog', 'done', 'active', 'planned', 'backlog']);
+    expect(activity.statusChanges[0]).toMatchObject({ actorName: '管理者', toStatusName: '待规划', fromStatusName: '已完成', note: '验收未通过' });
+    expect(activity.commands).toEqual([expect.objectContaining({ command: 'work.update_issue', actorName: '管理者', summary: '修改工作项「时间线」的 标题' })]);
+  });
+
   it('每个项目有七个默认状态，工作项创建时落在所属阶段的第一个状态并记入历史', async () => {
     const f = await fixture(false);
     const statuses = await work.listStatuses(f.employee, f.projectId);
@@ -1159,7 +1262,7 @@ describe('项目状态与状态历史', () => {
     expect((await work.listStatusChanges(f.manager, issue.id)).at(-1)).toMatchObject({
       fromStatusId: issue.statusId, toStatusId: testing.id, fromStage: 'active', toStage: 'active', actorId: f.employee.personId, note: '提测',
     });
-    const cancelled = await work.transitionIssue(f.manager, moved.id, { version: moved.rowVersion, status: 'cancelled' });
+    const cancelled = await work.transitionIssue(f.manager, moved.id, { version: moved.rowVersion, status: 'cancelled', cancellation: { reason: 'wont_do' } });
     await expect(work.moveIssueStatus(f.employee, cancelled.id, { version: cancelled.rowVersion, statusId: duplicate.id })).rejects.toMatchObject({ code: 'STATUS_MOVE_DENIED' });
     expect(await work.moveIssueStatus(f.manager, cancelled.id, { version: cancelled.rowVersion, statusId: duplicate.id })).toMatchObject({ statusId: duplicate.id });
   });
@@ -1433,7 +1536,7 @@ describe('可执行流转', () => {
 
     const managerView = await work.listTransitions(f.manager, accepted.id);
     expect(managerView.version).toBe(accepted.rowVersion);
-    expect(byName(managerView.options, '进行中')).toMatchObject({ action: 'start', available: false, reason: '只有已确认负责人可以开始已计划任务' });
+    expect(byName(managerView.options, '进行中')).toMatchObject({ action: 'start', available: false, reason: '只有已确认负责人可以开始已计划的工作项' });
     expect(byName(managerView.options, '待验收')).toMatchObject({ action: null, available: false, reason: '不能从「已计划」直接进入「待验收」' });
     expect(byName(managerView.options, '作废')).toMatchObject({ action: 'cancel', available: true, isDefault: false });
     expect(byName(managerView.options, '已取消')).toMatchObject({ action: 'cancel', available: true, isDefault: true });
@@ -1441,8 +1544,8 @@ describe('可执行流转', () => {
     await agrees(byName(managerView.options, '进行中'), () => work.transitionIssue(f.manager, accepted.id, { version: accepted.rowVersion, status: 'active' }));
 
     const employeeView = await work.listTransitions(f.employee, accepted.id);
-    expect(byName(employeeView.options, '已取消')).toMatchObject({ available: false, reason: '仅项目负责人可以取消未结束任务' });
-    await agrees(byName(employeeView.options, '已取消'), () => work.transitionIssue(f.employee, accepted.id, { version: accepted.rowVersion, status: 'cancelled' }));
+    expect(byName(employeeView.options, '已取消')).toMatchObject({ available: false, reason: '仅项目负责人可以取消未结束的工作项' });
+    await agrees(byName(employeeView.options, '已取消'), () => work.transitionIssue(f.employee, accepted.id, { version: accepted.rowVersion, status: 'cancelled', cancellation: { reason: 'wont_do' } }));
     const start = byName(employeeView.options, '进行中');
     expect(start).toMatchObject({ action: 'start', available: true });
     const active = await work.transitionIssue(f.employee, accepted.id, { version: accepted.rowVersion, status: 'active', statusId: start.statusId });
@@ -1452,7 +1555,7 @@ describe('可执行流转', () => {
     const review = await work.transitionIssue(f.employee, active.id, { version: active.rowVersion, status: 'review' });
 
     const employeeReview = await work.listTransitions(f.employee, review.id);
-    expect(byName(employeeReview.options, '已完成')).toMatchObject({ action: 'complete', available: false, reason: '仅指定验收人或项目负责人可以完成审核中的任务' });
+    expect(byName(employeeReview.options, '已完成')).toMatchObject({ action: 'complete', available: false, reason: '仅指定验收人或项目负责人可以完成审核中的工作项' });
     expect(byName(employeeReview.options, '进行中')).toMatchObject({ action: 'return', needsReason: true, available: false });
     await agrees(byName(employeeReview.options, '已完成'), () => work.transitionIssue(f.employee, review.id, { version: review.rowVersion, status: 'done' }));
     await agrees(byName(employeeReview.options, '进行中'), () => work.returnIssue(f.employee, review.id, { version: review.rowVersion, reason: '返工' }));
@@ -1479,7 +1582,7 @@ describe('可执行流转', () => {
     const accepted = await work.respondToIssue(f.employee, assigned.id, { version: assigned.rowVersion, response: 'accept', note: '' });
     const blocked = await work.blockIssue(f.employee, accepted.id, { version: accepted.rowVersion, reason: '等待场地' });
     const blockedStart = byName((await work.listTransitions(f.employee, blocked.id)).options, '进行中');
-    expect(blockedStart).toMatchObject({ action: 'start', available: false, reason: '请先解除阻塞后再开始任务' });
+    expect(blockedStart).toMatchObject({ action: 'start', available: false, reason: '请先解除阻塞后再开始' });
     await agrees(blockedStart, () => work.transitionIssue(f.employee, blocked.id, { version: blocked.rowVersion, status: 'active' }));
     const cleared = await work.blockIssue(f.employee, blocked.id, { version: blocked.rowVersion, reason: null });
     const active = await work.transitionIssue(f.employee, cleared.id, { version: cleared.rowVersion, status: 'active' });
@@ -1562,5 +1665,301 @@ describe('卡片配置与列偏好', () => {
     const reset = await work.updatePersonalBoardPreferences(f.employee, f.projectId, { fields: null, hiddenStatusIds: [], collapsedStatusIds: [] });
     expect(reset).toMatchObject({ personalFields: null, fields: ['priority', 'labels', 'module'] });
     await expect(work.getBoardPreferences(f.outsider, f.projectId)).rejects.toMatchObject({ status: 403 });
+  });
+});
+
+describe('成员可见项目工作', () => {
+  it('成员能读到他人负责的与自己新建的待分诊工作项，“我负责的”只是筛选', async () => {
+    const f = await fixture(false);
+    const others = await work.createIssue(f.manager, f.projectId, { ...issueInput, title: '负责人自己负责的' });
+    await runtime.db.update(issues).set({ assigneeId: f.manager.personId, assignmentStatus: 'accepted' }).where(eq(issues.id, others.id));
+    const mine = await work.createIssue(f.manager, f.projectId, { ...issueInput, title: '成员负责的' });
+    await runtime.db.update(issues).set({ assigneeId: f.employee.personId, assignmentStatus: 'accepted' }).where(eq(issues.id, mine.id));
+    const triage = await work.createIssue(f.employee, f.projectId, { title: '成员提的问题', kind: 'bug' });
+    expect(triage).toMatchObject({ status: 'triage', assigneeId: null });
+    const all = [others.id, mine.id, triage.id].sort();
+
+    expect((await work.queryIssues(f.employee, f.projectId, {})).items.map(issue => issue.id).sort()).toEqual(all);
+    expect((await work.queryIssues(f.employee, f.projectId, { mode: 'project', status: ['triage'] })).items.map(issue => issue.id)).toEqual([triage.id]);
+    expect((await work.listIssues(f.employee, f.projectId)).map(issue => issue.id).sort()).toEqual(all);
+    expect((await work.summarizeIssues(f.employee, f.projectId, {})).total).toBe(3);
+    expect((await work.queryIssues(f.employee, f.projectId, { mode: 'personal' })).items.map(issue => issue.id)).toEqual([mine.id]);
+    expect((await work.getIssue(f.employee, others.id)).title).toBe('负责人自己负责的');
+    // Descendant projects stay for managers granted them; outsiders still read nothing.
+    await expect(work.queryIssues(f.employee, f.projectId, { includeDescendants: true })).rejects.toMatchObject({ code: 'DESCENDANT_SCOPE_DENIED' });
+    await expect(work.queryIssues(f.outsider, f.projectId, {})).rejects.toMatchObject({ status: 403 });
+
+    // Reading is not writing: the member still cannot change work someone else is responsible for.
+    const { rowVersion } = await work.getIssue(f.employee, others.id);
+    await expect(work.updateIssue(f.employee, others.id, { version: rowVersion, title: '成员改他人的' })).rejects.toMatchObject({ status: 403 });
+    await expect(work.blockIssue(f.employee, others.id, { version: rowVersion, reason: '成员替他人阻塞' }))
+      .rejects.toMatchObject({ status: 403, code: 'ISSUE_UPDATE_DENIED' });
+    expect((await work.getIssue(f.manager, others.id)).title).toBe('负责人自己负责的');
+  });
+});
+
+describe('成员建单', () => {
+  const setDuties = (f: Fixture, personId: string, duties: Duty[]) => runtime.db.update(memberships).set({ duties })
+    .where(and(eq(memberships.tenantId, f.tenantId), eq(memberships.projectId, f.projectId), eq(memberships.personId, personId)));
+
+  it('成员新建的缺陷落在待分诊，没有负责人，创建人是本人', async () => {
+    const f = await fixture(false);
+    const issue = await work.createIssue(f.employee, f.projectId, { title: '导出按钮无响应', kind: 'bug', severity: 'critical' });
+    expect(issue).toMatchObject({ status: 'triage', statusName: '待分诊', assigneeId: null, assignmentStatus: null, ownerId: f.employee.personId, kind: 'bug', severity: 'critical' });
+    expect(await work.listStatusChanges(f.employee, issue.id)).toEqual([expect.objectContaining({ fromStage: null, toStage: 'triage', actorId: f.employee.personId })]);
+  });
+
+  it('成员只能把其他角色填为自己或留空，指定他人时被拒绝并说明原因', async () => {
+    const f = await fixture(false);
+    await setDuties(f, f.employee.personId, ['executor', 'tester']);
+    await setDuties(f, f.manager.personId, ['executor', 'reviewer']);
+    await expect(work.createIssue(f.employee, f.projectId, { title: '请管理者评审', reviewerId: f.manager.personId }))
+      .rejects.toMatchObject({ status: 403, code: 'ISSUE_CREATE_ASSIGNMENT_RESTRICTED', message: expect.stringContaining('只能填自己或留空') });
+    const own = await work.createIssue(f.employee, f.projectId, { title: '我来测', testerId: f.employee.personId });
+    expect(own).toMatchObject({ status: 'triage', testerId: f.employee.personId, reviewerId: null, assigneeId: null });
+    // There is no way to name an assignee when creating; assigning stays a separate, confirmed decision.
+    await expect(work.createIssue(f.employee, f.projectId, { title: '指派给管理者', assigneeId: f.manager.personId } as never)).rejects.toThrow();
+  });
+
+  it('成员不能指定待分诊以外的阶段', async () => {
+    const f = await fixture(false);
+    await expect(work.createIssue(f.employee, f.projectId, { title: '直接进待规划', stage: 'backlog' }))
+      .rejects.toMatchObject({ status: 403, code: 'ISSUE_CREATE_STAGE_RESTRICTED', message: expect.stringContaining('待分诊') });
+    await expect(work.createIssue(f.employee, f.projectId, { title: '明确进待分诊', stage: 'triage' })).resolves.toMatchObject({ status: 'triage' });
+  });
+
+  it('项目不经过待分诊时，成员新建的工作项落在待规划', async () => {
+    const f = await fixture(false);
+    await work.updateStage(f.manager, f.projectId, 'triage', { label: null, enabled: false });
+    expect(await work.createIssue(f.employee, f.projectId, { title: '待分诊已停用' })).toMatchObject({ status: 'backlog', assigneeId: null });
+    const scenario = await work.updateScenario(f.manager, f.projectId, { expectedVersion: 1, settings: workScenarioDefaults('simple'), reason: '改为简洁协作' });
+    await work.updateStage(f.manager, f.projectId, 'triage', { label: null, enabled: true });
+    expect(await work.createIssue(f.employee, f.projectId, { title: '简洁协作', scenarioVersion: scenario.version })).toMatchObject({ status: 'backlog', workflow: { preset: 'simple' } });
+    await expect(work.createIssue(f.manager, f.projectId, { title: '简洁协作进待分诊', scenarioVersion: scenario.version, stage: 'triage' }))
+      .rejects.toMatchObject({ code: 'ISSUE_STAGE_UNAVAILABLE' });
+  });
+
+  it('项目负责人建单的行为不变，也可以选择放进待分诊', async () => {
+    const f = await fixture(false);
+    await setDuties(f, f.employee.personId, ['executor', 'reviewer', 'tester']);
+    const issue = await work.createIssue(f.manager, f.projectId, { ...issueInput, reviewerId: f.employee.personId, testerId: f.employee.personId });
+    expect(issue).toMatchObject({ status: 'backlog', statusName: '待规划', reviewerId: f.employee.personId, testerId: f.employee.personId, assigneeId: null, ownerId: f.manager.personId });
+    expect(await work.createIssue(f.manager, f.projectId, { title: '先分诊', stage: 'triage' })).toMatchObject({ status: 'triage' });
+  });
+
+  it('只有项目负责人可以完成分诊，转入待规划后可以安排', async () => {
+    const f = await fixture(false);
+    const issue = await work.createIssue(f.employee, f.projectId, { title: '补充导入模板' });
+    const offered = (await work.listTransitions(f.employee, issue.id)).options.find(option => option.stage === 'backlog')!;
+    expect(offered).toMatchObject({ action: 'triage', available: false, reason: '仅项目负责人可以完成分诊' });
+    await expect(work.transitionIssue(f.employee, issue.id, { version: issue.rowVersion, status: 'backlog' })).rejects.toMatchObject({ code: 'MANAGER_ROLE_REQUIRED' });
+    await expect(work.transitionIssue(f.employee, issue.id, { version: issue.rowVersion, status: 'cancelled', cancellation: { reason: 'wont_do' } })).rejects.toMatchObject({ code: 'MANAGER_ROLE_REQUIRED' });
+    expect((await work.listTransitions(f.manager, issue.id)).options.find(option => option.stage === 'backlog')).toMatchObject({ action: 'triage', available: true });
+    const triaged = await work.transitionIssue(f.manager, issue.id, { version: issue.rowVersion, status: 'backlog' });
+    expect(triaged).toMatchObject({ status: 'backlog', statusName: '待规划' });
+    await expect(work.transitionIssue(f.manager, issue.id, { version: triaged.rowVersion, status: 'backlog' })).rejects.toMatchObject({ code: 'INVALID_ISSUE_TRANSITION' });
+  });
+
+  it('归档项目仍不能建单', async () => {
+    const f = await fixture(false);
+    await runtime.db.update(projects).set({ archived: true }).where(and(eq(projects.tenantId, f.tenantId), eq(projects.id, f.projectId)));
+    await expect(work.createIssue(f.employee, f.projectId, { title: '归档后新建' })).rejects.toMatchObject({ code: 'PROJECT_ARCHIVED' });
+    await expect(work.createIssue(f.manager, f.projectId, { title: '归档后新建' })).rejects.toMatchObject({ code: 'PROJECT_ARCHIVED' });
+  });
+});
+
+describe('子项', () => {
+  it('父子只能在同一项目内，最多 3 层，不能成环（服务与数据库都拒绝）', async () => {
+    const f = await fixture(false);
+    const top = await work.createIssue(f.manager, f.projectId, { title: '第一层' });
+    const middle = await work.createIssue(f.manager, f.projectId, { title: '第二层', parentId: top.id });
+    const bottom = await work.createIssue(f.manager, f.projectId, { title: '第三层', parentId: middle.id });
+    expect(bottom).toMatchObject({ parentId: middle.id, parent: { id: middle.id, key: middle.key, title: '第二层' } });
+
+    await expect(work.createIssue(f.manager, f.projectId, { title: '第四层', parentId: bottom.id })).rejects.toMatchObject({ code: 'ISSUE_PARENT_TOO_DEEP' });
+    await expect(work.setParent(f.manager, top.id, { version: top.rowVersion, parentId: bottom.id })).rejects.toMatchObject({ code: 'ISSUE_PARENT_CYCLE' });
+    await expect(work.setParent(f.manager, top.id, { version: top.rowVersion, parentId: top.id })).rejects.toMatchObject({ code: 'ISSUE_PARENT_CYCLE' });
+    // A two-level tree under a second-level item would make four levels.
+    const other = await work.createIssue(f.manager, f.projectId, { title: '另一棵' });
+    await work.createIssue(f.manager, f.projectId, { title: '另一棵的子项', parentId: other.id });
+    await expect(work.setParent(f.manager, other.id, { version: other.rowVersion, parentId: middle.id })).rejects.toMatchObject({ code: 'ISSUE_PARENT_TOO_DEEP' });
+    expect(await work.setParent(f.manager, other.id, { version: other.rowVersion, parentId: top.id })).toMatchObject({ parentId: top.id });
+
+    const foreign = await work.createIssue(f.outsider, f.privateProjectId, { title: '别的项目' });
+    await expect(work.createIssue(f.manager, f.projectId, { title: '跨项目子项', parentId: foreign.id })).rejects.toMatchObject({ code: 'ISSUE_PARENT_PROJECT_MISMATCH' });
+    await expect(work.createIssue(f.manager, f.projectId, { title: '不存在的父项', parentId: randomUUID() })).rejects.toMatchObject({ code: 'ISSUE_PARENT_NOT_FOUND' });
+
+    // Straight to the database, past the service.
+    const pgCode = (error: unknown) => {
+      const cause = (error as { cause?: { code?: string; constraint?: string } }).cause ?? error as { code?: string; constraint?: string };
+      return `${cause.code}:${cause.constraint}`;
+    };
+    const raw = (childId: string, parentId: string) => runtime.db.update(issues).set({ parentId }).where(eq(issues.id, childId)).then(() => 'ok', pgCode);
+    expect(await raw(bottom.id, foreign.id)).toBe('23503:issues_parent_fk');
+    expect(await raw(top.id, bottom.id)).toBe('23514:issue_parent_cycle');
+    const loose = await work.createIssue(f.manager, f.projectId, { title: '散项' });
+    expect(await raw(loose.id, bottom.id)).toBe('23514:issue_parent_depth');
+  });
+
+  it('同时挂接不会绕过成环检查', async () => {
+    const f = await fixture(false);
+    const left = await work.createIssue(f.manager, f.projectId, { title: '甲' });
+    const right = await work.createIssue(f.manager, f.projectId, { title: '乙' });
+    const results = await Promise.allSettled([
+      work.setParent(f.manager, left.id, { version: left.rowVersion, parentId: right.id }),
+      work.setParent(f.manager, right.id, { version: right.rowVersion, parentId: left.id }),
+    ]);
+    expect(results.filter(result => result.status === 'fulfilled')).toHaveLength(1);
+    expect(results.find(result => result.status === 'rejected')).toMatchObject({ reason: { code: 'ISSUE_PARENT_CYCLE' } });
+  });
+
+  it('父项汇总子项的已结束数、总数和估算，不覆盖自己的估算', async () => {
+    const f = await fixture(false);
+    const parent = await work.createIssue(f.manager, f.projectId, { title: '支付对账', estimateHours: 2 });
+    // Typing one title after another under the same parent, as the children tab does.
+    const titles = ['接口', '页面', '报表', '权限', '文档'];
+    const created = [];
+    for (const [index, title] of titles.entries()) {
+      created.push(await work.createIssue(f.manager, f.projectId, { title, parentId: parent.id, estimateHours: index < 3 ? 4 : null }));
+    }
+    await work.transitionIssue(f.manager, created[4]!.id, { version: created[4]!.rowVersion, status: 'cancelled', cancellation: { reason: 'wont_do' } });
+    const grandchild = await work.createIssue(f.manager, f.projectId, { title: '接口的子项', parentId: created[0]!.id, estimateHours: 1 });
+
+    expect(await work.getIssue(f.manager, parent.id)).toMatchObject({ estimateHours: 2, children: { total: 5, closed: 1, estimateHours: 12 } });
+    expect(await work.getIssue(f.manager, created[0]!.id)).toMatchObject({ children: { total: 1, closed: 0, estimateHours: 1 } });
+    expect(await work.getIssue(f.manager, grandchild.id)).toMatchObject({ children: { total: 0, closed: 0, estimateHours: 0 } });
+    expect((await work.listChildren(f.employee, parent.id)).map(child => child.title)).toEqual(titles);
+
+    const byParent = await work.queryIssues(f.manager, f.projectId, { mode: 'project', parentId: parent.id });
+    expect(byParent.total).toBe(5);
+    const withChildren = await work.queryIssues(f.manager, f.projectId, { mode: 'project', hasChildren: true });
+    expect(withChildren.items.map(item => item.title).sort()).toEqual(['接口', '支付对账'].sort());
+    const leaves = await work.queryIssues(f.manager, f.projectId, { mode: 'project', hasChildren: false });
+    expect(leaves.total).toBe(5);
+    expect((await work.summarizeIssues(f.manager, f.projectId, { mode: 'project', parentId: parent.id })).total).toBe(5);
+  });
+
+  it('按父子缩进时子项紧跟在父项后面，兄弟之间仍按所选顺序', async () => {
+    const f = await fixture(false);
+    const first = await work.createIssue(f.manager, f.projectId, { title: 'A' });
+    const firstChild = await work.createIssue(f.manager, f.projectId, { title: 'A-1', parentId: first.id });
+    const second = await work.createIssue(f.manager, f.projectId, { title: 'B' });
+    await work.createIssue(f.manager, f.projectId, { title: 'A-2', parentId: first.id });
+    await work.createIssue(f.manager, f.projectId, { title: 'A-1-a', parentId: firstChild.id });
+    await work.createIssue(f.manager, f.projectId, { title: 'B-1', parentId: second.id });
+
+    const flat = await work.queryIssues(f.manager, f.projectId, { mode: 'project' });
+    expect(flat.items.map(item => item.title)).toEqual(['B-1', 'A-1-a', 'A-2', 'B', 'A-1', 'A']);
+    const nested = await work.queryIssues(f.manager, f.projectId, { mode: 'project', nested: true });
+    expect(nested.items.map(item => item.title)).toEqual(['B', 'B-1', 'A', 'A-2', 'A-1', 'A-1-a']);
+    const paged = await work.queryIssues(f.manager, f.projectId, { mode: 'project', nested: true, page: 2, pageSize: 4 });
+    expect(paged).toMatchObject({ total: 6 });
+    expect(paged.items.map(item => item.title)).toEqual(['A-1', 'A-1-a']);
+    // A child whose parent is filtered out stands at the top level.
+    const leaves = await work.queryIssues(f.manager, f.projectId, { mode: 'project', nested: true, hasChildren: false });
+    expect(leaves.items.map(item => item.title)).toEqual(['B-1', 'A-1-a', 'A-2']);
+  });
+
+  it('成员建子项遵循成员建单规则，挂接和移出父项只有负责人可以做', async () => {
+    const f = await fixture(false);
+    const parent = await work.createIssue(f.manager, f.projectId, { title: '需求' });
+    const child = await work.createIssue(f.employee, f.projectId, { title: '成员拆出的子项', parentId: parent.id });
+    expect(child).toMatchObject({ status: 'triage', parentId: parent.id, ownerId: f.employee.personId, assigneeId: null });
+    await expect(work.setParent(f.employee, child.id, { version: child.rowVersion, parentId: null })).rejects.toMatchObject({ status: 403 });
+    expect(await work.setParent(f.manager, child.id, { version: child.rowVersion, parentId: null })).toMatchObject({ parentId: null, parent: null });
+  });
+});
+
+describe('门禁与阻塞原因', () => {
+  const gates = (childrenClosed: boolean, linkedBugsClosed: boolean) => ({ label: null, enabled: true, gates: { childrenClosed, linkedBugsClosed } });
+
+  /** Simple work the employee has started, in a project switched to simple collaboration. */
+  async function simpleStarted(f: Fixture, title: string) {
+    const scenario = await work.updateScenario(f.manager, f.projectId, { expectedVersion: 1, settings: workScenarioDefaults('simple'), reason: '直接分派' });
+    const issue = await work.createIssue(f.manager, f.projectId, { title, scenarioVersion: scenario.version });
+    const assigned = await work.assignSimpleIssue(f.manager, issue.id, { version: issue.rowVersion, personId: f.employee.personId, reason: '负责实现' });
+    const accepted = await work.respondToIssue(f.employee, assigned.id, { version: assigned.rowVersion, response: 'accept', note: '' });
+    return { scenario, issue: await work.transitionIssue(f.employee, accepted.id, { version: accepted.rowVersion, status: 'active' }) };
+  }
+
+  /** Strict work the employee has accepted and started. */
+  async function strictStarted(f: Fixture, title: string) {
+    const { proposal } = await assignment(f, title);
+    await work.approveProposal(f.manager, proposal.id, approval(proposal));
+    const planned = (await work.listIssues(f.employee, f.projectId)).find(issue => issue.title === title)!;
+    const accepted = await work.respondToIssue(f.employee, planned.id, { version: planned.rowVersion, response: 'accept', note: '确认' });
+    return work.transitionIssue(f.employee, accepted.id, { version: accepted.rowVersion, status: 'active' });
+  }
+
+  it('存量项目默认关闭门禁；开启后子项与关联缺陷都未结束时两项都列出，关闭开关后不再拦截', async () => {
+    const f = await fixture(false);
+    const workflow = await work.getWorkflow(f.manager, f.projectId);
+    expect(Object.fromEntries(workflow.stages.map(stage => [stage.stage, stage.gates]))).toEqual({
+      triage: null, backlog: null, planned: null, active: null, cancelled: null,
+      review: { childrenClosed: false, linkedBugsClosed: false }, done: { childrenClosed: false, linkedBugsClosed: false },
+    });
+    const { scenario, issue: parent } = await simpleStarted(f, '支付对账');
+    const child = await work.createIssue(f.manager, f.projectId, { title: '对账接口', parentId: parent.id, scenarioVersion: scenario.version });
+    const bug = await work.createIssue(f.manager, f.projectId, { title: '金额四舍五入错误', kind: 'bug', scenarioVersion: scenario.version });
+    // The bug names the parent: `relates` counts from either side.
+    await work.setDependencies(f.manager, bug.id, { version: bug.rowVersion, dependencies: [{ dependsOnIssueId: parent.id, kind: 'relates' }] });
+    expect(await work.checkIssueTransition(f.employee, parent.id, { status: 'done' })).toMatchObject({ allowed: true, blockers: [], refusal: null });
+
+    await expect(work.updateStage(f.employee, f.projectId, 'done', gates(true, true))).rejects.toMatchObject({ status: 403 });
+    await expect(work.updateStage(f.manager, f.projectId, 'active', gates(true, true))).rejects.toMatchObject({ code: 'STAGE_GATES_UNSUPPORTED' });
+    expect((await work.updateStage(f.manager, f.projectId, 'done', gates(true, true))).stages.find(stage => stage.stage === 'done'))
+      .toMatchObject({ enabled: true, gates: { childrenClosed: true, linkedBugsClosed: true } });
+    const check = await work.checkIssueTransition(f.employee, parent.id, { status: 'done' });
+    expect(check).toMatchObject({
+      allowed: false, refusal: null, stage: 'done', version: parent.rowVersion,
+      blockers: [
+        { code: 'CHILDREN_UNFINISHED', message: '还有 1 个子项未结束', resolution: '完成或取消这些子项', items: [{ id: child.id, key: child.key, title: '对账接口', state: '待规划', stage: 'backlog' }] },
+        { code: 'LINKED_BUGS_OPEN', message: '还有 1 个关联缺陷未结束', resolution: '修复并关闭这些缺陷，或解除关联', items: [{ id: bug.id, key: bug.key, title: '金额四舍五入错误' }] },
+      ],
+    });
+    expect((await work.listTransitions(f.employee, parent.id)).options.find(option => option.stage === 'done')).toMatchObject({
+      action: 'complete', available: false, reason: '还有 1 个子项未结束；还有 1 个关联缺陷未结束', blockers: [{ code: 'CHILDREN_UNFINISHED' }, { code: 'LINKED_BUGS_OPEN' }],
+    });
+    await expect(work.transitionIssue(f.employee, parent.id, { version: parent.rowVersion, status: 'done' }))
+      .rejects.toMatchObject({ ...blockedBy('CHILDREN_UNFINISHED', 'LINKED_BUGS_OPEN'), message: '还有 1 个子项未结束；还有 1 个关联缺陷未结束' });
+    // A blocked transition can carry other unmet conditions too, all listed together.
+    const marked = await work.blockIssue(f.employee, parent.id, { version: parent.rowVersion, reason: '等待财务确认' });
+    await expect(work.transitionIssue(f.employee, parent.id, { version: marked.rowVersion, status: 'done' }))
+      .rejects.toMatchObject(blockedBy('ISSUE_BLOCKED', 'CHILDREN_UNFINISHED', 'LINKED_BUGS_OPEN'));
+    const unmarked = await work.blockIssue(f.employee, parent.id, { version: marked.rowVersion, reason: null });
+
+    await work.transitionIssue(f.manager, child.id, { version: child.rowVersion, status: 'cancelled', cancellation: { reason: 'wont_do' } });
+    await expect(work.transitionIssue(f.employee, parent.id, { version: unmarked.rowVersion, status: 'done' })).rejects.toMatchObject(blockedBy('LINKED_BUGS_OPEN'));
+    await work.updateStage(f.manager, f.projectId, 'done', gates(true, false));
+    expect(await work.transitionIssue(f.employee, parent.id, { version: unmarked.rowVersion, status: 'done' })).toMatchObject({ status: 'done' });
+    expect(await work.getIssue(f.manager, bug.id)).toMatchObject({ status: 'backlog' });
+  });
+
+  it('子项未结束时不能提交待验收，状态规则被拒时写明全部原因', async () => {
+    const f = await fixture();
+    const issue = await strictStarted(f, '导出报表');
+    const child = await work.createIssue(f.manager, f.projectId, { title: '导出接口', parentId: issue.id });
+    const bug = await work.createIssue(f.manager, f.projectId, { title: '导出乱码', kind: 'bug' });
+    const linked = await work.setDependencies(f.manager, issue.id, { version: issue.rowVersion, dependencies: [{ dependsOnIssueId: bug.id, kind: 'relates' }] });
+    // Gates off: nothing stops the submission; checking it changes nothing.
+    expect(await work.checkIssueTransition(f.employee, linked.id, { status: 'review' })).toMatchObject({ allowed: true, blockers: [] });
+    await work.updateStage(f.manager, f.projectId, 'review', gates(true, false));
+    await expect(work.transitionIssue(f.employee, linked.id, { version: linked.rowVersion, status: 'review' })).rejects.toMatchObject(blockedBy('CHILDREN_UNFINISHED'));
+    // Who may not make the move is still refused as before, not listed as a condition.
+    await expect(work.transitionIssue(f.manager, linked.id, { version: linked.rowVersion, status: 'review' })).rejects.toMatchObject({ code: 'INVALID_ISSUE_TRANSITION' });
+    expect(await work.checkIssueTransition(f.manager, linked.id, { status: 'review' })).toMatchObject({
+      allowed: false, refusal: { code: 'TRANSITION_REFUSED', message: '只有当前负责人或当前处理人可以提交验收' }, blockers: [{ code: 'CHILDREN_UNFINISHED' }],
+    });
+
+    await work.updateStage(f.manager, f.projectId, 'review', gates(true, true));
+    const review = (await work.listStatuses(f.manager, f.projectId)).find(status => status.stage === 'review')!;
+    await work.createStatusRule(f.manager, f.projectId, { trigger: 'pr_merged', toStatusId: review.id, requireAuthorAssignee: false });
+    expect(await work.applyStatusRules(f.tenantId, linked.id, 'pr_merged', {}))
+      .toBe(`${linked.key} 未按规则「PR 合并 → 待验收」推进：还有 1 个子项未结束；还有 1 个关联缺陷未结束`);
+    expect(await work.getIssue(f.manager, linked.id)).toMatchObject({ status: 'active', rowVersion: linked.rowVersion });
+
+    await work.transitionIssue(f.manager, child.id, { version: child.rowVersion, status: 'cancelled', cancellation: { reason: 'wont_do' } });
+    await work.transitionIssue(f.manager, bug.id, { version: bug.rowVersion, status: 'cancelled', cancellation: { reason: 'wont_do' } });
+    expect(await work.applyStatusRules(f.tenantId, linked.id, 'pr_merged', {})).toBe(`${linked.key} 已按规则「PR 合并 → 待验收」推进`);
   });
 });

@@ -17,6 +17,12 @@ function fromLocal(local: Date, timeZone: string): Date {
   return new Date(local.getTime() - zoneOffsetMinutes(guess, timeZone) * 60_000);
 }
 
+/** The instant a calendar day (`YYYY-MM-DD`) ends in `timeZone`: midnight local at the start of the next day. */
+export function endOfLocalDay(date: string, timeZone: string): Date {
+  const [year, month, day] = date.slice(0, 10).split('-').map(Number);
+  return fromLocal(new Date(Date.UTC(year!, month! - 1, day! + 1)), timeZone);
+}
+
 /** `after` as a wall clock in `timeZone`, held in the UTC fields of a Date. */
 function toLocal(after: Date, timeZone: string): Date {
   return new Date(after.getTime() + zoneOffsetMinutes(after, timeZone) * 60_000);

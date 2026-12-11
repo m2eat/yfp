@@ -145,12 +145,30 @@ export function createPiRuntime(config: AssistantRunModelConfig, apiKey: string)
   return { models, model };
 }
 
+/**
+ * A tool's input JSON Schema as sent to the model. `propertyNames` (from a record of free keys) is left out: some
+ * OpenAI-compatible providers, DeepSeek among them, refuse the whole request over a keyword they do not support, and the
+ * input is checked against the full schema when the tool runs anyway.
+ */
+export function modelToolParameters(schema: z.ZodType): Record<string, unknown> {
+  const strip = (node: unknown): unknown => {
+    if (Array.isArray(node)) return node.map(strip);
+    if (!node || typeof node !== 'object') return node;
+    return Object.fromEntries(Object.entries(node).filter(([key]) => key !== 'propertyNames').map(([key, value]) => [
+      key, key === 'properties' && value && typeof value === 'object'
+        ? Object.fromEntries(Object.entries(value).map(([name, property]) => [name, strip(property)]))
+        : strip(value),
+    ]));
+  };
+  return strip(z.toJSONSchema(schema)) as Record<string, unknown>;
+}
+
 export function zodPiTool<TSchema extends z.ZodType>(definition: ZodPiTool<TSchema>): AgentTool {
   return {
     name: definition.name,
     label: definition.label ?? definition.name,
     description: definition.description,
-    parameters: Type.Unsafe<z.output<TSchema>>(z.toJSONSchema(definition.inputSchema) as Record<string, unknown>),
+    parameters: Type.Unsafe<z.output<TSchema>>(modelToolParameters(definition.inputSchema)),
     executionMode: 'sequential',
     execute: async (_toolCallId, rawInput, signal) => {
       const input = definition.inputSchema.parse(rawInput);

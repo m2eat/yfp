@@ -1,5 +1,5 @@
 import {
-  agentFiles, automationRuns, codeObservations, codeReviewDecisions, codeWebhookDeliveries, domainEventCursors, domainEventFailures, domainEvents, outboundWebhookDeliveries, type Runtime,
+  agentFiles, automationDigestItems, automationDueFirings, automationRuns, codeObservations, codeReviewDecisions, codeWebhookDeliveries, domainEventCursors, domainEventFailures, domainEvents, outboundWebhookDeliveries, type Runtime,
 } from '@yfp/database';
 import { and, inArray, lt, notExists, sql } from 'drizzle-orm';
 import type { DomainEventDispatcher } from './domain-events.js';
@@ -15,7 +15,7 @@ const DAY_MS = 86_400_000;
 
 export type RetentionResult = Record<'domainEvents' | 'outboundDeliveries' | 'codeDeliveries' | 'automationRuns' | 'eventFailures' | 'codeObservations' | 'agentFiles', number>;
 
-/** Daily cleanup of the event outbox, webhook delivery logs, automation run logs, given-up event failures, superseded code evidence and Agent-generated files. */
+/** Daily cleanup of the event outbox, webhook delivery logs, automation run logs (with time-trigger firings and held reminders), given-up event failures, superseded code evidence and Agent-generated files. */
 export class RetentionService {
   constructor(private readonly runtime: Runtime, private readonly dispatcher: DomainEventDispatcher) {}
 
@@ -51,6 +51,12 @@ export class RetentionService {
     )).returning({ id: codeWebhookDeliveries.id })).length;
     result.automationRuns = (await db.delete(automationRuns).where(lt(automationRuns.startedAt, before(retentionDays.automationRuns)))
       .returning({ id: automationRuns.id })).length;
+    // A time trigger only checks the moment due today, never one older than its longest repeat (60 days), so older
+    // firings are no longer needed; nor are reminders older than that, delivered or not. Counted with the run logs.
+    result.automationRuns += (await db.delete(automationDueFirings).where(lt(automationDueFirings.firedAt, before(retentionDays.automationRuns)))
+      .returning({ id: automationDueFirings.id })).length;
+    result.automationRuns += (await db.delete(automationDigestItems).where(lt(automationDigestItems.createdAt, before(retentionDays.automationRuns)))
+      .returning({ id: automationDigestItems.id })).length;
     result.eventFailures = (await db.delete(domainEventFailures).where(lt(domainEventFailures.failedAt, before(retentionDays.eventFailures)))
       .returning({ eventId: domainEventFailures.eventId })).length;
 

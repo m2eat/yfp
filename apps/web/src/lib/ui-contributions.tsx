@@ -80,6 +80,8 @@ const ReviewPage = lazy(() => import("@/pages/workbench-page").then(module => ({
 const ProjectsPage = lazy(() => import("@/pages/projects-page").then(module => ({ default: module.ProjectsPage })));
 const ProjectPage = lazy(() => import("@/pages/projects-page").then(module => ({ default: module.ProjectPage })));
 const ProjectManagePage = lazy(() => import("@/pages/projects-page").then(module => ({ default: module.ProjectManagePage })));
+const ProjectMilestonesPage = lazy(() => import("@/pages/projects-page").then(module => ({ default: module.ProjectMilestonesPage })));
+const ViewsPage = lazy(() => import("@/pages/views-page").then(module => ({ default: module.ViewsPage })));
 const TasksPage = lazy(() => import("@/pages/tasks-page").then(module => ({ default: module.TasksPage })));
 const TaskDetailPage = lazy(() => import("@/pages/tasks-page").then(module => ({ default: module.TaskDetailPage })));
 const PeoplePage = lazy(() => import("@/pages/people-page").then(module => ({ default: module.PeoplePage })));
@@ -91,6 +93,8 @@ const AutomationsPage = lazy(() => import("@/pages/automations-page").then(modul
 const AgentPage = lazy(() => import("@/pages/agent-page").then(module => ({ default: module.AgentPage })));
 const AgentHomePage = lazy(() => import("@/pages/agent-home-page").then(module => ({ default: module.AgentHomePage })));
 const NotificationsPage = lazy(() => import("@/pages/notifications-page").then(module => ({ default: module.NotificationsPage })));
+const ConfirmActivityPage = lazy(() => import("@/pages/connect-pages").then(module => ({ default: module.ConfirmActivityPage })));
+const OAuthAuthorizePage = lazy(() => import("@/pages/connect-pages").then(module => ({ default: module.OAuthAuthorizePage })));
 const WorkspaceIndex = lazy(() => import("@/components/workspace").then(module => ({ default: module.WorkspaceIndex })));
 
 const OrganizationPeopleSettings = lazy(() => import("@/components/organization-settings").then(module => ({ default: module.OrganizationPeopleSettings })));
@@ -128,6 +132,7 @@ const routes = [
   { id: "work.projects", owner: "work", order: 30, path: "/projects", workspaceContent: true, render: () => <ProjectsPage /> },
   { id: "work.project", owner: "work", order: 40, path: "/projects/:projectId", workspaceContent: true, render: () => <ProjectPage /> },
   { id: "work.project-manage", owner: "work", order: 50, path: "/projects/:projectId/manage", workspaceContent: true, render: () => <ProjectManagePage /> },
+  { id: "work.project-milestones", owner: "work", order: 55, path: "/projects/:projectId/milestones", workspaceContent: true, render: () => <ProjectMilestonesPage /> },
   { id: "work.requirements", owner: "work", order: 60, path: "/requirements", render: () => <RequirementLinkRedirect /> },
   { id: "work.requirement", owner: "work", order: 70, path: "/requirements/:requirementId", render: () => <RequirementLinkRedirect /> },
   { id: "work.review", owner: "work", order: 80, path: "/review", guard: "manager", workspaceContent: true, render: () => <ReviewPage /> },
@@ -135,18 +140,22 @@ const routes = [
   { id: "identity.settings", owner: "identity", order: 110, path: "/settings", render: () => <SettingsPage /> },
   { id: "reports.home", owner: "reports", order: 120, path: "/reports", render: () => <ReportsPage /> },
   { id: "work.tasks", owner: "work", order: 130, path: "/tasks", workspaceContent: true, render: () => <TasksPage /> },
+  { id: "work.views", owner: "work", order: 135, path: "/views", workspaceContent: true, render: () => <ViewsPage /> },
   { id: "work.task", owner: "work", order: 140, path: "/tasks/:taskId", workspaceContent: true, render: () => <TaskDetailPage /> },
   { id: "work.people", owner: "work", order: 150, path: "/people", workspaceContent: true, render: () => <PeoplePage /> },
   { id: "work.proposals", owner: "work", order: 160, path: "/proposals", guard: "manager", workspaceContent: true, render: () => <ProposalsPage /> },
   { id: "agent.home", owner: "agent", order: 170, path: "/agent", guard: "agent", render: () => <AgentPage /> },
   { id: "agent.automations", owner: "agent", order: 175, path: "/automations", render: () => <AutomationsPage /> },
   { id: "notifications.home", owner: "notifications", order: 180, path: "/notifications", render: () => <NotificationsPage /> },
+  { id: "agent.confirm", owner: "agent", order: 185, path: "/confirm/:activityId", render: () => <ConfirmActivityPage /> },
+  { id: "identity.oauth-authorize", owner: "identity", order: 190, path: "/oauth/authorize", render: () => <OAuthAuthorizePage /> },
 ] as const satisfies readonly UiRouteContribution[];
 
 const navigation = [
   { id: "agent.landing-nav", owner: "agent", order: 0, to: "/home", label: "首页", activePaths: ["/home"], available: session => session.agent.enabled },
   { id: "work.workbench-nav", owner: "work", order: 10, to: "/workbench", label: "我的工作", activePaths: ["/workbench"], available: session => isModuleAvailable(session, "work") },
   { id: "work.projects-nav", owner: "work", order: 20, to: "/projects", label: "项目", projectScoped: true, activePaths: ["/projects", "/tasks", "/proposals", "/review"], available: session => isModuleAvailable(session, "work") },
+  { id: "work.views-nav", owner: "work", order: 25, to: "/views", label: "视图", activePaths: ["/views"], available: session => isModuleAvailable(session, "work") },
   { id: "reports.home-nav", owner: "reports", order: 30, to: "/reports", label: "工作报告", activePaths: ["/reports"], available: session => isModuleAvailable(session, "reports") },
   { id: "work.people-nav", owner: "work", order: 40, to: "/people", label: "团队", activePaths: ["/people"], available: session => isModuleAvailable(session, "work") },
   // Only for people whose role may create automations; others reach their existing rules from the Agent page.
@@ -175,7 +184,7 @@ const taskDetailSlots = [
     owner: "work",
     order: 10,
     slot: "task-detail",
-    tab: "代码评审",
+    tab: "代码",
     tabKey: "code",
     eligible: (context: TaskDetailSlotContext) => context.workflow.codeReviewEligible,
     render: (context: TaskDetailSlotContext) => <CodeReviewSurface issueId={context.issueId} projectId={context.projectId} readOnly={context.readOnly} />,

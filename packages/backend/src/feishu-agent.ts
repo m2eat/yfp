@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import type { ResourceRef } from '@yfp/contracts';
-import type { AgentContribution, AgentToolContext } from './agent-contributions.js';
-import type { CommandBus, CommandDefinition } from './commands.js';
+import type { AgentContribution } from './agent-contributions.js';
+import type { CommandDefinition } from './commands.js';
 import type { FeishuDocumentArchive } from './feishu-document-archive.js';
 
 const CONTRACT_VERSION = 1;
@@ -19,7 +19,16 @@ export function createFeishuCommands(archive: FeishuDocumentArchive): CommandDef
     name: 'feishu.archive_document',
     owner: 'feishu',
     risk: 'confirm',
+    irreversible: '飞书文档已经创建，不会撤回',
     input: archiveInput,
+    tool: {
+      name: 'feishu_archive_document',
+      action: 'archive_document',
+      scopes: ['identity.personal', 'work.project', 'reports.team'],
+      description: '把整理好的内容（如会议纪要、周报、分析结论、计划）以 Markdown 存档为用户本人飞书云空间中的新文档；准备后需用户确认才创建。只写入你在 markdown 中给出的内容，标题应简洁明确。',
+      available: async () => Boolean(process.env.FEISHU_APP_ID?.trim()),
+      pending: { note: '尚未创建；需用户在界面确认后才会写入飞书。请告知用户去确认，不要声称已经存档。' },
+    },
     async preview(actor, input) {
       await archive.requireConnected(actor);
       return {
@@ -39,32 +48,9 @@ export function createFeishuCommands(archive: FeishuDocumentArchive): CommandDef
   return [archiveDocument];
 }
 
-export function createFeishuAgentContribution(commands: CommandBus): AgentContribution {
-  return {
-    owner: 'feishu',
-    scopes: [],
-    skills: [],
-    tools: [{
-      name: 'feishu_archive_document',
-      contractVersion: CONTRACT_VERSION,
-      risk: 'confirm',
-      action: 'archive_document',
-      scopes: ['identity.personal', 'work.project', 'reports.team'],
-      description: '把整理好的内容（如会议纪要、周报、分析结论、计划）以 Markdown 存档为用户本人飞书云空间中的新文档；准备后需用户确认才创建。只写入你在 markdown 中给出的内容，标题应简洁明确。',
-      inputSchema: archiveInput,
-      available: async () => Boolean(process.env.FEISHU_APP_ID?.trim()),
-      execute: async (context: AgentToolContext, input) => {
-        const parsed = archiveInput.parse(input);
-        await context.checkpoint();
-        const activity = await commands.prepare(context.actor, 'feishu.archive_document', parsed, { kind: 'agent', run: context.run });
-        await context.emit('command_pending', { activityId: activity.id, command: activity.command, summary: activity.summary });
-        return {
-          status: 'awaiting_confirmation', activityId: activity.id, summary: activity.summary, expiresAt: activity.expiresAt,
-          note: '尚未创建；需用户在界面确认后才会写入飞书。请告知用户去确认，不要声称已经存档。',
-        };
-      },
-    }],
-  };
+/** Feishu's Agent contribution; its archiving tool is generated from feishu.archive_document. */
+export function createFeishuAgentContribution(): AgentContribution {
+  return { owner: 'feishu', scopes: [], skills: [], tools: [] };
 }
 
 function personRef(personId: string): ResourceRef {

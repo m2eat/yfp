@@ -1,0 +1,38 @@
+.issue-stage-bar { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.issue-stage-bar__track {
+  display: grid; grid-auto-flow: column; grid-auto-columns: minmax(118px, 1fr); gap: 4px;
+  margin: 0; padding: 0 0 4px; list-style: none; overflow-x: auto; overscroll-behavior-x: contain;
+  -webkit-overflow-scrolling: touch;
+}
+.issue-stage-bar__stage {
+  --stage-color: var(--semi-color-fill-2);
+  display: flex; flex-direction: column; gap: 4px; min-width: 0; padding: 0 2px;
+  color: var(--semi-color-text-1); font-size: 12px; line-height: 18px;
+}
+.issue-stage-bar__stage[data-tone="on_time"] { --stage-color: var(--semi-color-success); }
+.issue-stage-bar__stage[data-tone="overdue"] { --stage-color: var(--semi-color-danger); }
+.issue-stage-bar__stage[data-tone="current"] { --stage-color: var(--semi-color-primary); }
+.issue-stage-bar__stage[data-tone="not_started"] { --stage-color: var(--semi-color-fill-2); }
+.issue-stage-bar__stage[data-tone="muted"] { --stage-color: var(--semi-color-fill-0); color: var(--semi-color-text-3); }
+.issue-stage-bar__mark { display: block; height: 6px; border-radius: 3px; background: var(--stage-color); }
+.issue-stage-bar__stage[data-tone="muted"] .issue-stage-bar__mark { background: repeating-linear-gradient(90deg, var(--semi-color-fill-1) 0 6px, transparent 6px 10px); }
+.issue-stage-bar__stage[data-tone="not_started"] .issue-stage-bar__mark { background: transparent; box-shadow: inset 0 0 0 1px var(--semi-color-border); }
+.issue-stage-bar__stage[aria-current="step"] .issue-stage-bar__name { color: var(--stage-color); }
+.issue-stage-bar__body { display: flex; flex-direction: column; min-width: 0; cursor: default; }
+.issue-stage-bar__name { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px; font-weight: 600; font-size: 13px; }
+.issue-stage-bar__count { color: var(--semi-color-text-2); font-weight: 400; font-size: 12px; }
+/* Lines wrap rather than cut off: dates and people are what the bar is read for. */
+.issue-stage-bar__line { color: var(--semi-color-text-2); overflow-wrap: anywhere; }
+.issue-stage-bar__stage[data-tone="muted"] .issue-stage-bar__line { color: var(--semi-color-text-3); }
+.issue-stage-bar__gate .semi-button { height: auto; padding: 0; font-size: 12px; }
+.issue-stage-bar__tip ul { margin: 4px 0 0; padding-left: 16px; }
+.issue-stage-bar__tip p { margin: 4px 0 0; }
+.issue-stage-bar__legend { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin: 0; color: var(--semi-color-text-2); font-size: 12px; }
+.issue-stage-bar__legend > span { display: inline-flex; align-items: center; gap: 4px; }
+.issue-stage-bar__legend i { display: inline-block; width: 12px; height: 6px; border-radius: 3px; background: var(--semi-color-fill-2); }
+.issue-stage-bar__legend [data-tone="on_time"] i { background: var(--semi-color-success); }
+.issue-stage-bar__legend [data-tone="overdue"] i { background: var(--semi-color-danger); }
+.issue-stage-bar__legend [data-tone="current"] i { background: var(--semi-color-primary); }
+.issue-stage-bar__legend [data-tone="not_started"] i { background: transparent; box-shadow: inset 0 0 0 1px var(--semi-color-border); }
+.issue-stage-bar__legend [data-tone="muted"] i { background: repeating-linear-gradient(90deg, var(--semi-color-fill-1) 0 4px, transparent 4px 6px); }
+.issue-stage-bar__note { color: var(--semi-color-text-3); }

@@ -18,6 +18,7 @@ import {
   milestoneUpdateInputSchema,
   issueQuerySchema,
   issueUpdateInputSchema,
+  personalWorkBucketsQuerySchema,
   personalWorkQuerySchema,
   personalWorkSummaryQuerySchema,
   projectWorkSummariesQuerySchema,
@@ -31,6 +32,8 @@ import {
   workScenarioUpdateInputSchema,
   issueWorkflowMigrationInputSchema,
   simpleIssueAssignmentInputSchema,
+  setIssueParentInputSchema,
+  type SetIssueParentInput,
   type WorkScenarioView,
   type WorkScenarioUpdateInput,
   type IssueWorkflowMigrationInput,
@@ -57,6 +60,8 @@ import {
   type IssueUpdateInput,
   type IssueView,
   type NotificationView,
+  type PersonalWorkBucketsQuery,
+  type PersonalWorkBucketsView,
   type PersonalWorkItemView,
   type PersonalWorkQuery,
   type PersonalWorkQueryView,
@@ -96,7 +101,12 @@ import {
   type PlanBaselinePreviewInput,
   type PlanBaselineApproveInput,
   type PlanBaselineCompareInput,
+  type AccessCapability,
   type CodeConnectionList,
+  type CodeLinkPreview,
+  type CodeProjectRepositoryList,
+  type CodeCheckCandidateList,
+  type CodeCheckCandidatesInput,
   type CodeConnectionView,
   type CreateCodeConnectionInput,
   type DecideCodeReviewInput,
@@ -111,6 +121,7 @@ import {
   issuePrioritySchema,
   issueStageLabels,
   issueStatusSchema,
+  workWorkflowDefinitions,
   moveIssueStatusInputSchema,
   personalBoardPreferencesInputSchema,
   projectCardFieldsInputSchema,
@@ -143,6 +154,22 @@ import {
   type IssueTransitionOption,
   type IssueTransitionsView,
   type IssueStatusChangeView,
+  type IssueActivityView,
+  type IssueTimelineView,
+  type IssueDeliverablesView,
+  type DeliverableSlotCreateInput,
+  type DeliverableSlotUpdateInput,
+  type DeliverableSlotReorderInput,
+  type DeliverableSlotDeleteInput,
+  type ProjectDeliverableSlotView,
+  type StageGates,
+  type TransitionBlocker,
+  type TransitionBlockerItem,
+  type TransitionCheck,
+  type TransitionCheckQuery,
+  type TransitionCheckView,
+  gatedStages,
+  transitionCheckQuerySchema,
   type MoveIssueStatusInput,
   type ProjectStatusView,
   type StatusChangeVia,
@@ -152,6 +179,7 @@ import {
   flowMetricsQuerySchema,
   type FlowMetricsQuery,
   type FlowMetricsView,
+  type ProjectOverviewView,
   projectStatusRuleDeleteInputSchema,
   projectStatusRuleInputSchema,
   projectStatusRuleReorderInputSchema,
@@ -204,6 +232,24 @@ import {
   type Duty,
   type IssueRole,
   type ProjectRoleUpdateInput,
+  issueCancelReasonLabels,
+  issueCopyInputSchema,
+  issueFreezeInputSchema,
+  issueNudgeInputSchema,
+  issueUnfreezeInputSchema,
+  ISSUE_NUDGE_INTERVAL_HOURS,
+  type IssueCancellationInput,
+  type IssueCancelReason,
+  type IssueCopyInput,
+  type IssueCopyResult,
+  type IssueFreezeInput,
+  type IssueNudgeInput,
+  type IssueNudgeResult,
+  type IssueNudgeStatusView,
+  type IssueUnfreezeInput,
+  type IssueWatchView,
+  issueWatchRoles,
+  type IssueWatchRole,
 } from '@yfp/contracts';
 import {
   allocations,
@@ -214,6 +260,8 @@ import {
   issueCommitments,
   issueDependencies,
   issueStatusChanges,
+  issueNudges,
+  issueWatchers,
   issueFeatureHistories,
   issueFeatureHistoryLinks,
   issues,
@@ -240,21 +288,26 @@ import {
   runs,
   tenants,
   workIntakes,
+  commandActivities,
   type Runtime,
 } from '@yfp/database';
-import { and, asc, desc, eq, ilike, inArray, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, ilike, inArray, or, sql, type SQL } from 'drizzle-orm';
 import { DomainError } from './errors.js';
 import { recordDomainEvent } from './domain-events.js';
 import { advanceAuthorizationVersion } from './grants.js';
 import {
   assertModuleTransaction,
+  beforeCommit,
   captureModuleInvocationSource,
   moduleReadDatabase,
   tenantTransaction,
   readModuleAvailability,
   withTenantInvocation,
+  type ModuleTransaction,
 } from './tenant-transaction.js';
 import { computeFlowMetrics } from './flow-metrics.js';
+import { computeIssueTimeline } from './issue-timeline.js';
+import { bucketCalendar, bucketOf, calendarFor, compareBucketed, dueDateOf, emptyBucketCounts } from './personal-work-buckets.js';
 import type { NotificationEventInput } from './notification-events.js';
 import { requireModuleJob } from './module-jobs.js';
 import {
@@ -274,6 +327,7 @@ import type {
   NotificationTarget,
 } from './notification-source-owners.js';
 import { queryWorkAnalysis } from './work-analysis.js';
+import { queryProjectOverview, type ProjectOverviewDecisionReader } from './project-overview.js';
 import { previewPlanBaseline, approvePlanBaseline, listPlanBaselines, comparePlanBaseline, recordPlanChange } from './plan-baseline.js';
 import {
   checkCodeConnection as checkCodeConnectionCommand,
@@ -285,11 +339,19 @@ import {
   getCodeDecisionEvidence as getCodeDecisionEvidenceQuery,
   linkCodePull as linkCodePullCommand,
   listCodeConnections as listCodeConnectionsQuery,
+  listProjectCodeRepositories as listProjectCodeRepositoriesQuery,
+  listCodeCheckCandidates as listCodeCheckCandidatesQuery,
   refreshCodeReview as refreshCodeReviewCommand,
   refreshCodeReviewForCompletion,
   unlinkCodePull as unlinkCodePullCommand,
   updateCodeConnection as updateCodeConnectionCommand,
 } from './code-review.js';
+import {
+  createDeliverableSlot, deleteDeliverableSlot, deliverableBlocker, issueDeliverables, listDeliverableSlots, reorderDeliverableSlots,
+  restoreDeliverableSlot, updateDeliverableSlot,
+} from './deliverables.js';
+import { previewCodeLinks } from './code-links.js';
+import { assertIssueNotFrozen, assertIssuesNotFrozen } from './issue-guards.js';
 
 
 type Transaction = Parameters<Parameters<Runtime['db']['transaction']>[0]>[0];
@@ -312,6 +374,24 @@ type ProjectAuthorization = {
 export type WorkIssueAuthorizationAction = 'query' | 'single' | 'write' | 'reference' | 'history';
 
 type CapacityRecord = typeof capacityWindows.$inferSelect;
+
+/** The database guards the work item tree (migration 0094); its refusals become the errors people see. */
+function hierarchyError(error: unknown): DomainError | null {
+  const cause = (error as { cause?: { code?: string; constraint?: string } })?.cause ?? (error as { code?: string; constraint?: string });
+  if (cause?.code === '23514' && cause.constraint === 'issue_parent_cycle') {
+    return new DomainError(409, 'ISSUE_PARENT_CYCLE', '不能把工作项挂到它自己或它的子项下面');
+  }
+  if (cause?.code === '23514' && cause.constraint === 'issue_parent_depth') {
+    return new DomainError(409, 'ISSUE_PARENT_TOO_DEEP', '子项最多 3 层，挂上后会超过');
+  }
+  if (cause?.code === '23514' && cause.constraint === 'issue_parent_not_self') {
+    return new DomainError(409, 'ISSUE_PARENT_CYCLE', '不能把工作项挂到它自己下面');
+  }
+  if (cause?.code === '23503' && cause.constraint === 'issues_parent_fk') {
+    return new DomainError(409, 'ISSUE_PARENT_PROJECT_MISMATCH', '父项必须是同一项目中的工作项');
+  }
+  return null;
+}
 
 const proposalTtlMilliseconds = 24 * 60 * 60 * 1000;
 const capacityFreshnessMilliseconds = 14 * 24 * 60 * 60 * 1000;
@@ -376,7 +456,20 @@ const toIntakeView = (intake: typeof workIntakes.$inferSelect): IntakeView => ({
 
 type IssueScopeInput = Pick<IssueQuery,
   'mode' | 'includeDescendants' | 'status' | 'assigneeId' | 'assignmentStatus' | 'overdue' | 'kind' | 'priority' | 'search' | 'label'
-> & Partial<Pick<IssueQuery, 'schedule' | 'windowStart' | 'windowEnd' | 'statusId' | 'handlerId' | 'severity' | 'labelGroup'>>;
+> & Partial<Pick<IssueQuery, 'schedule' | 'windowStart' | 'windowEnd' | 'statusId' | 'handlerId' | 'severity' | 'labelGroup' | 'parentId' | 'hasChildren'
+  | 'creatorId' | 'moduleId' | 'milestoneId' | 'dateField' | 'dateFrom' | 'dateTo'>>;
+
+
+/** Order of a filtered set for `IssueQuery['sort']`, as SQL. */
+function issueOrder(sort: IssueQuery['sort']) {
+  switch (sort) {
+    case 'manual': return sql`${issues.rank} asc, ${issues.id} asc`;
+    case 'updated': return sql`${issues.updatedAt} desc, ${issues.id} desc`;
+    case 'priority': return sql`array_position(array['urgent','high','medium','low','none']::text[], ${issues.priority}) asc, ${issues.createdAt} desc, ${issues.id} desc`;
+    case 'due': return sql`coalesce(${issues.committedDueAt}::date, ${issues.targetDate}) asc nulls last, ${issues.createdAt} desc, ${issues.id} desc`;
+    default: return sql`${issues.createdAt} desc, ${issues.id} desc`;
+  }
+}
 
 type PersonalWorkScopeInput = Pick<PersonalWorkSummaryQuery, 'projectId' | 'relation' | 'focus' | 'search'> & {
   status?: PersonalWorkQuery['status'];
@@ -460,6 +553,27 @@ function drivesIssue(issue: Pick<IssueRecord, 'handlerId' | 'assigneeId'>, perso
 
 type HandoffPlan = { roles: Partial<Record<`${AppointedIssueRole}Id`, string>>; note: string | null; fields: Array<{ label: string; value: string }> | null };
 
+/** Where a transition takes the issue and what it carries, as `checkTransition` judges it. */
+export type TransitionTarget = {
+  status: TargetStatus;
+  /** The actor manages the project: a manager may accept work in review. */
+  manager: boolean;
+  /** What the move carries. Null leaves out the entry note, fields and handler, which the move's form asks for. */
+  input: { handoff?: HandoffInput; note?: string | null; via: StatusChangeVia } | null;
+  /** Judged on the code evidence stored now, without the refresh a completion makes first. */
+  storedEvidence?: boolean;
+};
+
+/** What a transition needs to know of the status it enters. */
+type TargetStatus = Pick<ProjectStatusRecord, 'id' | 'name' | 'stage' | 'handlerRole' | 'claimable' | 'requiresNote' | 'entryFields'>;
+
+const noGates: StageGates = { childrenClosed: false, linkedBugsClosed: false };
+
+/** The refusal of a transition whose conditions are not all met; the message names every one of them. */
+export function transitionBlockedError(blockers: TransitionBlocker[]): DomainError {
+  return new DomainError(409, 'TRANSITION_BLOCKED', blockers.map(blocker => blocker.message).join('；'), { blockers });
+}
+
 /** Roles a handoff can name a person for; the assignee comes from assignment and the creator from creation. */
 function appointedRole(role: IssueRole | null): AppointedIssueRole | null {
   return role && (appointedIssueRoles as readonly IssueRole[]).includes(role) ? role as AppointedIssueRole : null;
@@ -489,12 +603,33 @@ function severityFor(kind: IssueKind, requested: IssueSeverity | undefined, curr
 type StatusRuleFields = { trigger: StatusRuleTrigger; environment: string | null; fromStatusIds: string[]; toStatusId: string; requireAuthorAssignee: boolean };
 
 /** Finished work has nobody to hand it to. */
+/** A moment as Shanghai wall-clock time, `12月10日 14:05`, for messages. */
+function formatShanghaiTime(iso: string): string {
+  return new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date(iso));
+}
+
 function assertHandlerRoleFits(stage: IssueStatus, role: IssueRole | null): void {
   if (role && (stage === 'done' || stage === 'cancelled')) throw new DomainError(409, 'HANDLER_ROLE_CLOSED_STAGE', '已结束阶段的状态没有处理人');
 }
 
+/** Role capabilities as the access service resolves them; work only asks, it does not own them. */
+export type CapabilityReader = { hasCapability(actor: Actor, capability: AccessCapability, db?: Runtime['db'] | ModuleTransaction): Promise<boolean> };
+
+type IssueRoleField = 'ownerId' | 'assigneeId' | 'reviewerId' | 'testerId' | 'acceptorId' | 'releaserId' | 'handlerId';
+const issueRoleFields: Record<IssueWatchRole, IssueRoleField> = {
+  creator: 'ownerId', assignee: 'assigneeId', reviewer: 'reviewerId', tester: 'testerId', acceptor: 'acceptorId', releaser: 'releaserId', handler: 'handlerId',
+};
+/** Who holds `role` on the issue now. */
+function issueRoleHolder(issue: Pick<IssueRecord, IssueRoleField>, role: IssueWatchRole): string | null {
+  return issue[issueRoleFields[role]];
+}
+
 export class WorkService {
   private managementScanScheduler: ManagementEventScanScheduler | null = null;
+  /** Per transaction and issue, who has been sent a notice about it; their watch notice is left out. */
+  private readonly toldInTransaction = new WeakMap<Transaction, Map<string, Set<string>>>();
+  private capabilities: CapabilityReader | null = null;
+  private overviewDecisions: ProjectOverviewDecisionReader | null = null;
 
   constructor(
     private readonly runtime: Runtime,
@@ -503,6 +638,25 @@ export class WorkService {
 
   setManagementScanScheduler(scheduler: ManagementEventScanScheduler): void {
     this.managementScanScheduler = scheduler;
+  }
+
+  setCapabilityReader(reader: CapabilityReader): void {
+    this.capabilities = reader;
+  }
+
+  /** Where the project overview reads decision items from; without one, managers see that section as unavailable. */
+  setOverviewDecisionReader(reader: ProjectOverviewDecisionReader): void {
+    this.overviewDecisions = reader;
+  }
+
+  /** The project at a glance; see `queryProjectOverview`. */
+  projectOverview(actor: Actor, projectId: string, now?: Date): Promise<ProjectOverviewView> {
+    return queryProjectOverview(this.runtime, this, this.overviewDecisions, actor, projectId, now);
+  }
+
+  /** Whether the actor holds the role capability; false until the access service is wired in. */
+  hasCapability(actor: Actor, capability: AccessCapability, db?: Runtime['db'] | ModuleTransaction): Promise<boolean> {
+    return this.capabilities ? this.capabilities.hasCapability(actor, capability, db) : Promise.resolve(false);
   }
 
   withCommand<T>(actor: Actor, action: string, command: () => Promise<T>): Promise<T> {
@@ -531,6 +685,19 @@ export class WorkService {
 
   listCodeConnections(actor: Actor, projectId: string): Promise<CodeConnectionList> {
     return listCodeConnectionsQuery(this.runtime, this, actor, projectId);
+  }
+
+  /** Cards for code platform addresses, read through connections the person may read. */
+  previewCodeLinks(actor: Actor, input: unknown): Promise<CodeLinkPreview[]> {
+    return previewCodeLinks(this.runtime, this, actor, input);
+  }
+
+  listProjectCodeRepositories(actor: Actor, projectId: string, instanceId: string, search: string): Promise<CodeProjectRepositoryList> {
+    return listProjectCodeRepositoriesQuery(this.runtime, this, actor, projectId, instanceId, search);
+  }
+
+  listCodeCheckCandidates(actor: Actor, projectId: string, input: CodeCheckCandidatesInput): Promise<CodeCheckCandidateList> {
+    return listCodeCheckCandidatesQuery(this.runtime, this, actor, projectId, input);
   }
 
   createCodeConnection(actor: Actor, projectId: string, input: CreateCodeConnectionInput): Promise<CodeConnectionView> {
@@ -676,7 +843,7 @@ export class WorkService {
       action === 'respond_assignment'
       && (requestedIds.length !== 1 || issue.assigneeId !== requestedIds[0] || issue.assignmentStatus !== 'pending_ack')
     ) {
-      throw new DomainError(409, 'ASSIGNMENT_NOTIFICATION_TARGET_INVALID', '待确认任务通知只能发送给当前唯一待确认负责人。');
+      throw new DomainError(409, 'ASSIGNMENT_NOTIFICATION_TARGET_INVALID', '待确认工作项通知只能发送给当前唯一待确认负责人。');
     }
     if (
       action === 'accept_review'
@@ -709,7 +876,7 @@ export class WorkService {
       return { source, objectPath: `/tasks/${issue.id}`, persons, bindings: [] };
     }
     if (input.action === 'respond_assignment') {
-      throw new DomainError(409, 'ASSIGNMENT_NOTIFICATION_TARGET_INVALID', '任务确认卡不能发送到项目群。');
+      throw new DomainError(409, 'ASSIGNMENT_NOTIFICATION_TARGET_INVALID', '工作项确认卡不能发送到项目群。');
     }
     const bindingIds = [...new Set(input.bindingIds)];
     const bindings = await tx.select({ id: projectChatBindings.id, name: feishuChats.name }).from(projectChatBindings)
@@ -1125,9 +1292,8 @@ export class WorkService {
   }
 
   async listIssues(actor: Actor, projectId: string): Promise<IssueView[]> {
-    const authorization = await this.requireProject(actor, projectId);
     const result = await this.queryIssues(actor, projectId, {
-      mode: authorization.membership.role === 'manager' ? 'project' : 'personal',
+      mode: 'project',
       includeDescendants: false,
       status: [],
       page: 1,
@@ -1141,9 +1307,11 @@ export class WorkService {
     const resolved = await this.resolveIssueScope(actor, projectId, parsed);
     const [[count], rows] = await Promise.all([
       moduleReadDatabase(this.runtime).select({ total: sql<number>`count(*)` }).from(issues).where(resolved.predicate),
-      moduleReadDatabase(this.runtime).select().from(issues).where(resolved.predicate)
-        .orderBy(...parsed.sort === 'manual' ? [asc(issues.rank), asc(issues.id)] : [desc(issues.createdAt), desc(issues.id)])
-        .limit(parsed.pageSize).offset((parsed.page - 1) * parsed.pageSize),
+      parsed.nested
+        ? this.nestedIssuePage(resolved.predicate, parsed)
+        : moduleReadDatabase(this.runtime).select().from(issues).where(resolved.predicate)
+          .orderBy(issueOrder(parsed.sort))
+          .limit(parsed.pageSize).offset((parsed.page - 1) * parsed.pageSize),
     ]);
     const visibleProjectIds = await this.authorizedProjectIds(actor);
     return {
@@ -1153,6 +1321,99 @@ export class WorkService {
       total: Number(count?.total ?? 0),
       items: await this.toIssueViews(actor, rows, visibleProjectIds),
     };
+  }
+
+  /**
+   * One page of work across several projects, all of each read; the caller has settled that the reader is a member
+   * of each now. `fixedIssueIds` limits the set to those items.
+   */
+  async queryIssuesInProjects(
+    actor: Actor, projectIds: string[], input: Partial<IssueQuery>, fixedIssueIds?: string[],
+  ): Promise<{ total: number; items: IssueView[] }> {
+    const parsed = issueQuerySchema.parse(input);
+    if (projectIds.length === 0 || fixedIssueIds?.length === 0) return { total: 0, items: [] };
+    const predicate = and(
+      this.issuePredicate(actor, projectIds, parsed),
+      fixedIssueIds ? inArray(issues.id, fixedIssueIds) : undefined,
+    )!;
+    const db = moduleReadDatabase(this.runtime);
+    const [[count], rows] = await Promise.all([
+      db.select({ total: sql<number>`count(*)` }).from(issues).where(predicate),
+      parsed.nested
+        ? this.nestedIssuePage(predicate, parsed)
+        : db.select().from(issues).where(predicate).orderBy(issueOrder(parsed.sort))
+          .limit(parsed.pageSize).offset((parsed.page - 1) * parsed.pageSize),
+    ]);
+    return { total: Number(count?.total ?? 0), items: await this.toIssueViews(actor, rows, await this.authorizedProjectIds(actor)) };
+  }
+
+  /**
+   * Whether one work item is among what a query over these projects finds: the query's filters plus the item's id, so
+   * a view condition costs one count instead of reading the view's results. The caller settles the reader's right.
+   */
+  async issueMatchesQuery(actor: Actor, projectIds: string[], input: Partial<IssueQuery>, issueId: string, fixedIssueIds?: string[]): Promise<boolean> {
+    if (projectIds.length === 0 || (fixedIssueIds && !fixedIssueIds.includes(issueId))) return false;
+    const parsed = issueQuerySchema.parse(input);
+    const [row] = await moduleReadDatabase(this.runtime).select({ total: sql<number>`count(*)` }).from(issues)
+      .where(and(this.issuePredicate(actor, projectIds, parsed), eq(issues.id, issueId)));
+    return Number(row?.total ?? 0) > 0;
+  }
+
+  /**
+   * Whom the project's default handler rules name for a role of the work item: rules of the item's own status first,
+   * then of the other statuses that role handles, in workflow order; null when none names someone who holds the duty.
+   */
+  async defaultRolePerson(actor: Actor, issueId: string, role: AppointedIssueRole): Promise<string | null> {
+    const issue = await this.getIssue(actor, issueId);
+    const db = moduleReadDatabase(this.runtime);
+    const [record] = await db.select().from(issues).where(and(eq(issues.tenantId, actor.tenantId), eq(issues.id, issue.id)));
+    if (!record) return null;
+    const statuses = await db.select({ id: projectStatuses.id }).from(projectStatuses).where(and(
+      eq(projectStatuses.tenantId, actor.tenantId), eq(projectStatuses.projectId, record.projectId), eq(projectStatuses.handlerRole, role),
+      eq(projectStatuses.archived, false),
+    )).orderBy(asc(projectStatuses.position));
+    const ordered = [...statuses.filter(status => status.id === record.statusId), ...statuses.filter(status => status.id !== record.statusId)];
+    for (const status of ordered) {
+      const person = await this.defaultHandler(db, record, status.id, role);
+      if (person) return person;
+    }
+    return null;
+  }
+
+  /** The source projects and, with `includeChildren`, every project below them. */
+  async expandProjectIds(actor: Actor, projectIds: string[], includeChildren: boolean): Promise<string[]> {
+    if (!includeChildren) return [...new Set(projectIds)];
+    const result = new Set<string>();
+    for (const projectId of projectIds) {
+      for (const id of await this.subtreeProjectIds(actor.tenantId, projectId, moduleReadDatabase(this.runtime))) result.add(id);
+    }
+    return [...result];
+  }
+
+  /**
+   * One page of the filtered set with children right after their parent. Siblings keep the set's order: each item's
+   * position in that order is appended to its parent's path, and the page is cut from the paths in order.
+   */
+  private async nestedIssuePage(predicate: SQL | undefined, query: Pick<IssueQuery, 'sort' | 'page' | 'pageSize'>): Promise<IssueRecord[]> {
+    const db = moduleReadDatabase(this.runtime);
+    const order = issueOrder(query.sort);
+    const page = await db.execute<{ id: string }>(sql`
+      with recursive filtered as (
+        select ${issues.id} as id, ${issues.parentId} as parent_id, row_number() over (order by ${order}) as ord
+        from ${issues} where ${predicate}
+      ), tree(id, path) as (
+        select f.id, array[f.ord] from filtered f
+        where f.parent_id is null or not exists (select 1 from filtered p where p.id = f.parent_id)
+        union all
+        select c.id, t.path || c.ord from filtered c join tree t on c.parent_id = t.id where cardinality(t.path) < 3
+      )
+      select id from tree order by path limit ${query.pageSize} offset ${(query.page - 1) * query.pageSize}
+    `);
+    const ids = page.rows.map(row => row.id);
+    if (ids.length === 0) return [];
+    const rows = await db.select().from(issues).where(inArray(issues.id, ids));
+    const byId = new Map(rows.map(row => [row.id, row]));
+    return ids.map(id => byId.get(id)).filter((row): row is IssueRecord => row !== undefined);
   }
 
   async summarizeIssues(actor: Actor, projectId: string, input: Partial<WorkSummaryQuery>): Promise<WorkSummaryView> {
@@ -1272,44 +1533,113 @@ export class WorkService {
     };
   }
 
+  /**
+   * The person's open work (the same relations as 我的工作, so including what they handle now) sorted into one bucket
+   * each by its due date, read in the organization's time zone (projects carry none of their own), with whether it is
+   * blocked and by which unfinished hard predecessors.
+   */
+  async personalWorkBuckets(
+    actor: Actor, input: Partial<PersonalWorkBucketsQuery>, at: { now?: Date; today?: string } = {},
+  ): Promise<PersonalWorkBucketsView> {
+    const now = at.now ?? new Date();
+    const parsed = personalWorkBucketsQuerySchema.parse(input);
+    const resolved = await this.resolvePersonalWorkScope(actor, { ...parsed, relation: 'all', focus: 'all', status: ['triage', 'backlog', 'planned', 'active', 'review'] });
+    const db = moduleReadDatabase(this.runtime);
+    const [rows, [tenant]] = await Promise.all([
+      db.select({
+        id: issues.id, committedDueAt: issues.committedDueAt, targetDate: issues.targetDate, blockedReason: issues.blockedReason,
+        handlerId: issues.handlerId, assigneeId: issues.assigneeId, assignmentStatus: issues.assignmentStatus,
+        priority: issues.priority, updatedAt: issues.updatedAt,
+      }).from(issues).where(resolved.predicate),
+      db.select({ timezone: tenants.timezone }).from(tenants).where(eq(tenants.id, actor.tenantId)),
+    ]);
+    const timeZone = tenant?.timezone ?? 'Asia/Shanghai';
+    // A caller that already knows the local day (the morning digest) passes it, so the buckets match the day it is for.
+    const calendar = at.today ? calendarFor(at.today, timeZone) : bucketCalendar(now, timeZone);
+    const predecessorRows = rows.length === 0 ? [] : await db.select({
+      issueId: issueDependencies.issueId, id: issues.id, key: issues.key, title: issues.title, projectId: issues.projectId,
+      status: issues.status, statusId: issues.statusId, handlerId: issues.handlerId,
+    }).from(issueDependencies)
+      .innerJoin(issues, and(eq(issues.tenantId, issueDependencies.tenantId), eq(issues.id, issueDependencies.dependsOnIssueId)))
+      .where(and(
+        eq(issueDependencies.tenantId, actor.tenantId), inArray(issueDependencies.issueId, rows.map(row => row.id)),
+        eq(issueDependencies.kind, 'blocks'), sql`${issues.status} <> 'done'`,
+      ));
+    const predecessorsOf = new Map<string, typeof predecessorRows>();
+    for (const row of predecessorRows) predecessorsOf.set(row.issueId, [...predecessorsOf.get(row.issueId) ?? [], row]);
+    const counts = { ...emptyBucketCounts(), total: rows.length, pendingConfirmation: 0, handling: 0, blocked: 0 };
+    const sorted = rows.map(row => {
+      const dueDate = dueDateOf(row, calendar.timeZone);
+      const bucket = bucketOf(dueDate, calendar);
+      const blocked = Boolean(row.blockedReason) || predecessorsOf.has(row.id);
+      counts[bucket] += 1;
+      if (blocked) counts.blocked += 1;
+      if (row.handlerId === actor.personId) counts.handling += 1;
+      if (row.assigneeId === actor.personId && row.assignmentStatus === 'pending_ack') counts.pendingConfirmation += 1;
+      return { ...row, dueDate, bucket, blocked };
+    }).sort(compareBucketed);
+    const selected = sorted.filter(row => !parsed.bucket || row.bucket === parsed.bucket);
+    const shown = selected.slice(0, parsed.limit);
+    const records = shown.length === 0 ? [] : await db.select().from(issues)
+      .where(and(eq(issues.tenantId, actor.tenantId), inArray(issues.id, shown.map(row => row.id))));
+    const recordOf = new Map(records.map(record => [record.id, record]));
+    const ordered = shown.map(row => recordOf.get(row.id)).filter((record): record is IssueRecord => record !== undefined);
+    const views = await this.toPersonalWorkItemViews(actor, ordered, resolved.visibleProjectIds);
+    // Predecessors the person may not read are only counted, as on the detail page.
+    const visible = new Set(resolved.visibleProjectIds);
+    const shownPredecessors = predecessorRows.filter(row => visible.has(row.projectId) && shown.some(item => item.id === row.issueId));
+    const statusIds = [...new Set(shownPredecessors.map(row => row.statusId))];
+    const handlerIds = [...new Set(shownPredecessors.map(row => row.handlerId).filter((id): id is string => id !== null))];
+    const [statusNames, handlerNames] = await Promise.all([
+      statusIds.length ? db.select({ id: projectStatuses.id, name: projectStatuses.name }).from(projectStatuses)
+        .where(and(eq(projectStatuses.tenantId, actor.tenantId), inArray(projectStatuses.id, statusIds))) : Promise.resolve([]),
+      handlerIds.length ? db.select({ id: people.id, name: people.name }).from(people)
+        .where(and(eq(people.tenantId, actor.tenantId), inArray(people.id, handlerIds))) : Promise.resolve([]),
+    ]);
+    const statusName = new Map(statusNames.map(row => [row.id, row.name]));
+    const handlerName = new Map(handlerNames.map(row => [row.id, row.name]));
+    const shownById = new Map(shown.map(row => [row.id, row]));
+    return {
+      asOf: now.toISOString(),
+      today: calendar.today, weekEnd: calendar.weekEnd, timeZone: calendar.timeZone,
+      filters: parsed,
+      counts,
+      items: views.map(view => {
+        const row = shownById.get(view.id)!;
+        const all = predecessorsOf.get(view.id) ?? [];
+        const predecessors = all.filter(predecessor => visible.has(predecessor.projectId)).map(predecessor => ({
+          id: predecessor.id, key: predecessor.key, title: predecessor.title, projectId: predecessor.projectId, status: predecessor.status,
+          statusName: statusName.get(predecessor.statusId) ?? '', handlerId: predecessor.handlerId,
+          handlerName: predecessor.handlerId ? handlerName.get(predecessor.handlerId) ?? null : null,
+        }));
+        return { ...view, bucket: row.bucket, dueDate: row.dueDate, blocked: row.blocked, predecessors, hiddenPredecessors: all.length - predecessors.length };
+      }),
+      truncated: selected.length > shown.length,
+    };
+  }
+
   async projectWorkSummaries(actor: Actor, projectIds: string[]): Promise<ProjectWorkSummariesView> {
     const parsed = projectWorkSummariesQuerySchema.parse({ projectIds });
     const visibleProjects = new Map<string, ProjectView>();
     for (const project of await this.listProjects(actor)) visibleProjects.set(project.id, project);
-    const scopes: Array<{ projectId: string; scope: 'project' | 'personal' }> = [];
-    const projectScopeIds: string[] = [];
-    const personalScopeIds: string[] = [];
     for (const projectId of parsed.projectIds) {
-      const project = visibleProjects.get(projectId);
-      if (!project) throw new DomainError(403, 'PROJECT_SCOPE_DENIED', '请求的项目范围无效或无权访问');
-      const scope = project.role === 'manager' ? 'project' : 'personal';
-      scopes.push({ projectId, scope });
-      if (scope === 'project') projectScopeIds.push(projectId);
-      else personalScopeIds.push(projectId);
+      if (!visibleProjects.has(projectId)) throw new DomainError(403, 'PROJECT_SCOPE_DENIED', '请求的项目范围无效或无权访问');
     }
-    const scopePredicate = projectScopeIds.length > 0
-      ? personalScopeIds.length > 0
-        ? or(
-          inArray(issues.projectId, projectScopeIds),
-          and(inArray(issues.projectId, personalScopeIds), eq(issues.assigneeId, actor.personId)),
-        )
-        : inArray(issues.projectId, projectScopeIds)
-      : and(inArray(issues.projectId, personalScopeIds), eq(issues.assigneeId, actor.personId));
     const asOf = new Date().toISOString();
     const rows = await moduleReadDatabase(this.runtime).select({
       projectId: issues.projectId,
       open: sql<number>`count(*) filter (where ${issues.status} not in ('done', 'cancelled'))`,
       active: sql<number>`count(*) filter (where ${issues.status} = 'active')`,
       overdue: sql<number>`count(*) filter (where ${issues.status} not in ('done', 'cancelled') and ${issues.committedDueAt} < ${asOf})`,
-    }).from(issues).where(and(eq(issues.tenantId, actor.tenantId), scopePredicate)).groupBy(issues.projectId);
+    }).from(issues).where(and(eq(issues.tenantId, actor.tenantId), inArray(issues.projectId, parsed.projectIds))).groupBy(issues.projectId);
     const countsByProjectId = new Map<string, (typeof rows)[number]>();
     for (const row of rows) countsByProjectId.set(row.projectId, row);
     return {
       asOf,
-      items: scopes.map(scope => {
-        const counts = countsByProjectId.get(scope.projectId);
+      items: parsed.projectIds.map(projectId => {
+        const counts = countsByProjectId.get(projectId);
         return {
-          ...scope,
+          projectId,
           open: Number(counts?.open ?? 0),
           active: Number(counts?.active ?? 0),
           overdue: Number(counts?.overdue ?? 0),
@@ -1322,9 +1652,6 @@ export class WorkService {
     const authorization = await this.requireProject(actor, projectId);
     if (input.includeDescendants && !authorization.canManageDescendants) {
       throw new DomainError(403, 'DESCENDANT_SCOPE_DENIED', '仅显式获授子项目管理范围的负责人可以汇总后代项目');
-    }
-    if (input.mode === 'project' && authorization.membership.role !== 'manager') {
-      throw new DomainError(403, 'MANAGER_ROLE_REQUIRED', '项目范围仅向项目负责人开放；请使用个人范围');
     }
     const projectIds = input.includeDescendants
       ? await this.subtreeProjectIds(actor.tenantId, projectId, moduleReadDatabase(this.runtime))
@@ -1430,6 +1757,7 @@ export class WorkService {
     return and(
       eq(issues.tenantId, actor.tenantId),
       inArray(issues.projectId, projectIds),
+      // `personal` is the "mine" filter: work the reader is the assignee of. Every member reads all of the project.
       input.mode === 'personal' ? eq(issues.assigneeId, actor.personId) : undefined,
       input.status.length > 0 ? inArray(issues.status, input.status) : undefined,
       input.statusId?.length ? inArray(issues.statusId, input.statusId) : undefined,
@@ -1450,7 +1778,35 @@ export class WorkService {
           and lower(${projectLabels.name}) in (select lower(label) from unnest(${issues.labels}) as label)
       )` : undefined,
       input.search ? this.issueSearch(input.search) : undefined,
+      input.parentId ? eq(issues.parentId, input.parentId) : undefined,
+      input.creatorId ? eq(issues.ownerId, input.creatorId) : undefined,
+      input.moduleId ? eq(issues.moduleId, input.moduleId) : undefined,
+      input.milestoneId ? eq(issues.milestoneId, input.milestoneId) : undefined,
+      input.dateField ? this.issueDatePredicate(input.dateField, input.dateFrom, input.dateTo) : undefined,
+      input.hasChildren === undefined ? undefined : input.hasChildren
+        ? sql`exists (select 1 from issues child where child.tenant_id = ${issues.tenantId} and child.parent_id = ${issues.id})`
+        : sql`not exists (select 1 from issues child where child.tenant_id = ${issues.tenantId} and child.parent_id = ${issues.id})`,
       schedulePredicate,
+    );
+  }
+
+  /** The item's date within `from`–`to`, both inclusive; timestamps count by their Shanghai calendar day. */
+  private issueDatePredicate(field: NonNullable<IssueQuery['dateField']>, from: string | undefined, to: string | undefined) {
+    if (field === 'planned') {
+      return and(
+        sql`${issues.plannedStart} is not null and ${issues.plannedEnd} is not null`,
+        to ? sql`${issues.plannedStart} <= ${to}::date` : undefined,
+        from ? sql`${issues.plannedEnd} >= ${from}::date` : undefined,
+      );
+    }
+    const value = field === 'created' ? sql`(${issues.createdAt} at time zone 'Asia/Shanghai')::date`
+      : field === 'updated' ? sql`(${issues.updatedAt} at time zone 'Asia/Shanghai')::date`
+        : field === 'committed' ? sql`(${issues.committedDueAt} at time zone 'Asia/Shanghai')::date`
+          : sql`${issues.targetDate}`;
+    return and(
+      sql`${value} is not null`,
+      from ? sql`${value} >= ${from}::date` : undefined,
+      to ? sql`${value} <= ${to}::date` : undefined,
     );
   }
 
@@ -1472,7 +1828,7 @@ export class WorkService {
       eq(issues.tenantId, actor.tenantId),
       eq(issues.id, issueId),
     ));
-    if (!issue) throw new DomainError(404, 'ISSUE_NOT_FOUND', '任务不存在');
+    if (!issue) throw new DomainError(404, 'ISSUE_NOT_FOUND', '工作项不存在');
     await this.requireProject(actor, issue.projectId);
     const views = await this.toIssueViews(actor, [issue], await this.authorizedProjectIds(actor));
     return views[0]!;
@@ -1876,15 +2232,25 @@ export class WorkService {
   async createIssue(actor: Actor, projectId: string, input: IssueInput): Promise<IssueView> {
     const parsed = issueInputSchema.parse(input);
     const created = await tenantTransaction(this.runtime, actor, 'work', 'work.create_issue', async tx => {
-      const authorization = await this.requireWritableProject(actor, projectId, true, tx);
+      const authorization = await this.requireWritableProject(actor, projectId, false, tx);
       const workflow = this.captureIssueWorkflow(authorization.project, parsed.scenarioVersion);
+      const manager = authorization.membership.role === 'manager';
+      const stage = await this.creationStage(tx, actor.tenantId, projectId, workflow, parsed.stage, manager);
+      if (!manager && appointedIssueRoles.some(role => parsed[`${role}Id`] !== null && parsed[`${role}Id`] !== actor.personId)) {
+        throw new DomainError(403, 'ISSUE_CREATE_ASSIGNMENT_RESTRICTED', '项目成员新建工作项时，评审、测试、验收、发布等角色只能填自己或留空；由谁来做由项目负责人安排');
+      }
       await this.assertPriorityEnabled(tx, actor.tenantId, projectId, parsed.priority);
       await this.assertKindEnabled(tx, actor.tenantId, projectId, parsed.kind);
       const module = parsed.moduleId ? await this.requireActiveModule(tx, actor.tenantId, projectId, parsed.moduleId) : null;
       const reviewerId = parsed.reviewerId ?? module?.reviewerId ?? null;
       await this.assertIssueRolesEligible(tx, actor.tenantId, projectId, { ...parsed, reviewerId });
       if (parsed.milestoneId) await this.requireOpenMilestone(tx, actor.tenantId, projectId, parsed.milestoneId);
+      if (parsed.parentId) {
+        await this.lockIssueTree(tx, actor.tenantId, projectId);
+        await this.requireParentCandidate(tx, actor.tenantId, projectId, parsed.parentId);
+      }
       const [issue] = await tx.insert(issues).values({
+        parentId: parsed.parentId,
         moduleId: module?.id ?? null,
         milestoneId: parsed.milestoneId,
         labels: await this.resolveLabels(tx, actor.tenantId, projectId, parsed.labels, []),
@@ -1892,11 +2258,11 @@ export class WorkService {
         title: parsed.title, body: parsed.body, acceptance: parsed.acceptance, ownerId: actor.personId, priority: parsed.priority, kind: parsed.kind,
         severity: severityFor(parsed.kind, parsed.severity, null),
         estimateHours: parsed.estimateHours, targetDate: parsed.targetDate, reviewerId, testerId: parsed.testerId, acceptorId: parsed.acceptorId,
-        releaserId: parsed.releaserId, status: 'backlog', assigneeId: null, assignmentStatus: null,
+        releaserId: parsed.releaserId, status: stage, assigneeId: null, assignmentStatus: null,
         workflow,
-      }).returning();
+      }).returning().catch(error => { throw hierarchyError(error) ?? error; });
       await this.recordStatusChange(tx, actor, null, issue!);
-      await this.audit(tx, actor, 'issue.created', issue.id, { projectId });
+      await this.audit(tx, actor, 'issue.created', issue!.id, { projectId, stage, ...(parsed.parentId ? { parentId: parsed.parentId } : {}) });
       return (await this.toIssueViews(actor, [issue], await this.authorizedProjectIds(actor), tx))[0]!;
     });
     await this.requestManagementScan(actor, projectId, `issue:${created.id}:created:${created.rowVersion}`);
@@ -1909,14 +2275,11 @@ export class WorkService {
       const [issue] = await tx.select().from(issues).where(and(
         eq(issues.tenantId, actor.tenantId), eq(issues.id, issueId),
       )).for('update');
-      if (!issue) throw new DomainError(404, 'ISSUE_NOT_FOUND', '任务不存在');
+      if (!issue) throw new DomainError(404, 'ISSUE_NOT_FOUND', '工作项不存在');
       await this.requireWritableProject(actor, issue.projectId, true, tx);
-      if (issue.rowVersion !== parsed.version) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
-      await this.assertIssueRolesEligible(tx, actor.tenantId, issue.projectId, parsed);
-      if (parsed.priority && parsed.priority !== issue.priority) await this.assertPriorityEnabled(tx, actor.tenantId, issue.projectId, parsed.priority);
-      if (parsed.kind && parsed.kind !== issue.kind) await this.assertKindEnabled(tx, actor.tenantId, issue.projectId, parsed.kind);
-      if (parsed.moduleId && parsed.moduleId !== issue.moduleId) await this.requireActiveModule(tx, actor.tenantId, issue.projectId, parsed.moduleId);
-      if (parsed.milestoneId && parsed.milestoneId !== issue.milestoneId) await this.requireOpenMilestone(tx, actor.tenantId, issue.projectId, parsed.milestoneId);
+      assertIssueNotFrozen(issue);
+      if (issue.rowVersion !== parsed.version) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '工作项已被其他操作更新，请刷新后重试');
+      await this.assertIssueValuesAllowed(tx, actor, issue, parsed);
       const [updated] = await tx.update(issues).set({
         moduleId: parsed.moduleId === undefined ? issue.moduleId : parsed.moduleId,
         milestoneId: parsed.milestoneId === undefined ? issue.milestoneId : parsed.milestoneId,
@@ -1932,7 +2295,7 @@ export class WorkService {
         releaserId: parsed.releaserId === undefined ? issue.releaserId : parsed.releaserId,
         rowVersion: sql`${issues.rowVersion} + 1`, updatedAt: new Date().toISOString(),
       }).where(and(eq(issues.tenantId, actor.tenantId), eq(issues.id, issueId), eq(issues.rowVersion, parsed.version))).returning();
-      if (!updated) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
+      if (!updated) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '工作项已被其他操作更新，请刷新后重试');
       await this.audit(tx, actor, 'issue.updated', issueId, { version: parsed.version });
       if (updated.priority === 'urgent' && issue.priority !== 'urgent' && updated.assigneeId && updated.assigneeId !== actor.personId) {
         await this.enqueueNotification(tx, {
@@ -1950,65 +2313,193 @@ export class WorkService {
     return updatedIssue;
   }
 
+  /** Whether the changed values are allowed now, as `updateIssue` checks them before writing. */
+  private async assertIssueValuesAllowed(tx: Transaction, actor: Actor, issue: IssueRecord, parsed: IssueUpdateInput): Promise<void> {
+    await this.assertIssueRolesEligible(tx, actor.tenantId, issue.projectId, parsed);
+    if (parsed.priority && parsed.priority !== issue.priority) await this.assertPriorityEnabled(tx, actor.tenantId, issue.projectId, parsed.priority);
+    if (parsed.kind && parsed.kind !== issue.kind) await this.assertKindEnabled(tx, actor.tenantId, issue.projectId, parsed.kind);
+    if (parsed.moduleId && parsed.moduleId !== issue.moduleId) await this.requireActiveModule(tx, actor.tenantId, issue.projectId, parsed.moduleId);
+    if (parsed.milestoneId && parsed.milestoneId !== issue.milestoneId) await this.requireOpenMilestone(tx, actor.tenantId, issue.projectId, parsed.milestoneId);
+  }
+
+  /**
+   * Throws what `updateIssue` would refuse the change for (who may make it, and its values), without the version check.
+   * Adding a free label writes it to the project's library, so callers that must change nothing run this in a
+   * transaction they roll back (an automation dry run does).
+   */
+  async checkIssueUpdate(actor: Actor, issueId: string, input: Omit<IssueUpdateInput, 'version'>): Promise<void> {
+    const parsed = issueUpdateInputSchema.parse({ ...input, version: 1 });
+    await tenantTransaction(this.runtime, actor, 'work', 'work.check_issue_update', async tx => {
+      const [issue] = await tx.select().from(issues).where(and(eq(issues.tenantId, actor.tenantId), eq(issues.id, issueId)));
+      if (!issue) throw new DomainError(404, 'ISSUE_NOT_FOUND', '工作项不存在');
+      await this.requireWritableProject(actor, issue.projectId, true, tx);
+      assertIssueNotFrozen(issue);
+      await this.assertIssueValuesAllowed(tx, actor, issue, parsed);
+      if (parsed.labels) await this.resolveLabels(tx, actor.tenantId, issue.projectId, parsed.labels, issue.labels);
+    });
+  }
+
+  /**
+   * Puts an issue under another one of its project, or with `parentId: null` takes it out from under its parent. Who
+   * may do it is who may edit the issue. The database keeps the tree within three levels and free of cycles.
+   */
+  async setParent(actor: Actor, issueId: string, input: SetIssueParentInput): Promise<IssueView> {
+    const parsed = setIssueParentInputSchema.parse(input);
+    const moved = await tenantTransaction(this.runtime, actor, 'work', 'work.set_parent', async tx => {
+      const [located] = await tx.select({ projectId: issues.projectId }).from(issues).where(and(eq(issues.tenantId, actor.tenantId), eq(issues.id, issueId)));
+      if (!located) throw new DomainError(404, 'ISSUE_NOT_FOUND', '工作项不存在');
+      await this.lockIssueTree(tx, actor.tenantId, located.projectId);
+      const issue = await this.lockIssue(tx, actor.tenantId, issueId);
+      await this.requireWritableProject(actor, issue.projectId, true, tx);
+      if (issue.rowVersion !== parsed.version) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '工作项已被其他操作更新，请刷新后重试');
+      if (parsed.parentId === issue.parentId) return (await this.toIssueViews(actor, [issue], await this.authorizedProjectIds(actor), tx))[0]!;
+      if (parsed.parentId) await this.requireParentCandidate(tx, actor.tenantId, issue.projectId, parsed.parentId);
+      // Taking an item from under a frozen parent changes the parent's children too.
+      if (issue.parentId) await assertIssuesNotFrozen(tx, actor.tenantId, [issue.parentId]);
+      const [updated] = await tx.update(issues).set({
+        parentId: parsed.parentId, rowVersion: sql`${issues.rowVersion} + 1`, updatedAt: new Date().toISOString(),
+      }).where(and(eq(issues.tenantId, actor.tenantId), eq(issues.id, issueId), eq(issues.rowVersion, parsed.version)))
+        .returning().catch(error => { throw hierarchyError(error) ?? error; });
+      if (!updated) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '工作项已被其他操作更新，请刷新后重试');
+      await this.audit(tx, actor, 'issue.parent_set', issueId, { from: issue.parentId, to: parsed.parentId, version: parsed.version });
+      return (await this.toIssueViews(actor, [updated], await this.authorizedProjectIds(actor), tx))[0]!;
+    });
+    await this.requestManagementScan(actor, moved.projectId, `issue:${moved.id}:parent:${moved.rowVersion}`);
+    return moved;
+  }
+
+  /** The direct children of an issue in the order they were created; whoever can read the issue can read them. */
+  async listChildren(actor: Actor, issueId: string): Promise<IssueView[]> {
+    const parent = await this.getIssue(actor, issueId);
+    const rows = await moduleReadDatabase(this.runtime).select().from(issues)
+      .where(and(eq(issues.tenantId, actor.tenantId), eq(issues.projectId, parent.projectId), eq(issues.parentId, issueId)))
+      .orderBy(asc(issues.number)).limit(200);
+    return this.toIssueViews(actor, rows, await this.authorizedProjectIds(actor));
+  }
+
+  /**
+   * Issues of a project by display key, each with how many levels it already sits at (1 for a top-level item), for
+   * imports that name a parent.
+   */
+  async issueLevelsByKey(actor: Actor, projectId: string, keys: string[]): Promise<Map<string, { id: string; level: number }>> {
+    await this.requireProject(actor, projectId);
+    const wanted = [...new Set(keys.map(key => key.trim().toUpperCase()).filter(Boolean))];
+    if (wanted.length === 0) return new Map();
+    const db = moduleReadDatabase(this.runtime);
+    const rows = await db.execute<{ key: string; id: string; level: number }>(sql`
+      with recursive found as (
+        select id, upper(key) as key, parent_id from issues
+        where tenant_id = ${actor.tenantId} and project_id = ${projectId} and upper(key) in (${sql.join(wanted.map(key => sql`${key}`), sql`, `)})
+      ), up(key, id, parent_id, level) as (
+        select key, id, parent_id, 1 from found
+        union all
+        select up.key, up.id, i.parent_id, up.level + 1 from up join issues i on i.tenant_id = ${actor.tenantId} and i.id = up.parent_id
+        where up.level < 4
+      )
+      select key, id, max(level)::int as level from up group by key, id
+    `);
+    return new Map(rows.rows.map(row => [row.key, { id: row.id, level: Number(row.level) }]));
+  }
+
+  /**
+   * The lock the tree guard (migration 0094) takes, taken before any row lock: two moves that each hold one of the
+   * rows the other needs would otherwise deadlock instead of one of them being refused.
+   */
+  private async lockIssueTree(tx: Transaction, tenantId: string, projectId: string): Promise<void> {
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`issue_tree:${tenantId}:${projectId}`}, 0))`);
+  }
+
+  /** A parent named for an issue of `projectId`: it has to exist and belong to the same project. */
+  private async requireParentCandidate(tx: Transaction, tenantId: string, projectId: string, parentId: string): Promise<IssueRecord> {
+    const [parent] = await tx.select().from(issues).where(and(eq(issues.tenantId, tenantId), eq(issues.id, parentId)));
+    if (!parent) throw new DomainError(404, 'ISSUE_PARENT_NOT_FOUND', '父项不存在');
+    if (parent.projectId !== projectId) throw new DomainError(409, 'ISSUE_PARENT_PROJECT_MISMATCH', '父项必须是同一项目中的工作项');
+    assertIssueNotFrozen(parent);
+    return parent;
+  }
+
+  /** Cancels the unfinished items under an issue, every level of them, each as its own cancellation. */
+  private async cancelOpenDescendants(
+    tx: Transaction, actor: Actor, root: IssueRecord, run: { id: string; token: string } | undefined, via: StatusChangeVia, cancellation: IssueCancellationInput,
+    undoCreate: boolean,
+  ): Promise<number> {
+    const open: IssueRecord[] = [];
+    let level = [root.id];
+    for (let depth = 0; depth < 3 && level.length > 0; depth += 1) {
+      const children = await tx.select().from(issues).where(and(eq(issues.tenantId, actor.tenantId), inArray(issues.parentId, level)));
+      open.push(...children.filter(child => child.status !== 'done' && child.status !== 'cancelled'));
+      level = children.map(child => child.id);
+    }
+    // Each child is terminated for its parent's sake: the reason says so, with the parent's own reason alongside.
+    const note = `随父项 ${root.key} 一并终止（父项原因：${issueCancelReasonLabels[cancellation.reason]}${cancellation.note ? `，${cancellation.note}` : ''}）`.slice(0, 500);
+    for (const child of open.reverse()) {
+      await this.transitionIssue(actor, child.id, { version: child.rowVersion, status: 'cancelled', cancellation: { reason: 'other', note } }, run, via, { undoCreate });
+    }
+    return open.length;
+  }
+
   /**
    * `rule` names the status rule making the move: it acts for the project, so who the actor is no longer matters
    * (assignee, handler), while every other gate still applies; the name is the status history note.
    */
   async transitionIssue(
     actor: Actor, issueId: string, input: TransitionInput, run?: { id: string; token: string }, via: StatusChangeVia = run ? 'agent' : 'ui',
-    options: { rule?: string } = {},
+    options: { rule?: string; undoCreate?: boolean } = {},
   ): Promise<IssueView> {
     const parsed = transitionInputSchema.parse(input);
     const transition = () => tenantTransaction(this.runtime, actor, 'work', 'work.transition_issue', async tx => {
       const issue = await this.lockIssue(tx, actor.tenantId, issueId);
       if (run) await this.assertWritableRun(tx, actor, issue.projectId, run);
       const authorization = await this.requireWritableProject(actor, issue.projectId, false, tx);
-      if (issue.rowVersion !== parsed.version) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
+      if (issue.rowVersion !== parsed.version) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '工作项已被其他操作更新，请刷新后重试');
       const target = await this.targetStatus(tx, actor.tenantId, issue.projectId, parsed.status, parsed.statusId);
       const now = new Date().toISOString();
-      if (issue.workflow.preset === 'simple' && parsed.status === 'review') {
-        throw new DomainError(409, 'WORKFLOW_REVIEW_NOT_SUPPORTED', '简洁协作由当前负责人直接完成，不进入审核流程');
-      }
+      const manager = authorization.membership.role === 'manager';
+      const simple = issue.workflow.preset === 'simple';
       const byRule = options.rule !== undefined;
+      // Whether this move exists from here and the actor may make it; the conditions of the move come after.
       if (parsed.status === 'active') {
         if (issue.status !== 'planned' || !(byRule ? issue.assigneeId : issue.assigneeId === actor.personId) || issue.assignmentStatus !== 'accepted') {
-          throw new DomainError(409, 'INVALID_ISSUE_TRANSITION', '只有已确认负责人可以开始已计划任务');
+          throw new DomainError(409, 'INVALID_ISSUE_TRANSITION', '只有已确认负责人可以开始已计划的工作项');
         }
-        if (issue.blockedReason) throw new DomainError(409, 'ISSUE_BLOCKED', '请先解除阻塞后再开始任务');
-        await this.assertHardDependenciesResolved(tx, actor.tenantId, issue.id);
       } else if (parsed.status === 'review') {
+        // Simple work never enters review; that is one of the move's conditions.
         const executor = issue.assigneeId === actor.personId && issue.assignmentStatus === 'accepted';
         const allowed = byRule ? Boolean(issue.assigneeId) && issue.assignmentStatus === 'accepted' : executor || issue.handlerId === actor.personId;
-        if (issue.status !== 'active' || !allowed) {
-          throw new DomainError(409, 'INVALID_ISSUE_TRANSITION', byRule ? '工作项不在进行中或负责人尚未确认，不能提交审核' : '只有当前负责人或当前处理人可以提交审核');
+        if (!simple && (issue.status !== 'active' || !allowed)) {
+          throw new DomainError(409, 'INVALID_ISSUE_TRANSITION', byRule ? '工作项不在进行中或负责人尚未确认，不能提交验收' : '只有当前负责人或当前处理人可以提交验收');
         }
       } else if (byRule) {
         throw new DomainError(409, 'RULE_TARGET_INVALID', '状态规则只能推进到进行中或待验收');
+      } else if (parsed.status === 'backlog') {
+        if (issue.status !== 'triage') throw new DomainError(409, 'INVALID_ISSUE_TRANSITION', '只有待分诊的工作项可以转入待规划');
+        if (!manager) throw new DomainError(403, 'MANAGER_ROLE_REQUIRED', '仅项目负责人可以完成分诊');
       } else if (parsed.status === 'done') {
-        if (issue.workflow.preset === 'simple') {
+        if (simple) {
           const executor = issue.assigneeId === actor.personId && issue.assignmentStatus === 'accepted';
           if (issue.status !== 'active' || !(executor || issue.handlerId === actor.personId)) {
             throw new DomainError(403, 'ISSUE_ASSIGNEE_COMPLETION_REQUIRED', '只有已确认的当前负责人或当前处理人可以完成进行中的协作事项');
           }
-          await this.assertHardDependenciesResolved(tx, actor.tenantId, issue.id);
-        } else {
-          if (issue.status !== 'review') {
-            throw new DomainError(403, 'ISSUE_ACCEPTANCE_REQUIRED', '仅指定验收人或项目负责人可以完成审核中的任务');
-          }
-          const codeAcceptanceRequired = await enforceCodeCompletion(tx, actor, issue);
-          if (!codeAcceptanceRequired) {
-            const canAccept = issue.acceptorId === actor.personId;
-            if (!canAccept && authorization.membership.role !== 'manager') {
-              throw new DomainError(403, 'ISSUE_ACCEPTANCE_REQUIRED', '仅指定验收人或项目负责人可以完成审核中的任务');
-            }
-          }
-          await this.releaseAllocation(tx, actor.tenantId, issue.id);
+        } else if (issue.status !== 'review') {
+          throw new DomainError(403, 'ISSUE_ACCEPTANCE_REQUIRED', '仅指定验收人或项目负责人可以完成审核中的工作项');
         }
-        if (issue.blockedReason) throw new DomainError(409, 'ISSUE_BLOCKED', '阻塞中的工作项不能完成');
       } else {
-        if (authorization.membership.role !== 'manager' || issue.status === 'done' || issue.status === 'cancelled') {
-          throw new DomainError(403, 'MANAGER_ROLE_REQUIRED', '仅项目负责人可以取消未结束任务');
+        // Undoing a creation takes back the creator's own item while nothing else has touched it.
+        const undoingOwnCreation = options.undoCreate === true && issue.ownerId === actor.personId && !issue.assigneeId
+          && (issue.status === 'triage' || issue.status === 'backlog');
+        if ((!manager && !undoingOwnCreation) || issue.status === 'done' || issue.status === 'cancelled') {
+          throw new DomainError(403, 'MANAGER_ROLE_REQUIRED', '仅项目负责人可以取消未结束的工作项');
         }
+      }
+      const plan = await this.planHandoff(tx, actor, issue, target, parsed.handoff, null, via);
+      const check = await this.checkTransition(tx, actor, issue, { status: target, manager, input: { handoff: parsed.handoff, note: null, via } });
+      if (!check.allowed) throw transitionBlockedError(check.blockers);
+      if (parsed.status === 'done' && !simple) {
+        // Records the acceptance of linked code under its lock; the check above judged the same evidence.
+        await enforceCodeCompletion(tx, actor, issue);
+        await this.releaseAllocation(tx, actor.tenantId, issue.id);
+      } else if (parsed.status === 'cancelled') {
+        if (parsed.cascadeChildren) await this.cancelOpenDescendants(tx, actor, issue, run, via, parsed.cancellation!, options.undoCreate === true);
         await this.releaseAllocation(tx, actor.tenantId, issue.id);
         await tx.update(issueCommitments).set({ state: 'cancelled' }).where(and(
           eq(issueCommitments.tenantId, actor.tenantId),
@@ -2016,7 +2507,6 @@ export class WorkService {
           inArray(issueCommitments.state, ['pending_ack', 'committed', 'conflicted']),
         ));
       }
-      const plan = await this.planHandoff(tx, actor, issue, target, parsed.handoff, null, via);
       const [updated] = await tx.update(issues).set({
         status: parsed.status, statusId: target.id, ...plan.roles,
         actualStartedAt: parsed.status === 'active' ? (issue.actualStartedAt ?? now) : issue.actualStartedAt,
@@ -2024,16 +2514,22 @@ export class WorkService {
         rowVersion: sql`${issues.rowVersion} + 1`,
         updatedAt: now,
       }).where(and(eq(issues.tenantId, actor.tenantId), eq(issues.id, issue.id), eq(issues.rowVersion, parsed.version))).returning();
-      if (!updated) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
-      await this.recordStatusChange(tx, actor, issue, updated, { via, runId: run?.id ?? null }, plan.note ?? options.rule ?? null, plan.fields);
-      await this.audit(tx, actor, 'issue.transitioned', issue.id, { from: issue.status, to: parsed.status, version: parsed.version, ...(byRule ? { rule: options.rule } : {}) });
+      if (!updated) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '工作项已被其他操作更新，请刷新后重试');
+      // A termination's explanation leads the note; a note the cancelled status asks for follows it.
+      const cancelNote = parsed.cancellation?.note ?? null;
+      const note = [cancelNote, plan.note ?? options.rule ?? null].filter((part): part is string => Boolean(part)).join('；') || null;
+      await this.recordStatusChange(tx, actor, issue, updated, { via, runId: run?.id ?? null, cancelReason: parsed.cancellation?.reason ?? null }, note, plan.fields);
+      await this.audit(tx, actor, 'issue.transitioned', issue.id, {
+        from: issue.status, to: parsed.status, version: parsed.version, ...(byRule ? { rule: options.rule } : {}),
+        ...(parsed.cancellation ? { cancelReason: parsed.cancellation.reason } : {}),
+      });
       if (parsed.status === 'review') {
         await this.enqueueNotification(tx, {
           actor,
           source: issueNotificationSource(issue.id, updated.rowVersion),
           eventKey: `issue:${issue.id}:review:${updated.rowVersion}`,
           kind: 'issue_review_pending',
-          message: `${issue.title} 已提交审核`,
+          message: `${issue.title} 已提交验收`,
           personIds: [updated.reviewerId, updated.acceptorId].filter((personId): personId is string => personId !== null),
           // The acceptor can accept straight from the Feishu card.
           ...(updated.acceptorId && updated.workflow.preset === 'strict' ? { actionByPerson: { [updated.acceptorId]: 'accept_review' } } : {}),
@@ -2057,15 +2553,15 @@ export class WorkService {
     const blocked = await tenantTransaction(this.runtime, actor, 'work', 'work.block_issue', async tx => {
       const issue = await this.lockIssue(tx, actor.tenantId, issueId);
       const authorization = await this.requireWritableProject(actor, issue.projectId, false, tx);
-      if (issue.rowVersion !== parsed.version) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
-      if (issue.status === 'done' || issue.status === 'cancelled') throw new DomainError(409, 'ISSUE_CLOSED', '已结束任务不能更新阻塞状态');
+      if (issue.rowVersion !== parsed.version) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '工作项已被其他操作更新，请刷新后重试');
+      if (issue.status === 'done' || issue.status === 'cancelled') throw new DomainError(409, 'ISSUE_CLOSED', '已结束的工作项不能更新阻塞状态');
       if (authorization.membership.role !== 'manager' && issue.assigneeId !== actor.personId) {
         throw new DomainError(403, 'ISSUE_UPDATE_DENIED', '仅负责人或项目负责人可以更新阻塞状态');
       }
       const [updated] = await tx.update(issues).set({
         blockedReason: parsed.reason, rowVersion: sql`${issues.rowVersion} + 1`, updatedAt: new Date().toISOString(),
       }).where(and(eq(issues.tenantId, actor.tenantId), eq(issues.id, issue.id), eq(issues.rowVersion, parsed.version))).returning();
-      if (!updated) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
+      if (!updated) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '工作项已被其他操作更新，请刷新后重试');
       await this.audit(tx, actor, parsed.reason ? 'issue.blocked' : 'issue.unblocked', issue.id, { reason: parsed.reason });
       if (parsed.reason) {
         await this.enqueueNotification(tx, {
@@ -2088,20 +2584,24 @@ export class WorkService {
     const returned = await tenantTransaction(this.runtime, actor, 'work', 'work.return_issue', async tx => {
       const issue = await this.lockIssue(tx, actor.tenantId, issueId);
       const authorization = await this.requireWritableProject(actor, issue.projectId, false, tx);
-      if (issue.status !== 'review') throw new DomainError(409, 'INVALID_ISSUE_TRANSITION', '仅审核中的任务可以退回');
-      if (issue.rowVersion !== parsed.version) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
+      if (issue.status !== 'review') throw new DomainError(409, 'INVALID_ISSUE_TRANSITION', '仅审核中的工作项可以退回');
+      if (issue.rowVersion !== parsed.version) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '工作项已被其他操作更新，请刷新后重试');
       if (authorization.membership.role !== 'manager' && issue.reviewerId !== actor.personId && issue.acceptorId !== actor.personId) {
-        throw new DomainError(403, 'REVIEWER_REQUIRED', '仅指定审核/验收人或项目负责人可以退回任务');
+        throw new DomainError(403, 'REVIEWER_REQUIRED', '仅指定审核/验收人或项目负责人可以退回工作项');
       }
       if (parsed.statusId && (await this.requireActiveStatus(tx, actor.tenantId, issue.projectId, parsed.statusId)).stage !== 'active') {
         throw new DomainError(409, 'STATUS_STAGE_MISMATCH', '退回只能进入进行中阶段的状态');
       }
       const target = await this.targetStatus(tx, actor.tenantId, issue.projectId, 'active', parsed.statusId);
       const plan = await this.planHandoff(tx, actor, issue, target, parsed.handoff, parsed.reason, 'ui');
+      const check = await this.checkTransition(tx, actor, issue, {
+        status: target, manager: authorization.membership.role === 'manager', input: { handoff: parsed.handoff, note: parsed.reason, via: 'ui' },
+      });
+      if (!check.allowed) throw transitionBlockedError(check.blockers);
       const [updated] = await tx.update(issues).set({
         status: 'active', statusId: target.id, ...plan.roles, responseNote: parsed.reason, rowVersion: sql`${issues.rowVersion} + 1`, updatedAt: new Date().toISOString(),
       }).where(and(eq(issues.tenantId, actor.tenantId), eq(issues.id, issue.id), eq(issues.rowVersion, parsed.version))).returning();
-      if (!updated) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
+      if (!updated) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '工作项已被其他操作更新，请刷新后重试');
       await this.recordStatusChange(tx, actor, issue, updated, { sentBack: true }, parsed.reason, plan.fields);
       await this.audit(tx, actor, 'issue.returned', issue.id, { reason: parsed.reason });
       if (updated.assigneeId) {
@@ -2121,12 +2621,208 @@ export class WorkService {
     return returned;
   }
 
+  /**
+   * Freezes an issue (project managers only): it stays visible, but until it is unfrozen every write except comments
+   * is refused with `ISSUE_FROZEN`.
+   */
+  async freezeIssue(actor: Actor, issueId: string, input: IssueFreezeInput): Promise<IssueView> {
+    const parsed = issueFreezeInputSchema.parse(input);
+    return tenantTransaction(this.runtime, actor, 'work', 'work.freeze_issue', async tx => {
+      const issue = await this.lockIssue(tx, actor.tenantId, issueId, { frozen: 'allow' });
+      await this.requireWritableProject(actor, issue.projectId, true, tx);
+      if (issue.rowVersion !== parsed.version) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '工作项已被其他操作更新，请刷新后重试');
+      if (issue.frozenAt) throw new DomainError(409, 'ISSUE_ALREADY_FROZEN', '工作项已经冻结');
+      const now = new Date().toISOString();
+      const [updated] = await tx.update(issues).set({
+        frozenAt: now, frozenBy: actor.personId, frozenReason: parsed.reason, rowVersion: sql`${issues.rowVersion} + 1`, updatedAt: now,
+      }).where(and(eq(issues.tenantId, actor.tenantId), eq(issues.id, issue.id), eq(issues.rowVersion, parsed.version))).returning();
+      if (!updated) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '工作项已被其他操作更新，请刷新后重试');
+      await this.audit(tx, actor, 'issue.frozen', issue.id, { reason: parsed.reason, version: parsed.version });
+      return (await this.toIssueViews(actor, [updated], await this.authorizedProjectIds(actor), tx))[0]!;
+    });
+  }
+
+  /** Unfreezes an issue (project managers only); it can be changed again as before. */
+  async unfreezeIssue(actor: Actor, issueId: string, input: IssueUnfreezeInput): Promise<IssueView> {
+    const parsed = issueUnfreezeInputSchema.parse(input);
+    return tenantTransaction(this.runtime, actor, 'work', 'work.unfreeze_issue', async tx => {
+      const issue = await this.lockIssue(tx, actor.tenantId, issueId, { frozen: 'allow' });
+      await this.requireWritableProject(actor, issue.projectId, true, tx);
+      if (issue.rowVersion !== parsed.version) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '工作项已被其他操作更新，请刷新后重试');
+      if (!issue.frozenAt) throw new DomainError(409, 'ISSUE_NOT_FROZEN', '工作项没有冻结');
+      const [updated] = await tx.update(issues).set({
+        frozenAt: null, frozenBy: null, frozenReason: null, rowVersion: sql`${issues.rowVersion} + 1`, updatedAt: new Date().toISOString(),
+      }).where(and(eq(issues.tenantId, actor.tenantId), eq(issues.id, issue.id), eq(issues.rowVersion, parsed.version))).returning();
+      if (!updated) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '工作项已被其他操作更新，请刷新后重试');
+      await this.audit(tx, actor, 'issue.unfrozen', issue.id, { reason: issue.frozenReason, version: parsed.version });
+      return (await this.toIssueViews(actor, [updated], await this.authorizedProjectIds(actor), tx))[0]!;
+    });
+  }
+
+  /**
+   * A new work item from an existing one: title, text, acceptance criteria, type (and a defect's severity), priority,
+   * labels and module; no people, dates or history. It goes where a new item of the actor's would go, under the same
+   * parent. With `includeChildren`, the children that were not cancelled are copied too, level by level, under the copy.
+   * Labels the library no longer offers and modules no longer in use are left out. All of it is created or none.
+   */
+  async copyIssue(actor: Actor, issueId: string, input: IssueCopyInput): Promise<IssueCopyResult & { issue: IssueView }> {
+    const parsed = issueCopyInputSchema.parse(input);
+    const source = await this.getIssue(actor, issueId);
+    const copied = await tenantTransaction(this.runtime, actor, 'work', 'work.copy_issue', async tx => {
+      const scenario = await this.getScenario(actor, source.projectId, tx);
+      const [[project], labelRows, moduleRows] = await Promise.all([
+        tx.select({ freeLabels: projects.freeLabels }).from(projects).where(and(eq(projects.tenantId, actor.tenantId), eq(projects.id, source.projectId))),
+        tx.select({ name: projectLabels.name, archived: projectLabels.archived }).from(projectLabels)
+          .where(and(eq(projectLabels.tenantId, actor.tenantId), eq(projectLabels.projectId, source.projectId))),
+        tx.select({ id: projectModules.id }).from(projectModules)
+          .where(and(eq(projectModules.tenantId, actor.tenantId), eq(projectModules.projectId, source.projectId), eq(projectModules.archived, false))),
+      ]);
+      const usableLabel = (label: string) => {
+        const row = labelRows.find(entry => entry.name.toLowerCase() === label.toLowerCase());
+        return row ? !row.archived : Boolean(project?.freeLabels);
+      };
+      const activeModules = new Set(moduleRows.map(module => module.id));
+      const copyOne = (from: Pick<IssueRecord, 'title' | 'body' | 'acceptance' | 'priority' | 'kind' | 'severity' | 'labels' | 'moduleId'>, parentId: string | null, title: string) =>
+        this.createIssue(actor, source.projectId, {
+          title, body: from.body, acceptance: from.acceptance, priority: from.priority, kind: from.kind,
+          ...(from.severity ? { severity: from.severity } : {}),
+          labels: from.labels.filter(usableLabel), moduleId: from.moduleId && activeModules.has(from.moduleId) ? from.moduleId : null,
+          scenarioVersion: scenario.version, parentId,
+        });
+      const title = parsed.title ?? `${source.title}（副本）`.slice(0, 200);
+      const root = await copyOne(source, source.parentId, title);
+      let childCount = 0;
+      let level: Array<{ from: string; to: string }> = parsed.includeChildren ? [{ from: source.id, to: root.id }] : [];
+      while (level.length > 0) {
+        const next: typeof level = [];
+        for (const { from, to } of level) {
+          const children = await tx.select().from(issues).where(and(
+            eq(issues.tenantId, actor.tenantId), eq(issues.parentId, from), sql`${issues.status} <> 'cancelled'`,
+          )).orderBy(asc(issues.number));
+          for (const child of children) {
+            const copy = await copyOne(child, to, child.title);
+            childCount += 1;
+            next.push({ from: child.id, to: copy.id });
+          }
+        }
+        level = next;
+      }
+      await this.audit(tx, actor, 'issue.copied', root.id, { sourceId: source.id, sourceKey: source.key, childCount });
+      return { sourceId: source.id, issueId: root.id, key: root.key, title: root.title, childCount, issue: root };
+    });
+    return copied;
+  }
+
+  /** Whether the actor watches the issue, and how many people do; whoever may read the issue may ask. */
+  async getIssueWatch(actor: Actor, issueId: string): Promise<IssueWatchView> {
+    await this.getIssue(actor, issueId);
+    return tenantTransaction(this.runtime, actor, 'work', 'work.get_issue_watch', async tx => {
+      const [issue] = await tx.select().from(issues).where(and(eq(issues.tenantId, actor.tenantId), eq(issues.id, issueId)));
+      if (!issue) throw new DomainError(404, 'ISSUE_NOT_FOUND', '工作项不存在');
+      return this.issueWatchView(tx, actor, issue);
+    });
+  }
+
+  /**
+   * Starts (`true`) or stops (`false`) the actor watching the issue, or with `null` goes back to watching only while
+   * holding a role on it. Someone holding a role who watches again goes back to watching because of the role, not by
+   * choice, so they stop once replaced. Returns what the actor's own choice was before, for undo. Frozen work may be watched.
+   */
+  async setIssueWatch(actor: Actor, issueId: string, watching: boolean | null): Promise<{ view: IssueWatchView; previous: boolean | null }> {
+    await this.getIssue(actor, issueId);
+    return tenantTransaction(this.runtime, actor, 'work', 'work.set_issue_watch', async tx => {
+      const [issue] = await tx.select().from(issues).where(and(eq(issues.tenantId, actor.tenantId), eq(issues.id, issueId))).for('share');
+      if (!issue) throw new DomainError(404, 'ISSUE_NOT_FOUND', '工作项不存在');
+      const where = and(eq(issueWatchers.tenantId, actor.tenantId), eq(issueWatchers.issueId, issueId), eq(issueWatchers.personId, actor.personId));
+      const [current] = await tx.select({ watching: issueWatchers.watching }).from(issueWatchers).where(where).for('update');
+      // Watching again while holding a role only takes back the opt-out: once replaced in the role, they stop watching.
+      const holdsRole = issueWatchRoles.some(role => issueRoleHolder(issue, role) === actor.personId);
+      if (watching === null || (watching && holdsRole)) await tx.delete(issueWatchers).where(where);
+      else {
+        await tx.insert(issueWatchers).values({ tenantId: actor.tenantId, issueId, personId: actor.personId, watching })
+          .onConflictDoUpdate({ target: [issueWatchers.tenantId, issueWatchers.issueId, issueWatchers.personId], set: { watching, updatedAt: new Date().toISOString() } });
+      }
+      return { view: await this.issueWatchView(tx, actor, issue), previous: current?.watching ?? null };
+    });
+  }
+
+  private async issueWatchView(tx: Transaction, actor: Actor, issue: IssueRecord): Promise<IssueWatchView> {
+    const watchers = await this.issueWatcherIds(tx, issue);
+    const implicit = issueWatchRoles.filter(role => issueRoleHolder(issue, role) === actor.personId);
+    const [own] = await tx.select({ watching: issueWatchers.watching }).from(issueWatchers).where(and(
+      eq(issueWatchers.tenantId, issue.tenantId), eq(issueWatchers.issueId, issue.id), eq(issueWatchers.personId, actor.personId),
+    ));
+    return { issueId: issue.id, watching: watchers.includes(actor.personId), implicit, choice: own?.watching ?? null, watcherCount: watchers.length };
+  }
+
+  /**
+   * Nudges whoever handles the issue now (its assignee while nobody handles it), in the inbox and on Feishu, with the
+   * sender's name and a line of their own. Any member who may write in the project may; the same person may nudge
+   * about the same issue once in 24 hours. The Feishu message goes out once, through the usual delivery.
+   */
+  async nudgeHandler(actor: Actor, issueId: string, input: IssueNudgeInput): Promise<IssueNudgeResult> {
+    const parsed = issueNudgeInputSchema.parse(input);
+    return tenantTransaction(this.runtime, actor, 'work', 'work.nudge_handler', async tx => {
+      const [issue] = await tx.select().from(issues).where(and(eq(issues.tenantId, actor.tenantId), eq(issues.id, issueId)));
+      if (!issue) throw new DomainError(404, 'ISSUE_NOT_FOUND', '工作项不存在');
+      await this.requireWritableProject(actor, issue.projectId, false, tx);
+      if (issue.status === 'done' || issue.status === 'cancelled') throw new DomainError(409, 'ISSUE_CLOSED', '已结束的工作项不需要催办');
+      const recipientId = issue.handlerId ?? issue.assigneeId;
+      if (!recipientId) throw new DomainError(409, 'ISSUE_NO_HANDLER', '这个工作项现在没有处理人，无法催办');
+      if (recipientId === actor.personId) throw new DomainError(409, 'ISSUE_NUDGE_SELF', '当前处理人是你自己，不需要催办');
+      // One nudge at a time per sender and issue, so two at once cannot both pass the 24-hour check.
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`issue_nudge:${actor.tenantId}:${issue.id}:${actor.personId}`}, 0))`);
+      const last = await this.lastNudge(tx, actor, issue.id);
+      if (last && last.nextAllowedAt) {
+        throw new DomainError(409, 'ISSUE_NUDGE_TOO_SOON', `同一工作项 ${ISSUE_NUDGE_INTERVAL_HOURS} 小时内只能催办一次，请在 ${formatShanghaiTime(last.nextAllowedAt)} 之后再试`, { nextAllowedAt: last.nextAllowedAt });
+      }
+      if ((await this.issueReaders(tx, actor.tenantId, issue.projectId, [recipientId])).length === 0) {
+        throw new DomainError(409, 'NOTIFICATION_RECIPIENTS_CHANGED', '当前处理人已停用或不再能查看这个工作项');
+      }
+      const named = await tx.select({ id: people.id, name: people.name }).from(people)
+        .where(and(eq(people.tenantId, actor.tenantId), inArray(people.id, [actor.personId, recipientId])));
+      const name = (personId: string) => named.find(person => person.id === personId)?.name ?? '同事';
+      const [nudge] = await tx.insert(issueNudges).values({
+        tenantId: actor.tenantId, issueId: issue.id, senderId: actor.personId, recipientId, message: parsed.message,
+      }).returning();
+      await this.enqueueNotification(tx, {
+        actor, source: issueNotificationSource(issue.id, issue.rowVersion), eventKey: `issue:${issue.id}:nudge:${nudge!.id}`, kind: 'issue_nudge',
+        message: `${name(actor.personId)} 催你处理 ${issue.key} ${issue.title}${parsed.message ? `：${parsed.message}` : ''}`.slice(0, 1000),
+        personIds: [recipientId],
+      });
+      await this.audit(tx, actor, 'issue.nudged', issue.id, { recipientId, message: parsed.message });
+      const sentAt = nudge!.createdAt;
+      return {
+        issueId: issue.id, recipientId, recipientName: name(recipientId), sentAt,
+        nextAllowedAt: new Date(Date.parse(sentAt) + ISSUE_NUDGE_INTERVAL_HOURS * 3_600_000).toISOString(),
+      };
+    });
+  }
+
+  /** When the actor last nudged about the issue and, while 24 hours have not passed, when they may again. */
+  async nudgeStatus(actor: Actor, issueId: string): Promise<IssueNudgeStatusView> {
+    await this.getIssue(actor, issueId);
+    return tenantTransaction(this.runtime, actor, 'work', 'work.nudge_status', async tx => {
+      const last = await this.lastNudge(tx, actor, issueId);
+      return { issueId, lastSentAt: last?.sentAt ?? null, nextAllowedAt: last?.nextAllowedAt ?? null };
+    });
+  }
+
+  private async lastNudge(tx: Transaction, actor: Actor, issueId: string): Promise<{ sentAt: string; nextAllowedAt: string | null } | null> {
+    const [row] = await tx.select({ createdAt: issueNudges.createdAt }).from(issueNudges).where(and(
+      eq(issueNudges.tenantId, actor.tenantId), eq(issueNudges.issueId, issueId), eq(issueNudges.senderId, actor.personId),
+    )).orderBy(desc(issueNudges.createdAt)).limit(1);
+    if (!row) return null;
+    const next = Date.parse(row.createdAt) + ISSUE_NUDGE_INTERVAL_HOURS * 3_600_000;
+    return { sentAt: row.createdAt, nextAllowedAt: next > Date.now() ? new Date(next).toISOString() : null };
+  }
+
   async reopenIssue(actor: Actor, issueId: string, input: ReopenInput): Promise<IssueView> {
     const parsed = reopenInputSchema.parse(input);
     const reopened = await tenantTransaction(this.runtime, actor, 'work', 'work.reopen_issue', async tx => {
       const issue = await this.lockIssue(tx, actor.tenantId, issueId);
       await this.requireWritableProject(actor, issue.projectId, true, tx);
-      if (issue.rowVersion !== parsed.version) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
+      if (issue.rowVersion !== parsed.version) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '工作项已被其他操作更新，请刷新后重试');
       const target = parsed.statusId ? await this.requireActiveStatus(tx, actor.tenantId, issue.projectId, parsed.statusId) : null;
       if (target && target.stage !== 'backlog') throw new DomainError(409, 'STATUS_STAGE_MISMATCH', '重新打开只能进入待规划阶段的状态');
       await tx.update(issueCommitments).set({ state: 'superseded', supersededAt: new Date().toISOString() }).where(and(
@@ -2137,13 +2833,66 @@ export class WorkService {
         plannedStart: null, plannedEnd: null, actualCompletedAt: null, blockedReason: null, responseNote: parsed.reason,
         rowVersion: sql`${issues.rowVersion} + 1`, updatedAt: new Date().toISOString(),
       }).where(and(eq(issues.tenantId, actor.tenantId), eq(issues.id, issue.id), eq(issues.rowVersion, parsed.version))).returning();
-      if (!updated) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
+      if (!updated) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '工作项已被其他操作更新，请刷新后重试');
       await this.recordStatusChange(tx, actor, issue, updated, {}, parsed.reason);
       await this.audit(tx, actor, 'issue.reopened', issue.id, { reason: parsed.reason });
       return (await this.toIssueViews(actor, [updated], await this.authorizedProjectIds(actor), tx))[0]!;
     });
     await this.requestManagementScan(actor, reopened.projectId, `issue:${reopened.id}:reopened:${reopened.rowVersion}`);
     return reopened;
+  }
+
+  /**
+   * For each stage, which command would take the issue there for the actor and, when the actor may not make that move
+   * at all (who they are, or no such move from here), why. The conditions of the move are `checkTransition`'s.
+   */
+  private async transitionVerdicts(tx: Transaction, actor: Actor, issue: IssueRecord) {
+    let denied: string | null = null;
+    let deniedCode: string | null = null;
+    let manager = false;
+    try {
+      manager = (await this.requireWritableProject(actor, issue.projectId, false, tx)).membership.role === 'manager';
+    } catch (error) {
+      if (!(error instanceof DomainError)) throw error;
+      denied = error.message;
+      deniedCode = error.code;
+    }
+    if (denied === null && issue.frozenAt) {
+      denied = `工作项 ${issue.key} 已冻结，解冻前只能评论`;
+      deniedCode = 'ISSUE_FROZEN';
+    }
+    const workflow = await this.workflowView(tx, actor.tenantId, issue.projectId, false);
+    const stageLabel = (stage: IssueStatus) => workflow.stages.find(entry => entry.stage === stage)!.label;
+    const executor = issue.assigneeId === actor.personId && issue.assignmentStatus === 'accepted';
+    const handling = issue.handlerId === actor.personId;
+    const simple = issue.workflow.preset === 'simple';
+    const closed = issue.status === 'done' || issue.status === 'cancelled';
+    const verdict = (stage: IssueStatus): { action: IssueTransitionAction | null; reason: string | null } => {
+      if (stage === issue.status) {
+        return { action: 'move', reason: closed ? manager ? null : '仅项目负责人可以修改已结束工作项的结论' : manager || drivesIssue(issue, actor.personId) ? null : '仅当前处理人或项目负责人可以移动状态' };
+      }
+      if (closed) {
+        if (stage === 'backlog') return { action: 'reopen', reason: manager ? null : '仅项目负责人可以重新打开' };
+        return { action: null, reason: '已结束的工作项需先重新打开' };
+      }
+      if (stage === 'cancelled') return { action: 'cancel', reason: manager ? null : '仅项目负责人可以取消未结束的工作项' };
+      if (stage === 'backlog' && issue.status === 'triage') return { action: 'triage', reason: manager ? null : '仅项目负责人可以完成分诊' };
+      if (stage === 'active' && issue.status === 'review') {
+        return { action: 'return', reason: manager || issue.reviewerId === actor.personId || issue.acceptorId === actor.personId ? null : '仅指定审核/验收人或项目负责人可以退回工作项' };
+      }
+      if (stage === 'active' && issue.status === 'planned') return { action: 'start', reason: executor ? null : '只有已确认负责人可以开始已计划的工作项' };
+      if (stage === 'review' && issue.status === 'active') {
+        return { action: 'submit', reason: simple ? '简洁协作由当前负责人直接完成，不进入审核流程' : executor || handling ? null : '只有当前负责人或当前处理人可以提交验收' };
+      }
+      if (stage === 'done' && simple && issue.status === 'active') {
+        return { action: 'complete', reason: executor || handling ? null : '只有已确认的当前负责人或当前处理人可以完成进行中的协作事项' };
+      }
+      // Who may accept is one of the conditions: the acceptor or a manager, or for linked code the acceptor alone.
+      if (stage === 'done' && !simple && issue.status === 'review') return { action: 'complete', reason: null };
+      if (stage === 'planned') return { action: null, reason: '工作项经分派进入已计划' };
+      return { action: null, reason: `不能从「${stageLabel(issue.status)}」直接进入「${stageLabel(stage)}」` };
+    };
+    return { denied, deniedCode, manager, workflow, verdict };
   }
 
   /**
@@ -2154,60 +2903,18 @@ export class WorkService {
     await this.getIssue(actor, issueId);
     return tenantTransaction(this.runtime, actor, 'work', 'work.list_transitions', async tx => {
       const [issue] = await tx.select().from(issues).where(and(eq(issues.tenantId, actor.tenantId), eq(issues.id, issueId)));
-      if (!issue) throw new DomainError(404, 'ISSUE_NOT_FOUND', '任务不存在');
-      let denied: string | null = null;
-      let manager = false;
-      try {
-        manager = (await this.requireWritableProject(actor, issue.projectId, false, tx)).membership.role === 'manager';
-      } catch (error) {
-        if (!(error instanceof DomainError)) throw error;
-        denied = error.message;
-      }
-      const workflow = await this.workflowView(tx, actor.tenantId, issue.projectId, false);
-      const stageLabel = (stage: IssueStatus) => workflow.stages.find(entry => entry.stage === stage)!.label;
+      if (!issue) throw new DomainError(404, 'ISSUE_NOT_FOUND', '工作项不存在');
+      const { denied, manager, workflow, verdict } = await this.transitionVerdicts(tx, actor, issue);
       const enabled = new Set(workflow.stages.filter(stage => stage.enabled).map(stage => stage.stage));
-      const unresolved = (await tx.select({ status: issues.status }).from(issueDependencies)
-        .innerJoin(issues, and(eq(issues.tenantId, issueDependencies.tenantId), eq(issues.id, issueDependencies.dependsOnIssueId)))
-        .where(and(eq(issueDependencies.tenantId, actor.tenantId), eq(issueDependencies.issueId, issue.id), eq(issueDependencies.kind, 'blocks'))))
-        .some(blocker => blocker.status !== 'done');
-      const code = issue.status === 'review' && issue.workflow.preset === 'strict' ? await codeCompletionCheck(tx, actor, issue) : null;
-      const executor = issue.assigneeId === actor.personId && issue.assignmentStatus === 'accepted';
-      const handling = issue.handlerId === actor.personId;
-      const simple = issue.workflow.preset === 'simple';
-      const closed = issue.status === 'done' || issue.status === 'cancelled';
-      const verdict = (stage: IssueStatus): { action: IssueTransitionAction | null; reason: string | null } => {
-        if (stage === issue.status) {
-          return { action: 'move', reason: closed ? manager ? null : '仅项目负责人可以修改已结束工作项的结论' : manager || drivesIssue(issue, actor.personId) ? null : '仅当前处理人或项目负责人可以移动状态' };
-        }
-        if (closed) {
-          if (stage === 'backlog') return { action: 'reopen', reason: manager ? null : '仅项目负责人可以重新打开' };
-          return { action: null, reason: '已结束的工作项需先重新打开' };
-        }
-        if (stage === 'cancelled') return { action: 'cancel', reason: manager ? null : '仅项目负责人可以取消未结束任务' };
-        if (stage === 'active' && issue.status === 'review') {
-          return { action: 'return', reason: manager || issue.reviewerId === actor.personId || issue.acceptorId === actor.personId ? null : '仅指定审核/验收人或项目负责人可以退回任务' };
-        }
-        if (stage === 'active' && issue.status === 'planned') {
-          return { action: 'start', reason: !executor ? '只有已确认负责人可以开始已计划任务' : issue.blockedReason ? '请先解除阻塞后再开始任务' : unresolved ? '存在尚未完成的硬前置任务' : null };
-        }
-        if (stage === 'review' && issue.status === 'active') {
-          return { action: 'submit', reason: simple ? '简洁协作由当前负责人直接完成，不进入审核流程' : executor || handling ? null : '只有当前负责人或当前处理人可以提交审核' };
-        }
-        if (stage === 'done' && simple && issue.status === 'active') {
-          return { action: 'complete', reason: !(executor || handling) ? '只有已确认的当前负责人或当前处理人可以完成进行中的协作事项' : unresolved ? '存在尚未完成的硬前置任务' : issue.blockedReason ? '阻塞中的工作项不能完成' : null };
-        }
-        if (stage === 'done' && !simple && issue.status === 'review') {
-          // Completing refreshes the code evidence first; this judges what was read last.
-          const gate = code?.required
-            ? code.reason && `${code.reason}（依据最近一次读取的代码证据）`
-            : issue.acceptorId === actor.personId || manager ? null : '仅指定验收人或项目负责人可以完成审核中的任务';
-          return { action: 'complete', reason: gate ?? (issue.blockedReason ? '阻塞中的工作项不能完成' : null) };
-        }
-        if (stage === 'planned') return { action: null, reason: '工作项经分派进入已计划' };
-        return { action: null, reason: `不能从「${stageLabel(issue.status)}」直接进入「${stageLabel(stage)}」` };
-      };
       const verdicts = new Map(issueStatusSchema.options.map(stage => [stage, verdict(stage)]));
       const active = workflow.statuses.filter(status => !status.archived);
+      // The conditions of a move the user could otherwise make depend on its stage only, the form asking for the rest.
+      const stageBlockers = new Map<IssueStatus, TransitionBlocker[]>();
+      for (const [stage, { action, reason }] of verdicts) {
+        const status = active.find(candidate => candidate.stage === stage);
+        if (!action || reason !== null || denied !== null || !status) continue;
+        stageBlockers.set(stage, (await this.checkTransition(tx, actor, issue, { status, manager, input: null, storedEvidence: true })).blockers);
+      }
       const firstOfStage = new Map<IssueStatus, string>();
       for (const status of active) if (!firstOfStage.has(status.stage)) firstOfStage.set(status.stage, status.id);
       // Who the default handler rules would name for each status whose role nobody holds yet.
@@ -2238,15 +2945,49 @@ export class WorkService {
           statusId: back.status.id, statusName: back.status.name, stage: back.status.stage, available: sendBackReason === null, reason: sendBackReason,
         } : null,
         options: active.filter(status => status.id !== issue.statusId && (enabled.has(status.stage) || status.stage === issue.status)).map(status => {
-          const { action, reason } = verdicts.get(status.stage)!;
+          const { action, reason: refusal } = verdicts.get(status.stage)!;
+          const blockers = stageBlockers.get(status.stage) ?? [];
+          const reason = denied ?? refusal ?? (blockers.length > 0 ? blockers.map(blocker => blocker.message).join('；') : null);
           return {
             statusId: status.id, statusName: status.name, statusColor: status.color, stage: status.stage,
-            isDefault: firstOfStage.get(status.stage) === status.id, action,
-            available: action !== null && reason === null && denied === null, reason: denied ?? reason,
+            isDefault: firstOfStage.get(status.stage) === status.id, action, blockers,
+            available: action !== null && reason === null, reason,
             needsReason: action === 'return' || action === 'reopen',
             handoff: handoffNeed(issue, status, defaults.get(status.id) ?? null), requiresNote: status.requiresNote, entryFields: status.entryFields,
           };
         }),
+      };
+    });
+  }
+
+  /**
+   * `work.check_transition`: every unmet condition of moving the issue to a stage (its first status) or a named status
+   * now, as `checkTransition` judges it with nothing carried yet, so the entry note, fields and handler show as missing.
+   * When the user may not make the move at all, `refusal` says why. Changes nothing; code evidence is as stored.
+   */
+  async checkIssueTransition(
+    actor: Actor, issueId: string, query: TransitionCheckQuery, carry?: { note: string; via: StatusChangeVia },
+  ): Promise<TransitionCheckView> {
+    const parsed = transitionCheckQuerySchema.parse(query);
+    await this.getIssue(actor, issueId);
+    return tenantTransaction(this.runtime, actor, 'work', 'work.check_transition', async tx => {
+      const [issue] = await tx.select().from(issues).where(and(eq(issues.tenantId, actor.tenantId), eq(issues.id, issueId)));
+      if (!issue) throw new DomainError(404, 'ISSUE_NOT_FOUND', '工作项不存在');
+      const target = parsed.statusId
+        ? await this.requireActiveStatus(tx, actor.tenantId, issue.projectId, parsed.statusId)
+        : await this.targetStatus(tx, actor.tenantId, issue.projectId, parsed.status!, undefined);
+      if (parsed.status && target.stage !== parsed.status) throw new DomainError(409, 'STATUS_STAGE_MISMATCH', '所选状态不属于目标阶段');
+      const { denied, deniedCode, manager, verdict } = await this.transitionVerdicts(tx, actor, issue);
+      const { action, reason } = verdict(target.stage);
+      const refusal = denied !== null ? { code: deniedCode ?? 'ISSUE_UPDATE_DENIED', message: denied }
+        : target.id === issue.statusId ? { code: 'STATUS_UNCHANGED', message: '工作项已处于该状态' }
+          : reason !== null || action === null ? { code: 'TRANSITION_REFUSED', message: reason ?? '不能进行这个流转' } : null;
+      // `carry`: what a move made elsewhere (an automation) would carry, judged as that move would be.
+      const input = carry ? { handoff: { note: carry.note }, note: carry.note, via: carry.via } : { via: 'ui' as const };
+      const check = await this.checkTransition(tx, actor, issue, { status: target, manager, input, storedEvidence: true });
+      return {
+        ...check, issueId: issue.id, version: issue.rowVersion, stage: target.stage, statusId: target.id, statusName: target.name, refusal,
+        allowed: check.allowed && refusal === null,
       };
     });
   }
@@ -2259,7 +3000,7 @@ export class WorkService {
     const parsed = reorderIssueInputSchema.parse(input);
     return tenantTransaction(this.runtime, actor, 'work', 'work.reorder_issue', async tx => {
       const [located] = await tx.select({ projectId: issues.projectId }).from(issues).where(and(eq(issues.tenantId, actor.tenantId), eq(issues.id, issueId)));
-      if (!located) throw new DomainError(404, 'ISSUE_NOT_FOUND', '任务不存在');
+      if (!located) throw new DomainError(404, 'ISSUE_NOT_FOUND', '工作项不存在');
       // One reorder at a time per project, so neighbours read here stay neighbours; the project is locked before the issue.
       await tx.select({ id: projects.id }).from(projects).where(and(eq(projects.tenantId, actor.tenantId), eq(projects.id, located.projectId))).for('update');
       const issue = await this.lockIssue(tx, actor.tenantId, issueId);
@@ -2399,9 +3140,13 @@ export class WorkService {
           if (strict || project?.scenario.preset === 'strict') throw new DomainError(409, 'STAGE_REQUIRED_BY_WORKFLOW', '严格安排需要验收阶段，不能停用');
         }
       }
-      await tx.insert(projectStageSettings).values({ tenantId: actor.tenantId, projectId, stage: target, label: parsed.label, enabled: parsed.enabled })
-        .onConflictDoUpdate({ target: [projectStageSettings.tenantId, projectStageSettings.projectId, projectStageSettings.stage], set: { label: parsed.label, enabled: parsed.enabled } });
-      await this.audit(tx, actor, 'workflow.stage_updated', projectId, { stage: target, label: parsed.label, enabled: parsed.enabled });
+      if (parsed.gates && !(gatedStages as readonly IssueStatus[]).includes(target)) {
+        throw new DomainError(400, 'STAGE_GATES_UNSUPPORTED', '只有待验收和已完成阶段可以设置门禁');
+      }
+      const values = { label: parsed.label, enabled: parsed.enabled, ...(parsed.gates ? { gates: parsed.gates } : {}) };
+      await tx.insert(projectStageSettings).values({ tenantId: actor.tenantId, projectId, stage: target, ...values })
+        .onConflictDoUpdate({ target: [projectStageSettings.tenantId, projectStageSettings.projectId, projectStageSettings.stage], set: values });
+      await this.audit(tx, actor, 'workflow.stage_updated', projectId, { stage: target, label: parsed.label, enabled: parsed.enabled, ...(parsed.gates ? { gates: parsed.gates } : {}) });
       return this.workflowView(tx, actor.tenantId, projectId, true);
     });
   }
@@ -2799,8 +3544,115 @@ export class WorkService {
     return rows.map(row => ({
       id: row.id, issueId: row.issueId, fromStatusId: row.fromStatusId, toStatusId: row.toStatusId, fromStage: row.fromStage,
       toStage: row.toStage, actorId: row.actorId, via: row.via, runId: row.runId, note: row.note, createdAt: row.createdAt,
-      fromHandlerId: row.fromHandlerId, toHandlerId: row.toHandlerId, fields: row.fields, sentBack: row.sentBack,
+      fromHandlerId: row.fromHandlerId, toHandlerId: row.toHandlerId, fields: row.fields, sentBack: row.sentBack, cancelReason: row.cancelReason,
     }));
+  }
+
+  /**
+   * The issue's way through the seven stages: each stay with its entry, exit and handler, against the plan dates, as
+   * `computeIssueTimeline` reads the status history. Whoever may read the issue may read its timeline.
+   */
+  /** The work item's deliverables by stage; whether each is met for everyone, the PRs behind it for repository readers. */
+  async getIssueDeliverables(actor: Actor, issueId: string): Promise<IssueDeliverablesView> {
+    await this.getIssue(actor, issueId);
+    const [issue] = await moduleReadDatabase(this.runtime).select().from(issues).where(and(eq(issues.tenantId, actor.tenantId), eq(issues.id, issueId)));
+    if (!issue) throw new DomainError(404, 'ISSUE_NOT_FOUND', '工作项不存在');
+    return issueDeliverables(this.runtime, actor, issue);
+  }
+
+  createDeliverableSlot(actor: Actor, projectId: string, input: DeliverableSlotCreateInput): Promise<ProjectDeliverableSlotView> {
+    return createDeliverableSlot(this.runtime, this, actor, projectId, input);
+  }
+
+  updateDeliverableSlot(actor: Actor, projectId: string, slotId: string, input: DeliverableSlotUpdateInput) {
+    return updateDeliverableSlot(this.runtime, this, actor, projectId, slotId, input);
+  }
+
+  reorderDeliverableSlots(actor: Actor, projectId: string, input: DeliverableSlotReorderInput) {
+    return reorderDeliverableSlots(this.runtime, this, actor, projectId, input);
+  }
+
+  deleteDeliverableSlot(actor: Actor, projectId: string, slotId: string, input: DeliverableSlotDeleteInput): Promise<ProjectDeliverableSlotView> {
+    return deleteDeliverableSlot(this.runtime, this, actor, projectId, slotId, input);
+  }
+
+  restoreDeliverableSlot(actor: Actor, projectId: string, slot: ProjectDeliverableSlotView): Promise<void> {
+    return restoreDeliverableSlot(this.runtime, this, actor, projectId, slot);
+  }
+
+  async getIssueTimeline(actor: Actor, issueId: string, now = new Date()): Promise<IssueTimelineView> {
+    const issue = await this.getIssue(actor, issueId);
+    const db = moduleReadDatabase(this.runtime);
+    const [changes, workflow, tenant] = await Promise.all([
+      db.select().from(issueStatusChanges)
+        .where(and(eq(issueStatusChanges.tenantId, actor.tenantId), eq(issueStatusChanges.issueId, issueId)))
+        .orderBy(asc(issueStatusChanges.createdAt), asc(issueStatusChanges.id)),
+      this.workflowView(db, actor.tenantId, issue.projectId, false),
+      db.select({ timezone: tenants.timezone }).from(tenants).where(eq(tenants.id, actor.tenantId)).then(rows => rows[0]),
+    ]);
+    const roleHolders = {
+      creator: issue.ownerId, assignee: issue.assigneeId, reviewer: issue.reviewerId, tester: issue.testerId,
+      acceptor: issue.acceptorId, releaser: issue.releaserId,
+    };
+    const personIds = [...new Set([...Object.values(roleHolders), ...changes.flatMap(change => [change.fromHandlerId, change.toHandlerId])]
+      .filter((id): id is string => Boolean(id)))];
+    const named = personIds.length ? await db.select({ id: people.id, name: people.name }).from(people)
+      .where(and(eq(people.tenantId, actor.tenantId), inArray(people.id, personIds))) : [];
+    return computeIssueTimeline({
+      issue: {
+        id: issue.id, status: issue.status, statusId: issue.statusId, plannedStart: issue.plannedStart, plannedEnd: issue.plannedEnd,
+        committedDueAt: issue.committedDueAt, targetDate: issue.targetDate, people: roleHolders,
+      },
+      changes: changes.map(change => ({
+        fromStatusId: change.fromStatusId, toStatusId: change.toStatusId, fromStage: change.fromStage, toStage: change.toStage,
+        fromHandlerId: change.fromHandlerId, toHandlerId: change.toHandlerId, sentBack: change.sentBack, at: change.createdAt,
+      })),
+      statuses: workflow.statuses.map(status => ({
+        id: status.id, name: status.name, stage: status.stage, handlerRole: status.handlerRole, position: status.position, archived: status.archived,
+      })),
+      stages: workflow.stages.map(stage => ({ stage: stage.stage, label: stage.label, enabled: stage.enabled })),
+      roleLabels: Object.fromEntries(workflow.roles.map(role => [role.role, role.label])),
+      personNames: new Map(named.map(person => [person.id, person.name])),
+      now, timeZone: tenant?.timezone ?? 'Asia/Shanghai',
+    });
+  }
+
+  /** The issue's status history and the operations recorded on it, newest first; whoever may read the issue may read them. */
+  async getIssueActivity(actor: Actor, issueId: string): Promise<IssueActivityView> {
+    const issue = await this.getIssue(actor, issueId);
+    const db = moduleReadDatabase(this.runtime);
+    const [changes, commands, statusRows] = await Promise.all([
+      db.select().from(issueStatusChanges)
+        .where(and(eq(issueStatusChanges.tenantId, actor.tenantId), eq(issueStatusChanges.issueId, issueId)))
+        .orderBy(desc(issueStatusChanges.createdAt), desc(issueStatusChanges.id)).limit(200),
+      db.select().from(commandActivities).where(and(
+        eq(commandActivities.tenantId, actor.tenantId), eq(commandActivities.status, 'executed'),
+        sql`${commandActivities.subject}->>'type' = 'issue'`, sql`${commandActivities.subject}->>'id' = ${issueId}`,
+      )).orderBy(desc(sql`coalesce(${commandActivities.decidedAt}, ${commandActivities.createdAt})`), desc(commandActivities.id)).limit(200),
+      db.select({ id: projectStatuses.id, name: projectStatuses.name }).from(projectStatuses)
+        .where(and(eq(projectStatuses.tenantId, actor.tenantId), eq(projectStatuses.projectId, issue.projectId))),
+    ]);
+    const personIds = [...new Set([
+      ...changes.flatMap(change => [change.actorId, change.fromHandlerId, change.toHandlerId]), ...commands.map(command => command.actorId),
+    ].filter((id): id is string => Boolean(id)))];
+    const named = personIds.length ? await db.select({ id: people.id, name: people.name }).from(people)
+      .where(and(eq(people.tenantId, actor.tenantId), inArray(people.id, personIds))) : [];
+    const name = (id: string | null) => id ? named.find(person => person.id === id)?.name ?? null : null;
+    const statusName = (id: string | null) => id ? statusRows.find(status => status.id === id)?.name ?? null : null;
+    return {
+      issueId,
+      statusChanges: changes.map(row => ({
+        id: row.id, issueId: row.issueId, fromStatusId: row.fromStatusId, toStatusId: row.toStatusId, fromStage: row.fromStage,
+        toStage: row.toStage, actorId: row.actorId, via: row.via, runId: row.runId, note: row.note, createdAt: row.createdAt,
+        fromHandlerId: row.fromHandlerId, toHandlerId: row.toHandlerId, fields: row.fields, sentBack: row.sentBack, cancelReason: row.cancelReason,
+        actorName: name(row.actorId) ?? '', fromStatusName: statusName(row.fromStatusId), toStatusName: statusName(row.toStatusId) ?? '',
+        fromHandlerName: name(row.fromHandlerId), toHandlerName: name(row.toHandlerId),
+      })),
+      commands: commands.map(row => ({
+        id: row.id, command: row.command, via: row.via, client: row.clientName, actorId: row.actorId, actorName: name(row.actorId) ?? '', summary: row.summary,
+        createdAt: row.decidedAt ?? row.createdAt, undoneAt: row.undoneAt,
+      })),
+    };
   }
 
   /**
@@ -2816,7 +3668,7 @@ export class WorkService {
       const issue = await this.lockIssue(tx, actor.tenantId, issueId);
       if (run) await this.assertWritableRun(tx, actor, issue.projectId, run);
       const authorization = await this.requireWritableProject(actor, issue.projectId, false, tx);
-      if (issue.rowVersion !== parsed.version) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
+      if (issue.rowVersion !== parsed.version) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '工作项已被其他操作更新，请刷新后重试');
       const target = await this.requireActiveStatus(tx, actor.tenantId, issue.projectId, parsed.statusId);
       if (target.stage !== issue.status) throw new DomainError(409, 'STATUS_STAGE_MISMATCH', '只能移到同一阶段的其他状态，跨阶段请使用流转');
       if (target.id === issue.statusId) throw new DomainError(409, 'STATUS_UNCHANGED', '工作项已处于该状态');
@@ -2828,10 +3680,14 @@ export class WorkService {
       // Undoing puts work back where it was; that status's entry requirements were met when it first got there.
       const via: StatusChangeVia = options.undo ? 'system' : options.via ?? (run ? 'agent' : 'ui');
       const plan = await this.planHandoff(tx, actor, issue, target, parsed.handoff, parsed.note ?? null, via);
+      const check = await this.checkTransition(tx, actor, issue, {
+        status: target, manager: authorization.membership.role === 'manager', input: { handoff: parsed.handoff, note: parsed.note ?? null, via },
+      });
+      if (!check.allowed) throw transitionBlockedError(check.blockers);
       const [updated] = await tx.update(issues).set({
         statusId: target.id, ...plan.roles, rowVersion: sql`${issues.rowVersion} + 1`, updatedAt: new Date().toISOString(),
       }).where(and(eq(issues.tenantId, actor.tenantId), eq(issues.id, issue.id), eq(issues.rowVersion, parsed.version))).returning();
-      if (!updated) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
+      if (!updated) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '工作项已被其他操作更新，请刷新后重试');
       await this.recordStatusChange(tx, actor, issue, updated, { via: via === 'system' ? undefined : via, runId: run?.id ?? null }, plan.note ?? options.rule ?? null, plan.fields);
       await this.audit(tx, actor, 'issue.status_moved', issue.id, { from: issue.statusId, to: target.id, note: plan.note });
       await this.notifyHandoff(tx, actor, issue, updated, target, plan.note, []);
@@ -2891,14 +3747,14 @@ export class WorkService {
       const issue = await this.lockIssue(tx, actor.tenantId, issueId);
       if (run) await this.assertWritableRun(tx, actor, issue.projectId, run);
       await this.requireWritableProject(actor, issue.projectId, false, tx);
-      if (issue.rowVersion !== parsed.version) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
+      if (issue.rowVersion !== parsed.version) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '工作项已被其他操作更新，请刷新后重试');
       const role = appointedRole(issue.handlerRole);
       if (!role || issue.handlerId) throw new DomainError(409, 'ISSUE_NOT_CLAIMABLE', '该工作项没有在等待认领');
       await this.assertClaimant(tx, actor, issue.projectId, role);
       const [updated] = await tx.update(issues).set({
         [`${role}Id`]: actor.personId, rowVersion: sql`${issues.rowVersion} + 1`, updatedAt: new Date().toISOString(),
       }).where(and(eq(issues.tenantId, actor.tenantId), eq(issues.id, issue.id), eq(issues.rowVersion, parsed.version))).returning();
-      if (!updated) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
+      if (!updated) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '工作项已被其他操作更新，请刷新后重试');
       await this.audit(tx, actor, 'issue.claimed', issue.id, { role });
       return (await this.toIssueViews(actor, [updated], await this.authorizedProjectIds(actor), tx))[0]!;
     });
@@ -2910,7 +3766,7 @@ export class WorkService {
       const issue = await this.lockIssue(tx, actor.tenantId, issueId);
       const role = appointedRole(issue.handlerRole);
       if (issue.rowVersion !== version || !role || issue[`${role}Id`] !== actor.personId) {
-        throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
+        throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '工作项已被其他操作更新，请刷新后重试');
       }
       await tx.update(issues).set({ [`${role}Id`]: null, rowVersion: sql`${issues.rowVersion} + 1`, updatedAt: new Date().toISOString() })
         .where(and(eq(issues.tenantId, actor.tenantId), eq(issues.id, issue.id)));
@@ -2931,7 +3787,7 @@ export class WorkService {
       const issue = await this.lockIssue(tx, actor.tenantId, issueId);
       if (run) await this.assertWritableRun(tx, actor, issue.projectId, run);
       const authorization = await this.requireWritableProject(actor, issue.projectId, false, tx);
-      if (issue.rowVersion !== parsed.version) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
+      if (issue.rowVersion !== parsed.version) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '工作项已被其他操作更新，请刷新后重试');
       const target = await this.sendBackTarget(tx, issue);
       if (!target.status) throw new DomainError(409, 'SEND_BACK_UNAVAILABLE', target.reason);
       const denied = this.sendBackDenied(issue, actor, authorization.membership.role === 'manager');
@@ -2940,7 +3796,7 @@ export class WorkService {
         status: target.status.stage, statusId: target.status.id, ...(issue.status === 'review' ? { responseNote: parsed.reason } : {}),
         rowVersion: sql`${issues.rowVersion} + 1`, updatedAt: new Date().toISOString(),
       }).where(and(eq(issues.tenantId, actor.tenantId), eq(issues.id, issue.id), eq(issues.rowVersion, parsed.version))).returning();
-      if (!updated) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
+      if (!updated) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '工作项已被其他操作更新，请刷新后重试');
       await this.recordStatusChange(tx, actor, issue, updated, { via, runId: run?.id ?? null, sentBack: true }, parsed.reason);
       await this.audit(tx, actor, 'issue.sent_back', issue.id, { from: issue.statusId, to: target.status.id, reason: parsed.reason });
       if (updated.handlerId && updated.handlerId !== actor.personId) {
@@ -3006,12 +3862,12 @@ export class WorkService {
       await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${actor.tenantId}))`);
       const issue = await this.lockIssue(tx, actor.tenantId, issueId);
       await this.requireWritableProject(actor, issue.projectId, true, tx);
-      if (issue.rowVersion !== parsed.version) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
+      if (issue.rowVersion !== parsed.version) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '工作项已被其他操作更新，请刷新后重试');
       const ids = parsed.dependencies.map(dependency => dependency.dependsOnIssueId);
       if (new Set(ids).size !== ids.length || ids.includes(issue.id)) throw new DomainError(400, 'INVALID_DEPENDENCY', '依赖不能重复或指向自身');
       if (ids.length > 0) {
         const targets = await tx.select().from(issues).where(and(eq(issues.tenantId, actor.tenantId), inArray(issues.id, ids)));
-        if (targets.length !== ids.length) throw new DomainError(404, 'DEPENDENCY_NOT_FOUND', '存在不存在的依赖任务');
+        if (targets.length !== ids.length) throw new DomainError(404, 'DEPENDENCY_NOT_FOUND', '存在不存在的依赖工作项');
         for (const target of targets) await this.requireWritableProject(actor, target.projectId, true, tx);
       }
       await this.assertNoDependencyCycle(tx, actor.tenantId, issue.id, parsed.dependencies.filter(dependency => dependency.kind === 'blocks').map(dependency => dependency.dependsOnIssueId));
@@ -3027,7 +3883,7 @@ export class WorkService {
       }).where(and(
         eq(issues.tenantId, actor.tenantId), eq(issues.id, issue.id), eq(issues.rowVersion, parsed.version),
       )).returning();
-      if (!updated) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
+      if (!updated) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '工作项已被其他操作更新，请刷新后重试');
       await this.audit(tx, actor, 'issue.dependencies_updated', issue.id, { dependencies: parsed.dependencies });
       return (await this.toIssueViews(actor, [updated], await this.authorizedProjectIds(actor), tx))[0]!;
     });
@@ -3070,13 +3926,13 @@ export class WorkService {
         }
       }
       const issue = await this.lockIssue(tx, actor.tenantId, parsed.issueId);
-      if (issue.projectId !== projectId) throw new DomainError(409, 'ISSUE_PROJECT_MISMATCH', '任务不属于当前项目');
+      if (issue.projectId !== projectId) throw new DomainError(409, 'ISSUE_PROJECT_MISMATCH', '工作项不属于当前项目');
       if (issue.workflow.preset !== 'strict') throw new DomainError(409, 'SIMPLE_ASSIGNMENT_REQUIRED', '简洁协作使用明确分派和负责人确认，不创建工时安排提案');
       if (issue.status === 'done' || issue.status === 'cancelled' || issue.status === 'triage') {
-        throw new DomainError(409, 'ISSUE_NOT_ASSIGNABLE', '当前任务尚未分诊完成或已结束，不能安排');
+        throw new DomainError(409, 'ISSUE_NOT_ASSIGNABLE', '当前工作项尚未分诊完成或已结束，不能安排');
       }
       if (issue.title.length === 0 || issue.body.length === 0 || issue.acceptance.length === 0 || issue.estimateHours === null) {
-        throw new DomainError(409, 'ISSUE_INCOMPLETE', '任务必须具备范围、验收标准和工作量估计后才能安排');
+        throw new DomainError(409, 'ISSUE_INCOMPLETE', '工作项必须具备范围、验收标准和工作量估计后才能安排');
       }
       const [pending] = await tx.select({ id: proposals.id }).from(proposals).where(and(
         eq(proposals.tenantId, actor.tenantId),
@@ -3085,7 +3941,7 @@ export class WorkService {
         eq(proposals.workEpoch, workEpoch),
         sql`${proposals.content}->>'issueId' = ${issue.id}`,
       ));
-      if (pending) throw new DomainError(409, 'ISSUE_REPLAN_PENDING', '任务已有待处理的安排变更提案');
+      if (pending) throw new DomainError(409, 'ISSUE_REPLAN_PENDING', '工作项已有待处理的安排变更提案');
       const assignee = await this.eligibleMember(tx, actor.tenantId, projectId, parsed.personId, 'executor');
       const [capacity] = await tx.select().from(capacityWindows).where(and(
         eq(capacityWindows.tenantId, actor.tenantId), eq(capacityWindows.personId, parsed.personId), eq(capacityWindows.weekStart, parsed.weekStart),
@@ -3158,7 +4014,7 @@ export class WorkService {
       const issue = await this.lockIssue(tx, actor.tenantId, proposal.content.issueId);
       if (issue.workflow.preset !== 'strict') throw new DomainError(409, 'SIMPLE_ASSIGNMENT_REQUIRED', '简洁协作不能批准工时安排提案');
       if (issue.projectId !== proposal.projectId || issue.rowVersion !== proposal.content.issueVersion || issue.status === 'done' || issue.status === 'cancelled') {
-        throw new DomainError(409, 'ISSUE_CHANGED', '任务已变更，请重新生成安排提案');
+        throw new DomainError(409, 'ISSUE_CHANGED', '工作项已变更，请重新生成安排提案');
       }
       const assignee = await this.eligibleMember(tx, actor.tenantId, proposal.projectId, proposal.content.personId, 'executor');
       const [previousAllocation] = await tx.select().from(allocations).where(and(
@@ -3184,7 +4040,7 @@ export class WorkService {
         proposedDueAt: proposal.content.dueAt, committedDueAt: null, plannedStart: proposal.content.plannedStart,
         plannedEnd: proposal.content.plannedEnd, responseNote: null, rowVersion: sql`${issues.rowVersion} + 1`, updatedAt: now,
       }).where(and(eq(issues.tenantId, actor.tenantId), eq(issues.id, issue.id), eq(issues.rowVersion, proposal.content.issueVersion))).returning();
-      if (!updatedIssue) throw new DomainError(409, 'ISSUE_CHANGED', '任务已变更，请重新生成安排提案');
+      if (!updatedIssue) throw new DomainError(409, 'ISSUE_CHANGED', '工作项已变更，请重新生成安排提案');
       await this.recordStatusChange(tx, actor, issue, updatedIssue);
       await tx.insert(allocations).values({
         id: randomUUID(), tenantId: actor.tenantId, issueId: issue.id, personId: proposal.content.personId,
@@ -3205,7 +4061,7 @@ export class WorkService {
       });
       await this.enqueueNotification(tx, {
         actor, source: issueNotificationSource(issue.id, updatedIssue.rowVersion), eventKey: `proposal:${proposal.id}:assignment`,
-        kind: 'assignment_pending', message: `您有一项待确认任务：${issue.title}`, personIds: [proposal.content.personId],
+        kind: 'assignment_pending', message: `您有一项待确认的工作项：${issue.title}`, personIds: [proposal.content.personId],
       });
       return toProposalView(updatedProposal);
     });
@@ -3246,20 +4102,20 @@ export class WorkService {
       if (issue.assigneeId !== actor.personId) {
         throw new DomainError(403, 'ASSIGNEE_REQUIRED', '只有当前负责人可以反馈分派结果');
       }
-      if (issue.rowVersion !== parsed.version) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
+      if (issue.rowVersion !== parsed.version) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '工作项已被其他操作更新，请刷新后重试');
       if (issue.assignmentStatus !== 'pending_ack') throw new DomainError(409, 'ASSIGNMENT_NOT_PENDING', '当前安排不再等待确认，请刷新后重试');
       const accepted = parsed.response === 'accept';
       const now = new Date().toISOString();
       let commitmentId: string | null = null;
       if (issue.workflow.preset === 'strict') {
         const commitment = await this.currentCommitment(tx, actor.tenantId, issue.id);
-        if (!commitment || commitment.personId !== actor.personId) throw new DomainError(409, 'COMMITMENT_MISSING', '任务承诺记录不存在或已变更');
+        if (!commitment || commitment.personId !== actor.personId) throw new DomainError(409, 'COMMITMENT_MISSING', '工作项承诺记录不存在或已变更');
         commitmentId = commitment.id;
         if (accepted) {
           const confirmed = await tx.update(allocations).set({ state: 'confirmed' }).where(and(
             eq(allocations.tenantId, actor.tenantId), eq(allocations.issueId, issue.id), eq(allocations.personId, actor.personId), eq(allocations.state, 'tentative'),
           )).returning();
-          if (confirmed.length === 0) throw new DomainError(409, 'ALLOCATION_MISSING', '任务暂定容量记录不存在');
+          if (confirmed.length === 0) throw new DomainError(409, 'ALLOCATION_MISSING', '工作项暂定容量记录不存在');
         } else {
           await this.releaseAllocation(tx, actor.tenantId, issue.id);
         }
@@ -3275,7 +4131,7 @@ export class WorkService {
       }).where(and(
         eq(issues.tenantId, actor.tenantId), eq(issues.id, issue.id), eq(issues.rowVersion, parsed.version), eq(issues.assignmentStatus, 'pending_ack'),
       )).returning();
-      if (!updated) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '任务已被其他操作更新，请刷新后重试');
+      if (!updated) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '工作项已被其他操作更新，请刷新后重试');
       const managers = await this.directManagerIds(tx, actor.tenantId, issue.projectId);
       await this.enqueueNotification(tx, {
         actor, source: issueNotificationSource(issue.id, updated.rowVersion), eventKey: `issue:${issue.id}:assignment:${updated.rowVersion}`,
@@ -3467,6 +4323,7 @@ export class WorkService {
   async workbench(actor: Actor, projectId: string, focus: WorkbenchFocus = 'all'): Promise<WorkbenchView> {
     const parsedFocus = workbenchFocusSchema.parse(focus);
     const authorization = await this.requireProject(actor, projectId);
+    // A member's workbench is their own queue: the default focus, not a limit on what they may read.
     const mode = authorization.membership.role === 'manager' ? 'project' : 'personal';
     const result = await this.queryIssues(actor, projectId, {
       mode,
@@ -3526,10 +4383,12 @@ export class WorkService {
     if (records.length === 0) return [];
     const db: Executor = tx ?? moduleReadDatabase(this.runtime);
     const issueIds = records.map(issue => issue.id);
-    const assigneeIds = [...new Set(records.flatMap(issue => [issue.assigneeId, issue.handlerId]).filter((id): id is string => id !== null))];
+    const assigneeIds = [...new Set(records.flatMap(issue => [issue.assigneeId, issue.handlerId, issue.frozenBy]).filter((id): id is string => id !== null))];
+    const cancelledIds = records.filter(issue => issue.status === 'cancelled').map(issue => issue.id);
     const statusIds = [...new Set(records.map(issue => issue.statusId))];
     const projectIds = [...new Set(records.map(issue => issue.projectId))];
-    const [assignees, dependencies, statusRows, priorityRows, sendBacks, kindRows, severityRows] = await Promise.all([
+    const parentIds = [...new Set(records.map(issue => issue.parentId).filter((id): id is string => id !== null))];
+    const [assignees, dependencies, statusRows, priorityRows, sendBacks, kindRows, severityRows, parentRows, childRows, cancellations] = await Promise.all([
       assigneeIds.length > 0
         ? db.select().from(people).where(and(eq(people.tenantId, actor.tenantId), inArray(people.id, assigneeIds)))
         : Promise.resolve([]),
@@ -3547,7 +4406,28 @@ export class WorkService {
         .where(and(eq(projectKindSettings.tenantId, actor.tenantId), inArray(projectKindSettings.projectId, projectIds))),
       db.select().from(projectSeveritySettings)
         .where(and(eq(projectSeveritySettings.tenantId, actor.tenantId), inArray(projectSeveritySettings.projectId, projectIds))),
+      parentIds.length > 0
+        ? db.select({ id: issues.id, key: issues.key, title: issues.title }).from(issues)
+          .where(and(eq(issues.tenantId, actor.tenantId), inArray(issues.id, parentIds)))
+        : Promise.resolve([]),
+      db.select({
+        parentId: issues.parentId,
+        total: sql<number>`count(*)::int`,
+        closed: sql<number>`(count(*) filter (where ${issues.status} in ('done', 'cancelled')))::int`,
+        estimateHours: sql<number>`coalesce(sum(${issues.estimateHours}), 0)::float8`,
+      }).from(issues).where(and(eq(issues.tenantId, actor.tenantId), inArray(issues.parentId, issueIds))).groupBy(issues.parentId),
+      // The latest entry into the cancelled stage of each cancelled item says why it was terminated.
+      cancelledIds.length > 0
+        ? db.selectDistinctOn([issueStatusChanges.issueId], { issueId: issueStatusChanges.issueId, reason: issueStatusChanges.cancelReason, note: issueStatusChanges.note })
+          .from(issueStatusChanges)
+          .where(and(eq(issueStatusChanges.tenantId, actor.tenantId), inArray(issueStatusChanges.issueId, cancelledIds), eq(issueStatusChanges.toStage, 'cancelled'),
+            sql`${issueStatusChanges.fromStage} is distinct from 'cancelled'`))
+          .orderBy(issueStatusChanges.issueId, desc(issueStatusChanges.createdAt), desc(issueStatusChanges.id))
+        : Promise.resolve([]),
     ]);
+    const cancellationMap = new Map(cancellations.map(row => [row.issueId, { reason: row.reason, note: row.note }]));
+    const parentMap = new Map(parentRows.map(parent => [parent.id, parent]));
+    const childMap = new Map(childRows.map(row => [row.parentId, { total: Number(row.total), closed: Number(row.closed), estimateHours: Number(row.estimateHours) }]));
     const kindSetting = (projectId: string, kind: IssueKind) => kindRows.find(row => row.projectId === projectId && row.kind === kind);
     const severitySetting = (projectId: string, level: IssueSeverity) => severityRows.find(row => row.projectId === projectId && row.level === level);
     const sendBackCounts = new Map(sendBacks.map(row => [row.issueId, Number(row.count)]));
@@ -3587,8 +4467,13 @@ export class WorkService {
         committedDueAt: issue.committedDueAt, responseNote: issue.responseNote, plannedStart: issue.plannedStart, plannedEnd: issue.plannedEnd,
         blockedReason: issue.blockedReason, actualStartedAt: issue.actualStartedAt, actualCompletedAt: issue.actualCompletedAt,
         dependencyIds: dependencySummaries.map(dependency => dependency.id), dependencySummaries,
+        parentId: issue.parentId, parent: issue.parentId ? parentMap.get(issue.parentId) ?? null : null,
+        children: childMap.get(issue.id) ?? { total: 0, closed: 0, estimateHours: 0 },
         rowVersion: issue.rowVersion, createdAt: issue.createdAt, updatedAt: issue.updatedAt,
         workflow: issue.workflow,
+        frozen: issue.frozenAt && issue.frozenBy && issue.frozenReason
+          ? { at: issue.frozenAt, byId: issue.frozenBy, byName: assigneeMap.get(issue.frozenBy)?.name ?? '', reason: issue.frozenReason } : null,
+        cancellation: issue.status === 'cancelled' ? cancellationMap.get(issue.id) ?? { reason: null, note: null } : null,
       };
     });
   }
@@ -3681,15 +4566,115 @@ export class WorkService {
   }
 
 
-  private async assertHardDependenciesResolved(tx: Transaction, tenantId: string, issueId: string): Promise<void> {
-    const blockers = await tx.select({ status: issues.status }).from(issueDependencies)
-      .innerJoin(issues, and(eq(issues.tenantId, issueDependencies.tenantId), eq(issues.id, issueDependencies.dependsOnIssueId)))
-      .where(and(
-        eq(issueDependencies.tenantId, tenantId), eq(issueDependencies.issueId, issueId), eq(issueDependencies.kind, 'blocks'),
-      ));
-    if (blockers.some(blocker => blocker.status !== 'done')) {
-      throw new DomainError(409, 'HARD_DEPENDENCY_UNRESOLVED', '存在尚未完成的硬前置任务');
+  /**
+   * Every business condition that moving `issue` into `target` does not meet yet, all of them rather than the first:
+   * starting needs no block and finished hard prerequisites; simple work skips review; completing needs the acceptor
+   * (or a manager) and, for linked code, the code gate; entering review or done needs the project's switched-on gates
+   * (children finished, linked bugs finished); moving forward out of a stage needs its required deliverables; and the target status's entry note, fields and handler when `input` is
+   * given. Who may make the move and whether such a move exists are the commands' own checks, thrown as before.
+   */
+  async checkTransition(tx: Transaction, actor: Actor, issue: IssueRecord, target: TransitionTarget): Promise<TransitionCheck> {
+    const stage = target.status.stage;
+    const blockers: TransitionBlocker[] = [];
+    if (stage !== issue.status) {
+      const simple = issue.workflow.preset === 'simple';
+      const starting = stage === 'active' && issue.status === 'planned';
+      const completing = stage === 'done';
+      if (stage === 'review' && simple) {
+        blockers.push({ code: 'WORKFLOW_REVIEW_NOT_SUPPORTED', message: '简洁协作由当前负责人直接完成，不进入审核流程', resolution: '由当前负责人直接完成' });
+      }
+      if (completing && !simple && issue.status === 'review') {
+        const code = await codeCompletionCheck(tx, actor, issue);
+        if (code.required && code.reason) {
+          blockers.push({
+            code: code.code ?? 'CODE_REVIEW_GATE', message: target.storedEvidence ? `${code.reason}（依据最近一次读取的代码证据）` : code.reason,
+            resolution: '在“代码评审”中关联或刷新实际证据并完成指定评审，再由指定验收人验收',
+          });
+        } else if (!code.required && issue.acceptorId !== actor.personId && !target.manager) {
+          blockers.push({ code: 'ISSUE_ACCEPTANCE_REQUIRED', message: '仅指定验收人或项目负责人可以完成审核中的工作项', resolution: '由指定验收人或项目负责人验收' });
+        }
+      }
+      const blocked = issue.blockedReason && (starting || completing);
+      if (blocked && starting) blockers.push({ code: 'ISSUE_BLOCKED', message: '请先解除阻塞后再开始', resolution: '解除阻塞' });
+      if (starting || (completing && simple)) {
+        const unresolved = await this.gateItems(tx, actor, issue, and(
+          sql`${issues.id} in (select depends_on_issue_id from issue_dependencies where tenant_id = ${issue.tenantId} and issue_id = ${issue.id} and kind = 'blocks')`,
+          sql`${issues.status} <> 'done'`,
+        ));
+        if (unresolved) blockers.push({ code: 'HARD_DEPENDENCY_UNRESOLVED', message: '存在尚未完成的硬前置工作项', items: unresolved, resolution: '先完成这些前置工作项' });
+      }
+      if (blocked && completing) blockers.push({ code: 'ISSUE_BLOCKED', message: '阻塞中的工作项不能完成', resolution: '解除阻塞' });
+      if ((gatedStages as readonly IssueStatus[]).includes(stage)) {
+        const gates = await this.stageGates(tx, issue, stage);
+        const open = sql`${issues.status} not in ('done', 'cancelled')`;
+        if (gates.childrenClosed) {
+          const children = await this.gateItems(tx, actor, issue, and(eq(issues.parentId, issue.id), open));
+          if (children) blockers.push({ code: 'CHILDREN_UNFINISHED', message: `还有 ${children.length} 个子项未结束`, items: children, resolution: '完成或取消这些子项' });
+        }
+        if (gates.linkedBugsClosed) {
+          // `relates` has no direction: a bug linked from either side counts.
+          const bugs = await this.gateItems(tx, actor, issue, and(eq(issues.kind, 'bug'), open, sql`${issues.id} in (
+            select depends_on_issue_id from issue_dependencies where tenant_id = ${issue.tenantId} and issue_id = ${issue.id} and kind = 'relates'
+            union select issue_id from issue_dependencies where tenant_id = ${issue.tenantId} and depends_on_issue_id = ${issue.id} and kind = 'relates')`));
+          if (bugs) blockers.push({ code: 'LINKED_BUGS_OPEN', message: `还有 ${bugs.length} 个关联缺陷未结束`, items: bugs, resolution: '修复并关闭这些缺陷，或解除关联' });
+        }
+      }
+      const deliverables = await deliverableBlocker(tx, issue, stage);
+      if (deliverables) blockers.push(deliverables);
     }
+    if (target.input) blockers.push(...await this.handoffBlockers(tx, actor, issue, target.status, target.input));
+    return { allowed: blockers.length === 0, blockers };
+  }
+
+  /**
+   * The work items matching `condition` that a gate is about, or null when there are none. Items in projects the actor
+   * cannot read still count; they show without key or title.
+   */
+  private async gateItems(tx: Executor, actor: Actor, issue: IssueRecord, condition: SQL | undefined): Promise<TransitionBlockerItem[] | null> {
+    const rows = await tx.select({ id: issues.id, key: issues.key, title: issues.title, stage: issues.status, state: projectStatuses.name, projectId: issues.projectId })
+      .from(issues)
+      .innerJoin(projectStatuses, and(eq(projectStatuses.tenantId, issues.tenantId), eq(projectStatuses.id, issues.statusId)))
+      .where(and(eq(issues.tenantId, issue.tenantId), sql`${issues.id} <> ${issue.id}`, condition))
+      .orderBy(asc(issues.number)).limit(200);
+    if (rows.length === 0) return null;
+    const readable = rows.some(row => row.projectId !== issue.projectId) ? new Set(await this.authorizedProjectIds(actor)) : null;
+    return rows.map(row => !readable || row.projectId === issue.projectId || readable.has(row.projectId)
+      ? { id: row.id, key: row.key, title: row.title, state: row.state, stage: row.stage }
+      : { id: row.id, key: '', title: '无权查看的工作项', state: row.state, stage: row.stage });
+  }
+
+  private async stageGates(db: Executor, issue: IssueRecord, stage: IssueStatus): Promise<StageGates> {
+    const [row] = await db.select({ gates: projectStageSettings.gates }).from(projectStageSettings).where(and(
+      eq(projectStageSettings.tenantId, issue.tenantId), eq(projectStageSettings.projectId, issue.projectId), eq(projectStageSettings.stage, stage),
+    ));
+    return row?.gates ?? noGates;
+  }
+
+  /**
+   * What entering `target` asks the move to carry and it does not: the note, the entry fields, and a handler when the
+   * role is empty, no default handler rule names one and work cannot wait for a claim. Moves made by the code platform
+   * or a Feishu card, and undoing a move, carry nothing and skip them.
+   */
+  private async handoffBlockers(
+    tx: Transaction, actor: Actor, issue: IssueRecord, target: TargetStatus, input: NonNullable<TransitionTarget['input']>,
+  ): Promise<TransitionBlocker[]> {
+    if (input.via === 'webhook' || input.via === 'system') return [];
+    const parsed = handoffInputSchema.parse(input.handoff ?? {});
+    const blockers: TransitionBlocker[] = [];
+    if (target.requiresNote && !(parsed.note ?? input.note)) {
+      blockers.push({ code: 'HANDOFF_NOTE_REQUIRED', message: `进入「${target.name}」需要填写附言`, resolution: '填写附言' });
+    }
+    const given = parsed.fields ?? {};
+    const missing = target.entryFields.filter(label => !given[label]);
+    if (missing.length > 0) {
+      blockers.push({ code: 'HANDOFF_FIELDS_REQUIRED', message: `进入「${target.name}」需要填写：${missing.join('、')}`, resolution: `填写${missing.join('、')}` });
+    }
+    const role = appointedRole(target.handlerRole);
+    if (role && !parsed.handlerId && !issue[`${role}Id`] && !target.claimable && !await this.defaultHandler(tx, issue, target.id, role)) {
+      const label = await this.roleLabel(tx, actor.tenantId, issue.projectId, role);
+      blockers.push({ code: 'HANDLER_REQUIRED', message: `进入「${target.name}」需要指定${label}`, resolution: `指定${label}` });
+    }
+    return blockers;
   }
 
   private async assertNoDependencyCycle(tx: Transaction, tenantId: string, issueId: string, proposedBlockers: string[]): Promise<void> {
@@ -3715,22 +4700,90 @@ export class WorkService {
     }
   }
 
-  /** Records a status change of `after`, or its first status when `before` is null; a save that kept the status records nothing. */
+  /**
+   * Records a status change of `after`, or its first status when `before` is null; a save that kept the status records
+   * nothing. Everyone watching the issue hears of the change, except the actor and whoever the same change already told
+   * about this issue by another notice (a new handler, the reviewer asked to review, …): the watch notice goes out just
+   * before the transaction commits, once every other notice is known.
+   */
   private async recordStatusChange(
     tx: Transaction, actor: Actor, before: Pick<IssueRecord, 'statusId' | 'status' | 'handlerId'> | null, after: IssueRecord,
-    origin: { via?: StatusChangeVia; runId?: string | null; sentBack?: boolean } = {}, note: string | null = null, fields: HandoffPlan['fields'] = null,
+    origin: { via?: StatusChangeVia; runId?: string | null; sentBack?: boolean; cancelReason?: IssueCancelReason | null } = {},
+    note: string | null = null, fields: HandoffPlan['fields'] = null,
   ): Promise<void> {
     if (before && before.statusId === after.statusId) return;
     const runId = origin.runId ?? null;
+    const cancelReason = after.status === 'cancelled' && before?.status !== 'cancelled' ? origin.cancelReason ?? null : null;
     await tx.insert(issueStatusChanges).values({
       tenantId: after.tenantId, issueId: after.id, fromStatusId: before?.statusId ?? null, toStatusId: after.statusId,
       fromStage: before?.status ?? null, toStage: after.status, actorId: actor.personId,
       via: origin.via ?? (runId ? 'agent' : 'ui'), runId, note, fields, sentBack: origin.sentBack ?? false, fromHandlerId: before?.handlerId ?? null, toHandlerId: after.handlerId,
+      cancelReason,
+    });
+    if (!before) return;
+    const names = await tx.select({ id: projectStatuses.id, name: projectStatuses.name }).from(projectStatuses)
+      .where(and(eq(projectStatuses.tenantId, after.tenantId), inArray(projectStatuses.id, [before.statusId, after.statusId])));
+    const name = (id: string) => names.find(status => status.id === id)?.name ?? '';
+    const why = cancelReason ? `，原因：${issueCancelReasonLabels[cancelReason]}` : '';
+    const message = `你关注的 ${after.key} ${after.title} 从「${name(before.statusId)}」变为「${name(after.statusId)}」${why}${note ? `。说明：${note}` : ''}`.slice(0, 2000);
+    const eventKey = `issue:${after.id}:watch-status:${after.rowVersion}`;
+    beforeCommit(tx, async () => {
+      // Read again at commit: a later step of the same change may have swapped people on the item.
+      const [current] = await tx.select().from(issues).where(and(eq(issues.tenantId, after.tenantId), eq(issues.id, after.id)));
+      if (current) await this.notifyWatchers(tx, actor, current, { kind: 'issue_watch_status', eventKey, message, skip: [] });
     });
   }
 
+  /**
+   * Who watches the issue: the people who chose to, and whoever holds a role on it now (creator, assignee, reviewer,
+   * tester, acceptor, releaser, current handler) unless they chose not to. Someone replaced in a role stops watching
+   * unless they chose to watch.
+   */
+  async issueWatcherIds(db: Executor, issue: Pick<IssueRecord, 'tenantId' | 'id' | IssueRoleField>): Promise<string[]> {
+    const rows = await db.select({ personId: issueWatchers.personId, watching: issueWatchers.watching }).from(issueWatchers)
+      .where(and(eq(issueWatchers.tenantId, issue.tenantId), eq(issueWatchers.issueId, issue.id)));
+    const optedOut = new Set(rows.filter(row => !row.watching).map(row => row.personId));
+    const watchers = new Set(issueWatchRoles.map(role => issueRoleHolder(issue, role)).filter((id): id is string => id !== null && !optedOut.has(id)));
+    for (const row of rows) if (row.watching) watchers.add(row.personId);
+    return [...watchers];
+  }
+
+  /**
+   * Tells the issue's watchers who may still read it, leaving out the actor and `skip`. Watching is best effort: without
+   * a notification service nobody is told, and nobody who lost access holds up the change.
+   */
+  private async notifyWatchers(
+    tx: Transaction, actor: Actor, issue: IssueRecord, notice: { kind: string; eventKey: string; message: string; skip: string[] },
+  ): Promise<void> {
+    if (!this.notifications) return;
+    const skip = new Set([actor.personId, ...notice.skip, ...(this.toldInTransaction.get(tx)?.get(issue.id) ?? [])]);
+    const candidates = (await this.issueWatcherIds(tx, issue)).filter(personId => !skip.has(personId));
+    const readers = await this.issueReaders(tx, actor.tenantId, issue.projectId, candidates);
+    if (readers.length === 0) return;
+    await this.enqueueNotification(tx, {
+      actor, source: issueNotificationSource(issue.id, issue.rowVersion), eventKey: notice.eventKey, kind: notice.kind, message: notice.message, personIds: readers,
+    });
+  }
+
+  /** Those of `personIds` who are active and may read the project's work now. */
+  private async issueReaders(tx: Transaction, tenantId: string, projectId: string, personIds: string[]): Promise<string[]> {
+    if (personIds.length === 0) return [];
+    const active = await tx.select({ id: people.id }).from(people)
+      .where(and(eq(people.tenantId, tenantId), eq(people.active, true), inArray(people.id, personIds)));
+    const readers: string[] = [];
+    for (const { id } of active) {
+      try {
+        await this.requireProject({ tenantId, personId: id }, projectId, false, tx);
+        readers.push(id);
+      } catch (error) {
+        if (!(error instanceof DomainError)) throw error;
+      }
+    }
+    return readers;
+  }
+
   private async workflowView(db: Executor, tenantId: string, projectId: string, canEdit: boolean): Promise<ProjectWorkflowView> {
-    const [statusRows, stageRows, priorityRows, roleRows, kindRows, severityRows, ruleRows, handlerRuleRows, counts] = await Promise.all([
+    const [statusRows, stageRows, priorityRows, roleRows, kindRows, severityRows, ruleRows, handlerRuleRows, counts, deliverableSlots] = await Promise.all([
       db.select().from(projectStatuses).where(and(eq(projectStatuses.tenantId, tenantId), eq(projectStatuses.projectId, projectId)))
         .orderBy(asc(projectStatuses.position), asc(projectStatuses.createdAt), asc(projectStatuses.id)),
       db.select().from(projectStageSettings).where(and(eq(projectStageSettings.tenantId, tenantId), eq(projectStageSettings.projectId, projectId))),
@@ -3748,6 +4801,7 @@ export class WorkService {
         .orderBy(asc(projectHandlerRules.position), asc(projectHandlerRules.createdAt)),
       db.select({ statusId: issues.statusId, count: sql<number>`count(*)::int` }).from(issues)
         .where(and(eq(issues.tenantId, tenantId), eq(issues.projectId, projectId))).groupBy(issues.statusId),
+      listDeliverableSlots(db, tenantId, projectId),
     ]);
     const countByStatus = new Map(counts.map(row => [row.statusId, Number(row.count)]));
     const stageOrder = issueStatusSchema.options;
@@ -3764,6 +4818,7 @@ export class WorkService {
           stage, label: setting?.label ?? issueStageLabels[stage], defaultLabel: issueStageLabels[stage], enabled: setting?.enabled ?? true,
           optional: (optionalStages as readonly IssueStatus[]).includes(stage),
           issueCount: statuses.filter(status => status.stage === stage).reduce((sum, status) => sum + status.issueCount, 0),
+          gates: (gatedStages as readonly IssueStatus[]).includes(stage) ? setting?.gates ?? noGates : null,
         };
       }),
       statuses,
@@ -3801,6 +4856,7 @@ export class WorkService {
       roles: issueRoles.map(role => ({
         role, label: roleRows.find(row => row.role === role)?.label ?? issueRoleLabels[role], defaultLabel: issueRoleLabels[role],
       })),
+      deliverableSlots,
     };
   }
 
@@ -3811,8 +4867,7 @@ export class WorkService {
   private async alignStagesWithPreset(tx: Transaction, tenantId: string, projectId: string, preset: 'strict' | 'simple'): Promise<void> {
     if (preset === 'strict') {
       const review = and(eq(projectStageSettings.tenantId, tenantId), eq(projectStageSettings.projectId, projectId), eq(projectStageSettings.stage, 'review'));
-      // A renamed stage keeps its name; otherwise the row only switched it off and goes away.
-      await tx.delete(projectStageSettings).where(and(review, sql`${projectStageSettings.label} is null`));
+      // The row keeps the stage's name and gates.
       await tx.update(projectStageSettings).set({ enabled: true }).where(review);
       return;
     }
@@ -3824,7 +4879,13 @@ export class WorkService {
           : eq(issues.status, stage),
       )).limit(1);
       if (used) continue;
-      await tx.insert(projectStageSettings).values({ tenantId, projectId, stage, enabled: false }).onConflictDoNothing();
+      // A row that only carries gates (or a name) has not chosen the stage's use; one the project switched on explicitly
+      // cannot be told apart from it and is switched off as well.
+      await tx.insert(projectStageSettings).values({ tenantId, projectId, stage, enabled: false })
+        .onConflictDoUpdate({
+          target: [projectStageSettings.tenantId, projectStageSettings.projectId, projectStageSettings.stage],
+          set: { enabled: false }, where: sql`${projectStageSettings.label} is null`,
+        });
     }
   }
 
@@ -4019,8 +5080,9 @@ export class WorkService {
   }
 
   /**
-   * Checks what a move into `target` hands over and returns the role to fill, the note and the entry fields for the
-   * status history. Moves made by the code platform or a Feishu card, and undoing a move, carry nothing and skip the requirements.
+   * Checks the handoff given for a move into `target` (a handler the status lets be named, fields it has) and returns
+   * the role to fill, the note and the entry fields for the status history. Moves made by the code platform or a Feishu
+   * card, and undoing a move, carry nothing.
    */
   private async planHandoff(
     tx: Transaction, actor: Actor, issue: IssueRecord, target: ProjectStatusRecord, handoff: HandoffInput | undefined, note: string | null,
@@ -4037,16 +5099,11 @@ export class WorkService {
     const roles = role && chosen ? { [`${role}Id`]: chosen } : {};
     const effectiveNote = parsed.note ?? note;
     if (via === 'webhook' || via === 'system') return { roles, note: effectiveNote, fields: null };
-    if (target.requiresNote && !effectiveNote) throw new DomainError(409, 'HANDOFF_NOTE_REQUIRED', `进入「${target.name}」需要填写附言`);
     const given = parsed.fields ?? {};
     const unknown = Object.keys(given).find(label => !target.entryFields.includes(label));
     if (unknown) throw new DomainError(400, 'HANDOFF_FIELD_UNKNOWN', `「${target.name}」没有名为「${unknown}」的必填信息`);
-    const missing = target.entryFields.filter(label => !given[label]);
-    if (missing.length > 0) throw new DomainError(409, 'HANDOFF_FIELDS_REQUIRED', `进入「${target.name}」需要填写：${missing.join('、')}`);
-    if (role && !chosen && !issue[`${role}Id`] && !target.claimable) {
-      throw new DomainError(409, 'HANDLER_REQUIRED', `进入「${target.name}」需要指定${await this.roleLabel(tx, actor.tenantId, issue.projectId, role)}`);
-    }
-    return { roles, note: effectiveNote, fields: target.entryFields.length > 0 ? target.entryFields.map(label => ({ label, value: given[label]! })) : null };
+    // The note, fields and handler the status asks for are conditions of the move: `checkTransition` lists what is missing.
+    return { roles, note: effectiveNote, fields: target.entryFields.length > 0 ? target.entryFields.map(label => ({ label, value: given[label] ?? '' })) : null };
   }
 
   /**
@@ -4118,6 +5175,14 @@ export class WorkService {
       throw new DomainError(503, 'NOTIFICATION_SERVICE_UNAVAILABLE', '工作模块尚未连接通知投递服务。');
     }
     await this.notifications.enqueueEvent(tx, input);
+    // Remembers who heard about the issue in this transaction, so its watch notice leaves them out.
+    if (input.source.resource.owner === 'work' && input.source.resource.type === 'issue') {
+      const byIssue = this.toldInTransaction.get(tx) ?? new Map<string, Set<string>>();
+      this.toldInTransaction.set(tx, byIssue);
+      const told = byIssue.get(input.source.resource.id) ?? new Set<string>();
+      byIssue.set(input.source.resource.id, told);
+      for (const personId of input.personIds) told.add(personId);
+    }
     // The same moment as a domain event (`work.assignment_pending`, `work.issue_blocked`, …) for other subscribers.
     await recordDomainEvent(tx, {
       tenantId: input.actor.tenantId, type: `work.${input.kind}`, actorId: input.actor.personId, via: 'system',
@@ -4147,7 +5212,7 @@ export class WorkService {
       || Array.isArray(source.data)
       || Object.keys(source.data).length !== 0
     ) {
-      throw new DomainError(403, 'NOTIFICATION_SOURCE_FORBIDDEN', '通知来源不是当前可读取的工作任务。');
+      throw new DomainError(403, 'NOTIFICATION_SOURCE_FORBIDDEN', '通知来源不是当前可读取的工作项。');
     }
     const db: Executor = tx ?? moduleReadDatabase(this.runtime);
     const query = db.select().from(issues).where(and(
@@ -4156,7 +5221,7 @@ export class WorkService {
     ));
     const [issue] = tx ? await query.for('share') : await query;
     if (!issue || requireCurrentVersion && issue.rowVersion !== source.version) {
-      throw new DomainError(403, 'NOTIFICATION_SOURCE_FORBIDDEN', '通知来源任务已更新、删除或不再可读取。');
+      throw new DomainError(403, 'NOTIFICATION_SOURCE_FORBIDDEN', '通知来源工作项已更新、删除或不再可读取。');
     }
     return issue;
   }
@@ -4168,14 +5233,38 @@ export class WorkService {
       || resource.contractVersion !== 1
       || !idSchema.safeParse(resource.id).success
     ) {
-      throw new DomainError(403, 'NOTIFICATION_SOURCE_FORBIDDEN', '通知预览只支持当前可读取的工作任务。');
+      throw new DomainError(403, 'NOTIFICATION_SOURCE_FORBIDDEN', '通知预览只支持当前可读取的工作项。');
     }
     const [issue] = await tx.select().from(issues).where(and(
       eq(issues.tenantId, tenantId),
       eq(issues.id, resource.id),
     )).for('share');
-    if (!issue) throw new DomainError(404, 'NOTIFICATION_SOURCE_NOT_FOUND', '通知预览关联的任务不存在。');
+    if (!issue) throw new DomainError(404, 'NOTIFICATION_SOURCE_NOT_FOUND', '通知预览关联的工作项不存在。');
     return issue;
+  }
+
+  /**
+   * Where new work starts. A manager's starts in backlog unless they choose triage. A member's waits in triage for a
+   * manager to arrange it, or in backlog where the work's workflow or the project has no triage stage.
+   */
+  private async creationStage(
+    tx: Transaction, tenantId: string, projectId: string, workflow: IssueWorkflow, chosen: 'triage' | 'backlog' | undefined, manager: boolean,
+  ): Promise<'triage' | 'backlog'> {
+    const settings = await tx.select().from(projectStageSettings).where(and(
+      eq(projectStageSettings.tenantId, tenantId), eq(projectStageSettings.projectId, projectId), inArray(projectStageSettings.stage, ['triage', 'backlog']),
+    ));
+    const setting = (stage: 'triage' | 'backlog') => settings.find(row => row.stage === stage);
+    const label = (stage: 'triage' | 'backlog') => setting(stage)?.label ?? issueStageLabels[stage];
+    const triage = (workWorkflowDefinitions[workflow.preset].statuses as readonly IssueStatus[]).includes('triage') && (setting('triage')?.enabled ?? true);
+    if (manager) {
+      if (chosen === 'triage' && !triage) throw new DomainError(409, 'ISSUE_STAGE_UNAVAILABLE', `该项目的工作项当前不经过「${label('triage')}」`);
+      return chosen ?? 'backlog';
+    }
+    const entry = triage ? 'triage' : 'backlog';
+    if (chosen && chosen !== entry) {
+      throw new DomainError(403, 'ISSUE_CREATE_STAGE_RESTRICTED', `项目成员新建的工作项先进入「${label(entry)}」，由项目负责人安排后续阶段`);
+    }
+    return entry;
   }
 
   private captureIssueWorkflow(project: ProjectRecord, scenarioVersion: number): IssueWorkflow {
@@ -4199,9 +5288,11 @@ export class WorkService {
     }
   }
 
-  private async lockIssue(tx: Transaction, tenantId: string, issueId: string): Promise<IssueRecord> {
+  /** Locks the issue for a write; frozen work refuses every write but freezing itself (`frozen: 'allow'`). */
+  private async lockIssue(tx: Transaction, tenantId: string, issueId: string, options: { frozen?: 'allow' } = {}): Promise<IssueRecord> {
     const [issue] = await tx.select().from(issues).where(and(eq(issues.tenantId, tenantId), eq(issues.id, issueId))).for('update');
-    if (!issue) throw new DomainError(404, 'ISSUE_NOT_FOUND', '任务不存在');
+    if (!issue) throw new DomainError(404, 'ISSUE_NOT_FOUND', '工作项不存在');
+    if (options.frozen !== 'allow') assertIssueNotFrozen(issue);
     return issue;
   }
 

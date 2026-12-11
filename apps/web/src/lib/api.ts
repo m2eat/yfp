@@ -47,6 +47,7 @@ import type {
   AdminAutomationView, AdminManagementPolicyView,
   AutomationAdminAction,
   AutomationRunPage,
+  AutomationDryRunView,
   ScheduledJobSettingsInput,
   ScheduledJobView,
   AgentPolicyInput,
@@ -74,12 +75,15 @@ const API_BASE = (import.meta.env.VITE_API_BASE ?? "/api/v1").replace(/\/$/, "")
 export class ApiClientError extends Error {
   readonly status: number;
   readonly code: string;
+  /** Structured facts about the refusal, such as `blockers` of a refused transition. */
+  readonly details: Record<string, unknown> | undefined;
 
-  constructor(status: number, code: string, message: string) {
+  constructor(status: number, code: string, message: string, details?: Record<string, unknown>) {
     super(message);
     this.name = "ApiClientError";
     this.status = status;
     this.code = code;
+    this.details = details;
   }
 }
 
@@ -101,6 +105,7 @@ async function parseError(response: Response): Promise<ApiClientError> {
       response.status,
       payload.error?.code ?? "HTTP_ERROR",
       payload.error?.message ?? fallback,
+      payload.error?.details,
     );
   } catch {
     return new ApiClientError(response.status, "HTTP_ERROR", fallback);
@@ -168,13 +173,13 @@ type OutboundWebhookInput = { name: string; url: string; eventTypes: string[]; e
 
 export type AuditEntryView = {
   id: string; at: string; actorId: string; actorName: string; source: "audit" | "command"; action: string; summary: string;
-  via: "ui" | "agent" | null; runId: string | null; entityId: string | null; details: Record<string, unknown>;
+  via: "ui" | "agent" | "automation" | "mcp" | null; client: string | null; runId: string | null; entityId: string | null; details: Record<string, unknown>;
 };
 
 export type IssueImportResult = {
   rows: Array<{
     line: number; title: string; kind: IssueKind; priority: IssuePriority; labels: string[];
-    estimateHours: number | null; targetDate: string | null; moduleName: string | null; milestoneName: string | null; errors: string[];
+    estimateHours: number | null; targetDate: string | null; moduleName: string | null; milestoneName: string | null; parentKey: string | null; errors: string[];
   }>;
   valid: number; invalid: number; created: number; ignoredColumns: string[];
 };
@@ -182,8 +187,10 @@ export type IssueImportResult = {
 export const api = {
   session: () => request<SessionView>("/session"),
 
-  async beginFeishuLogin(): Promise<never> {
-    const response = await fetch(endpoint("/auth/feishu/start"), {
+  /** Signs in with Feishu; `returnTo` is a path on this site to come back to, such as an external Agent's consent page. */
+  async beginFeishuLogin(returnTo?: string): Promise<never> {
+    const start = returnTo && returnTo !== "/" ? `/auth/feishu/start?${new URLSearchParams({ returnTo })}` : "/auth/feishu/start";
+    const response = await fetch(endpoint(start), {
       credentials: "include",
       redirect: "manual",
     });
@@ -229,11 +236,15 @@ export const api = {
   audit: (query: Record<string, string | number>) =>
     request<AuditEntryView[]>(`/admin/audit?${new URLSearchParams(Object.entries(query).map(([key, value]) => [key, String(value)])).toString()}`),
   automations: () => request<AutomationView[]>("/automations"),
+  automationWebhookOptions: () => request<Array<{ id: string; name: string }>>("/automations/webhook-options"),
   createAutomation: (csrfToken: string, input: AutomationInput) => write<AutomationView>("POST", "/automations", csrfToken, input),
   updateAutomation: (id: string, csrfToken: string, input: { version: number; automation: AutomationInput }) =>
     write<AutomationView>("PUT", `/automations/${id}`, csrfToken, input),
   removeAutomation: (id: string, csrfToken: string) => request<void>(`/automations/${id}`, { method: "DELETE", csrfToken }),
   runAutomation: (id: string, csrfToken: string) => write<AutomationView>("POST", `/automations/${id}/run`, csrfToken),
+  /** What a rule (saved, or a draft when `id` is null or `automation` is given) would do to one work item; changes nothing. */
+  dryRunAutomation: (id: string | null, csrfToken: string, input: { issueId: string | null; automation?: AutomationInput }) =>
+    write<AutomationDryRunView>("POST", id ? `/automations/${id}/dry-run` : "/automations/dry-run", csrfToken, input),
   automationRuns: (id: string, query: { status?: string; cursor?: string }) => {
     const params = new URLSearchParams(Object.entries(query).filter((entry): entry is [string, string] => Boolean(entry[1])));
     return request<AutomationRunPage>(`/automations/${id}/runs${params.size > 0 ? `?${params}` : ""}`);

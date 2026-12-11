@@ -3,6 +3,7 @@ import { createServer, type Server, type ServerResponse } from 'node:http';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { and, desc, eq, sql } from 'drizzle-orm';
 import {
+  accessRoles,
   auditEvents,
   closeRuntime,
   codeCommitRefs,
@@ -18,6 +19,7 @@ import {
   codeWebhookDeliveries,
   createRuntime,
   domainEvents,
+  encryptCodePlatformCredential,
   issues,
   memberships,
   notificationDeliveries,
@@ -30,11 +32,12 @@ import {
   tenants,
   type Runtime,
 } from '@yfp/database';
-import type { Actor } from '@yfp/contracts';
+import { checkPublisherSource, deliveryBranchMatches, gitLabPipelineCheck, normalizeDeliveryBranches, type Actor } from '@yfp/contracts';
 import { WorkService } from '../src/work.js';
 import { CodeWebhookService, eventRepository, mentionedIssueKeys, normalizeCodeEvent, pushedCommits, verifyCodeWebhook } from '../src/code-webhooks.js';
 import { CodeRepositorySync, pullEvents } from '../src/code-repositories.js';
 import { CodePlatformInstanceService } from '../src/code-platform-instances.js';
+import { AccessService } from '../src/access.js';
 import { NotificationService } from '../src/notifications.js';
 import { DomainEventDispatcher } from '../src/domain-events.js';
 import { RetentionService } from '../src/retention.js';
@@ -63,6 +66,8 @@ class GitHubReviewProtocol {
   repositoryName = 'acme/repo';
   title = 'Provider-backed review fixture';
   reviews: unknown[] = [];
+  /** The repository's PR list, newest first; PRs other than 7 are not served, as if they could not be read. */
+  pullList: unknown[] = [{ number: 7 }, { number: 9 }];
   url = '';
 
   constructor() {
@@ -153,6 +158,7 @@ class GitHubReviewProtocol {
     if (url.pathname === '/api/v3/repos/acme/repo') return this.json(response, {
       id: 1, full_name: this.repositoryName, html_url: `${this.url}/${this.repositoryName}`, default_branch: 'main',
     });
+    if (url.pathname === '/api/v3/repos/acme/repo/pulls') return this.json(response, this.pullList);
     if (url.pathname === '/api/v3/repos/acme/repo/pulls/7') {
       this.pullRequestCount += 1;
       if (this.pullRequestCount >= 2) {
@@ -237,6 +243,7 @@ afterEach(async () => {
   protocol.repositoryName = 'acme/repo';
   protocol.title = 'Provider-backed review fixture';
   protocol.reviews = [];
+  protocol.pullList = [{ number: 7 }, { number: 9 }];
   protocol.merged = false;
   protocol.checkConclusion = 'success';
   protocol.lastAuthorization = null;
@@ -258,6 +265,7 @@ afterEach(async () => {
     await tx.delete(auditEvents).where(eq(auditEvents.tenantId, tenantId));
     await tx.delete(issues).where(eq(issues.tenantId, tenantId));
     await tx.delete(roleGrants).where(eq(roleGrants.tenantId, tenantId));
+    await tx.delete(accessRoles).where(eq(accessRoles.tenantId, tenantId));
     await tx.delete(memberships).where(eq(memberships.tenantId, tenantId));
     await tx.delete(projects).where(eq(projects.tenantId, tenantId));
     await tx.delete(people).where(eq(people.tenantId, tenantId));
@@ -319,7 +327,7 @@ async function fixture(): Promise<Fixture> {
 async function linkedIssue(f: Fixture) {
   const connection = await work.createCodeConnection(f.manager, f.projectId, {
     instanceId: f.instanceId, name: 'Loopback GitHub', repository: 'acme/repo', token: 'private-token',
-    readerIds: [f.manager.personId, f.reviewer.personId, f.acceptor.personId, f.readerWithoutDuty.personId], targetBranch: 'main',
+    readerIds: [f.manager.personId, f.reviewer.personId, f.acceptor.personId, f.readerWithoutDuty.personId], deliveryBranches: ['main'],
     requiredChecks: [{ name: 'verify', publisher: 'app:9' }], checksExemptionReason: '', enabled: true, authorized: true,
   });
   const issue = await work.createIssue(f.manager, f.projectId, {
@@ -337,7 +345,7 @@ describe('Code Review Work seam through the real code-platform HTTP adapter', ()
     const preview = await work.refreshCodeReview(f.reviewer, issue.id, { version: issue.rowVersion });
     const unchanged = await work.updateCodeConnection(f.manager, connection.id, {
       version: connection.version, name: connection.name, readerIds: [...connection.readerIds].reverse(),
-      targetBranch: connection.targetBranch, requiredChecks: connection.requiredChecks,
+      deliveryBranches: connection.deliveryBranches, requiredChecks: connection.requiredChecks,
       checksExemptionReason: connection.checksExemptionReason, enabled: connection.enabled, authorized: true,
     });
     expect(unchanged.version).toBe(connection.version);
@@ -386,6 +394,9 @@ describe('Code Review Work seam through the real code-platform HTTP adapter', ()
   it('fences an older overlapping refresh and rejects stale SHA/check previews without exposing repository evidence to non-readers', async () => {
     const f = await fixture();
     const { issue } = await linkedIssue(f);
+    // The member reads the work item itself, but not the repository evidence behind it.
+    expect((await work.queryIssues(f.nonReader, f.projectId, {})).items.map(item => item.id)).toContain(issue.id);
+    expect((await work.getIssue(f.nonReader, issue.id)).id).toBe(issue.id);
     const restricted = await work.getCodeReview(f.nonReader, issue.id);
     expect(restricted.links).toEqual([expect.objectContaining({ restricted: true, observation: null, error: null })]);
     await expect(work.refreshCodeReview(f.nonReader, issue.id, { version: issue.rowVersion })).rejects.toMatchObject({ code: 'CODE_REPOSITORY_READER_REQUIRED' });
@@ -437,14 +448,14 @@ describe('Code Review Work seam through the real code-platform HTTP adapter', ()
     const completeOption = async (actor: typeof f.acceptor) => (await work.listTransitions(actor, issue.id)).options.find(option => option.stage === 'done')!;
     expect(await completeOption(f.acceptor)).toMatchObject({ action: 'complete', available: false, reason: '技术审核人已不再是当前指定、具备职责且有仓库读取权限的审核人（依据最近一次读取的代码证据）' });
     await expect(work.transitionIssue(f.acceptor, issue.id, { version: issue.rowVersion, status: 'done' }))
-      .rejects.toMatchObject({ code: 'CODE_TECHNICAL_REVIEWER_REVOKED' });
+      .rejects.toMatchObject({ code: 'TRANSITION_BLOCKED', details: { blockers: [expect.objectContaining({ code: 'CODE_TECHNICAL_REVIEWER_REVOKED' })] } });
     await runtime.db.update(memberships).set({ duties: ['reviewer'] }).where(and(
       eq(memberships.tenantId, f.tenantId), eq(memberships.projectId, f.projectId), eq(memberships.personId, f.reviewer.personId),
     ));
     expect(await completeOption(f.manager)).toMatchObject({ available: false, reason: '关联代码工作项只能由当前指定验收人完成（依据最近一次读取的代码证据）' });
     expect(await completeOption(f.acceptor)).toMatchObject({ available: true, reason: null });
     await expect(work.transitionIssue(f.manager, issue.id, { version: issue.rowVersion, status: 'done' }))
-      .rejects.toMatchObject({ code: 'DESIGNATED_ACCEPTOR_REQUIRED' });
+      .rejects.toMatchObject({ code: 'TRANSITION_BLOCKED', details: { blockers: [expect.objectContaining({ code: 'DESIGNATED_ACCEPTOR_REQUIRED' })] } });
     const done = await work.transitionIssue(f.acceptor, issue.id, { version: issue.rowVersion, status: 'done' });
     expect(done.status).toBe('done');
     const acceptedReview = await work.getCodeReview(f.acceptor, issue.id);
@@ -458,21 +469,21 @@ describe('Code Review Work seam through the real code-platform HTTP adapter', ()
     await work.refreshCodeReview(f.acceptor, issue.id, { version: done.rowVersion });
     const frozen = await work.getCodeDecisionEvidence(f.acceptor, issue.id, approved.id);
     expect(frozen.links).toEqual([expect.objectContaining({
-      targetBranch: 'main',
+      deliveryBranches: ['main'],
       observation: expect.objectContaining({ snapshot: expect.objectContaining({ headSha: shaA }) }),
     })]);
     const disabled = await work.updateCodeConnection(f.manager, connection.id, {
       version: connection.version,
       name: connection.name,
       readerIds: connection.readerIds.filter(readerId => readerId !== f.acceptor.personId),
-      targetBranch: 'release',
+      deliveryBranches: ['release'],
       requiredChecks: connection.requiredChecks,
       checksExemptionReason: '',
       enabled: false,
       authorized: true,
     });
     const frozenAfterPolicyChange = await work.getCodeDecisionEvidence(f.manager, issue.id, approved.id);
-    expect(frozenAfterPolicyChange.links[0]?.targetBranch).toBe('main');
+    expect(frozenAfterPolicyChange.links[0]?.deliveryBranches).toEqual(['main']);
     await expect(work.getCodeDecisionEvidence(f.acceptor, issue.id, approved.id))
       .rejects.toMatchObject({ code: 'CODE_REPOSITORY_READER_REQUIRED' });
     await expect(work.refreshCodeReview(f.manager, issue.id, { version: done.rowVersion })).rejects.toMatchObject({ code: 'CODE_CONNECTION_DISABLED' });
@@ -531,7 +542,7 @@ describe('code-platform webhooks', () => {
     const webhooks = new CodeWebhookService(runtime, notifyingWork);
     const connection = await work.createCodeConnection(f.manager, f.projectId, {
       instanceId: f.instanceId, name: 'Loopback GitHub', repository: 'acme/repo', token: 'private-token',
-      readerIds: [f.manager.personId, f.reviewer.personId, f.acceptor.personId], targetBranch: 'main',
+      readerIds: [f.manager.personId, f.reviewer.personId, f.acceptor.personId], deliveryBranches: ['main'],
       requiredChecks: [{ name: 'verify', publisher: 'app:9' }], checksExemptionReason: '', enabled: true, authorized: true,
     });
     const issue = await work.createIssue(f.manager, f.projectId, {
@@ -583,7 +594,7 @@ describe('code-platform webhooks', () => {
     const webhooks = new CodeWebhookService(runtime, work);
     const connection = await work.createCodeConnection(f.manager, f.projectId, {
       instanceId: f.instanceId, name: 'Loopback GitHub', repository: 'acme/repo', token: 'private-token',
-      readerIds: [f.manager.personId], targetBranch: 'main', requiredChecks: [], checksExemptionReason: '无需检查', enabled: true, authorized: true,
+      readerIds: [f.manager.personId], deliveryBranches: ['main'], requiredChecks: [], checksExemptionReason: '无需检查', enabled: true, authorized: true,
     });
     const { secret } = await webhooks.rotateSecret(f.manager, connection.id);
     await webhooks.setAutoAdvance(f.manager, connection.id, true);
@@ -661,7 +672,7 @@ describe('code-platform webhooks', () => {
     const webhooks = new CodeWebhookService(runtime, work);
     const connection = await work.createCodeConnection(f.manager, f.projectId, {
       instanceId: f.instanceId, name: 'Loopback GitHub', repository: 'acme/repo', token: 'private-token',
-      readerIds: [f.manager.personId], targetBranch: 'main', requiredChecks: [], checksExemptionReason: '仅测试路由', enabled: true, authorized: true,
+      readerIds: [f.manager.personId], deliveryBranches: ['main'], requiredChecks: [], checksExemptionReason: '仅测试路由', enabled: true, authorized: true,
     });
     const issue = await work.createIssue(f.manager, f.projectId, {
       title: '统一回调', body: '', acceptance: '自动关联', priority: 'medium', estimateHours: 1, targetDate: null,
@@ -716,7 +727,7 @@ describe('organization code platform instances', () => {
 
     const input = {
       instanceId: f.instanceId, name: '共享令牌连接', repository: 'acme/repo', readerIds: [f.manager.personId, f.reviewer.personId],
-      targetBranch: 'main', requiredChecks: [{ name: 'verify', publisher: 'app:9' }], checksExemptionReason: '', enabled: true, authorized: true as const,
+      deliveryBranches: ['main'], requiredChecks: [{ name: 'verify', publisher: 'app:9' }], checksExemptionReason: '', enabled: true, authorized: true as const,
     };
     await expect(work.createCodeConnection(f.manager, f.projectId, input)).rejects.toMatchObject({ code: 'CODE_CONNECTION_TOKEN_REQUIRED' });
     const shared = await admins.update(f.manager, f.instanceId, { name: 'Loopback GitHub', token: 'org-token', shareCredential: true, enabled: true, version: 1 });
@@ -763,6 +774,124 @@ describe('organization code platform instances', () => {
     const current = await work.getCodeReview(f.reviewer, issue.id);
     await expect(work.refreshCodeReview(f.reviewer, issue.id, { version: current.issueVersion })).rejects.toMatchObject({ code: 'CODE_PLATFORM_INSTANCE_DISABLED' });
     expect((await work.listCodeConnections(f.manager, f.projectId)).instances.map(option => option.name)).toEqual(['自建 Gitea']);
+  });
+});
+
+describe('delivery branches', () => {
+  it('matches exact names and * patterns, and any branch when none are named', () => {
+    expect(deliveryBranchMatches([], 'feature/x')).toBe(true);
+    expect(deliveryBranchMatches(['main', 'develop'], 'develop')).toBe(true);
+    expect(deliveryBranchMatches(['main'], 'main-old')).toBe(false);
+    expect(deliveryBranchMatches(['release/*'], 'release/2026.11')).toBe(true);
+    expect(deliveryBranchMatches(['release/*'], 'hotfix/release')).toBe(false);
+    expect(deliveryBranchMatches(['v1.*'], 'v1x2')).toBe(false);
+    expect(normalizeDeliveryBranches([' main ', 'main', '', 'develop'])).toEqual(['main', 'develop']);
+  });
+
+  it('counts a merged PR as delivered only into the connection\'s delivery branches', async () => {
+    const f = await fixture();
+    const { connection, issue } = await linkedIssue(f);
+    protocol.merged = true;
+    let review = await work.refreshCodeReview(f.reviewer, issue.id, { version: issue.rowVersion });
+    expect(review.blockers).not.toContain('CODE_TARGET_BRANCH_MISMATCH');
+    let version = connection.version;
+    const branchesBlock = async (deliveryBranches: string[]) => {
+      const updated = await work.updateCodeConnection(f.manager, connection.id, {
+        version, name: connection.name, readerIds: connection.readerIds, deliveryBranches,
+        requiredChecks: connection.requiredChecks, checksExemptionReason: '', enabled: true, authorized: true,
+      });
+      version = updated.version;
+      review = await work.refreshCodeReview(f.reviewer, issue.id, { version: review.issueVersion });
+      return { updated, blocked: review.blockers.includes('CODE_TARGET_BRANCH_MISMATCH') };
+    };
+    expect(await branchesBlock(['develop', 'release/*'])).toMatchObject({ blocked: true, updated: { deliveryBranches: ['develop', 'release/*'] } });
+    expect(await branchesBlock(['ma*', 'ma*'])).toMatchObject({ blocked: false, updated: { deliveryBranches: ['ma*'] } });
+    expect(await branchesBlock([])).toMatchObject({ blocked: false, updated: { deliveryBranches: [] } });
+  });
+});
+
+describe('choosing required checks', () => {
+  it('names who reports a check in words', () => {
+    expect(checkPublisherSource('github', 'app:15368')).toBe('GitHub Actions');
+    expect(checkPublisherSource('github', 'app:9')).toBe('GitHub 应用 #9');
+    expect(checkPublisherSource('gitlab', 'project:42:merge_request_event')).toBe('合并请求流水线（项目 #42）');
+    expect(checkPublisherSource('gitea', 'user:3')).toBe('提交状态（账号 #3）');
+    expect(gitLabPipelineCheck('42')).toEqual({ name: 'pipeline', publisher: 'project:42:merge_request_event' });
+  });
+
+  it('lets a connection wait for checks, and offers the checks recent PRs reported to project managers', async () => {
+    const f = await fixture();
+    const later = await work.createCodeConnection(f.manager, f.projectId, {
+      instanceId: f.instanceId, name: '稍后配置', repository: 'acme/repo', token: 'private-token', readerIds: [f.manager.personId],
+      deliveryBranches: ['main'], requiredChecks: [], checksExemptionReason: '', enabled: true, authorized: true,
+    });
+    expect(later).toMatchObject({ requiredChecks: [], checksExemptionReason: '' });
+
+    const expected = { checks: [{ name: 'verify', publisher: 'app:9', source: 'GitHub 应用 #9', state: 'success', seenAt: '2026-11-02T00:01:00.000Z', pullNumber: 7 }], pullNumbers: [7, 9], unattributed: [] };
+    expect(await work.listCodeCheckCandidates(f.manager, f.projectId, { connectionId: later.id })).toEqual(expected);
+    protocol.lastAuthorization = null;
+    expect(await work.listCodeCheckCandidates(f.manager, f.projectId, { instanceId: f.instanceId, repository: 'acme/repo', token: 'new-token' })).toEqual(expected);
+    expect(protocol.lastAuthorization).toBe('Bearer new-token');
+    await expect(work.listCodeCheckCandidates(f.manager, f.projectId, { instanceId: f.instanceId, repository: 'acme/repo' }))
+      .rejects.toMatchObject({ code: 'CODE_CONNECTION_TOKEN_REQUIRED' });
+    await expect(work.listCodeCheckCandidates(f.reviewer, f.projectId, { connectionId: later.id })).rejects.toMatchObject({ code: 'PROJECT_MANAGER_REQUIRED' });
+
+    protocol.pullList = [];
+    expect(await work.listCodeCheckCandidates(f.manager, f.projectId, { connectionId: later.id })).toEqual({ checks: [], pullNumbers: [], unattributed: [] });
+
+    const configured = await work.updateCodeConnection(f.manager, later.id, {
+      version: later.version, name: '稍后配置', readerIds: [f.manager.personId], deliveryBranches: ['main'],
+      requiredChecks: [{ name: 'verify', publisher: 'app:9' }], checksExemptionReason: '', enabled: true, authorized: true,
+    });
+    expect(configured.requiredChecks).toEqual([{ name: 'verify', publisher: 'app:9' }]);
+  });
+});
+
+describe('connecting organization repositories without an assignment', () => {
+  it('lets project managers holding the capability pick and connect what the shared token reads, recording the assignment', async () => {
+    const f = await fixture();
+    const capable = new WorkService(runtime);
+    capable.setCapabilityReader(new AccessService(runtime, () => { throw new Error('No report grants in this fixture'); }));
+    await runtime.db.update(codePlatformInstances).set({ credentialEncrypted: encryptCodePlatformCredential('org-token'), shareCredential: true })
+      .where(eq(codePlatformInstances.id, f.instanceId));
+    const input = {
+      instanceId: f.instanceId, name: '组织仓库', repository: 'acme/repo', readerIds: [f.manager.personId],
+      deliveryBranches: ['main'], requiredChecks: [], checksExemptionReason: '仅试用', enabled: true, authorized: true as const,
+    };
+
+    // Without the capability (no access service wired) only assigned repositories may use the organization token.
+    expect((await work.listCodeConnections(f.manager, f.projectId)).instances[0]).toMatchObject({ sharedCredential: true, browseRepositories: false });
+    await expect(work.listProjectCodeRepositories(f.manager, f.projectId, f.instanceId, '')).rejects.toMatchObject({ code: 'CODE_REPOSITORY_CONNECT_FORBIDDEN' });
+    await expect(work.createCodeConnection(f.manager, f.projectId, input)).rejects.toMatchObject({ code: 'CODE_REPOSITORY_NOT_ASSIGNED' });
+
+    // Project managers hold it by default; members never list repositories.
+    expect((await capable.listCodeConnections(f.manager, f.projectId)).instances[0]).toMatchObject({ browseRepositories: true });
+    await expect(capable.listProjectCodeRepositories(f.reviewer, f.projectId, f.instanceId, '')).rejects.toMatchObject({ code: 'PROJECT_MANAGER_REQUIRED' });
+    expect(await capable.listProjectCodeRepositories(f.manager, f.projectId, f.instanceId, '')).toEqual({ complete: true, repositories: [
+      expect.objectContaining({ name: 'acme/repo', defaultBranch: 'main', assigned: false, connected: false }),
+      expect.objectContaining({ name: 'acme/other', assigned: false, connected: false }),
+    ] });
+    expect(protocol.lastAuthorization).toBe('Bearer org-token');
+
+    await expect(capable.createCodeConnection(f.manager, f.projectId, { ...input, repository: 'acme/missing' }))
+      .rejects.toMatchObject({ code: 'CODE_REPOSITORY_NOT_VISIBLE' });
+    const connection = await capable.createCodeConnection(f.manager, f.projectId, input);
+    expect(connection).toMatchObject({ usesSharedCredential: true, repository: 'acme/repo' });
+    expect(await runtime.db.select({ projectId: codeRepositoryAssignments.projectId, createdBy: codeRepositoryAssignments.createdBy })
+      .from(codeRepositoryAssignments).where(eq(codeRepositoryAssignments.tenantId, f.tenantId)))
+      .toEqual([{ projectId: f.projectId, createdBy: f.manager.personId }]);
+    const [audit] = await runtime.db.select().from(auditEvents).where(and(
+      eq(auditEvents.tenantId, f.tenantId), eq(auditEvents.action, 'code_repository.assignments_changed'),
+    ));
+    expect(audit?.details).toMatchObject({ repository: 'acme/repo', addedProjectIds: [f.projectId], selfService: true });
+    expect((await capable.listProjectCodeRepositories(f.manager, f.projectId, f.instanceId, 'repo')).repositories)
+      .toEqual([expect.objectContaining({ name: 'acme/repo', assigned: true, connected: true })]);
+
+    // The organization can take the capability away from project managers; assignments then come from admins again.
+    await runtime.db.insert(accessRoles).values({ tenantId: f.tenantId, key: 'work.project-manager', capabilities: ['automation.create'] });
+    expect((await capable.listCodeConnections(f.manager, f.projectId)).instances[0]).toMatchObject({ browseRepositories: false });
+    await expect(capable.createCodeConnection(f.manager, f.projectId, { ...input, name: '另一个', repository: 'acme/other' }))
+      .rejects.toMatchObject({ code: 'CODE_REPOSITORY_NOT_ASSIGNED' });
   });
 });
 
@@ -825,7 +954,7 @@ describe('repository identity and PR records', () => {
     const webhooks = new CodeWebhookService(runtime, work);
     await work.createCodeConnection(f.manager, f.projectId, {
       instanceId: f.instanceId, name: 'Loopback GitHub', repository: 'acme/repo', token: 'private-token',
-      readerIds: [f.manager.personId], targetBranch: 'main', requiredChecks: [], checksExemptionReason: '仅测试记录', enabled: true, authorized: true,
+      readerIds: [f.manager.personId], deliveryBranches: ['main'], requiredChecks: [], checksExemptionReason: '仅测试记录', enabled: true, authorized: true,
     });
     await runtime.db.update(codeRepositories).set({ externalId: '1' }).where(eq(codeRepositories.tenantId, f.tenantId));
     const { secret } = await admins.rotateWebhookSecret(f.manager, f.instanceId);
@@ -976,5 +1105,140 @@ describe('commit references', () => {
     })]);
     expect(view.restrictedCommits).toBe(0);
     expect(await work.getCodeReview(f.nonReader, issue.id)).toMatchObject({ commits: [], restrictedCommits: 1 });
+  });
+});
+
+describe('code link previews', () => {
+  it('turns addresses of connected repositories into cards only for people who read the connection', async () => {
+    const f = await fixture();
+    const { issue } = await linkedIssue(f);
+    const pullUrl = `${protocol.url}/acme/repo/pull/7`;
+    const [pull, repository, ...rest] = await work.previewCodeLinks(f.readerWithoutDuty, {
+      urls: [pullUrl, `${protocol.url}/acme/repo`, `${protocol.url}/acme/other/pull/1`, 'https://example.com/acme/repo/pull/7'],
+    });
+    expect(rest).toEqual([]);
+    expect(pull).toMatchObject({
+      url: pullUrl, kind: 'pull', provider: 'github', repository: 'acme/repo', number: 7, projectId: f.projectId, error: null,
+      pull: { title: 'Provider-backed review fixture', state: 'open', author: 'octo', headBranch: 'feature/review', targetBranch: 'main' },
+      issues: [{ id: issue.id, key: issue.key }],
+    });
+    expect(repository).toMatchObject({ kind: 'repository', repository: 'acme/repo', pull: null });
+    expect(await work.previewCodeLinks(f.nonReader, { urls: [pullUrl] })).toEqual([]);
+  });
+});
+
+describe('PR deliverables met by code signals', () => {
+  async function activeLinkedIssue(f: Fixture) {
+    const { issue } = await linkedIssue(f);
+    await runtime.db.update(issues).set({ status: 'active', assigneeId: f.manager.personId, assignmentStatus: 'accepted' }).where(eq(issues.id, issue.id));
+    return issue;
+  }
+  const leaveActive = (actor: Actor, issueId: string) => work.checkIssueTransition(actor, issueId, { status: 'review' });
+
+  it('keeps work in its stage until a linked PR is merged with required checks passed, and unmet again when checks fail', async () => {
+    const f = await fixture();
+    await work.createDeliverableSlot(f.manager, f.projectId, { stage: 'active', name: '代码合并', description: '合并到 main 且 CI 通过' });
+    const issue = await activeLinkedIssue(f);
+
+    await work.refreshCodeReview(f.reviewer, issue.id, { version: issue.rowVersion });
+    const blocked = await leaveActive(f.manager, issue.id);
+    expect(blocked.blockers).toEqual(expect.arrayContaining([expect.objectContaining({
+      code: 'DELIVERABLE_MISSING', items: [expect.objectContaining({ title: '代码合并', key: '', stage: 'active' })], resolution: '关联并合并 PR，等待必需检查通过',
+    })]));
+    await expect(work.transitionIssue(f.manager, issue.id, { version: issue.rowVersion, status: 'review' }))
+      .rejects.toMatchObject({ code: 'TRANSITION_BLOCKED', details: { blockers: expect.arrayContaining([expect.objectContaining({ code: 'DELIVERABLE_MISSING' })]) } });
+    expect((await work.getIssueDeliverables(f.reviewer, issue.id)).items[0]).toMatchObject({ satisfied: false, satisfiedBy: null, detail: '#7：尚未合并', pulls: [] });
+
+    protocol.merged = true;
+    protocol.checkConclusion = 'failure';
+    await work.refreshCodeReview(f.reviewer, issue.id, { version: issue.rowVersion });
+    expect((await leaveActive(f.manager, issue.id)).blockers.map(blocker => blocker.code)).toContain('DELIVERABLE_MISSING');
+    expect((await work.getIssueDeliverables(f.reviewer, issue.id)).items[0]).toMatchObject({ satisfied: false, detail: '#7：必需检查未通过' });
+
+    protocol.checkConclusion = 'success';
+    await work.refreshCodeReview(f.reviewer, issue.id, { version: issue.rowVersion });
+    const met = await work.getIssueDeliverables(f.reviewer, issue.id);
+    expect(met.items[0]).toMatchObject({ satisfied: true, satisfiedBy: 'code_signal', detail: null, restricted: false, pulls: [expect.objectContaining({ number: 7, title: protocol.title })] });
+    expect(met.stages).toEqual([{ stage: 'active', total: 1, satisfied: 1, required: 1, requiredSatisfied: 1 }]);
+    // Repository content stays with readers; the member who is not one learns only that it is met.
+    expect((await work.getIssueDeliverables(f.nonReader, issue.id)).items[0]).toMatchObject({ satisfied: true, satisfiedBy: 'code_signal', pulls: [], detail: null, restricted: true });
+    expect((await leaveActive(f.manager, issue.id)).blockers.map(blocker => blocker.code)).not.toContain('DELIVERABLE_MISSING');
+
+    // A failing check on a new head, or evidence waiting for a refresh, puts it back to unmet without anything stored.
+    protocol.headSha = shaB;
+    protocol.checkConclusion = 'failure';
+    await work.refreshCodeReview(f.reviewer, issue.id, { version: issue.rowVersion });
+    expect((await work.getIssueDeliverables(f.nonReader, issue.id)).items[0]).toMatchObject({ satisfied: false, restricted: true, detail: null });
+    protocol.checkConclusion = 'success';
+    await work.refreshCodeReview(f.reviewer, issue.id, { version: issue.rowVersion });
+    await runtime.db.update(codePullLinks).set({ refreshGeneration: sql`${codePullLinks.refreshGeneration} + 1` }).where(eq(codePullLinks.issueId, issue.id));
+    expect((await work.getIssueDeliverables(f.reviewer, issue.id)).items[0]).toMatchObject({ satisfied: false, detail: '#7：代码信息还没更新，请稍后再看' });
+    await work.refreshCodeReview(f.reviewer, issue.id, { version: issue.rowVersion });
+
+    const notificationService = new NotificationService(runtime);
+    const notifyingWork = new WorkService(runtime, notificationService);
+    notificationService.registerSourceOwner(createWorkNotificationSourceOwner(notifyingWork));
+    notificationService.sealSourceOwners();
+    const moved = await notifyingWork.transitionIssue(f.manager, issue.id, { version: issue.rowVersion, status: 'review' });
+    expect(moved.status).toBe('review');
+    // Moving back is not leaving forward: an unmet slot never stops a send-back.
+    protocol.checkConclusion = 'failure';
+    await work.refreshCodeReview(f.reviewer, issue.id, { version: moved.rowVersion });
+    expect((await work.checkIssueTransition(f.manager, issue.id, { status: 'active' })).blockers.map(blocker => blocker.code)).not.toContain('DELIVERABLE_MISSING');
+  });
+
+  it('says a PR deliverable cannot be met until the project connects a repository', async () => {
+    const f = await fixture();
+    await work.createDeliverableSlot(f.manager, f.projectId, { stage: 'active', name: '代码合并' });
+    const issue = await work.createIssue(f.manager, f.projectId, {
+      title: '没有仓库的工作项', body: '说明', acceptance: '验收标准', priority: 'medium', estimateHours: 1, targetDate: null,
+      reviewerId: f.reviewer.personId, acceptorId: f.acceptor.personId,
+    });
+    await runtime.db.update(issues).set({ status: 'active', assigneeId: f.manager.personId, assignmentStatus: 'accepted' }).where(eq(issues.id, issue.id));
+    const view = await work.getIssueDeliverables(f.reviewer, issue.id);
+    expect(view.codeConnected).toBe(false);
+    expect(view.items[0]).toMatchObject({ satisfied: false, detail: '项目还没有连接代码仓库' });
+    expect((await leaveActive(f.manager, issue.id)).blockers).toEqual(expect.arrayContaining([expect.objectContaining({
+      code: 'DELIVERABLE_MISSING', resolution: expect.stringContaining('项目还没有连接代码仓库'),
+    })]));
+
+    // A switched-off connection does not count either; a switched-on one brings the usual next step back.
+    const { connection } = await linkedIssue(f);
+    await runtime.db.update(codeConnections).set({ enabled: false, rowVersion: sql`${codeConnections.rowVersion} + 1` }).where(eq(codeConnections.id, connection.id));
+    expect((await work.getIssueDeliverables(f.reviewer, issue.id)).codeConnected).toBe(false);
+    await runtime.db.update(codeConnections).set({ enabled: true, rowVersion: sql`${codeConnections.rowVersion} + 1` }).where(eq(codeConnections.id, connection.id));
+    expect((await work.getIssueDeliverables(f.reviewer, issue.id))).toMatchObject({ codeConnected: true, items: [expect.objectContaining({ detail: '还没有关联 PR' })] });
+    expect((await leaveActive(f.manager, issue.id)).blockers).toEqual(expect.arrayContaining([expect.objectContaining({
+      code: 'DELIVERABLE_MISSING', resolution: '关联并合并 PR，等待必需检查通过',
+    })]));
+  });
+
+  it('applies slots only to the types they name, ignores switched-off or optional ones, and still reads on frozen work', async () => {
+    const f = await fixture();
+    const bugsOnly = await work.createDeliverableSlot(f.manager, f.projectId, { stage: 'active', name: '缺陷修复 PR', issueKinds: ['bug'] });
+    const issue = await activeLinkedIssue(f);
+    expect((await work.getIssueDeliverables(f.manager, issue.id)).items).toEqual([]);
+    expect((await leaveActive(f.manager, issue.id)).blockers.map(blocker => blocker.code)).not.toContain('DELIVERABLE_MISSING');
+
+    const widened = await work.updateDeliverableSlot(f.manager, f.projectId, bugsOnly.id, { version: bugsOnly.rowVersion, issueKinds: ['feature', 'bug'] });
+    expect((await leaveActive(f.manager, issue.id)).blockers.map(blocker => blocker.code)).toContain('DELIVERABLE_MISSING');
+    const { after } = await work.updateDeliverableSlot(f.manager, f.projectId, bugsOnly.id, { version: widened.after.rowVersion, required: false });
+    expect((await leaveActive(f.manager, issue.id)).blockers.map(blocker => blocker.code)).not.toContain('DELIVERABLE_MISSING');
+    expect((await work.getIssueDeliverables(f.manager, issue.id)).stages).toEqual([{ stage: 'active', total: 1, satisfied: 0, required: 0, requiredSatisfied: 0 }]);
+    await work.updateDeliverableSlot(f.manager, f.projectId, bugsOnly.id, { version: after.rowVersion, required: true, archived: true });
+    expect((await work.getIssueDeliverables(f.manager, issue.id)).items).toEqual([]);
+    expect((await leaveActive(f.manager, issue.id)).blockers.map(blocker => blocker.code)).not.toContain('DELIVERABLE_MISSING');
+
+    // Members cannot set slots up; leaving forward is held, cancelling is not.
+    await expect(work.createDeliverableSlot(f.reviewer, f.projectId, { stage: 'review', name: '不允许' })).rejects.toMatchObject({ status: 403 });
+    await work.createDeliverableSlot(f.manager, f.projectId, { stage: 'planned', name: '设计评审 PR' });
+    await runtime.db.update(issues).set({ status: 'planned' }).where(eq(issues.id, issue.id));
+    expect((await work.checkIssueTransition(f.manager, issue.id, { status: 'active' })).blockers.map(blocker => blocker.code)).toContain('DELIVERABLE_MISSING');
+    expect((await work.checkIssueTransition(f.manager, issue.id, { status: 'cancelled' })).blockers.map(blocker => blocker.code)).not.toContain('DELIVERABLE_MISSING');
+
+    const current = await work.getIssue(f.manager, issue.id);
+    await work.freezeIssue(f.manager, issue.id, { version: current.rowVersion, reason: '等待客户确认' });
+    const frozen = await work.getIssueDeliverables(f.nonReader, issue.id);
+    expect(frozen.items).toEqual([expect.objectContaining({ name: '设计评审 PR', stage: 'planned', satisfied: false })]);
   });
 });

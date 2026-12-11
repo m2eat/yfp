@@ -137,6 +137,7 @@ export const assistantApi = {
   runEventsUrl: (runId: string) => endpoint(`/assistant/runs/${runId}/events`),
   managementOverview: (projectId: string) => request<ManagementOverviewView>(`/assistant/management?${new URLSearchParams({ projectId }).toString()}`),
   managementActions: (projectId: string) => request<DecisionItemView[]>(`/assistant/management/${projectId}/actions`),
+  myManagementActions: () => request<DecisionItemView[]>('/assistant/my-actions'),
   managementAction: (actionId: string) => request<DecisionItemDetailView>(`/assistant/actions/${actionId}`),
   scanManagement: (projectId: string, csrfToken: string) => request<ManagementOverviewView>(`/assistant/management/${projectId}/scan`, {
     method: 'POST',

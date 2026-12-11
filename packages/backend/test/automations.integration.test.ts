@@ -201,7 +201,7 @@ describe('automations', () => {
     await runtime.db.insert(memberships).values({ tenantId: f.tenantId, projectId: f.projectId, personId: heir.personId });
     await runtime.db.insert(roleGrants).values([organizationAdminGrant(f.tenantId, admin.personId), projectGrant(f.tenantId, heir.personId, f.projectId, 'manager')]);
     const rule = await service.create(f.manager, { name: '周报', projectId: f.projectId, trigger: { kind: 'schedule', time: '17:00', weekdays: [5] }, action: { kind: 'agent', prompt: '起草周报' } });
-    const input = { name: rule.name, projectId: rule.projectId, trigger: rule.trigger, conditions: rule.conditions, action: rule.action };
+    const input = { name: rule.name, projectId: rule.projectId, trigger: rule.trigger, conditions: rule.conditions, actions: rule.actions };
 
     await expect(service.adminList(f.manager)).rejects.toMatchObject({ code: 'ORG_ADMIN_REQUIRED' });
     expect(await service.adminList(admin)).toMatchObject([{ id: rule.id, owner: { id: f.manager.personId, name: '经理', active: true }, lockedBy: null, lastRun: null }]);
@@ -297,7 +297,7 @@ describe('automations', () => {
     await expect(service.create(f.manager, { name: '太贵', trigger, action: { kind: 'agent', prompt: '梳理', budgetUsd: 5000 } }))
       .rejects.toThrow();
     const rule = await service.create(f.manager, { name: '有上限', trigger, action: { kind: 'agent', prompt: '梳理', budgetUsd: 0.5 } });
-    expect(rule.action).toEqual({ kind: 'agent', prompt: '梳理', budgetUsd: 0.5 });
+    expect(rule.actions).toEqual([{ kind: 'agent', prompt: '梳理', budgetUsd: 0.5 }]);
 
     // An earlier run, within the 30 days, that cost more than the cap.
     const [session] = await runtime.db.insert(agentSessions).values({
@@ -351,7 +351,7 @@ describe('automations', () => {
 
     const { activity } = await commands.confirm(f.manager, pending.id);
     expect(activity).toMatchObject({ status: 'executed', summary: '已创建自动化「周一计划」' });
-    expect(await backend.get('automations').list(f.manager)).toMatchObject([{ name: '周一计划', enabled: true, action: { kind: 'agent', budgetUsd: 1 } }]);
+    expect(await backend.get('automations').list(f.manager)).toMatchObject([{ name: '周一计划', enabled: true, actions: [{ kind: 'agent', budgetUsd: 1 }] }]);
   });
 
   it('pages through runs with their Agent cost, for the owner and administrators only', async () => {

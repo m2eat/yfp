@@ -7,7 +7,7 @@ import type {
   CodeRepository,
 } from '@yfp/contracts';
 import type { CodePlatformAccess, CodePlatformPlugin } from './code-platform.js';
-import { createCodeHttp, listedRepository, readRepositoryPages, type CodePlatformHttp } from './code-platform-http.js';
+import { createCodeHttp, listedPullNumbers, listedRepository, readRepositoryPages, type CodePlatformHttp } from './code-platform-http.js';
 import { DomainError } from './errors.js';
 
 const PAGE_LIMIT = 100;
@@ -533,6 +533,11 @@ export const giteaCodePlatform = {
       item => listedRepository(item, 'full_name', 'html_url'),
       search,
     );
+  },
+
+  async listRecentPullNumbers(access: CodePlatformAccess, limit: number): Promise<number[]> {
+    const path = `/${repositoryPath(access)}/pulls?state=all&sort=recentupdate&limit=${Math.min(Math.max(limit, 1), 20)}&page=1`;
+    return listedPullNumbers((await createCodeHttp(access, 'gitea').json<unknown>(path)).data, 'number', limit);
   },
 
   async inspectRepository(access: CodePlatformAccess): Promise<CodeRepository> {

@@ -190,7 +190,7 @@ function GradeDialog({ grade, nextRank }: { grade?: GradeView; nextRank: number 
       : <Button icon={<IconPlus />} onClick={() => { setFormError(null); setOpen(true); }} theme="solid">添加职级</Button>}
     <Modal bodyStyle={modalBodyStyle} centered closable={!save.isPending} footer={null} maskClosable={!save.isPending} onCancel={() => { if (!save.isPending) setOpen(false); }} title={grade ? `编辑职级 ${grade.name}` : "添加职级"} visible={open} width={dialogWidth}>
       <div className="administration-dialog">
-        <p className="administration-dialog__intro">序位越大越资深。Agent 按序位匹配任务难度与评审人。</p>
+        <p className="administration-dialog__intro">序位越大越资深。Agent 按序位匹配工作难度与评审人。</p>
         <Form<GradeValues>
           autoScrollToError
           className="administration-dialog__form"

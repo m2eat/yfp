@@ -2,7 +2,7 @@ import { sql } from 'drizzle-orm';
 import { pgTable, uuid, text, boolean, integer, doublePrecision, timestamp, date, jsonb, bigserial, primaryKey, unique, uniqueIndex, foreignKey, check, index } from 'drizzle-orm/pg-core';
 import type { PgTableExtraConfigValue } from 'drizzle-orm/pg-core';
 import type { DomainEventVia } from './event-schema.js';
-import type { ProposalContent, IssueStatus, AssignmentStatus, RunStatus, IssueKind, IssuePriority, ProjectStatusColor, CardField, Duty, IssueRole, IssueSeverity, StatusRuleTrigger, Swimlane, AssistantScope, ResourceRef, AssistantCapabilitySnapshot, AssistantTaskInput, NotificationSource, WorkScenario, IssueWorkflow } from '@yfp/contracts';
+import type { ProposalContent, IssueStatus, AssignmentStatus, RunStatus, IssueKind, IssuePriority, ProjectStatusColor, CardField, Duty, IssueRole, IssueSeverity, StatusRuleTrigger, Swimlane, AssistantScope, ResourceRef, AssistantCapabilitySnapshot, AssistantTaskInput, NotificationSource, WorkScenario, IssueWorkflow, ViewDisplay, ViewQuery, ViewSource, StageGates, IssueCancelReason, DeliverableKind, DeliverableStage } from '@yfp/contracts';
 
 export const tenants = pgTable('tenants', {
   id: uuid().defaultRandom().primaryKey(), name: text().notNull(),
@@ -17,6 +17,8 @@ export const people = pgTable('people', {
   responsibilities: text().notNull().default(''), active: boolean().notNull().default(true),
   rowVersion: integer('row_version').notNull().default(1),
   defaultPage: text('default_page').$type<'agent' | 'home' | 'projects' | 'tasks'>().notNull().default('agent'),
+  /** Whether the 我的工作 navigation entry shows how many open work items the person handles now. */
+  workBadge: boolean('work_badge').notNull().default(true),
   /** Primary department, taken from the directory. */
   departmentId: uuid('department_id'),
   /** Direct manager; `directory` follows the Feishu leader on every sync, `manual` keeps an administrator's choice. */
@@ -215,11 +217,18 @@ export const projectStatuses = pgTable('project_statuses', {
   check('project_status_entry_fields', sql`cardinality(${t.entryFields}) <= 5`),
   check('project_status_wip_limit', sql`${t.wipLimit} is null or ${t.wipLimit} between 1 and 999`),
 ]);
-/** A project's changes to a stage's name or use; a stage without a row keeps its default name and is enabled. */
+/**
+ * A project's changes to a stage's name or use; a stage without a row keeps its default name, is enabled and has its
+ * gates off. Projects created since the gates came in start with rows turning them on for review and done.
+ */
 export const projectStageSettings = pgTable('project_stage_settings', {
   tenantId: uuid('tenant_id').notNull(), projectId: uuid('project_id').notNull(), stage: text().$type<IssueStatus>().notNull(),
   label: text(), enabled: boolean().notNull().default(true),
+  /** Switchable conditions on entering the stage; only review and done use them. */
+  gates: jsonb().$type<StageGates>().notNull().default(sql`'{"childrenClosed":false,"linkedBugsClosed":false}'::jsonb`),
 }, t => [primaryKey({ columns: [t.tenantId, t.projectId, t.stage] }),
+  check('project_stage_setting_gates', sql`jsonb_typeof(${t.gates}->'childrenClosed') = 'boolean' and jsonb_typeof(${t.gates}->'linkedBugsClosed') = 'boolean'
+    and ${t.gates} - array['childrenClosed','linkedBugsClosed'] = '{}'::jsonb`),
   foreignKey({ columns: [t.tenantId, t.projectId], foreignColumns: [projects.tenantId, projects.id] }).onDelete('cascade'),
   check('project_stage_setting_stage', sql`${t.stage} in ('triage','backlog','planned','active','review','done','cancelled')`),
   check('project_stage_setting_optional', sql`${t.enabled} or ${t.stage} in ('triage','review')`),
@@ -255,6 +264,27 @@ export const projectHandlerRules = pgTable('project_handler_rules', {
   check('project_handler_rule_kind', sql`${t.kind} is null or ${t.kind} in ('feature','task','bug')`),
   check('project_handler_rule_label', sql`${t.label} is null or char_length(${t.label}) between 1 and 30`),
   index('project_handler_rules_status_idx').on(t.tenantId, t.statusId, t.position),
+]);
+/**
+ * Deliverables a stage asks for before work leaves it; see `ProjectDeliverableSlotView`. Whether a work item meets a PR
+ * slot is computed from its code evidence on every read, so nothing is stored per work item.
+ */
+export const projectDeliverableSlots = pgTable('project_deliverable_slots', {
+  id: uuid().defaultRandom().primaryKey(), tenantId: uuid('tenant_id').notNull(), projectId: uuid('project_id').notNull(),
+  stage: text().$type<DeliverableStage>().notNull(), name: text().notNull(), kind: text().$type<DeliverableKind>().notNull(),
+  required: boolean().notNull().default(true), description: text().notNull().default(''),
+  /** Null applies to every work item type. */
+  issueKinds: text('issue_kinds').array().$type<IssueKind[]>(),
+  position: integer().notNull(), archived: boolean().notNull().default(false), rowVersion: integer('row_version').notNull().default(1),
+  createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' }).notNull().defaultNow(),
+}, (t): PgTableExtraConfigValue[] => [unique().on(t.tenantId, t.id),
+  foreignKey({ columns: [t.tenantId, t.projectId], foreignColumns: [projects.tenantId, projects.id] }).onDelete('cascade'),
+  check('project_deliverable_slot_stage', sql`${t.stage} in ('backlog','planned','active','review')`),
+  check('project_deliverable_slot_kind', sql`${t.kind} in ('pull_request','link','attachment')`),
+  check('project_deliverable_slot_name', sql`char_length(${t.name}) between 1 and 30`),
+  check('project_deliverable_slot_description', sql`char_length(${t.description}) <= 200`),
+  check('project_deliverable_slot_issue_kinds', sql`${t.issueKinds} is null or (cardinality(${t.issueKinds}) between 1 and 3 and ${t.issueKinds} <@ array['feature','task','bug']::text[])`),
+  index('project_deliverable_slots_project_idx').on(t.tenantId, t.projectId, t.stage, t.position),
 ]);
 /** A project's label library; work items record labels by name, so renaming a label rewrites the items carrying it. */
 export const projectLabels = pgTable('project_labels', {
@@ -330,6 +360,35 @@ export const personBoardPreferences = pgTable('person_board_preferences', {
   foreignKey({ columns: [t.tenantId, t.personId], foreignColumns: [people.tenantId, people.id] }).onDelete('cascade'),
   check('person_board_card_fields', sql`${t.cardFields} is null or ${t.cardFields} <@ array['kind','severity','priority','labels','assignee','handler','due','module','milestone','estimate']::text[]`),
 ]);
+/**
+ * A named source, query and display. A project view belongs to its project and shows to its members; a personal
+ * view only to its owner. Neither grants any read: running one reads each source project with the viewer's own right.
+ */
+export const savedViews = pgTable('saved_views', {
+  id: uuid().defaultRandom().primaryKey(), tenantId: uuid('tenant_id').notNull(),
+  scope: text().$type<'project' | 'personal'>().notNull(),
+  projectId: uuid('project_id'), ownerId: uuid('owner_id').notNull(),
+  name: text().notNull(), description: text().notNull().default(''),
+  kind: text().$type<'condition' | 'fixed'>().notNull().default('condition'),
+  source: jsonb().$type<ViewSource>().notNull(),
+  query: jsonb().$type<ViewQuery>().notNull(),
+  display: jsonb().$type<ViewDisplay>().notNull(),
+  fixedIssueIds: uuid('fixed_issue_ids').array().notNull().default(sql`'{}'::uuid[]`),
+  pinned: boolean().notNull().default(false), rank: integer().notNull().default(0),
+  rowVersion: integer('row_version').notNull().default(1),
+  createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true, mode: 'string' }).notNull().defaultNow(),
+}, t => [
+  foreignKey({ columns: [t.tenantId, t.projectId], foreignColumns: [projects.tenantId, projects.id] }).onDelete('cascade'),
+  foreignKey({ columns: [t.tenantId, t.ownerId], foreignColumns: [people.tenantId, people.id] }).onDelete('cascade'),
+  check('saved_view_scope', sql`(${t.scope} = 'project' and ${t.projectId} is not null) or (${t.scope} = 'personal' and ${t.projectId} is null)`),
+  check('saved_view_kind', sql`${t.kind} in ('condition', 'fixed')`),
+  check('saved_view_name', sql`char_length(${t.name}) between 1 and 60`),
+  check('saved_view_description', sql`char_length(${t.description}) <= 500`),
+  check('saved_view_fixed_issues', sql`cardinality(${t.fixedIssueIds}) <= 500 and (${t.kind} = 'fixed' or cardinality(${t.fixedIssueIds}) = 0)`),
+  index('saved_views_project_idx').on(t.tenantId, t.projectId).where(sql`${t.projectId} is not null`),
+  index('saved_views_owner_idx').on(t.tenantId, t.ownerId),
+]);
 export const issues = pgTable('issues', {
   id: uuid().defaultRandom().primaryKey(), tenantId: uuid('tenant_id').notNull(), projectId: uuid('project_id').notNull(), teamId: uuid('team_id').notNull(),
   title: text().notNull(), body: text().notNull().default(''), acceptance: text().notNull().default(''), ownerId: uuid('owner_id'),
@@ -358,7 +417,24 @@ export const issues = pgTable('issues', {
    * person in that role. Both are kept by the database: the handler follows when the role's person changes.
    */
   handlerRole: text('handler_role').$type<IssueRole>(), handlerId: uuid('handler_id'),
+  /**
+   * The issue this one is a child of, always in the same project. A trigger keeps the tree at most three levels deep
+   * and free of cycles, serialising changes within a project so concurrent moves cannot get round it.
+   */
+  parentId: uuid('parent_id'),
+  /**
+   * Frozen work is read-only but still visible: every write except commenting and unfreezing is refused. Who froze it
+   * and why stay with it until it is unfrozen.
+   */
+  frozenAt: timestamp('frozen_at', { withTimezone: true, mode: 'string' }), frozenBy: uuid('frozen_by'), frozenReason: text('frozen_reason'),
 }, t => [unique().on(t.tenantId, t.id),
+  foreignKey({ columns: [t.tenantId, t.frozenBy], foreignColumns: [people.tenantId, people.id], name: 'issues_frozen_by_fk' }),
+  check('issue_frozen', sql`(${t.frozenAt} is null) = (${t.frozenBy} is null) and (${t.frozenAt} is null) = (${t.frozenReason} is null)
+    and (${t.frozenReason} is null or char_length(${t.frozenReason}) between 1 and 500)`),
+  unique('issues_tenant_project_id_unique').on(t.tenantId, t.projectId, t.id),
+  foreignKey({ columns: [t.tenantId, t.projectId, t.parentId], foreignColumns: [t.tenantId, t.projectId, t.id], name: 'issues_parent_fk' }),
+  check('issue_parent_not_self', sql`${t.parentId} is null or ${t.parentId} <> ${t.id}`),
+  index('issues_parent_idx').on(t.tenantId, t.parentId).where(sql`${t.parentId} is not null`),
   foreignKey({ columns: [t.tenantId, t.handlerId], foreignColumns: [people.tenantId, people.id] }),
   check('issue_handler_role', sql`${t.handlerRole} is null or ${t.handlerRole} in ('creator','assignee','reviewer','tester','acceptor','releaser')`),
   index('issues_handler_idx').on(t.tenantId, t.handlerId).where(sql`${t.handlerId} is not null and ${t.status} not in ('done', 'cancelled')`),
@@ -401,18 +477,47 @@ export const issueStatusChanges = pgTable('issue_status_changes', {
   fields: jsonb().$type<Array<{ label: string; value: string }>>(),
   /** Sent back to where it came from, including a return from review; counted as a send-back on the issue. */
   sentBack: boolean('sent_back').notNull().default(false),
+  /** Why the work was terminated, on the change into the cancelled stage; the explanation, if any, is the note. */
+  cancelReason: text('cancel_reason').$type<IssueCancelReason>(),
   createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' }).notNull().defaultNow(),
 }, t => [
+  check('issue_status_change_cancel_reason', sql`${t.cancelReason} is null or (${t.toStage} = 'cancelled'
+    and ${t.cancelReason} in ('duplicate','wont_do','cannot_reproduce','superseded','other'))`),
   foreignKey({ columns: [t.tenantId, t.fromHandlerId], foreignColumns: [people.tenantId, people.id] }),
   foreignKey({ columns: [t.tenantId, t.toHandlerId], foreignColumns: [people.tenantId, people.id] }),
   foreignKey({ columns: [t.tenantId, t.issueId], foreignColumns: [issues.tenantId, issues.id] }).onDelete('cascade'),
   foreignKey({ columns: [t.tenantId, t.fromStatusId], foreignColumns: [projectStatuses.tenantId, projectStatuses.id] }).onDelete('cascade'),
   foreignKey({ columns: [t.tenantId, t.toStatusId], foreignColumns: [projectStatuses.tenantId, projectStatuses.id] }).onDelete('cascade'),
   foreignKey({ columns: [t.tenantId, t.actorId], foreignColumns: [people.tenantId, people.id] }),
-  check('issue_status_change_via', sql`${t.via} in ('ui','agent','automation','webhook','system')`),
+  check('issue_status_change_via', sql`${t.via} in ('ui','agent','automation','mcp','webhook','system')`),
   check('issue_status_change_from', sql`(${t.fromStatusId} is null) = (${t.fromStage} is null)`),
   check('issue_status_change_note', sql`${t.note} is null or char_length(${t.note}) <= 2000`),
   index('issue_status_changes_issue_idx').on(t.tenantId, t.issueId, t.createdAt),
+]);
+/**
+ * Who chose to watch a work item (`watching` true) or to stop watching it (`watching` false). The creator, assignee
+ * and current handler watch without a row; a row with `watching` false is how they opt out.
+ */
+export const issueWatchers = pgTable('issue_watchers', {
+  tenantId: uuid('tenant_id').notNull(), issueId: uuid('issue_id').notNull(), personId: uuid('person_id').notNull(),
+  watching: boolean().notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true, mode: 'string' }).notNull().defaultNow(),
+}, t => [primaryKey({ columns: [t.tenantId, t.issueId, t.personId] }),
+  foreignKey({ columns: [t.tenantId, t.issueId], foreignColumns: [issues.tenantId, issues.id] }).onDelete('cascade'),
+  foreignKey({ columns: [t.tenantId, t.personId], foreignColumns: [people.tenantId, people.id] }).onDelete('cascade'),
+  index('issue_watchers_person_idx').on(t.tenantId, t.personId).where(sql`${t.watching}`),
+]);
+/** A nudge sent to whoever handles a work item; one per person and item within 24 hours. */
+export const issueNudges = pgTable('issue_nudges', {
+  id: uuid().defaultRandom().primaryKey(), tenantId: uuid('tenant_id').notNull(), issueId: uuid('issue_id').notNull(),
+  senderId: uuid('sender_id').notNull(), recipientId: uuid('recipient_id').notNull(), message: text().notNull().default(''),
+  createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' }).notNull().defaultNow(),
+}, t => [
+  foreignKey({ columns: [t.tenantId, t.issueId], foreignColumns: [issues.tenantId, issues.id] }).onDelete('cascade'),
+  foreignKey({ columns: [t.tenantId, t.senderId], foreignColumns: [people.tenantId, people.id] }),
+  foreignKey({ columns: [t.tenantId, t.recipientId], foreignColumns: [people.tenantId, people.id] }),
+  check('issue_nudge_message', sql`char_length(${t.message}) <= 200`),
+  index('issue_nudges_sender_idx').on(t.tenantId, t.issueId, t.senderId, t.createdAt),
 ]);
 export const issueFeatureHistories = pgTable('issue_feature_histories', {
   id: uuid().defaultRandom().primaryKey(), tenantId: uuid('tenant_id').notNull(), issueId: uuid('issue_id').notNull(),

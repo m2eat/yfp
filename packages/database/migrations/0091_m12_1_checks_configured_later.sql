@@ -1,0 +1,3 @@
+ALTER TABLE "code_connections" DROP CONSTRAINT "code_connection_checks_policy";--> statement-breakpoint
+ALTER TABLE "code_connections" ADD CONSTRAINT "code_connection_checks_policy" CHECK ((jsonb_array_length("code_connections"."required_checks") > 0 and length("code_connections"."checks_exemption_reason") = 0)
+    or (jsonb_array_length("code_connections"."required_checks") = 0 and length("code_connections"."checks_exemption_reason") between 0 and 2000));

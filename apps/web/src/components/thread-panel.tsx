@@ -574,9 +574,9 @@ function ThreadContent({ projectId, resource, readOnly = false, openingPost }: T
   };
 
   return (
-    <section className="thread-panel" aria-label="需求探讨">
+    <section className="thread-panel" aria-label="工作项探讨">
       <header className="thread-panel__header">
-        <Typography.Text type="tertiary" size="small">围绕需求交流问题与方案</Typography.Text>
+        <Typography.Text type="tertiary" size="small">围绕工作项交流问题与方案</Typography.Text>
         <Button
           disabled={writesBlocked || setSubscription.isPending}
           loading={setSubscription.isPending}
@@ -590,7 +590,7 @@ function ThreadContent({ projectId, resource, readOnly = false, openingPost }: T
 
       <div className="thread-panel__scroll" aria-label="探讨内容"><div className="thread-panel__timeline">
         {openingPost}
-        {comments.length === 0 ? <p className="thread-panel__empty">还没有回复，从这条需求开始探讨。</p> : comments.map(comment => {
+        {comments.length === 0 ? <p className="thread-panel__empty">还没有回复，从这个工作项开始探讨。</p> : comments.map(comment => {
           const topicPages = replyPages[comment.id] ?? [];
           const topicReplies = repliesByTopic.get(comment.id) ?? [];
           const expanded = expandedTopics.has(comment.id);

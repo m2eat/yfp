@@ -1,9 +1,13 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link } from "react-router-dom";
 import { IconArrowDown, IconArrowUp, IconEditStroked, IconPlus } from "@douyinfe/semi-icons";
 import { Banner, Button, Form, Modal, Select, Switch, Tag, Toast } from "@douyinfe/semi-ui";
 import {
   appointedIssueRoles,
+  deliverableStages,
+  type DeliverableStage,
+  type ProjectDeliverableSlotView,
   issueKindLabels,
   issueKinds,
   type Duty,
@@ -24,6 +28,7 @@ import {
   type ProjectRoleView,
   type ProjectSeverityView,
   type ProjectStageView,
+  type StageGates,
   type ProjectStatusColor,
   type ProjectWorkflowStatusView,
   type ProjectWorkflowView,
@@ -387,7 +392,81 @@ function HandlerRuleDialog({ projectId, status, rule, roles, onClose }: {
   </Modal>;
 }
 
+type SlotValues = { name?: string; required?: boolean; description?: string; issueKinds?: IssueKind[] };
+
+function DeliverableSlotDialog({ projectId, stage, slot, onClose }: { projectId: string; stage: ProjectStageView; slot?: ProjectDeliverableSlotView; onClose: () => void }) {
+  const save = useWorkflowChange<SlotValues>(projectId, (values, csrf) => {
+    const input = {
+      name: String(values.name ?? "").trim(), required: Boolean(values.required), description: String(values.description ?? "").trim(),
+      issueKinds: values.issueKinds?.length ? values.issueKinds : null,
+    };
+    return slot
+      ? workApi.updateDeliverableSlot(projectId, slot.id, { version: slot.rowVersion, ...input }, csrf)
+      : workApi.createDeliverableSlot(projectId, { stage: stage.stage as DeliverableStage, kind: "pull_request", ...input }, csrf);
+  }, slot ? "已更新交付物" : "已添加交付物");
+  // A PR deliverable is met only through a linked PR, which needs a switched-on code connection in the project.
+  const connections = useQuery({ queryKey: ["code-connections", projectId, "deliverable-slot"], queryFn: () => workApi.listCodeConnections(projectId) });
+  const unconnected = connections.isSuccess && !connections.data.connections.some(connection => connection.enabled);
+  return <Modal bodyStyle={modalBodyStyle} centered closable={!save.isPending} footer={null} maskClosable={!save.isPending} onCancel={() => { if (!save.isPending) onClose(); }}
+    title={slot ? `编辑交付物 ${slot.name}` : `在「${stage.label}」中添加交付物`} visible width={dialogWidth}>
+    <div className="project-dialog">
+      <p className="project-dialog__intro">目前只支持 PR 交付物：工作项有关联的 PR 合并到交付分支、且必需检查都通过时自动满足，不需要手动提交；检查失败、或代码信息还没更新时会变回未满足（代码信息会自动更新，请稍后再看）。必填的交付物未满足时，工作项不能向后离开「{stage.label}」。</p>
+      {unconnected ? <Banner closeIcon={null} description={<span>项目还没有连接代码仓库，PR 交付物将无法满足；设为必填会让工作项停在「{stage.label}」。请先在<Link to={`/projects/${encodeURIComponent(projectId)}/manage?tab=integrations`}>“成员与设置 → 集成”</Link>中连接仓库。</span>} fullMode={false} type="warning" /> : null}
+      <Form<SlotValues> autoScrollToError className="project-dialog__form" onSubmit={values => save.mutate(values, { onSuccess: onClose })} onSubmitFail={focusFirstInvalidField}
+        initValues={{ name: slot?.name ?? "代码合并", required: slot?.required ?? false, description: slot?.description ?? "", issueKinds: slot?.issueKinds ?? [] }}>
+        <Form.Input field="name" label="名称" maxLength={30} placeholder="如：代码合并" rules={[{ required: true, message: "请输入交付物名称。" }]} />
+        <Form.Checkbox field="required" noLabel>必填：未满足时不能离开这个阶段</Form.Checkbox>
+        <Form.Select extraText="不选表示所有类型都需要。" field="issueKinds" label="适用类型" multiple optionList={issueKinds.map(kind => ({ value: kind, label: issueKindLabels[kind] }))} style={{ width: "100%" }} />
+        <Form.TextArea field="description" label="说明" maxLength={200} rows={2} placeholder="如：功能代码合并到 main，CI 通过" />
+        {save.isError ? <Banner bordered description={errorMessage(save.error, "保存失败")} fullMode={false} title="无法保存交付物" type="danger" /> : null}
+        <div className="project-dialog__actions">
+          <Button disabled={save.isPending} onClick={onClose} theme="borderless">取消</Button>
+          <Button htmlType="submit" loading={save.isPending} theme="solid">保存</Button>
+        </div>
+      </Form>
+    </div>
+  </Modal>;
+}
+
+/** The PR slots of one stage: what work must deliver before it leaves the stage. */
+function StageDeliverables({ projectId, stage, slots, canEdit, onDialog }: {
+  projectId: string; stage: ProjectStageView; slots: ProjectDeliverableSlotView[]; canEdit: boolean; onDialog: (dialog: Dialog) => void;
+}) {
+  const reorder = useWorkflowChange<string[]>(projectId, (slotIds, csrf) => workApi.reorderDeliverableSlots(projectId, { stage: stage.stage as DeliverableStage, slotIds }, csrf), "已调整顺序");
+  const toggle = useWorkflowChange<ProjectDeliverableSlotView>(projectId, (slot, csrf) => workApi.updateDeliverableSlot(projectId, slot.id, { version: slot.rowVersion, archived: !slot.archived }, csrf), "已更新交付物");
+  const remove = useWorkflowChange<ProjectDeliverableSlotView>(projectId, (slot, csrf) => workApi.deleteDeliverableSlot(projectId, slot.id, { version: slot.rowVersion }, csrf), "已删除交付物");
+  const move = (index: number, offset: number) => {
+    const ids = slots.map(slot => slot.id);
+    [ids[index], ids[index + offset]] = [ids[index + offset]!, ids[index]!];
+    reorder.mutate(ids);
+  };
+  const failure = reorder.error ?? toggle.error ?? remove.error;
+  if (slots.length === 0 && !canEdit) return null;
+  return <div className="project-workflow__handler-rules">
+    <span className="text-xs text-muted-foreground">离开前须交付：</span>
+    {slots.length === 0 ? <span className="text-xs text-muted-foreground">未设置。</span> : <ol className="project-workflow__statuses">
+      {slots.map((slot, index) => <li key={slot.id}>
+        <Tag color={slot.archived ? "grey" : "violet"} size="small" type={slot.archived ? "ghost" : "light"}>PR</Tag>
+        <span className="text-sm">{slot.name}</span>
+        <span className="text-xs text-muted-foreground">{slot.required ? "必填" : "选填"}{slot.issueKinds ? ` · 仅${slot.issueKinds.map(kind => issueKindLabels[kind]).join("、")}` : ""} · 由代码信号满足</span>
+        {slot.archived ? <Tag color="grey" size="small" type="ghost">已停用</Tag> : null}
+        <span className="project-workflow__description">{slot.description}</span>
+        {canEdit ? <span className="project-workflow__status-actions">
+          <Button aria-label={`上移交付物 ${slot.name}`} disabled={index === 0 || reorder.isPending} icon={<IconArrowUp />} onClick={() => move(index, -1)} size="small" theme="borderless" type="tertiary" />
+          <Button aria-label={`下移交付物 ${slot.name}`} disabled={index === slots.length - 1 || reorder.isPending} icon={<IconArrowDown />} onClick={() => move(index, 1)} size="small" theme="borderless" type="tertiary" />
+          <Switch aria-label={`启用交付物 ${slot.name}`} checked={!slot.archived} loading={toggle.isPending && toggle.variables?.id === slot.id} onChange={() => toggle.mutate(slot)} size="small" />
+          <Button aria-label={`编辑交付物 ${slot.name}`} icon={<IconEditStroked />} onClick={() => onDialog({ kind: "deliverable", stage, slot })} size="small" theme="borderless" type="tertiary" />
+          <Button loading={remove.isPending && remove.variables?.id === slot.id} onClick={() => remove.mutate(slot)} size="small" theme="borderless" type="danger">删除</Button>
+        </span> : null}
+      </li>)}
+    </ol>}
+    {canEdit ? <Button icon={<IconPlus />} onClick={() => onDialog({ kind: "deliverable", stage })} size="small" theme="borderless">添加 PR 交付物</Button> : null}
+    {failure ? <Banner bordered description={errorMessage(failure, "操作失败")} fullMode={false} type="danger" /> : null}
+  </div>;
+}
+
 type Dialog =
+  | { kind: "deliverable"; stage: ProjectStageView; slot?: ProjectDeliverableSlotView }
   | { kind: "handler"; status: ProjectWorkflowStatusView; rule?: ProjectHandlerRuleView }
   | { kind: "rule"; rule?: ProjectStatusRuleView }
   | { kind: "severity"; level: ProjectSeverityView }
@@ -398,9 +477,12 @@ type Dialog =
   | { kind: "priority"; level: ProjectPriorityView }
   | { kind: "role"; role: ProjectRoleView };
 
-function StageBlock({ projectId, stage, statuses, roles, handlerRules, canEdit, onDialog }: {
+/** The switchable gates on entering review and done. */
+const gateLabels: Array<[keyof StageGates, string]> = [["childrenClosed", "子项全部结束"], ["linkedBugsClosed", "关联缺陷全部结束"]];
+
+function StageBlock({ projectId, stage, statuses, roles, handlerRules, slots, canEdit, onDialog }: {
   projectId: string; stage: ProjectStageView; statuses: ProjectWorkflowStatusView[]; roles: ProjectRoleView[]; handlerRules: ProjectHandlerRuleView[];
-  canEdit: boolean; onDialog: (dialog: Dialog) => void;
+  slots: ProjectDeliverableSlotView[]; canEdit: boolean; onDialog: (dialog: Dialog) => void;
 }) {
   const active = statuses.filter(status => !status.archived);
   const archived = statuses.filter(status => status.archived);
@@ -414,7 +496,10 @@ function StageBlock({ projectId, stage, statuses, roles, handlerRules, canEdit, 
     [ids[index], ids[index + offset]] = [ids[index + offset]!, ids[index]!];
     reorder.mutate(ids);
   };
-  const failure = toggle.error ?? reorder.error ?? restore.error;
+  const gate = useWorkflowChange<StageGates>(projectId, (gates, csrf) => workApi.updateStage(projectId, stage.stage, {
+    label: stage.label === stage.defaultLabel ? null : stage.label, enabled: stage.enabled, gates,
+  }, csrf), "已更新门禁");
+  const failure = toggle.error ?? reorder.error ?? restore.error ?? gate.error;
   return <section className="project-workflow__stage" data-disabled={!stage.enabled || undefined}>
     <header className="project-workflow__stage-header">
       <div className="project-workflow__stage-title">
@@ -429,6 +514,14 @@ function StageBlock({ projectId, stage, statuses, roles, handlerRules, canEdit, 
         <Button icon={<IconPlus />} onClick={() => onDialog({ kind: "status", stage })} size="small" theme="borderless">添加状态</Button>
       </div> : null}
     </header>
+    {stage.gates ? <div className="project-workflow__gates">
+      <span className="text-xs text-muted-foreground">进入前须满足：</span>
+      {gateLabels.map(([key, label]) => <label className="project-workflow__gate" key={key}>
+        <Switch aria-label={`进入「${stage.label}」前${label}`} checked={stage.gates![key]} disabled={!canEdit} loading={gate.isPending && gate.variables?.[key] !== stage.gates![key]}
+          onChange={checked => gate.mutate({ ...stage.gates!, [key]: checked })} size="small" />
+        <span className="text-xs">{label}</span>
+      </label>)}
+    </div> : null}
     <ol className="project-workflow__statuses">
       {active.map((status, index) => <li key={status.id}>
         <Tag color={status.color} size="small" type="light">{status.name}</Tag>
@@ -450,6 +543,8 @@ function StageBlock({ projectId, stage, statuses, roles, handlerRules, canEdit, 
           ? <HandlerRules canEdit={canEdit} onDialog={onDialog} projectId={projectId} rules={handlerRules.filter(rule => rule.statusId === status.id)} status={status} /> : null}
       </li>)}
     </ol>
+    {(deliverableStages as readonly IssueStatus[]).includes(stage.stage)
+      ? <StageDeliverables canEdit={canEdit} onDialog={onDialog} projectId={projectId} slots={slots} stage={stage} /> : null}
     {archived.length > 0 ? <div className="project-workflow__archived">
       <span className="text-xs text-muted-foreground">已停用：</span>
       {archived.map(status => <span className="project-workflow__archived-item" key={status.id}>
@@ -493,11 +588,11 @@ export function ProjectWorkflowPanel({ project }: { project: ProjectRecordView }
       <div className="project-manage-section__header">
         <div className="project-manage-section__copy">
           <h2 id="project-workflow-heading">阶段与状态</h2>
-          <p>七个阶段的含义与流转规则固定，可以改显示名称；每个阶段下可以细分多个状态，例如进行中阶段下的“开发中”“测试中”“测试服部署”。工作进入阶段而未指定状态时，落在排第一的状态。</p>
+          <p>七个阶段的含义与流转规则固定，可以改显示名称；每个阶段下可以细分多个状态，例如进行中阶段下的“开发中”“测试中”“测试服部署”。工作进入阶段而未指定状态时，落在排第一的状态。待规划到待验收的阶段还可以设置交付物：必填的交付物满足后，工作才能向后离开该阶段。</p>
         </div>
       </div>
       <div className="project-workflow__stages">
-        {view.stages.map(stage => <StageBlock canEdit={view.canEdit} handlerRules={view.handlerRules} key={stage.stage} onDialog={setDialog} projectId={project.id} roles={view.roles} stage={stage} statuses={statusesOf(stage.stage)} />)}
+        {view.stages.map(stage => <StageBlock canEdit={view.canEdit} handlerRules={view.handlerRules} key={stage.stage} slots={view.deliverableSlots.filter(slot => slot.stage === stage.stage)} onDialog={setDialog} projectId={project.id} roles={view.roles} stage={stage} statuses={statusesOf(stage.stage)} />)}
       </div>
     </section>
     <StatusRulesSection onDialog={setDialog} projectId={project.id} view={view} />
@@ -558,6 +653,7 @@ export function ProjectWorkflowPanel({ project }: { project: ProjectRecordView }
         </li>)}
       </ol>
     </section>
+    {dialog?.kind === "deliverable" ? <DeliverableSlotDialog onClose={close} projectId={project.id} slot={dialog.slot} stage={dialog.stage} /> : null}
     {dialog?.kind === "handler" ? <HandlerRuleDialog onClose={close} projectId={project.id} roles={view.roles} rule={dialog.rule} status={dialog.status} /> : null}
     {dialog?.kind === "rule" ? <RuleDialog onClose={close} projectId={project.id} rule={dialog.rule} statuses={view.statuses} /> : null}
     {dialog?.kind === "severity" ? <SeverityDialog level={dialog.level} onClose={close} projectId={project.id} /> : null}

@@ -380,6 +380,13 @@ export class CodeWebhookService {
           await this.refresh(actor, issueId, notes, 'webhook');
           const trigger = normalized.kind === 'pull_request' && !normalized.draft ? pullTriggers[normalized.action ?? 'updated'] : undefined;
           if (connection.autoAdvance && trigger) await this.advance(connection, trigger, normalized.author, issueId, notes);
+          // For automations that follow a merge (a release item, say); each delivery is processed once.
+          if (normalized.kind === 'pull_request' && normalized.action === 'merged') {
+            await recordDomainEvent(this.runtime.db, {
+              tenantId: connection.tenantId, type: 'code.pull_merged', actorId: null, via: 'webhook',
+              subject: { owner: 'work', type: 'issue', id: issueId }, payload: { connectionId: connection.id, number },
+            });
+          }
         }
         if (linked.length === 0) {
           notes.push(`#${number} 未关联工作项`);

@@ -85,7 +85,7 @@ describe('scheduled jobs', () => {
     expect(await job()).toMatchObject({ health: 'stale' });
 
     const keys = (await service.overview(f.admin, now)).map(item => item.key);
-    expect(keys).toEqual(['daily-digest', 'report-reminder', 'agent-management', 'automations', 'domain-events', 'code-poll', 'retention', 'collaboration-attachment-cleanup']);
+    expect(keys).toEqual(['daily-digest', 'report-reminder', 'agent-management', 'automations', 'automation-due', 'domain-events', 'code-poll', 'retention', 'collaboration-attachment-cleanup']);
   });
 
   it('lets administrators move or switch off the morning digest, with a version check and an audit entry', async () => {

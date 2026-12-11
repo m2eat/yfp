@@ -2,7 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import type { ReactNode } from "react";
 import { Link, NavLink, Navigate, Outlet, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { Avatar, Badge, Banner, Button, Dropdown, Select, Tag, Toast, Typography } from "@douyinfe/semi-ui";
-import { IconArrowLeft, IconArticle, IconBell, IconCheckList, IconChevronDown, IconExit, IconFolder, IconGridView, IconHome, IconMenu, IconPlus, IconSetting, IconShield, IconUserGroup } from "@douyinfe/semi-icons";
+import { IconArrowLeft, IconArticle, IconBell, IconBolt, IconCheckList, IconChevronDown, IconExit, IconFolder, IconGridView, IconHome, IconLayers, IconMenu, IconPlus, IconSetting, IconShield, IconUserGroup } from "@douyinfe/semi-icons";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ProjectAncestorView, ProjectTreeNode, ProjectView, SessionView, WorkContextView } from "@yfp/contracts";
 
@@ -192,7 +192,7 @@ function WorkspaceProvider({ session, onRefreshSession, children }: {
   }, [workAvailable, workContextQuery.refetch]);
 
   const isPersonalHome = location.pathname === "/" || location.pathname === "/workbench" || location.pathname === "/reports";
-  const detailProject = /^\/projects\/([^/]+)(?:\/manage)?$/.exec(location.pathname)?.[1];
+  const detailProject = /^\/projects\/([^/]+)(?:\/manage|\/milestones)?$/.exec(location.pathname)?.[1];
   const detailIssueId = /^\/tasks\/([^/]+)$/.exec(location.pathname)?.[1];
   const detailIssue = useQuery({
     queryKey: ["issue", detailIssueId],
@@ -249,6 +249,8 @@ function WorkspaceProvider({ session, onRefreshSession, children }: {
       pathname = `/projects/${encodeURIComponent(id)}/manage`;
       const tab = searchParams.get("tab");
       if (tab) next.set("tab", tab);
+    } else if (/^\/projects\/[^/]+\/milestones$/.test(path)) {
+      pathname = `/projects/${encodeURIComponent(id)}/milestones`;
     }
     navigate({ pathname, search: next.toString() });
   }, [location.pathname, searchParams, navigate]);
@@ -265,6 +267,8 @@ const navigationIcons: Record<string, ReactNode> = {
   "/projects": <IconFolder />,
   "/reports": <IconArticle />,
   "/people": <IconUserGroup />,
+  "/views": <IconLayers />,
+  "/automations": <IconBolt />,
 };
 
 function pathActive(pathname: string, paths: readonly string[]): boolean {
@@ -276,14 +280,32 @@ function useUnreadNotifications(): number {
   return notifications.data?.filter(notification => !notification.readAt).length ?? 0;
 }
 
+/**
+ * How many open work items the person handles now, for the badge on 我的工作; null when switched off in personal
+ * settings or unavailable. It shares 我的工作's own summary query, so the two agree.
+ */
+function useWorkBadge(): number | null {
+  const { session, workAvailable } = useWorkspace();
+  const enabled = workAvailable && session.preferences.workBadge;
+  const summary = useQuery({ queryKey: ["personal-work-summary", null], queryFn: () => workApi.personalWorkSummary({}), enabled, staleTime: 30_000, refetchInterval: 120_000 });
+  return enabled ? summary.data?.counts.handling ?? null : null;
+}
+
+function NavBadge({ count }: { count: number | null }) {
+  if (!count) return null;
+  return <span className="workspace-nav__badge" aria-label={`${count} 项待你处理`}>{count > 99 ? "99+" : count}</span>;
+}
+
 function WorkspaceNav() {
   const { rootProject, session } = useWorkspace();
   const { pathname } = useLocation();
   const entries = getWorkspaceNavigation(session);
+  const workBadge = useWorkBadge();
   const href = (entry: typeof entries[number]) => entry.projectScoped ? projectHref(entry.to, rootProject?.id ?? null) : entry.to;
   return <nav className="workspace-nav" aria-label="主导航">
     {entries.map(entry => <Link key={entry.to} className="workspace-nav__item" aria-current={pathActive(pathname, entry.activePaths) ? "page" : undefined} to={href(entry)}>
       <span className="workspace-nav__icon" aria-hidden="true">{navigationIcons[entry.to] ?? <IconGridView />}</span>{entry.label}
+      {entry.to === "/workbench" ? <NavBadge count={workBadge} /> : null}
     </Link>)}
   </nav>;
 }
@@ -293,10 +315,11 @@ function WorkspaceMobileNav() {
   const { pathname } = useLocation();
   const entries = getWorkspaceNavigation(session);
   const active = entries.find(entry => pathActive(pathname, entry.activePaths));
+  const workBadge = useWorkBadge();
   const href = (entry: typeof entries[number]) => entry.projectScoped ? projectHref(entry.to, rootProject?.id ?? null) : entry.to;
   return <div className="workspace-mobile-nav">
     <Dropdown clickToHide trigger="click" position="bottomLeft" render={<Dropdown.Menu>
-      {entries.map(entry => <Dropdown.Item key={entry.to} active={entry === active} icon={navigationIcons[entry.to]}><Link className="block w-full" to={href(entry)}>{entry.label}</Link></Dropdown.Item>)}
+      {entries.map(entry => <Dropdown.Item key={entry.to} active={entry === active} icon={navigationIcons[entry.to]}><Link className="flex w-full items-center gap-2" to={href(entry)}>{entry.label}{entry.to === "/workbench" ? <NavBadge count={workBadge} /> : null}</Link></Dropdown.Item>)}
       <Dropdown.Divider />
       <Dropdown.Item icon={<IconSetting />}><Link className="block w-full" to="/settings">个人设置</Link></Dropdown.Item>
       {session.isAdmin ? <Dropdown.Item icon={<IconShield />}><Link className="block w-full" to="/admin">后台管理</Link></Dropdown.Item> : null}
@@ -388,11 +411,13 @@ function WorkspaceHeader() {
   const contextProjectId = project?.id ?? projectLineage.at(-1)?.id ?? rootProject?.id ?? null;
   const taskSection = pathname.startsWith("/tasks") || pathname === "/review" || pathname === "/proposals";
   const memberSection = pathname.endsWith("/manage");
+  const milestoneSection = pathname.endsWith("/milestones");
   // A breadcrumb step keeps the section you are in, so climbing to a parent project shows the same kind of page for it.
   const scopeHref = (id: string) => {
     if (!workContext?.projects.some(item => item.id === id)) return `/projects/${encodeURIComponent(id)}`;
     if (taskSection) return projectHref("/tasks", id);
     if (memberSection) return `/projects/${encodeURIComponent(id)}/manage${location.search}`;
+    if (milestoneSection) return `/projects/${encodeURIComponent(id)}/milestones`;
     return `/projects/${encodeURIComponent(id)}`;
   };
   const projectTree = useQuery({
@@ -408,8 +433,8 @@ function WorkspaceHeader() {
   if (pathname === "/agent") return null;
   if (workAvailable && /^\/tasks\/[^/]+$/.test(pathname)) return <header className="workspace-header workspace-header--focused">
     <div className="workspace-focusbar">
-      <Button aria-label="返回需求列表" icon={<IconArrowLeft />} onClick={returnToCollection} theme="borderless" type="tertiary">返回</Button>
-      <span>需求详情</span>
+      <Button aria-label="返回工作项列表" icon={<IconArrowLeft />} onClick={returnToCollection} theme="borderless" type="tertiary">返回</Button>
+      <span>工作项详情</span>
     </div>
   </header>;
   return <header className="workspace-header">
@@ -448,8 +473,9 @@ function WorkspaceHeader() {
         {project?.archived ? <Tag size="small" color="grey">已归档 · 只读</Tag> : null}
       </nav>
       {contextProjectId ? <nav className="workspace-context-tabs" aria-label="项目工作区">
-        <Link aria-current={!taskSection && !memberSection && pathname !== "/people" ? "page" : undefined} to={overviewHref}>概览</Link>
-        {project ? <Link aria-current={taskSection ? "page" : undefined} to={projectHref("/tasks", project.id)}>任务</Link> : null}
+        <Link aria-current={!taskSection && !memberSection && !milestoneSection && pathname !== "/people" ? "page" : undefined} to={overviewHref}>概览</Link>
+        {project ? <Link aria-current={taskSection ? "page" : undefined} to={projectHref("/tasks", project.id)}>工作项</Link> : null}
+        {project ? <Link aria-current={milestoneSection ? "page" : undefined} to={`/projects/${encodeURIComponent(project.id)}/milestones`}>里程碑</Link> : null}
         <Link aria-current={memberSection ? "page" : undefined} to={`/projects/${encodeURIComponent(contextProjectId)}/manage?tab=members`}>成员与设置</Link>
       </nav> : null}
     </div> : null}
@@ -486,7 +512,7 @@ function WorkspaceContent() {
   if (pathname === "/" && !workAvailable) return <Navigate replace to={workspaceLanding} />;
   if (workRoute && !workAvailable) return <>
     <Banner closeIcon={null} description="Work 当前已停用。页面中已加载的合格历史和本地未保存输入会保留，但所有 Work 写入均已停止；重新启用不会自动提交或重放任何本地输入。" fullMode={false} title="项目协作当前只读" type="warning" />
-    {qualifiedHistoryRoute || lastAvailableWorkPath.current === pathname ? <Outlet /> : <EmptyPanel action={<Link to={workspaceLanding}>前往首页</Link>} description="当前没有可安全选择的 Work 项目。只有合格的历史任务链接可以继续以只读方式打开；系统不会自动选择其他项目。" title="Work 已停用" />}
+    {qualifiedHistoryRoute || lastAvailableWorkPath.current === pathname ? <Outlet /> : <EmptyPanel action={<Link to={workspaceLanding}>前往首页</Link>} description="当前没有可安全选择的 Work 项目。只有合格的历史工作项链接可以继续以只读方式打开；系统不会自动选择其他项目。" title="Work 已停用" />}
   </>;
   if (workRoute && workContextState === "loading") {
     return <div className="flex flex-col gap-3"><p role="status">正在确认工作区访问范围…</p><LoadingPanel rows={4} /></div>;
@@ -502,7 +528,7 @@ function WorkspaceContent() {
     <Link className="text-primary" to={session.isAdmin ? "/projects?create=1" : "/projects"}>{session.isAdmin ? "创建或维护项目" : "查看我的项目"}</Link>
   } />;
   return <>
-    {project?.archived && projectRequired ? <div className="mb-4"><Banner type="info" closeIcon={null} title="项目已归档" description="历史任务和记录仍可查看。需要继续协作时，请由有权人员在项目设置中恢复项目。" /></div> : null}
+    {project?.archived && projectRequired ? <div className="mb-4"><Banner type="info" closeIcon={null} title="项目已归档" description="历史工作项和记录仍可查看。需要继续协作时，请由有权人员在项目设置中恢复项目。" /></div> : null}
     <Outlet />
   </>;
 }
@@ -532,7 +558,7 @@ export function WorkspaceIndex() {
 
 export function ManagerRoute({ children }: { children: ReactNode }) {
   const { project } = useWorkspace();
-  if (project?.role !== "manager") return <EmptyPanel title="无权访问管理功能" description="此功能仅向当前项目管理者开放。成员可在任务、团队和通知中处理自己的工作。" />;
+  if (project?.role !== "manager") return <EmptyPanel title="无权访问管理功能" description="此功能仅向当前项目管理者开放。成员可在工作项、团队和通知中处理自己的工作。" />;
   return <>{children}</>;
 }
 

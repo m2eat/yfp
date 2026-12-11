@@ -49,7 +49,7 @@ export function AgentPage() {
     if (issueId) {
       if (!issueMatchesProject || !issueQuery.data) return issueQuery.isPending ? null : { label: `项目：${selectedProject.name}`, scope: workProjectAssistantScope(selectedProject.id) };
       return {
-        label: `任务：${issueQuery.data.title}`,
+        label: `工作项：${issueQuery.data.title}`,
         scope: workProjectAssistantScope(selectedProject.id, issueQuery.data.id),
       };
     }
@@ -100,11 +100,11 @@ export function AgentPage() {
 
   return <section className="agent-page" aria-labelledby="agent-page-title">
     {requestedReports && !reportScope.success ? <div className="agent-page__notice"><Banner closeIcon={null} description="报告分析需要有效的团队、类型和日期。请从团队报告重新进入；不会自动扩大到其他范围。" fullMode={false} title="报告范围无效" type="warning" /></div> : null}
-    {!workAvailable ? <div className="agent-page__notice"><Banner closeIcon={null} description={requestedProjectId ? "此链接请求的项目范围无法使用：当前部署没有 Work 模块。不会改用其他项目或“我的工作”范围。" : "当前部署没有 Work 模块，因此不显示项目和任务范围选择器。个人 Agent 范围仍可用；也可从团队报告打开固定的报告分析范围。"} fullMode={false} title="项目协作范围不可用" type="warning" /></div> : null}
+    {!workAvailable ? <div className="agent-page__notice"><Banner closeIcon={null} description={requestedProjectId ? "此链接请求的项目范围无法使用：当前部署没有 Work 模块。不会改用其他项目或“我的工作”范围。" : "当前部署没有 Work 模块，因此不显示项目和工作项范围选择器。个人 Agent 范围仍可用；也可从团队报告打开固定的报告分析范围。"} fullMode={false} title="项目协作范围不可用" type="warning" /></div> : null}
     {workAvailable && projectUnavailable ? <div className="agent-page__notice"><Banner closeIcon={null} description="当前链接中的项目不存在、已归档，或你已不再拥有成员资格。请选择“我的工作”或其他可访问项目。" fullMode={false} title="项目范围不可用" type="warning" /></div> : null}
-    {workAvailable && !projectUnavailable && requestedIssueId && !selectedProject ? <div className="agent-page__notice"><Banner closeIcon={null} description="任务上下文只能与获授权项目一起使用。当前会话会保持在“我的工作”范围内。" fullMode={false} title="未使用任务范围" type="warning" /></div> : null}
-    {workAvailable && !projectUnavailable && issueId && issueQuery.isPending ? <div className="agent-page__notice"><Banner closeIcon={null} description="确认任务存在且仍属于当前获授权项目后，才会将它带入新对话。" fullMode={false} title="正在验证任务范围" type="info" /></div> : null}
-    {workAvailable && !projectUnavailable && issueUnavailable ? <div className="agent-page__notice"><Banner closeIcon={null} description={<span>该任务不存在、无权访问，或不属于当前项目；新对话将使用当前项目范围。<Button onClick={() => void issueQuery.refetch()} size="small" theme="borderless" type="tertiary">重试</Button></span>} fullMode={false} title="任务范围不可用" type="warning" /></div> : null}
-    <div className="agent-page__assistant"><AgentAssistant open presentation="workspace" workspaceToolbar={toolbar} suggestedScope={suggestedScope} initialSessionId={searchParams.get("session")} initialMention={searchParams.get("mention") === "issue" && issueMatchesProject && issueQuery.data ? { id: `work.issue/${issueQuery.data.id}`, label: issueQuery.data.title } : null} /></div>
+    {workAvailable && !projectUnavailable && requestedIssueId && !selectedProject ? <div className="agent-page__notice"><Banner closeIcon={null} description="工作项上下文只能与获授权项目一起使用。当前会话会保持在“我的工作”范围内。" fullMode={false} title="未使用工作项范围" type="warning" /></div> : null}
+    {workAvailable && !projectUnavailable && issueId && issueQuery.isPending ? <div className="agent-page__notice"><Banner closeIcon={null} description="确认工作项存在且仍属于当前获授权项目后，才会将它带入新对话。" fullMode={false} title="正在验证工作项范围" type="info" /></div> : null}
+    {workAvailable && !projectUnavailable && issueUnavailable ? <div className="agent-page__notice"><Banner closeIcon={null} description={<span>该工作项不存在、无权访问，或不属于当前项目；新对话将使用当前项目范围。<Button onClick={() => void issueQuery.refetch()} size="small" theme="borderless" type="tertiary">重试</Button></span>} fullMode={false} title="工作项范围不可用" type="warning" /></div> : null}
+    <div className="agent-page__assistant"><AgentAssistant open presentation="workspace" workspaceToolbar={toolbar} suggestedScope={suggestedScope} initialSessionId={searchParams.get("session")} initialContextTab={searchParams.get("panel") === "management" ? "management" : undefined} initialMention={searchParams.get("mention") === "issue" && issueMatchesProject && issueQuery.data ? { id: `work.issue/${issueQuery.data.id}`, label: issueQuery.data.title } : null} /></div>
   </section>;
 }

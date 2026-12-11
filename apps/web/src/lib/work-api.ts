@@ -1,6 +1,17 @@
 import type {
+  IssueCopyInput,
+  IssueCopyResult,
+  IssueFreezeInput,
+  IssueNudgeInput,
+  IssueNudgeResult,
+  IssueNudgeStatusView,
+  IssueUnfreezeInput,
+  IssueWatchView,
+  CodeLinkPreview,
+  CodeLinkPreviewInput,
   ClaimIssueInput,
   FlowMetricsView,
+  ProjectOverviewView,
   ProjectHandlerRuleInput,
   ProjectHandlerRuleUpdateInput,
   ProjectStatusRuleDeleteInput,
@@ -18,12 +29,16 @@ import type {
   ProjectSeverityUpdateInput,
   ProjectKindUpdateInput,
   SendBackIssueInput,
+  SetIssueParentInput,
   Duty,
   IssueRole,
   ProjectRoleUpdateInput,
   BlockInput,
   CodeConnectionList,
   CodeConnectionView,
+  CodeProjectRepositoryList,
+  CodeCheckCandidateList,
+  CodeCheckCandidatesInput,
   CodeDecisionEvidenceView,
   CommitmentView,
   CreateCodeConnectionInput,
@@ -44,6 +59,8 @@ import type {
   LinkCodePullInput,
   MembershipInput,
   PersonView,
+  PersonalWorkBucketsQuery,
+  PersonalWorkBucketsView,
   PersonalWorkQuery,
   PersonalWorkQueryView,
   PersonalWorkSummaryQuery,
@@ -76,7 +93,9 @@ import type {
   WorkSummaryView,
   WorkItemVersionView, MilestoneInput, MilestoneUpdateInput, MilestoneView, ProjectCandidateView, ProjectModuleInput, ProjectModuleUpdateInput, ProjectModuleView,
   BoardPreferencesView, IssuePriority, IssueTransitionsView, PersonalBoardPreferencesInput, ProjectCardFieldsInput, MoveIssueStatusInput, ReorderIssueInput, ProjectPriorityUpdateInput, ProjectStageUpdateInput, ProjectStatusArchiveInput, ProjectStatusCreateInput,
-  ProjectStatusReorderInput, ProjectStatusRestoreInput, ProjectStatusUpdateInput, ProjectWorkflowView } from "@yfp/contracts";
+  ProjectStatusReorderInput, ProjectStatusRestoreInput, ProjectStatusUpdateInput, ProjectWorkflowView,
+  SavedViewView, IssueBatchInput, IssueBatchResult, ViewPinInput, ViewRunInput, ViewRunResult, ViewSaveInput, ViewSort, ViewUpdateInput, TransitionCheckView, IssueTimelineView, IssueActivityView,
+  DeliverableSlotCreateInput, DeliverableSlotUpdateInput, DeliverableSlotReorderInput, DeliverableSlotDeleteInput, IssueDeliverablesView } from "@yfp/contracts";
 
 import { request } from "@/lib/api";
 
@@ -119,7 +138,17 @@ export type WorkQuery = {
   labelGroup?: string | null;
   search: string;
   schedule: WorkSchedule;
-  sort?: "created" | "manual";
+  sort?: ViewSort;
+  handlerId?: string | null;
+  creatorId?: string | null;
+  moduleId?: string | null;
+  milestoneId?: string | null;
+  /** Inclusive dates of one of the item's dates; either end may be open. */
+  date?: { field: "created" | "updated" | "target" | "committed" | "planned"; from: string | null; to: string | null } | null;
+  /** Children right after their parent. */
+  nested?: boolean;
+  parentId?: string | null;
+  hasChildren?: boolean | null;
   windowStart?: string;
   windowEnd?: string;
   page?: number;
@@ -151,13 +180,25 @@ function appendBaseQuery(params: URLSearchParams, query: WorkSummaryQuery) {
   if (query.label) params.set("label", query.label);
   if (query.labelGroup) params.set("labelGroup", query.labelGroup);
   if (query.search.trim()) params.set("search", query.search.trim());
+  if (query.parentId) params.set("parentId", query.parentId);
+  if (query.handlerId) params.set("handlerId", query.handlerId);
+  if (query.creatorId) params.set("creatorId", query.creatorId);
+  if (query.moduleId) params.set("moduleId", query.moduleId);
+  if (query.milestoneId) params.set("milestoneId", query.milestoneId);
+  if (query.date) {
+    params.set("dateField", query.date.field);
+    if (query.date.from) params.set("dateFrom", query.date.from);
+    if (query.date.to) params.set("dateTo", query.date.to);
+  }
+  if (typeof query.hasChildren === "boolean") params.set("hasChildren", String(query.hasChildren));
 }
 
 function workQueryString(query: WorkQuery): string {
   const params = new URLSearchParams();
   appendBaseQuery(params, query);
   if (query.schedule !== "all") params.set("schedule", query.schedule);
-  if (query.sort === "manual") params.set("sort", "manual");
+  if (query.sort && query.sort !== "created") params.set("sort", query.sort);
+  if (query.nested) params.set("nested", "true");
   if (query.schedule === "scheduled" && query.windowStart && query.windowEnd) {
     params.set("windowStart", query.windowStart);
     params.set("windowEnd", query.windowEnd);
@@ -173,9 +214,9 @@ function summaryQueryString(query: WorkSummaryQuery): string {
   return params.toString();
 }
 
-function personalWorkQueryString(query: Partial<PersonalWorkQuery>): string {
+function personalWorkQueryString(query: Partial<PersonalWorkQuery> | Partial<PersonalWorkBucketsQuery>): string {
   const params = new URLSearchParams();
-  for (const [key, value] of Object.entries(query)) {
+  for (const [key, value] of Object.entries(query) as Array<[string, unknown]>) {
     if (value !== undefined && value !== "") params.set(key, Array.isArray(value) ? value.join(",") : String(value));
   }
   return params.toString();
@@ -217,9 +258,20 @@ export type CodeWebhookView = {
   deliveries: Array<{ id: string; event: string; action: string | null; pullNumber: number | null; status: string; result: string | null; receivedAt: string }>;
 };
 
+export const viewApi = {
+  list: (projectId?: string) => request<SavedViewView[]>(`/views${projectId ? `?projectId=${encodeURIComponent(projectId)}` : ""}`),
+  get: (viewId: string) => request<SavedViewView>(`/views/${encodeURIComponent(viewId)}`),
+  run: (input: ViewRunInput, csrfToken: string) => request<ViewRunResult>("/views/run", { method: "POST", csrfToken, body: input }),
+  save: (input: ViewSaveInput, csrfToken: string) => request<SavedViewView>("/views", { method: "POST", csrfToken, body: input }),
+  update: (viewId: string, input: ViewUpdateInput, csrfToken: string) => request<SavedViewView>(`/views/${viewId}`, { method: "PUT", csrfToken, body: input }),
+  pin: (viewId: string, input: ViewPinInput, csrfToken: string) => request<SavedViewView>(`/views/${viewId}/pin`, { method: "POST", csrfToken, body: input }),
+  remove: (viewId: string, version: number, csrfToken: string) => request<{ id: string }>(`/views/${viewId}/delete`, { method: "POST", csrfToken, body: { version } }),
+};
+
 export const workApi = {
   context: () => request<WorkContextView>("/work/context"),
   personalWork: (query: Partial<PersonalWorkQuery>) => request<PersonalWorkQueryView>(`/me/work?${personalWorkQueryString(query)}`),
+  personalWorkBuckets: (query: Partial<PersonalWorkBucketsQuery>) => request<PersonalWorkBucketsView>(`/me/work/buckets?${personalWorkQueryString(query)}`),
   personalWorkSummary: (query: Partial<PersonalWorkSummaryQuery>) => request<PersonalWorkSummaryView>(`/me/work/summary?${personalWorkQueryString(query)}`),
   analysis: (input: WorkAnalysisInput) => request<WorkAnalysisView>(`/work/analysis?${analysisQueryString(input)}`),
   planBaselines: (scope: PlanBaselineScopeInput) => request<PlanBaselineSummary[]>(`/work/plan-baselines?${planBaselineScopeQuery(scope)}`),
@@ -236,11 +288,19 @@ export const workApi = {
   },
   scenario: (projectId: string) => request<WorkScenarioView>(`/projects/${projectId}/scenario`),
   updateScenario: (projectId: string, input: WorkScenarioUpdateInput, csrfToken: string) => request<WorkScenarioView>(`/projects/${projectId}/scenario`, { method: "PUT", csrfToken, body: input }),
+  codeLinkPreviews: (input: CodeLinkPreviewInput, csrfToken: string) =>
+    request<CodeLinkPreview[]>("/code-links/previews", { method: "POST", csrfToken, body: input }),
   listCodeConnections: (projectId: string) => request<CodeConnectionList>(`/projects/${projectId}/code-connections`),
+  projectCodeRepositories: (projectId: string, instanceId: string, search: string) =>
+    request<CodeProjectRepositoryList>(`/projects/${projectId}/code-connections/instances/${instanceId}/repositories?q=${encodeURIComponent(search)}`),
+  codeCheckCandidates: (projectId: string, input: CodeCheckCandidatesInput, csrfToken: string) =>
+    request<CodeCheckCandidateList>(`/projects/${projectId}/code-connections/check-candidates`, { method: "POST", csrfToken, body: input }),
   createCodeConnection: (projectId: string, input: CreateCodeConnectionInput, csrfToken: string) => request<CodeConnectionView>(`/projects/${projectId}/code-connections`, { method: "POST", csrfToken, body: input }),
   updateCodeConnection: (connectionId: string, input: UpdateCodeConnectionInput, csrfToken: string) => request<CodeConnectionView>(`/code-connections/${connectionId}`, { method: "PUT", csrfToken, body: input }),
   checkCodeConnection: (connectionId: string, version: number, csrfToken: string) => request<CodeConnectionView>(`/code-connections/${connectionId}/check`, { method: "POST", csrfToken, body: { version } }),
   issue: (issueId: string) => request<WorkItem>(`/issues/${issueId}`),
+  issueChildren: (issueId: string) => request<WorkItem[]>(`/issues/${issueId}/children`),
+  setIssueParent: (issueId: string, input: SetIssueParentInput, csrfToken: string) => request<WorkItem>(`/issues/${issueId}/parent`, { method: "POST", csrfToken, body: input }),
   issueVersions: (issueId: string) => request<WorkItemVersion[]>(`/issues/${issueId}/versions`),
   getCodeReview: (issueId: string) => request<IssueCodeReviewView>(`/issues/${issueId}/code-review`),
   getCodeDecisionEvidence: (issueId: string, decisionId: string) => request<CodeDecisionEvidenceView>(`/issues/${issueId}/code-review/decisions/${decisionId}/evidence`),
@@ -251,7 +311,12 @@ export const workApi = {
   createIssue: (projectId: string, input: IssueCreateInput, csrfToken: string) => request<WorkItem>(`/projects/${projectId}/issues`, { method: "POST", csrfToken, body: input }),
   updateIssue: (issueId: string, input: IssueUpdateInput, csrfToken: string) => request<WorkItem>(`/issues/${issueId}`, { method: "PUT", csrfToken, body: input }),
   transitionIssue: (issueId: string, input: IssueTransitionInput, csrfToken: string) => request<WorkItem>(`/issues/${issueId}/transition`, { method: "POST", csrfToken, body: input }),
+  batchUpdateIssues: (input: IssueBatchInput, csrfToken: string) => request<IssueBatchResult>("/issues/batch", { method: "POST", csrfToken, body: input }),
   issueTransitions: (issueId: string) => request<IssueTransitionsView>(`/issues/${issueId}/transitions`),
+  issueTimeline: (issueId: string) => request<IssueTimelineView>(`/issues/${issueId}/timeline`),
+  issueDeliverables: (issueId: string) => request<IssueDeliverablesView>(`/issues/${issueId}/deliverables`),
+  issueActivity: (issueId: string) => request<IssueActivityView>(`/issues/${issueId}/activity`),
+  checkTransition: (issueId: string, target: { status?: string; statusId?: string }) => request<TransitionCheckView>(`/issues/${issueId}/transition-check?${new URLSearchParams(target as Record<string, string>).toString()}`),
   moveIssueStatus: (issueId: string, input: MoveIssueStatusInput, csrfToken: string) => request<WorkItem>(`/issues/${issueId}/move-status`, { method: "POST", csrfToken, body: input }),
   claimIssue: (issueId: string, input: ClaimIssueInput, csrfToken: string) => request<WorkItem>(`/issues/${issueId}/claim`, { method: "POST", csrfToken, body: input }),
   sendBackIssue: (issueId: string, input: SendBackIssueInput, csrfToken: string) => request<WorkItem>(`/issues/${issueId}/send-back`, { method: "POST", csrfToken, body: input }),
@@ -262,6 +327,13 @@ export const workApi = {
   setIssueBlocked: (issueId: string, input: IssueBlockInput, csrfToken: string) => request<WorkItem>(`/issues/${issueId}/block`, { method: "POST", csrfToken, body: input }),
   returnIssue: (issueId: string, input: ReturnInput, csrfToken: string) => request<WorkItem>(`/issues/${issueId}/return`, { method: "POST", csrfToken, body: input }),
   reopenIssue: (issueId: string, input: ReopenInput, csrfToken: string) => request<WorkItem>(`/issues/${issueId}/reopen`, { method: "POST", csrfToken, body: input }),
+  freezeIssue: (issueId: string, input: IssueFreezeInput, csrfToken: string) => request<WorkItem>(`/issues/${issueId}/freeze`, { method: "POST", csrfToken, body: input }),
+  unfreezeIssue: (issueId: string, input: IssueUnfreezeInput, csrfToken: string) => request<WorkItem>(`/issues/${issueId}/unfreeze`, { method: "POST", csrfToken, body: input }),
+  copyIssue: (issueId: string, input: IssueCopyInput, csrfToken: string) => request<IssueCopyResult & { issue: WorkItem }>(`/issues/${issueId}/copy`, { method: "POST", csrfToken, body: input }),
+  issueWatch: (issueId: string) => request<IssueWatchView>(`/issues/${issueId}/watch`),
+  setIssueWatch: (issueId: string, watching: boolean, csrfToken: string) => request<IssueWatchView>(`/issues/${issueId}/watch`, { method: "PUT", csrfToken, body: { watching } }),
+  nudgeStatus: (issueId: string) => request<IssueNudgeStatusView>(`/issues/${issueId}/nudge`),
+  nudgeHandler: (issueId: string, input: IssueNudgeInput, csrfToken: string) => request<IssueNudgeResult>(`/issues/${issueId}/nudge`, { method: "POST", csrfToken, body: input }),
   issueDependencies: (issueId: string) => request<WorkDependencyReference[]>(`/issues/${issueId}/dependencies`),
   setIssueDependencies: (issueId: string, input: IssueDependenciesInput, csrfToken: string) => request<WorkItem>(`/issues/${issueId}/dependencies`, { method: "PUT", csrfToken, body: input }),
   createScheduleProposal: (projectId: string, input: ScheduleChangeInput, csrfToken: string) => request<ScheduleProposal>(`/projects/${projectId}/proposals`, { method: "POST", csrfToken, body: input }),
@@ -282,6 +354,7 @@ export const workApi = {
   candidates: (projectId: string, issueId: string, duty: Duty = "executor") =>
     request<ProjectCandidateView[]>(`/projects/${projectId}/candidates?issueId=${encodeURIComponent(issueId)}&duty=${duty}`),
   labels: (projectId: string) => request<Array<{ label: string; count: number; color: ProjectStatusColor; description: string }>>(`/projects/${projectId}/labels`),
+  projectOverview: (projectId: string) => request<ProjectOverviewView>(`/projects/${projectId}/overview`),
   flowMetrics: (projectId: string, weeks: number) => request<FlowMetricsView>(`/projects/${projectId}/flow?weeks=${weeks}`),
   labelLibrary: (projectId: string) => request<ProjectLabelLibraryView>(`/projects/${projectId}/label-library`),
   createLabel: (projectId: string, input: ProjectLabelCreateInput, csrfToken: string) =>
@@ -324,6 +397,14 @@ export const workApi = {
     request<ProjectWorkflowView>(`/projects/${projectId}/workflow/status-rules/${ruleId}/delete`, { method: "POST", csrfToken, body: input }),
   reorderStatusRules: (projectId: string, input: ProjectStatusRuleReorderInput, csrfToken: string) =>
     request<ProjectWorkflowView>(`/projects/${projectId}/workflow/status-rules/reorder`, { method: "POST", csrfToken, body: input }),
+  createDeliverableSlot: (projectId: string, input: DeliverableSlotCreateInput, csrfToken: string) =>
+    request<ProjectWorkflowView>(`/projects/${projectId}/workflow/deliverable-slots`, { method: "POST", csrfToken, body: input }),
+  updateDeliverableSlot: (projectId: string, slotId: string, input: DeliverableSlotUpdateInput, csrfToken: string) =>
+    request<ProjectWorkflowView>(`/projects/${projectId}/workflow/deliverable-slots/${slotId}`, { method: "PUT", csrfToken, body: input }),
+  reorderDeliverableSlots: (projectId: string, input: DeliverableSlotReorderInput, csrfToken: string) =>
+    request<ProjectWorkflowView>(`/projects/${projectId}/workflow/deliverable-slots/reorder`, { method: "POST", csrfToken, body: input }),
+  deleteDeliverableSlot: (projectId: string, slotId: string, input: DeliverableSlotDeleteInput, csrfToken: string) =>
+    request<ProjectWorkflowView>(`/projects/${projectId}/workflow/deliverable-slots/${slotId}/delete`, { method: "POST", csrfToken, body: input }),
   updateSeverityLevel: (projectId: string, level: IssueSeverity, input: ProjectSeverityUpdateInput, csrfToken: string) =>
     request<ProjectWorkflowView>(`/projects/${projectId}/workflow/severities/${level}`, { method: "PUT", csrfToken, body: input }),
   updateKind: (projectId: string, kind: IssueKind, input: ProjectKindUpdateInput, csrfToken: string) =>
@@ -348,3 +429,14 @@ export const workApi = {
     request<ProjectModuleView>(`/projects/${projectId}/modules/${moduleId}`, { method: "PUT", csrfToken, body: input }),
   setProjectMemberDuty: (projectId: string, input: MembershipDutyInput, csrfToken: string) => request<ProjectMemberDuty>(`/projects/${projectId}/members`, { method: "PUT", csrfToken, body: input }),
 };
+
+/**
+ * 我的工作's time buckets as one shared query, so the home page's “已延期” and 我的工作's own count read the very same
+ * numbers (the counts cover all open work; `limit` only caps the listed items).
+ */
+export function personalWorkBucketsQuery(projectId: string | undefined, search: string) {
+  return {
+    queryKey: ["personal-work", "buckets", projectId ?? null, search] as const,
+    queryFn: () => workApi.personalWorkBuckets({ projectId, search: search || undefined, limit: 500 }),
+  };
+}

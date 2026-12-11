@@ -53,6 +53,25 @@ const invocations = new AsyncLocalStorage<Context>();
 const transactions = new WeakMap<ModuleTransaction, Admission>();
 const settlementDatabases = new AsyncLocalStorage<{ runtime: Runtime; tx: ModuleTransaction; job?: ModuleJobExecution; exclusive?: boolean }>();
 const claimedJobs = new WeakMap<ClaimedModuleJob, Runtime>();
+const commitHooks = new WeakMap<ModuleTransaction, Array<() => Promise<void>>>();
+
+/**
+ * Runs `hook` in the admitted transaction once its owner's work is done, just before it commits, for writes that must
+ * see everything the transaction did (e.g. notices that leave out people already told). Hooks may add hooks.
+ */
+export function beforeCommit(tx: ModuleTransaction, hook: () => Promise<void>): void {
+  if (!transactions.has(tx)) throw new DomainError(409, 'MODULE_TRANSACTION_REQUIRED', '提交前的写入必须使用已准入事务');
+  const hooks = commitHooks.get(tx);
+  if (hooks) hooks.push(hook);
+  else commitHooks.set(tx, [hook]);
+}
+
+async function runCommitHooks(tx: ModuleTransaction): Promise<void> {
+  for (let hooks = commitHooks.get(tx); hooks?.length; hooks = commitHooks.get(tx)) {
+    commitHooks.delete(tx);
+    for (const hook of hooks) await hook();
+  }
+}
 
 /** Reuse an admitted SQL connection for nested reads; this does not grant owner authority. */
 export function moduleReadDatabase(runtime: Runtime): Runtime['db'] | ModuleTransaction {
@@ -134,6 +153,7 @@ export async function tenantTransaction<T>(
     try {
       return await invocations.run(context, async () => {
         const result = await callback(tx);
+        await runCommitHooks(tx);
         if (admission.authorization === 'write') {
           const [current] = await tx.select({ version: tenants.authorizationVersion }).from(tenants).where(eq(tenants.id, authority.tenantId));
           if (current && current.version !== admission.authorizationVersion) {
@@ -148,6 +168,7 @@ export async function tenantTransaction<T>(
       });
     } finally {
       transactions.delete(tx);
+      commitHooks.delete(tx);
     }
   });
 }

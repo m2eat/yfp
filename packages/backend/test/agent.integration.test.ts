@@ -188,7 +188,8 @@ async function fixture(): Promise<Fixture> {
     api: 'openai-completions',
     modelId: 'fixture-model',
     supportsImages: false,
-    contextWindow: 16_384,
+    // Room for the whole work tool catalogue plus a few tool results, so a run keeps its earlier turns.
+    contextWindow: 32_768,
     maxOutputTokens: 64,
     reasoning: 'off',
     maxSteps: 4,
@@ -254,6 +255,7 @@ async function cleanupTenant(tenantId: string): Promise<void> {
     'capacity_windows',
     'work_intakes',
     'issues',
+    'milestones',
     'role_grants',
     'memberships',
     'audit_events',
@@ -565,6 +567,281 @@ describe('Pi-backed persistent agent runtime', () => {
 
     await commands.undo(f.manager, activity!.id);
     expect(await work.getIssue(f.manager, issue.id)).toMatchObject({ status: 'cancelled' });
+  });
+
+  it('splits a work item: one child at once and undoable, several only after the user confirms; and moves an item under a parent', async () => {
+    const f = await fixture();
+    const backend = createBackend(runtime);
+    const agent = backend.get('agent');
+    const work = backend.get('work');
+    const commands = backend.get('commands');
+    const parent = await work.createIssue(f.manager, f.projectId, { title: '支付对账' });
+    const ask = async (content: string) => {
+      const session = await agent.createSession(f.manager, { scope: workScope(f.projectId), title: '拆分' });
+      const submitted = await agent.sendMessage(f.manager, session.id, { content, clientMessageId: randomUUID(), expectedScopeVersion: session.scopeVersion });
+      await runAgentJob(agent, submitted.run.id);
+      await expect(agent.getRun(f.manager, submitted.run.id)).resolves.toMatchObject({ status: 'succeeded' });
+      return latestToolResult(provider.requests.at(-1)!);
+    };
+
+    provider.queueToolCall('work_split_issue', { parentId: parent.id, items: [{ title: '对账接口' }, { title: '对账页面' }, { title: '对账报表' }] });
+    provider.queueText('已准备拆分，请确认。');
+    expect(await ask('把支付对账拆成接口、页面、报表三个子项。')).toMatchObject({ status: 'awaiting_confirmation' });
+    expect(exposedToolNames(provider.requests.at(-2)!)).toEqual(expect.arrayContaining(['work_split_issue', 'work_set_parent']));
+    expect(await work.listChildren(f.manager, parent.id)).toEqual([]);
+    const [pending] = await commands.listActivities(f.manager);
+    expect(pending).toMatchObject({ command: 'work.split_issue', status: 'pending', summary: '在「支付对账」下拆出 3 个子项：「对账接口」、「对账页面」、「对账报表」' });
+    await commands.confirm(f.manager, pending!.id);
+    expect((await work.listChildren(f.manager, parent.id)).map(child => child.title)).toEqual(['对账接口', '对账页面', '对账报表']);
+
+    provider.queueToolCall('work_split_issue', { parentId: parent.id, items: [{ title: '对账告警', kind: 'task' }] });
+    provider.queueText('已建子项。');
+    expect(await ask('再加一个对账告警的子项。')).toMatchObject({ title: '对账告警', parentId: parent.id, activity: { undoable: true } });
+    const [single] = await commands.listActivities(f.manager);
+    expect(single).toMatchObject({ command: 'work.create_issue', via: 'agent', undoable: true });
+
+    const loose = await work.createIssue(f.manager, f.projectId, { title: '对账文档' });
+    provider.queueToolCall('work_set_parent', { issueId: loose.id, version: loose.rowVersion, parentId: parent.id });
+    provider.queueText('已挂到支付对账下。');
+    expect(await ask('把对账文档挂到支付对账下面。')).toMatchObject({ parentId: parent.id, activity: { undoable: true } });
+    expect(await work.getIssue(f.manager, parent.id)).toMatchObject({ children: { total: 5, closed: 0 } });
+    const [moved] = await commands.listActivities(f.manager);
+    await commands.undo(f.manager, moved!.id);
+    expect(await work.getIssue(f.manager, loose.id)).toMatchObject({ parentId: null });
+
+    provider.queueToolCall('work_create_issue', { title: '对账重试', parentId: parent.id });
+    provider.queueText('已创建。');
+    expect(await ask('在支付对账下建一个对账重试。')).toMatchObject({ title: '对账重试', parentId: parent.id });
+  });
+
+  it('checks what a transition still lacks, and gets the blockers rather than a sentence when a move is refused', async () => {
+    const f = await fixture();
+    const backend = createBackend(runtime);
+    const agent = backend.get('agent');
+    const work = backend.get('work');
+    const ask = async (content: string) => {
+      const session = await agent.createSession(f.manager, { scope: workScope(f.projectId), title: '门禁' });
+      const submitted = await agent.sendMessage(f.manager, session.id, { content, clientMessageId: randomUUID(), expectedScopeVersion: session.scopeVersion });
+      await runAgentJob(agent, submitted.run.id);
+      await expect(agent.getRun(f.manager, submitted.run.id)).resolves.toMatchObject({ status: 'succeeded' });
+      return latestToolResult(provider.requests.at(-1)!);
+    };
+    const parent = await work.createIssue(f.manager, f.projectId, { title: '支付对账' });
+    const child = await work.createIssue(f.manager, f.projectId, { title: '对账接口', parentId: parent.id });
+    await work.updateStage(f.manager, f.projectId, 'done', { label: null, enabled: true, gates: { childrenClosed: true, linkedBugsClosed: false } });
+
+    provider.queueToolCall('work_check_transition', { issueId: parent.id, status: 'done' });
+    provider.queueText('还有子项没结束。');
+    expect(await ask('支付对账现在能完成吗？')).toMatchObject({
+      allowed: false, stage: 'done', refusal: { code: 'TRANSITION_REFUSED', message: '不能从「待规划」直接进入「已完成」' },
+      blockers: [{ code: 'CHILDREN_UNFINISHED', items: [{ id: child.id, key: child.key, title: '对账接口' }], resolution: '完成或取消这些子项' }],
+    });
+    expect(exposedToolNames(provider.requests.at(-2)!)).toEqual(expect.arrayContaining(['work_check_transition']));
+
+    const assess = (await work.createStatus(f.manager, f.projectId, { name: '待评估', stage: 'backlog', color: 'grey', requiresNote: true }))
+      .statuses.find(status => status.name === '待评估')!;
+    const current = await work.getIssue(f.manager, parent.id);
+    provider.queueToolCall('work_move_issue_status', { issueId: parent.id, version: current.rowVersion, statusId: assess.id });
+    provider.queueText('需要先写附言。');
+    expect(await ask('把支付对账移到待评估。')).toMatchObject({
+      status: 'blocked', code: 'TRANSITION_BLOCKED', message: '进入「待评估」需要填写附言',
+      blockers: [{ code: 'HANDOFF_NOTE_REQUIRED', resolution: '填写附言' }],
+    });
+    expect(await work.getIssue(f.manager, parent.id)).toMatchObject({ statusId: current.statusId, rowVersion: current.rowVersion });
+  });
+
+  it('reads a work item with a summary of its timeline', async () => {
+    const f = await fixture();
+    const backend = createBackend(runtime);
+    const agent = backend.get('agent');
+    const work = backend.get('work');
+    const issue = await work.createIssue(f.manager, f.projectId, { title: '支付对账' });
+    await work.createDeliverableSlot(f.manager, f.projectId, { stage: 'backlog', name: '方案 PR' });
+    const session = await agent.createSession(f.manager, { scope: workScope(f.projectId), title: '时间线' });
+    provider.queueToolCall('work_get_issue', { issueId: issue.id });
+    provider.queueText('在待规划。');
+    const submitted = await agent.sendMessage(f.manager, session.id, { content: '支付对账现在到哪一步了？', clientMessageId: randomUUID(), expectedScopeVersion: session.scopeVersion });
+    await runAgentJob(agent, submitted.run.id);
+    await expect(agent.getRun(f.manager, submitted.run.id)).resolves.toMatchObject({ status: 'succeeded' });
+    const result = latestToolResult(provider.requests.at(-1)!) as { timeline: { stages: unknown[] } };
+    expect(result).toMatchObject({
+      id: issue.id, title: '支付对账',
+      timeline: {
+        historyComplete: true, current: { stage: 'backlog', since: issue.createdAt, overdue: false },
+        stages: expect.arrayContaining([expect.objectContaining({ stage: 'backlog', state: 'current', entries: 1 }), expect.objectContaining({ stage: 'done', state: 'upcoming', entries: 0 })]),
+      },
+    });
+    expect(result.timeline.stages).toHaveLength(7);
+    // Met by code signals only: the project has no repository connected, so the slot shows as unmet with why.
+    expect(result).toMatchObject({ deliverables: [{ stage: 'backlog', name: '方案 PR', kind: 'pull_request', required: true, satisfied: false, satisfiedBy: null, detail: '项目还没有连接代码仓库', pulls: [] }] });
+  });
+
+  it('reads the project overview, the same data the overview page shows', async () => {
+    const f = await fixture();
+    const backend = createBackend(runtime);
+    const agent = backend.get('agent');
+    const work = backend.get('work');
+    const dueDate = new Date(Date.now() + 5 * 86_400_000).toISOString().slice(0, 10);
+    const milestone = await work.createMilestone(f.manager, f.projectId, { name: '灰度', description: '', dueDate });
+    await work.createIssue(f.manager, f.projectId, { title: '灰度开关', milestoneId: milestone.id });
+    const session = await agent.createSession(f.manager, { scope: workScope(f.projectId), title: '站会' });
+    provider.queueToolCall('work_get_project_overview', {});
+    provider.queueText('一切正常。');
+    const submitted = await agent.sendMessage(f.manager, session.id, { content: '项目现在怎么样？', clientMessageId: randomUUID(), expectedScopeVersion: session.scopeVersion });
+    await runAgentJob(agent, submitted.run.id);
+    await expect(agent.getRun(f.manager, submitted.run.id)).resolves.toMatchObject({ status: 'succeeded' });
+    const result = latestToolResult(provider.requests.at(-1)!) as Record<string, unknown>;
+    // Everything but the moment it was read.
+    const { asOf: _asOf, flow: { to: _to, ...flow }, recent: { since: _since, ...recent }, ...page } = await work.projectOverview(f.manager, f.projectId);
+    expect(result).toMatchObject({ ...page, flow, recent });
+    expect(result).toMatchObject({ viewer: { manager: true }, stages: { open: 1 }, milestones: { items: [{ id: milestone.id, totalIssues: 1 }] }, decisions: { total: 0 } });
+  });
+
+  it('lists personal work with its bucket, due date and blocked mark, and one bucket on request', async () => {
+    const f = await fixture();
+    const backend = createBackend(runtime);
+    const agent = backend.get('agent');
+    const work = backend.get('work');
+    const ask = async (content: string) => {
+      const session = await agent.createSession(f.manager, { scope: personalScope, title: '我的工作' });
+      const submitted = await agent.sendMessage(f.manager, session.id, { content, clientMessageId: randomUUID(), expectedScopeVersion: session.scopeVersion });
+      await runAgentJob(agent, submitted.run.id);
+      await expect(agent.getRun(f.manager, submitted.run.id)).resolves.toMatchObject({ status: 'succeeded' });
+      return latestToolResult(provider.requests.at(-1)!);
+    };
+    const late = await work.createIssue(f.manager, f.projectId, { title: '早该交的', targetDate: '2020-01-02' });
+    await work.blockIssue(f.manager, late.id, { version: late.rowVersion, reason: '等供应商' });
+    const loose = await work.createIssue(f.manager, f.projectId, { title: '还没排期' });
+
+    provider.queueToolCall('work_list_personal_work', {});
+    provider.queueText('有一项已延期。');
+    const all = await ask('我手上的工作怎么样？') as { buckets: Record<string, number>; today: string; items: Array<{ id: string; bucket: string; dueDate: string | null; blocked: boolean }> };
+    expect(all.buckets).toMatchObject({ overdue: 1, unscheduled: 1, total: 2, blocked: 1 });
+    expect(all.today).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    expect(all.items.find(item => item.id === late.id)).toMatchObject({ bucket: 'overdue', dueDate: '2020-01-02', blocked: true });
+    expect(all.items.find(item => item.id === loose.id)).toMatchObject({ bucket: 'unscheduled', dueDate: null, blocked: false });
+
+    provider.queueToolCall('work_list_personal_work', { bucket: 'overdue' });
+    provider.queueText('就这一项。');
+    expect(await ask('哪些延期了？')).toMatchObject({ buckets: { overdue: 1 }, items: [{ id: late.id, bucket: 'overdue', blocked: true }] });
+  });
+
+  it('saves a view from a structured query that runs to the same items as the same filters set by hand, and undoes it', async () => {
+    const f = await fixture();
+    const backend = createBackend(runtime);
+    const agent = backend.get('agent');
+    const work = backend.get('work');
+    const views = backend.get('views');
+    const commands = backend.get('commands');
+    const late = await work.createIssue(f.manager, f.projectId, { title: '支付超时', kind: 'bug', priority: 'urgent', targetDate: '2026-11-20' });
+    await work.createIssue(f.manager, f.projectId, { title: '文案错误', kind: 'bug', priority: 'low', targetDate: '2026-11-20' });
+    await work.createIssue(f.manager, f.projectId, { title: '上季度', kind: 'bug', priority: 'urgent', targetDate: '2026-08-01' });
+    const ask = async (content: string) => {
+      const session = await agent.createSession(f.manager, { scope: workScope(f.projectId), title: '视图' });
+      const submitted = await agent.sendMessage(f.manager, session.id, { content, clientMessageId: randomUUID(), expectedScopeVersion: session.scopeVersion });
+      await runAgentJob(agent, submitted.run.id);
+      await expect(agent.getRun(f.manager, submitted.run.id)).resolves.toMatchObject({ status: 'succeeded' });
+      return latestToolResult(provider.requests.at(-1)!);
+    };
+    const query = { kind: 'bug', priority: 'urgent', stages: ['triage', 'backlog', 'planned', 'active', 'review'], date: { field: 'target', from: '2026-10-01', to: '2026-12-31' } };
+
+    provider.queueToolCall('work_save_view', { name: '本季度延期的 P0 缺陷', scope: 'project', query, display: { mode: 'list' } });
+    provider.queueText('已保存视图。');
+    const saved = await ask('帮我建一个视图：本季度延期的 P0 缺陷。') as { id: string; activity: { undoable: boolean } };
+    expect(saved).toMatchObject({ name: '本季度延期的 P0 缺陷', scope: 'project', activity: { undoable: true } });
+    expect(exposedToolNames(provider.requests.at(-2)!)).toEqual(expect.arrayContaining(['work_save_view', 'work_run_view', 'work_list_views']));
+
+    const byHand = await views.run(f.manager, { source: { projectIds: [f.projectId] }, query });
+    const bySaved = await views.run(f.manager, { viewId: saved.id });
+    expect(bySaved.items.map(item => item.id)).toEqual(byHand.items.map(item => item.id));
+    expect(bySaved.items.map(item => item.id)).toEqual([late.id]);
+
+    provider.queueToolCall('work_run_view', { viewId: saved.id });
+    provider.queueText('只有一项。');
+    expect(await ask('看看这个视图里有什么。')).toMatchObject({ total: 1, items: [{ id: late.id, title: '支付超时' }], skippedProjects: [] });
+
+    const [activity] = await commands.listActivities(f.manager);
+    expect(activity).toMatchObject({ command: 'views.save', via: 'agent', undoable: true });
+    await commands.undo(f.manager, activity!.id);
+    await expect(views.get(f.manager, saved.id)).rejects.toMatchObject({ code: 'VIEW_NOT_FOUND' });
+  });
+
+  it('lets the project manager finish triage through the transition tool, and nobody else', async () => {
+    const f = await fixture();
+    const backend = createBackend(runtime);
+    const agent = backend.get('agent');
+    const work = backend.get('work');
+    const reported = await work.createIssue(f.employee, f.projectId, { title: '导出按钮无响应', kind: 'bug' });
+    expect(reported).toMatchObject({ status: 'triage' });
+    const ask = async (actor: Actor, content: string) => {
+      const session = await agent.createSession(actor, { scope: workScope(f.projectId), title: '分诊' });
+      const submitted = await agent.sendMessage(actor, session.id, { content, clientMessageId: randomUUID(), expectedScopeVersion: session.scopeVersion });
+      await runAgentJob(agent, submitted.run.id);
+      return provider.requests.at(-1)!;
+    };
+
+    provider.queueToolCall('work_update_own_issue', { issueId: reported.id, version: reported.rowVersion, status: 'backlog' });
+    provider.queueText('只有项目负责人可以完成分诊。');
+    expect(JSON.stringify(await ask(f.employee, '把这个缺陷转入待规划。'))).toContain('仅项目负责人可以完成分诊');
+    expect(await work.getIssue(f.manager, reported.id)).toMatchObject({ status: 'triage' });
+
+    provider.queueToolCall('work_update_own_issue', { issueId: reported.id, version: reported.rowVersion, status: 'backlog' });
+    provider.queueText('已完成分诊。');
+    expect(latestToolResult(await ask(f.manager, '这个缺陷我们接了，转入待规划。'))).toMatchObject({ status: 'backlog', statusName: '待规划' });
+    expect(exposedToolNames(provider.requests.at(-2)!)).toContain('work_update_own_issue');
+
+    const next = await work.getIssue(f.manager, reported.id);
+    provider.queueToolCall('work_update_own_issue', { issueId: reported.id, version: next.rowVersion, status: 'active' });
+    provider.queueText('负责人不能直接开始。');
+    expect(JSON.stringify(await ask(f.manager, '开始做它。'))).toContain('只能用此工具完成分诊');
+  });
+
+  it('lets a project member create a work item that waits in triage, and undo it', async () => {
+    const f = await fixture();
+    const backend = createBackend(runtime);
+    const agent = backend.get('agent');
+    const work = backend.get('work');
+    const commands = backend.get('commands');
+    provider.queueToolCall('work_create_issue', { title: '登录页偶发白屏', kind: 'bug', severity: 'critical' });
+    provider.queueText('已创建缺陷，等待项目负责人分诊。');
+
+    const session = await agent.createSession(f.employee, { scope: workScope(f.projectId), title: '成员建单' });
+    const submitted = await agent.sendMessage(f.employee, session.id, {
+      content: '登录页偶尔白屏，帮我记一个缺陷。', clientMessageId: randomUUID(), expectedScopeVersion: session.scopeVersion,
+    });
+    await runAgentJob(agent, submitted.run.id);
+
+    await expect(agent.getRun(f.employee, submitted.run.id)).resolves.toMatchObject({ status: 'succeeded' });
+    const [activity] = await commands.listActivities(f.employee);
+    expect(activity).toMatchObject({ command: 'work.create_issue', via: 'agent', runId: submitted.run.id, undoable: true });
+    const issue = await work.getIssue(f.employee, activity!.subject.id);
+    expect(issue).toMatchObject({ title: '登录页偶发白屏', kind: 'bug', status: 'triage', statusName: '待分诊', assigneeId: null, ownerId: f.employee.personId });
+
+    await commands.undo(f.employee, activity!.id);
+    expect(await work.getIssue(f.manager, issue.id)).toMatchObject({ status: 'cancelled' });
+  });
+
+  it('lets a project member list all of the project\'s work, and only their own with mine', async () => {
+    const f = await fixture();
+    const backend = createBackend(runtime);
+    const agent = backend.get('agent');
+    const work = backend.get('work');
+    const others = await work.createIssue(f.manager, f.projectId, { title: '负责人那边的工作' });
+    const listing = { page: 1, status: [], statuses: [], includeDescendants: false };
+    provider.queueToolCall('work_list_issues', listing);
+    provider.queueToolCall('work_list_issues', { ...listing, mine: true });
+    provider.queueText('已列出。');
+
+    const session = await agent.createSession(f.employee, { scope: workScope(f.projectId), title: '成员看项目' });
+    const submitted = await agent.sendMessage(f.employee, session.id, {
+      content: '项目里现在有哪些工作？', clientMessageId: randomUUID(), expectedScopeVersion: session.scopeVersion,
+    });
+    await runAgentJob(agent, submitted.run.id);
+    await expect(agent.getRun(f.employee, submitted.run.id)).resolves.toMatchObject({ status: 'succeeded' });
+    const toolResult = (index: number) => String((provider.requests[index] as { messages: Array<{ content: unknown }> }).messages.at(-1)!.content);
+    expect(toolResult(1)).toContain(others.id);
+    expect(toolResult(2)).toContain('"total":0');
+    expect(toolResult(2)).not.toContain(others.id);
   });
 
   it('reads the workflow, filters by status name and moves an item within its stage, and the move can be undone', async () => {
@@ -883,7 +1160,7 @@ describe('Pi-backed persistent agent runtime', () => {
     await runAgentJob(agent, submitted.run.id);
     const tools = exposedToolNames(provider.requests[0]!);
     expect(tools).toContain('work_comment_issue');
-    expect(tools).not.toContain('work_create_issue');
+    expect(tools).toContain('work_create_issue');
     expect(tools).not.toContain('work_update_issue');
     expect(tools).not.toContain('work_assign_simple_issue');
     expect(tools).not.toContain('work_batch_update_issues');

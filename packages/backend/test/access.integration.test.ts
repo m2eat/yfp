@@ -90,8 +90,8 @@ describe('role catalog and effective access', () => {
     const f = await fixture();
     expect((await access.effective(f.member)).roles.map(role => role.key)).toEqual(['work.project-member', 'identity.everyone']);
     expect(await access.effective(f.member)).toMatchObject({ capabilities: [] });
-    expect((await access.effective(f.manager)).capabilities).toEqual(['automation.create', 'data.export']);
-    expect((await access.effective(f.admin)).capabilities).toHaveLength(5);
+    expect((await access.effective(f.manager)).capabilities).toEqual(['automation.create', 'data.export', 'code.repository.connect']);
+    expect((await access.effective(f.admin)).capabilities).toHaveLength(6);
 
     const head = await access.effective(f.head);
     expect(head.roles.find(role => role.key === 'identity.department-head')?.scopes).toEqual([{ type: 'identity.department', id: expect.any(String), name: '研发部' }]);

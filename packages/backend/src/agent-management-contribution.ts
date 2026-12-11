@@ -14,8 +14,9 @@ import {
   type ManagementAnalysisRequest,
   type ReportDetailView,
 } from '@yfp/contracts';
-import type { AgentContribution, AgentToolContext } from './agent-contributions.js';
+import type { AgentContribution } from './agent-contributions.js';
 import type { AgentManagementService, ManagementProjectAuthorization } from './agent-management.js';
+import type { CommandDefinition, CommandToolCall } from './commands.js';
 import { DomainError } from './errors.js';
 
 const CONTRACT_VERSION = 1;
@@ -115,6 +116,7 @@ const analysisRequestSchema = z.object({
 }).strict();
 
 type ProjectAuthorization = ManagementProjectAuthorization;
+type ManagementToolCall = Pick<CommandToolCall, 'actor' | 'scope' | 'checkpoint'>;
 type WorkScope = z.infer<typeof workAssistantScopeDataSchema>;
 
 const managementGuidance = [
@@ -197,7 +199,7 @@ async function managementAvailable(management: AgentManagementService, actor: Ac
 
 async function requireToolProject(
   management: AgentManagementService,
-  context: AgentToolContext,
+  context: ManagementToolCall,
 ): Promise<{ data: WorkScope; authorization: ProjectAuthorization }> {
   const data = requireProjectScope(context.scope);
   await context.checkpoint();
@@ -207,7 +209,7 @@ async function requireToolProject(
 
 async function requireWritableToolProject(
   management: AgentManagementService,
-  context: AgentToolContext,
+  context: ManagementToolCall,
 ): Promise<{ data: WorkScope; authorization: ProjectAuthorization }> {
   const data = requireProjectScope(context.scope);
   await context.checkpoint();
@@ -216,7 +218,7 @@ async function requireWritableToolProject(
 }
 
 async function recordProjectSource(
-  context: AgentToolContext,
+  context: Pick<CommandToolCall, 'recordSources'>,
   authorization: ProjectAuthorization,
 ): Promise<void> {
   await context.recordSources([projectSource(authorization)]);
@@ -273,6 +275,9 @@ export function createManagementAgentContribution(management: AgentManagementSer
       scopes: [PROJECT_SCOPE],
       content: managementGuidance,
     }],
+    // Management's reads are generated from createManagementQueries. These two stay hand-written: they save drafts
+    // for the manager to act on later (an intake tied to the run and shown as its artifact, a notification preview),
+    // through the management service rather than as command activities.
     tools: [
       {
         name: 'management_create_intake_draft',
@@ -309,95 +314,6 @@ export function createManagementAgentContribution(management: AgentManagementSer
           await context.recordArtifact(intakeArtifact(intake.id));
           await context.checkpoint();
           return intake;
-        },
-      },
-      {
-        name: 'management_prepare_intake',
-        contractVersion: CONTRACT_VERSION,
-        action: 'prepare_intake',
-        scopes: [PROJECT_SCOPE],
-        description: '读取一个待分诊输入并准备待人工补全的任务草稿；不会创建或接受任务。',
-        inputSchema: intakeLookupInputSchema,
-        available: (actor, scope) => managementAvailable(management, actor, scope),
-        execute: async (context, input) => {
-          const { data, authorization } = await requireToolProject(management, context);
-          const { intakeId } = input as z.infer<typeof intakeLookupInputSchema>;
-          const result = await management.prepareIntake(context.actor, data.projectId, intakeId);
-          await recordProjectSource(context, authorization);
-          await context.checkpoint();
-          return result;
-        },
-      },
-      {
-        name: 'management_compare_arrangements',
-        contractVersion: CONTRACT_VERSION,
-        action: 'compare_arrangements',
-        scopes: [PROJECT_SCOPE],
-        description: '比较当前真实容量、资格和依赖下的安排选项；不会派单或创建提案。',
-        inputSchema: arrangementInputSchema,
-        available: (actor, scope) => managementAvailable(management, actor, scope),
-        execute: async (context, input) => {
-          const { data, authorization } = await requireToolProject(management, context);
-          const parsed = input as z.infer<typeof arrangementInputSchema>;
-          const result = await management.compareArrangements(context.actor, data.projectId, parsed);
-          await context.recordSources([projectSource(authorization), issueSource(result.issue.id, result.issue.rowVersion)]);
-          await context.checkpoint();
-          return result;
-        },
-      },
-      {
-        name: 'management_review_assistance',
-        contractVersion: CONTRACT_VERSION,
-        action: 'review_assistance',
-        scopes: [PROJECT_SCOPE],
-        description: '读取当前验收标准和允许的讨论证据，说明不可用证据；不会批准或修改任务。',
-        inputSchema: issueLookupInputSchema,
-        available: (actor, scope) => managementAvailable(management, actor, scope),
-        execute: async (context, input) => {
-          const { data, authorization } = await requireToolProject(management, context);
-          const { issueId } = input as z.infer<typeof issueLookupInputSchema>;
-          const result = await management.reviewAssistance(context.actor, data.projectId, issueId);
-          await context.recordSources([projectSource(authorization), issueSource(result.issue.id, result.issue.rowVersion)]);
-          await context.checkpoint();
-          return result;
-        },
-      },
-      {
-        name: 'management_list_decision_items',
-        contractVersion: CONTRACT_VERSION,
-        action: 'list_decision_items',
-        scopes: [PROJECT_SCOPE],
-        description: '读取当前项目待处理事项及其来源、状态和关闭历史摘要；不会处置、批准或关闭事项。',
-        inputSchema: decisionListInputSchema,
-        available: (actor, scope) => managementAvailable(management, actor, scope),
-        execute: async context => {
-          const { data, authorization } = await requireToolProject(management, context);
-          const items = await management.listActions(context.actor, data.projectId);
-          await recordProjectSource(context, authorization);
-          await context.checkpoint();
-          return { projectId: data.projectId, items };
-        },
-      },
-      {
-        name: 'management_report_to_actions',
-        contractVersion: CONTRACT_VERSION,
-        action: 'report_to_actions',
-        scopes: [PROJECT_SCOPE],
-        description: '从当前有权且已提交的报告提取已验证的项目行动链接；不会创建任务。',
-        inputSchema: reportLookupInputSchema,
-        available: (actor, scope) => managementAvailable(management, actor, scope),
-        execute: async (context, input) => {
-          const { data, authorization } = await requireToolProject(management, context);
-          const { reportId } = input as z.infer<typeof reportLookupInputSchema>;
-          const result = await management.reportToActions(context.actor, data.projectId, reportId);
-          const sources: AssistantSourceRef[] = [projectSource(authorization)];
-          if (result.available) {
-            sources.push(reportSource(await management.getReport(context.actor, reportId)));
-            sources.push(...result.actions.map(action => issueSource(action.issueId, action.sourceVersion)));
-          }
-          await context.recordSources(sources);
-          await context.checkpoint();
-          return result;
         },
       },
       {
@@ -448,4 +364,160 @@ export function createManagementAgentContribution(management: AgentManagementSer
       },
     }],
   };
+}
+
+const projectInput = z.object({ projectId: idSchema }).strict();
+
+/**
+ * Management's reads as read commands (F1.4), each offered as a tool in the fixed project scope to its managers. The
+ * tool binds the project from the scope and records the project (and what else the answer rests on) as evidence.
+ */
+export function createManagementQueries(management: AgentManagementService): CommandDefinition[] {
+  const available = (actor: Actor, scope: AssistantScope) => managementAvailable(management, actor, scope);
+
+  const intakeInput = projectInput.extend(intakeLookupInputSchema.shape).strict();
+  const prepareIntake: CommandDefinition<z.output<typeof intakeInput>, Awaited<ReturnType<AgentManagementService['prepareIntake']>>> = {
+    name: 'management.prepare_intake',
+    owner: 'management',
+    risk: 'read',
+    input: intakeInput,
+    execute: (actor, input) => management.prepareIntake(actor, input.projectId, input.intakeId),
+    tool: {
+      name: 'management_prepare_intake',
+      action: 'prepare_intake',
+      scopes: [PROJECT_SCOPE],
+      description: '读取一个待分诊输入并准备待人工补全的任务草稿；不会创建或接受任务。',
+      input: intakeLookupInputSchema,
+      available,
+      async bind(call, { intakeId }: z.output<typeof intakeLookupInputSchema>) {
+        const { data, authorization } = await requireToolProject(management, call);
+        return {
+          input: { projectId: data.projectId, intakeId },
+          finish: async result => {
+            await recordProjectSource(call, authorization);
+            await call.checkpoint();
+            return result;
+          },
+        };
+      },
+    },
+  };
+
+  const arrangementQuery = projectInput.extend(arrangementInputSchema.shape).strict();
+  const compareArrangements: CommandDefinition<z.output<typeof arrangementQuery>, Awaited<ReturnType<AgentManagementService['compareArrangements']>>> = {
+    name: 'management.compare_arrangements',
+    owner: 'management',
+    risk: 'read',
+    input: arrangementQuery,
+    execute: (actor, { projectId, ...input }) => management.compareArrangements(actor, projectId, input),
+    tool: {
+      name: 'management_compare_arrangements',
+      action: 'compare_arrangements',
+      scopes: [PROJECT_SCOPE],
+      description: '比较当前真实容量、资格和依赖下的安排选项；不会派单或创建提案。',
+      input: arrangementInputSchema,
+      available,
+      async bind(call, parsed: z.output<typeof arrangementInputSchema>) {
+        const { data, authorization } = await requireToolProject(management, call);
+        return {
+          input: { ...parsed, projectId: data.projectId },
+          finish: async result => {
+            await call.recordSources([projectSource(authorization), issueSource(result.issue.id, result.issue.rowVersion)]);
+            await call.checkpoint();
+            return result;
+          },
+        };
+      },
+    },
+  };
+
+  const issueInput = projectInput.extend(issueLookupInputSchema.shape).strict();
+  const reviewAssistance: CommandDefinition<z.output<typeof issueInput>, Awaited<ReturnType<AgentManagementService['reviewAssistance']>>> = {
+    name: 'management.review_assistance',
+    owner: 'management',
+    risk: 'read',
+    input: issueInput,
+    execute: (actor, input) => management.reviewAssistance(actor, input.projectId, input.issueId),
+    tool: {
+      name: 'management_review_assistance',
+      action: 'review_assistance',
+      scopes: [PROJECT_SCOPE],
+      description: '读取当前验收标准和允许的讨论证据，说明不可用证据；不会批准或修改任务。',
+      input: issueLookupInputSchema,
+      available,
+      async bind(call, { issueId }: z.output<typeof issueLookupInputSchema>) {
+        const { data, authorization } = await requireToolProject(management, call);
+        return {
+          input: { projectId: data.projectId, issueId },
+          finish: async result => {
+            await call.recordSources([projectSource(authorization), issueSource(result.issue.id, result.issue.rowVersion)]);
+            await call.checkpoint();
+            return result;
+          },
+        };
+      },
+    },
+  };
+
+  const listDecisionItems: CommandDefinition<z.output<typeof projectInput>, Awaited<ReturnType<AgentManagementService['listActions']>>> = {
+    name: 'management.list_decision_items',
+    owner: 'management',
+    risk: 'read',
+    input: projectInput,
+    execute: (actor, input) => management.listActions(actor, input.projectId),
+    tool: {
+      name: 'management_list_decision_items',
+      action: 'list_decision_items',
+      scopes: [PROJECT_SCOPE],
+      description: '读取当前项目待处理事项及其来源、状态和关闭历史摘要；不会处置、批准或关闭事项。',
+      input: decisionListInputSchema,
+      available,
+      async bind(call) {
+        const { data, authorization } = await requireToolProject(management, call);
+        return {
+          input: { projectId: data.projectId },
+          finish: async items => {
+            await recordProjectSource(call, authorization);
+            await call.checkpoint();
+            return { projectId: data.projectId, items };
+          },
+        };
+      },
+    },
+  };
+
+  const reportInput = projectInput.extend(reportLookupInputSchema.shape).strict();
+  const reportToActions: CommandDefinition<z.output<typeof reportInput>, Awaited<ReturnType<AgentManagementService['reportToActions']>>> = {
+    name: 'management.report_to_actions',
+    owner: 'management',
+    risk: 'read',
+    input: reportInput,
+    execute: (actor, input) => management.reportToActions(actor, input.projectId, input.reportId),
+    tool: {
+      name: 'management_report_to_actions',
+      action: 'report_to_actions',
+      scopes: [PROJECT_SCOPE],
+      description: '从当前有权且已提交的报告提取已验证的项目行动链接；不会创建任务。',
+      input: reportLookupInputSchema,
+      available,
+      async bind(call, { reportId }: z.output<typeof reportLookupInputSchema>) {
+        const { data, authorization } = await requireToolProject(management, call);
+        return {
+          input: { projectId: data.projectId, reportId },
+          finish: async result => {
+            const sources: AssistantSourceRef[] = [projectSource(authorization)];
+            if (result.available) {
+              sources.push(reportSource(await management.getReport(call.actor, reportId)));
+              sources.push(...result.actions.map(action => issueSource(action.issueId, action.sourceVersion)));
+            }
+            await call.recordSources(sources);
+            await call.checkpoint();
+            return result;
+          },
+        };
+      },
+    },
+  };
+
+  return [prepareIntake, compareArrangements, reviewAssistance, listDecisionItems, reportToActions];
 }

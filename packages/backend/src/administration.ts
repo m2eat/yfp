@@ -44,8 +44,11 @@ import {
   type TeamInput,
   type TeamUpdateInput,
   type TeamView,
+  automationInputSchema,
+  projectPresetAutomations,
 } from '@yfp/contracts';
 import {
+  automations,
   auditEvents,
   baselineItems,
   departments,
@@ -58,6 +61,7 @@ import {
   memberships,
   people,
   projects,
+  projectStageSettings,
   proposals,
   roleGrants,
   runs,
@@ -291,6 +295,18 @@ export class AdministrationService {
     }
   }
 
+  /** Who owns a new project's preset rules: its lead when they can reach the project now, otherwise its creator. */
+  private async presetAutomationOwner(tx: Transaction, actor: Actor, projectId: string, leadId: string | null): Promise<string> {
+    if (!leadId || leadId === actor.personId) return actor.personId;
+    try {
+      await this.work.requireProject({ tenantId: actor.tenantId, personId: leadId }, projectId, false, tx);
+      return leadId;
+    } catch (error) {
+      if (error instanceof DomainError && error.status < 500) return actor.personId;
+      throw error;
+    }
+  }
+
   private async assertProjectLead(tx: Transaction, tenantId: string, leadId: string): Promise<void> {
     const [lead] = await tx.select({ active: people.active }).from(people).where(and(eq(people.tenantId, tenantId), eq(people.id, leadId)));
     if (!lead?.active) throw new DomainError(400, 'INVALID_PROJECT_LEAD', '项目负责人必须是在职人员');
@@ -354,6 +370,10 @@ export class AdministrationService {
         endDate: parsed.endDate ?? null,
         goal: parsed.goal ?? '',
       }).returning();
+      // New projects start with the review and done gates on; projects from before the gates keep them off.
+      await tx.insert(projectStageSettings).values((['review', 'done'] as const).map(stage => ({
+        tenantId: actor.tenantId, projectId: project!.id, stage, gates: { childrenClosed: true, linkedBugsClosed: true },
+      })));
       const [membership] = await tx.insert(memberships).values({
         tenantId: actor.tenantId,
         projectId: project.id,
@@ -368,6 +388,18 @@ export class AdministrationService {
         scopeVersion: workProjectScopeVersion,
         validUntil: delegatedValidUntil,
       }).returning();
+      // New projects start with due-date reminders; existing projects are left without them. Automations belong to a
+      // person and run with that person's rights. Naming someone lead grants them nothing, so the lead owns the
+      // reminders only when they can already reach the project (they created it, or manage a parent project for its
+      // children); otherwise the creator, who just became its manager, does, rather than rules that pause on first run.
+      const ownerId = await this.presetAutomationOwner(tx, actor, project!.id, project!.leadId);
+      await tx.insert(automations).values(projectPresetAutomations.map(({ preset, automation }) => {
+        const parsed = automationInputSchema.parse({ ...automation, projectId: project!.id });
+        return {
+          tenantId: actor.tenantId, ownerId, projectId: project!.id, preset, name: parsed.name,
+          trigger: parsed.trigger, conditions: parsed.conditions, actions: parsed.actions, enabled: true,
+        };
+      }));
       await advanceAuthorizationVersion(tx, actor.tenantId);
       await this.audit(tx, actor, 'project.created', project.id, { teamId: parsed.teamId, parentId: parsed.parentId });
       return this.named(actor.tenantId, toProjectRecordView(project, toEffectiveProjectMembership(grant, membership)));
@@ -946,6 +978,7 @@ export class AdministrationService {
       person: toPersonView(person),
       rowVersion: person.rowVersion,
       defaultPage: person.defaultPage,
+      workBadge: person.workBadge,
     };
   }
 
@@ -968,6 +1001,7 @@ export class AdministrationService {
         skillLevels: normalizeSkillLevels(parsed.skills, parsed.skillLevels ?? current.skillLevels),
         responsibilities: parsed.responsibilities,
         defaultPage: parsed.defaultPage,
+        ...(parsed.workBadge !== undefined ? { workBadge: parsed.workBadge } : {}),
         rowVersion: sql`${people.rowVersion} + 1`,
       }).where(and(
         eq(people.tenantId, actor.tenantId),
@@ -980,6 +1014,7 @@ export class AdministrationService {
         person: toPersonView(updated),
         rowVersion: updated.rowVersion,
         defaultPage: updated.defaultPage,
+        workBadge: updated.workBadge,
       };
     });
   }

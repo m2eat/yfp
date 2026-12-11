@@ -290,7 +290,7 @@ function DirectoryPanel() {
     <header className="administration-directory__header">
       <div className="administration-directory__heading">
         <h2 id="administration-directory-title">人员目录</h2>
-        <p>仅显示目录运营状态，不显示其他项目的任务内容。</p>
+        <p>仅显示目录运营状态，不显示其他项目的工作项内容。</p>
       </div>
       <div className="administration-directory__toolbar">
         <form className="administration-directory__search-form" onSubmit={(event) => { event.preventDefault(); submitSearch(); }}>

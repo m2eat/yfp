@@ -221,6 +221,12 @@ export class AdministrationController {
     return this.automations.list(this.auth.requireActor(request));
   }
 
+  /** Outbound webhooks by name, for choosing one in an automation's actions. */
+  @Get('automations/webhook-options')
+  automationWebhookOptions(@Req() request: Request) {
+    return this.automations.webhookOptions(this.auth.requireActor(request));
+  }
+
   @Post('automations')
   createAutomation(@Req() request: Request, @Body() body: unknown) {
     return this.automations.create(this.auth.requireActor(request), automationInputSchema.parse(body));
@@ -240,6 +246,20 @@ export class AdministrationController {
   @Get('automations/:id/runs')
   automationRuns(@Req() request: Request, @Param('id') id: unknown, @Query() query: Record<string, unknown>) {
     return this.automations.runs(this.auth.requireActor(request), idSchema.parse(id), query);
+  }
+
+  /** A dry run of a rule not saved yet, on one work item: nothing is written, sent or run. */
+  @Post('automations/dry-run')
+  @HttpCode(200)
+  dryRunDraftAutomation(@Req() request: Request, @Body() body: unknown) {
+    return this.automations.dryRun(this.auth.requireActor(request), null, body);
+  }
+
+  /** A dry run of a saved rule (or draft edits of it) on one work item: nothing is written, sent or run. */
+  @Post('automations/:id/dry-run')
+  @HttpCode(200)
+  dryRunAutomation(@Req() request: Request, @Param('id') id: unknown, @Body() body: unknown) {
+    return this.automations.dryRun(this.auth.requireActor(request), idSchema.parse(id), body);
   }
 
   @Post('automations/:id/run')

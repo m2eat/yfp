@@ -8,6 +8,8 @@ export type ThreadResourceOwner = {
   authorize(actor: Actor, resource: ResourceRef, write: boolean, tx?: ModuleTransaction): Promise<ThreadResourceAccess>;
   recipients(actor: Actor, resource: ResourceRef, personIds: readonly string[], tx: ModuleTransaction): Promise<Array<{ id: string; name: string }>>;
   changed?(actor: Actor, resource: ResourceRef, eventKey: string): Promise<void>;
+  /** People who watch the resource and may read it, to be told of new comments; none when the owner has no watching. */
+  watchers?(actor: Actor, resource: ResourceRef, tx: ModuleTransaction): Promise<string[]>;
 };
 export type ResourceReader = {
   type: string;
@@ -52,6 +54,10 @@ export class ResourceOwnerRegistry {
 
   recipients(actor: Actor, resource: ResourceRef, personIds: readonly string[], tx: ModuleTransaction): Promise<Array<{ id: string; name: string }>> {
     return this.threadOwner(resourceRefSchema.parse(resource)).recipients(actor, resource, personIds, tx);
+  }
+
+  async watchers(actor: Actor, resource: ResourceRef, tx: ModuleTransaction): Promise<string[]> {
+    return await this.threadOwner(resourceRefSchema.parse(resource)).watchers?.(actor, resource, tx) ?? [];
   }
 
   async changed(actor: Actor, resource: ResourceRef, eventKey: string): Promise<void> {

@@ -8,7 +8,7 @@ import { useWorkspace } from "@/components/workspace";
 import { ErrorPanel, LoadingPanel } from "@/components/states";
 import { api } from "@/lib/api";
 import { AutomationRunsDialog } from "@/components/automation-runs-dialog";
-import { actionText, runStatus, triggerText, usageText } from "@/lib/automation-format";
+import { actionsText, runStatus, triggerText, usageText } from "@/lib/automation-format";
 import { formatDateTime } from "@/lib/format";
 import { modalBodyStyle } from "@/lib/form";
 import { ManagementPolicyAdmin } from "@/components/management-policy-admin";
@@ -121,7 +121,7 @@ function AutomationRow({ automation }: { automation: AdminAutomationView }) {
       {automation.failures > 0 ? <span>连续失败 {automation.failures} 次</span> : null}
       <span>{usageText(automation).text}</span>
     </div>
-    <p className="text-sm" style={{ overflowWrap: "anywhere" }}>{actionText(automation.action)}</p>
+    <p className="text-sm" style={{ overflowWrap: "anywhere" }}>{actionsText(automation.actions)}</p>
     {automation.pausedReason ? <Banner bordered closeIcon={null} description={automation.pausedReason} fullMode={false} type="warning" /> : null}
     {lastRun ? <div className="flex flex-wrap items-center gap-2 text-xs">
       <span className="text-muted-foreground">最近运行</span>

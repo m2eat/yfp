@@ -208,7 +208,7 @@ function ContentView({ content, compact = false, kind }: { content: ReportConten
   const sourcesPruned = references.length !== content.references.length;
   return <div className={compact ? "report-content report-content--compact" : "report-content"}>
     {filledSections.length ? <div className="report-section-grid">{filledSections.map(key => <section className="report-section" key={key}><h4>{sectionLabels[key][kind]}</h4><p>{content.sections[key]}</p></section>)}</div> : <p className="report-muted">此报告未填写文字部分。</p>}
-    {references.length ? <section className="report-facts"><h4>关联任务与成果</h4><ReferenceList references={references} /></section> : null}
+    {references.length ? <section className="report-facts"><h4>关联工作项与成果</h4><ReferenceList references={references} /></section> : null}
     {sourcesPruned ? <p className="report-muted">部分来源已不再对当前读者可用，因此没有显示其标题或来源卡片；报告正文保持原样。</p> : null}
     {content.notes.length ? <div className="report-notes">{content.notes.map(note => <p key={note}>{note}</p>)}</div> : null}
   </div>;
@@ -216,7 +216,7 @@ function ContentView({ content, compact = false, kind }: { content: ReportConten
 
 function ReferenceList({ references }: { references: Array<ReportReferenceInput & { available?: boolean; summary?: string | null }> }) {
   return <div className="report-reference-list">{references.map(reference => <article className="report-reference" key={reference.id}>
-    <div><Tag color={reference.kind === "task" ? "blue" : "grey"} size="small">{reference.kind === "task" ? "任务" : reference.kind === "attachment" ? "附件链接" : "成果链接"}</Tag><strong>{reference.title}</strong></div>
+    <div><Tag color={reference.kind === "task" ? "blue" : "grey"} size="small">{reference.kind === "task" ? "工作项" : reference.kind === "attachment" ? "附件链接" : "成果链接"}</Tag><strong>{reference.title}</strong></div>
     {reference.url ? <><a href={reference.url} rel="noreferrer" target="_blank">打开链接</a><span className="report-muted">外部链接未验证，访问仍需来源授权</span></> : null}
     {reference.summary ? <p>{reference.summary}</p> : null}
   </article>)}</div>;
@@ -277,19 +277,19 @@ function ReferenceEditor({ disabled, references, taskCandidates, taskLoading, wo
 
   return <section className="report-reference-editor" aria-labelledby="report-references-title">
     <div className="report-reference-editor__heading">
-      <div><h3 id="report-references-title">关联任务与成果（可选）</h3><p>{workReferencesAvailable ? "任务引用保存当前可访问的快照，只有显式刷新或新建修订才更新来源；成果、设计、原型、文档和附件使用已有 HTTP(S) 分享链接，不会上传文件。" : "当前部署没有 Work 证据覆盖，不能添加或刷新任务引用；仍可使用已有 HTTP(S) 成果链接，不会上传文件。"} 外部链接未验证，不能据此认定成果已完成或验收。</p></div>
+      <div><h3 id="report-references-title">关联工作项与成果（可选）</h3><p>{workReferencesAvailable ? "工作项引用保存当前可访问的快照，只有显式刷新或新建修订才更新来源；成果、设计、原型、文档和附件使用已有 HTTP(S) 分享链接，不会上传文件。" : "当前部署没有 Work 证据覆盖，不能添加或刷新工作项引用；仍可使用已有 HTTP(S) 成果链接，不会上传文件。"} 外部链接未验证，不能据此认定成果已完成或验收。</p></div>
       <div className="report-reference-editor__actions">
-        {workReferencesAvailable ? <Select aria-label="添加任务引用" disabled={disabled || taskLoading || availableTasks.length === 0} filter loading={taskLoading} onChange={value => {
+        {workReferencesAvailable ? <Select aria-label="添加工作项引用" disabled={disabled || taskLoading || availableTasks.length === 0} filter loading={taskLoading} onChange={value => {
           if (typeof value !== "string") return;
           const candidate = taskCandidates.find(item => item.id === value);
           if (!candidate) return;
           onChange([...references, { id: crypto.randomUUID(), kind: "task", title: candidate.title, url: null, issueId: candidate.id }]);
-        }} optionList={availableTasks.map(candidate => ({ label: `${candidate.title} · ${candidate.id.slice(0, 8)}`, value: candidate.id }))} placeholder={taskLoading ? "加载任务中" : taskCandidates.length ? "选择任务" : "没有可关联任务"} value={undefined} /> : null}
+        }} optionList={availableTasks.map(candidate => ({ label: `${candidate.title} · ${candidate.id.slice(0, 8)}`, value: candidate.id }))} placeholder={taskLoading ? "加载工作项中" : taskCandidates.length ? "选择工作项" : "没有可关联工作项"} value={undefined} /> : null}
         <Button disabled={disabled} onClick={() => onChange([...references, { id: crypto.randomUUID(), kind: "link", title: "", url: "", issueId: null }])} theme="outline">添加成果链接</Button>
       </div>
     </div>
-    {references.length === 0 ? <p className="report-muted">未关联任务或成果。你仍可保存并提交报告。</p> : <div className="report-reference-editor__rows">{references.map((reference, index) => <article className="report-reference-editor__row" key={reference.id}>
-      {reference.kind === "task" ? <div><Tag color="blue" size="small">任务</Tag><strong>{reference.title}</strong></div> : <><Select aria-label="成果类型" disabled={disabled} onChange={value => {
+    {references.length === 0 ? <p className="report-muted">未关联工作项或成果。你仍可保存并提交报告。</p> : <div className="report-reference-editor__rows">{references.map((reference, index) => <article className="report-reference-editor__row" key={reference.id}>
+      {reference.kind === "task" ? <div><Tag color="blue" size="small">工作项</Tag><strong>{reference.title}</strong></div> : <><Select aria-label="成果类型" disabled={disabled} onChange={value => {
         if (value !== "commit" && value !== "design" && value !== "prototype" && value !== "document" && value !== "link" && value !== "attachment") return;
         onChange(references.map((item, current) => current === index ? { ...item, kind: value } : item));
       }} optionList={[{ value: "commit", label: "提交" }, { value: "design", label: "设计" }, { value: "prototype", label: "原型" }, { value: "document", label: "文档" }, { value: "link", label: "链接" }, { value: "attachment", label: "附件链接" }]} value={reference.kind} /><Input aria-label="成果标题" disabled={disabled} maxLength={300} onChange={value => onChange(references.map((item, current) => current === index ? { ...item, title: value } : item))} placeholder="成果标题" value={reference.title} /><Input aria-label="成果链接" disabled={disabled} maxLength={2048} onChange={value => onChange(references.map((item, current) => current === index ? { ...item, url: value } : item))} placeholder="https://…" value={reference.url ?? ""} /></>}
@@ -336,18 +336,18 @@ function DraftEditor({ detail, editor, saved, context, conflict, error, stale, o
   }
   const taskCandidates = [...taskCandidateById.values()];
   return <div className="report-editor">
-    <Banner closeIcon={null} description={detail.draft?.reason ? `这是私有修订草稿，修订原因：${detail.draft.reason}。已提交版本保持不变，直至再次提交。` : "草稿仅本人可见。项目和引用都是可选上下文，不会改变任务或项目权限。"} fullMode={false} title={detail.draft?.reason ? "修订草稿" : "个人报告草稿"} type="info" />
+    <Banner closeIcon={null} description={detail.draft?.reason ? `这是私有修订草稿，修订原因：${detail.draft.reason}。已提交版本保持不变，直至再次提交。` : "草稿仅本人可见。项目和引用都是可选上下文，不会改变工作项或项目权限。"} fullMode={false} title={detail.draft?.reason ? "修订草稿" : "个人报告草稿"} type="info" />
     {!reportsEnabled ? <Banner closeIcon={null} description={context ? "工作报告已停用。当前本地输入没有提交，重新启用后也不会自动保存、提交或重放。" : "正在确认工作报告是否可编辑。当前本地输入不会提交，直到服务端状态确认可用。"} fullMode={false} title="报告编辑已停止" type="warning" /> : null}
     {stale ? <Banner closeIcon={null} description={<span>报告能力或 Work 访问范围已在这份表单载入后变更。当前本地输入仍保留且不会提交；选择重新载入会明确放弃本地输入并采用服务器当前版本。<Button onClick={onReload} size="small" theme="borderless">放弃本地输入并重新载入</Button></span>} fullMode={false} title="编辑版本已过期" type="warning" /> : null}
     {detail.legacy ? <Banner closeIcon={null} description="历史报告保留原始内容和哈希，只能查看，不能改写或重新提交。" fullMode={false} title="历史记录为只读" type="warning" /> : null}
     {!detail.canEdit && reportsEnabled ? <Banner closeIcon={null} description="当前权限或状态已变化，不能继续保存或提交；本地输入仍保留在当前页面。" fullMode={false} title="当前不可编辑" type="warning" /> : null}
     {conflict ? <Banner closeIcon={null} description={<span>服务器中的草稿已经变化。你的本地输入未被丢弃；重新载入会明确改用服务器版本。<Button onClick={onReload} size="small" theme="borderless">重新载入</Button></span>} fullMode={false} title="保存版本冲突" type="warning" /> : null}
     {error ? <Banner closeIcon={null} description={error} fullMode={false} title="操作未完成，本地输入已保留" type="danger" /> : null}
-    {workReferencesAvailable ? <section className="report-project-context"><label htmlFor="report-project-context">关联项目（可选）</label><Select aria-label="关联项目" disabled={disabled} filter id="report-project-context" maxTagCount={3} multiple onChange={value => onChange({ ...editor, projectIds: stringList(value) })} optionList={projectOptions} placeholder={projectOptions.length ? "选择参与的项目" : "当前没有可选项目"} value={editor.projectIds} /><p>可选择多个项目，报告正文始终只有一份，不会按项目拆分或分别共享。</p></section> : <Banner closeIcon={null} description="当前部署未提供 Work，报告正文仍可编辑，但不会显示项目选择器或任务候选项。" fullMode={false} title="没有 Work 证据覆盖" type="info" />}
+    {workReferencesAvailable ? <section className="report-project-context"><label htmlFor="report-project-context">关联项目（可选）</label><Select aria-label="关联项目" disabled={disabled} filter id="report-project-context" maxTagCount={3} multiple onChange={value => onChange({ ...editor, projectIds: stringList(value) })} optionList={projectOptions} placeholder={projectOptions.length ? "选择参与的项目" : "当前没有可选项目"} value={editor.projectIds} /><p>可选择多个项目，报告正文始终只有一份，不会按项目拆分或分别共享。</p></section> : <Banner closeIcon={null} description="当前部署未提供 Work，报告正文仍可编辑，但不会显示项目选择器或工作项候选项。" fullMode={false} title="没有 Work 证据覆盖" type="info" />}
     <Form<ReportSections> className="report-editor__form" initValues={editor.sections} key={editor.formEpoch} onValueChange={values => onChange({ ...editor, sections: normalizeSections(values) })}>{sectionKeys.map(key => <Form.TextArea allowEmptyString disabled={disabled} field={key} key={key} label={sectionLabels[key][detail.kind]} maxLength={6000} placeholder={sectionLabels[key].placeholder} rows={key === "blockers" ? 4 : 5} />)}</Form>
-    {workReferencesAvailable && workContextState === "error" ? <Banner closeIcon={null} description="工作区访问范围暂时不可用；报告本身不受影响，但不能加载新的任务引用。" fullMode={false} title="任务候选暂不可用" type="warning" /> : workReferencesAvailable && personalTasks.isError ? <Banner closeIcon={null} description={personalTasks.error instanceof Error ? personalTasks.error.message : "无法加载可关联任务。"} fullMode={false} title="任务候选暂不可用" type="warning" /> : null}
+    {workReferencesAvailable && workContextState === "error" ? <Banner closeIcon={null} description="工作区访问范围暂时不可用；报告本身不受影响，但不能加载新的工作项引用。" fullMode={false} title="工作项候选暂不可用" type="warning" /> : workReferencesAvailable && personalTasks.isError ? <Banner closeIcon={null} description={personalTasks.error instanceof Error ? personalTasks.error.message : "无法加载可关联工作项。"} fullMode={false} title="工作项候选暂不可用" type="warning" /> : null}
     <ReferenceEditor disabled={disabled} onChange={references => onChange({ ...editor, references })} references={editor.references} taskCandidates={taskCandidates} taskLoading={workReferencesAvailable && (workContextState === "loading" || personalTasks.isPending)} workReferencesAvailable={workReferencesAvailable} />
-    <div className="report-editor__actions"><Button disabled={disabled || stale || !dirty} loading={saving} onClick={onSave} type="primary">保存草稿</Button><Button disabled={disabled || stale || dirty || !workReferencesAvailable} loading={refreshing} onClick={onRefresh} theme="outline">刷新任务引用</Button><Button disabled={disabled || stale || dirty} loading={submitting} onClick={onSubmit} theme="outline">提交报告</Button><Button disabled={disabled || stale} loading={discarding} onClick={onDiscard} theme="borderless" type="danger">{detail.currentRevision === 0 ? "放弃草稿" : "放弃本次修订"}</Button><span className="report-editor__hint">{dirty ? "请先保存，再提交或刷新引用。" : viewerNames.length ? `提交后可由报告管理员查看：${viewerNames.join("、")}。` : "当前没有配置可查看此报告的报告管理员；提交后仍保留给本人。"}</span></div>
+    <div className="report-editor__actions"><Button disabled={disabled || stale || !dirty} loading={saving} onClick={onSave} type="primary">保存草稿</Button><Button disabled={disabled || stale || dirty || !workReferencesAvailable} loading={refreshing} onClick={onRefresh} theme="outline">刷新工作项引用</Button><Button disabled={disabled || stale || dirty} loading={submitting} onClick={onSubmit} theme="outline">提交报告</Button><Button disabled={disabled || stale} loading={discarding} onClick={onDiscard} theme="borderless" type="danger">{detail.currentRevision === 0 ? "放弃草稿" : "放弃本次修订"}</Button><span className="report-editor__hint">{dirty ? "请先保存，再提交或刷新引用。" : viewerNames.length ? `提交后可由报告管理员查看：${viewerNames.join("、")}。` : "当前没有配置可查看此报告的报告管理员；提交后仍保留给本人。"}</span></div>
   </div>;
 }
 
@@ -432,11 +432,11 @@ function ReportDetailPanel({ context, reportId, onClose }: { context?: ReportCon
 
   function refreshReferences() {
     if (!reportsEnabled) {
-      setOperationError("工作报告已停用；不能刷新任务引用。");
+      setOperationError("工作报告已停用；不能刷新工作项引用。");
       return;
     }
     if (!editor || editorStale || dirty) return;
-    refresh.mutate({ version: editor.version }, { onSuccess: next => accept(next, "任务引用已按当前权限刷新。", editor), onError: error => recordFailure(error, "无法刷新任务引用。") });
+    refresh.mutate({ version: editor.version }, { onSuccess: next => accept(next, "工作项引用已按当前权限刷新。", editor), onError: error => recordFailure(error, "无法刷新工作项引用。") });
   }
 
   function submitReport() {
@@ -907,7 +907,7 @@ export function ReportsPage() {
       </div>
     </div>
     {context.data?.enabled === false ? <Banner closeIcon={null} description="服务端已停止工作报告写入。你可以查看仍获授权的历史和投递记录；所有保存、提交、提醒、设置、飞书测试与报告 Agent 执行都会保持停止。未提交的本地内容不会自动重放。" fullMode={false} title="工作报告已停用" type="warning" /> : null}
-    {context.data && !context.data.workReferencesAvailable ? <Banner closeIcon={null} description="当前部署没有 Work 模块。报告正文、团队策略、历史和通知投递记录仍可使用，但不会显示项目/任务选择器，也不会查询任务候选项或刷新任务引用。" fullMode={false} title="没有 Work 证据覆盖" type="info" /> : null}
+    {context.data && !context.data.workReferencesAvailable ? <Banner closeIcon={null} description="当前部署没有 Work 模块。报告正文、团队策略、历史和通知投递记录仍可使用，但不会显示项目/工作项选择器，也不会查询工作项候选项或刷新工作项引用。" fullMode={false} title="没有 Work 证据覆盖" type="info" /> : null}
     {context.isError ? <Banner closeIcon={null} description={<span>团队范围和可选上下文暂不可用；已有报告历史仍可读取。服务端确认状态前不会启用任何写入。<Button onClick={() => void context.refetch()} size="small" theme="borderless">重试加载上下文</Button></span>} fullMode={false} title="部分报告上下文不可用" type="warning" /> : null}
     {mode === "mine" ? <PersonalPanel context={context.data} date={date} kind={kind} onDateChange={changeDate} onOpen={report => updateSearch({ report })} /> : context.isPending ? <LoadingPanel rows={6} /> : context.data ? <TeamPanel context={context.data} date={date} initialTeamId={searchParams.get("team")} kind={kind} onDateChange={changeDate} onOpen={report => updateSearch({ report })} onSettingsClose={() => updateSearch({ settings: false })} onTeamChange={team => updateSearch({ team })} settingsRequested={searchParams.get("settings") === "1"} /> : null}
     {selectedReportId ? <ReportDetailPanel context={context.data} key={selectedReportId} onClose={() => updateSearch({ report: null })} reportId={selectedReportId} /> : null}

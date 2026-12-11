@@ -39,6 +39,8 @@ const catalog: Catalog[] = [
     description: '按项目的管理策略，定期检查逾期、阻塞、无人负责等风险并提醒项目负责人。' },
   { key: 'automations', name: '自动化调度', group: 'business', cadence: '每分钟', configureAt: { label: '查看全部自动化', href: '/admin?tab=automations' },
     description: '运行成员创建的、到点的定时自动化。' },
+  { key: 'automation-due', name: '工作项时间提醒', group: 'business', cadence: '每小时', configureAt: { label: '查看全部自动化', href: '/admin?tab=automations' },
+    description: '检查按工作项时间触发的自动化（如承诺截止前 1 天、超期后每 2 天、在某状态停留满 N 天），每条工作项每个时点只触发一次；每天 8:00（组织时区）起触发。' },
   { key: 'domain-events', name: '领域事件分发', group: 'system', cadence: '每分钟',
     description: '把工作项、报告、代码事件投递给自动化、出站 Webhook 等订阅方；停止时事件触发的自动化与 Webhook 都会延迟。' },
   { key: 'code-poll', name: '代码平台轮询', group: 'system', cadence: '每 10 分钟',
@@ -136,8 +138,11 @@ export class ScheduledJobsService {
     const [scan] = await db.select({ enabled: sql<number>`count(distinct ${agentManagementPolicies.projectId}) filter (where ${agentManagementPolicies.enabled})` })
       .from(agentManagementPolicies).where(eq(agentManagementPolicies.tenantId, tenantId));
     const [{ scheduled }] = await db.select({ scheduled: sql<number>`count(*)` }).from(automations).where(and(
-      eq(automations.tenantId, tenantId), eq(automations.enabled, true), sql`${automations.trigger}->>'kind' <> 'event'`,
+      eq(automations.tenantId, tenantId), eq(automations.enabled, true), sql`${automations.trigger}->>'kind' in ('schedule', 'monthly', 'once', 'cron')`,
     )) as [{ scheduled: number }];
+    const [{ dueRules }] = await db.select({ dueRules: sql<number>`count(*)` }).from(automations).where(and(
+      eq(automations.tenantId, tenantId), eq(automations.enabled, true), sql`${automations.trigger}->>'kind' = 'due'`,
+    )) as [{ dueRules: number }];
     const [{ connections }] = await db.select({ connections: sql<number>`count(*)` }).from(codeConnections)
       .where(eq(codeConnections.tenantId, tenantId)) as [{ connections: number }];
     return {
@@ -145,6 +150,7 @@ export class ScheduledJobsService {
       'report-reminder': Number(teams) > 0 ? `${teams} 个团队设置了报告策略` : '还没有团队设置报告策略',
       'agent-management': Number(scan?.enabled ?? 0) > 0 ? `${scan!.enabled} 个项目开启了扫描` : '还没有项目开启扫描',
       automations: `${scheduled} 条启用中的定时自动化`,
+      'automation-due': `${dueRules} 条启用中的工作项时间自动化`,
       'code-poll': `${connections} 个代码仓库连接`,
     };
   }

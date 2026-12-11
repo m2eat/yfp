@@ -34,19 +34,22 @@ export function ManagementNavigation({ settings, activeId, onSelectSetting }: {
   })}</>;
 }
 
-export function ManagementLayout({ title, description, navigation, children }: {
+export function ManagementLayout({ title, description, navigation, children, navigationLabel = "管理", className }: {
   title: string;
   description: string;
   navigation: ReactNode;
   children: ReactNode;
+  /** Names the menu for its landmark and the narrow-screen toggle, e.g. "管理" or "个人设置". */
+  navigationLabel?: string;
+  className?: string;
 }) {
   const [navigationOpen, setNavigationOpen] = useState(false);
   const navigationId = useId();
-  return <div className="page-layout management-layout">
+  return <div className={`page-layout management-layout${className ? ` ${className}` : ""}`}>
     <div className="management-layout__body">
-      <nav aria-label="管理导航" className="management-layout__navigation">
+      <nav aria-label={`${navigationLabel}导航`} className="management-layout__navigation">
         <button aria-controls={navigationId} aria-expanded={navigationOpen} className="management-layout__nav-toggle" onClick={() => setNavigationOpen(open => !open)} type="button">
-          {navigationOpen ? "收起管理导航" : "切换管理页面"}
+          {navigationOpen ? `收起${navigationLabel}导航` : `切换${navigationLabel}页面`}
         </button>
         <div className="management-layout__nav-content" data-expanded={navigationOpen} id={navigationId} onClick={event => { if (event.target instanceof Element && event.target.closest("a")) setNavigationOpen(false); }}>{navigation}</div>
       </nav>

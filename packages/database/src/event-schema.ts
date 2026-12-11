@@ -2,7 +2,7 @@ import { sql } from 'drizzle-orm';
 import { bigint, bigserial, boolean, index, integer, jsonb, pgTable, text, timestamp, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
 
 export type DomainEventSubject = { owner: string; type: string; id: string };
-export type DomainEventVia = 'ui' | 'agent' | 'automation' | 'webhook' | 'system';
+export type DomainEventVia = 'ui' | 'agent' | 'automation' | 'mcp' | 'webhook' | 'system';
 
 /**
  * Outbox of business facts, written in the same transaction as the change. `txid` lets the dispatcher read only

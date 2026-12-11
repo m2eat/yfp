@@ -183,7 +183,7 @@ export class IntegrationService {
           || source.data.resource.contractVersion !== 1
           || source.data.resource.id !== command.objectId
           || source.data.version !== command.version) {
-          throw new DomainError(403, 'FEISHU_CALLBACK_REJECTED', '飞书卡片动作不属于当前操作者或已不再对应原始任务版本。');
+          throw new DomainError(403, 'FEISHU_CALLBACK_REJECTED', '飞书卡片动作不属于当前操作者或已不再对应原始工作项版本。');
         }
         if (await this.deliveryWorkEpoch(currentIdentity.tenantId, command.idempotencyKey, tx) !== frozenWorkEpoch) {
           throw new DomainError(403, 'FEISHU_CALLBACK_REJECTED', '飞书卡片动作不再保留原始工作执行版本。');

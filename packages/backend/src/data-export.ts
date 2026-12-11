@@ -30,14 +30,14 @@ export class DataExportService {
     const items: IssueView[] = [];
     for (let page = 1; page <= 100; page += 1) {
       const result = await this.work.queryIssues(actor, projectId, {
-        mode: authorization.membership.role === 'manager' ? 'project' : 'personal', status: [], page, pageSize: 100,
+        mode: 'project', status: [], page, pageSize: 100,
       });
       items.push(...result.items);
       if (items.length >= result.total || result.items.length === 0) break;
     }
-    const header = ['编号', '标题', '类型', '严重程度', '状态', '优先级', '执行人', '模块', '里程碑', '标签', '估算工时', '目标日期', '承诺完成', '创建时间', '完成时间'];
+    const header = ['编号', '父项编号', '标题', '类型', '严重程度', '状态', '优先级', '执行人', '模块', '里程碑', '标签', '估算工时', '目标日期', '承诺完成', '创建时间', '完成时间'];
     const rows = items.map(issue => [
-      issue.key, issue.title, issue.kindLabel, issue.severityLabel ?? '', issue.statusName, issue.priorityLabel, issue.assignee?.name ?? '',
+      issue.key, issue.parent?.key ?? '', issue.title, issue.kindLabel, issue.severityLabel ?? '', issue.statusName, issue.priorityLabel, issue.assignee?.name ?? '',
       issue.moduleId ? moduleNames.get(issue.moduleId) ?? '' : '', issue.milestoneId ? milestoneNames.get(issue.milestoneId) ?? '' : '',
       issue.labels.join('、'), issue.estimateHours ?? '', issue.targetDate ?? '', issue.committedDueAt ?? '', issue.createdAt, issue.actualCompletedAt ?? '',
     ]);
@@ -76,7 +76,9 @@ export function parseCsv(text: string): string[][] {
 export const issueImportInputSchema = z.object({ csv: z.string().min(1).max(2_000_000), dryRun: z.boolean().default(true) }).strict();
 export type IssueImportRow = {
   line: number; title: string; kind: IssueKind; severity: IssueSeverity | null; priority: IssuePriority; labels: string[];
-  estimateHours: number | null; targetDate: string | null; moduleName: string | null; milestoneName: string | null; errors: string[];
+  estimateHours: number | null; targetDate: string | null; moduleName: string | null; milestoneName: string | null;
+  /** The parent's key as written: a row of the same file (by its 编号) or an item already in the project. */
+  parentKey: string | null; errors: string[];
 };
 export type IssueImportResult = { rows: IssueImportRow[]; valid: number; invalid: number; created: number; ignoredColumns: string[] };
 
@@ -92,7 +94,8 @@ const priorityValues: Record<string, IssuePriority> = {
   紧急: 'urgent', urgent: 'urgent', 高: 'high', high: 'high', 中: 'medium', medium: 'medium', 普通: 'medium', normal: 'medium',
   低: 'low', low: 'low', 无: 'none', none: 'none',
 };
-const importColumns = ['标题', '描述', '验收标准', '类型', '严重程度', '优先级', '标签', '估算工时', '目标日期', '模块', '里程碑'] as const;
+const importColumns = ['标题', '描述', '验收标准', '类型', '严重程度', '优先级', '标签', '估算工时', '目标日期', '模块', '里程碑', '父项编号'] as const;
+const MAX_TREE_LEVELS = 3;
 
 /** Reverses the export's formula guard so an exported file imports unchanged. */
 function unguard(value: string): string {
@@ -174,8 +177,42 @@ export class IssueImportService {
       }
       return {
         line: index + 2, title, kind: kind ?? 'feature', severity: kind === 'bug' ? severity ?? 'major' : null, priority: priority ?? 'medium', labels, estimateHours: errors.length ? null : estimateHours,
-        targetDate, moduleName, milestoneName, errors, body: column(row, '描述'), acceptance: column(row, '验收标准'),
+        targetDate, moduleName, milestoneName, parentKey: column(row, '父项编号') || null, errors, body: column(row, '描述'), acceptance: column(row, '验收标准'),
       };
+    });
+    // A parent is a row of this file when one carries that 编号 (an export imports with its tree), else an item already in the project.
+    const keyIndex = names.indexOf('编号');
+    const fileRows = new Map<string, number>();
+    if (keyIndex >= 0) body.forEach((row, index) => { const key = unguard((row[keyIndex] ?? '').trim()).toUpperCase(); if (key && !fileRows.has(key)) fileRows.set(key, index); });
+    const existing = await this.work.issueLevelsByKey(actor, projectId, rows.flatMap(row => row.parentKey && !fileRows.has(row.parentKey.toUpperCase()) ? [row.parentKey] : []));
+    const parents = rows.map((row): { row: number } | { issueId: string; level: number } | null => {
+      if (!row.parentKey) return null;
+      const key = row.parentKey.toUpperCase();
+      const inFile = fileRows.get(key);
+      if (inFile !== undefined) return { row: inFile };
+      const found = existing.get(key);
+      if (found) return { issueId: found.id, level: found.level };
+      row.errors.push(`父项“${row.parentKey}”不在本文件中，也不是该项目已有的工作项`);
+      return null;
+    });
+    const levels = new Map<number, number | null>();
+    const levelOf = (index: number, seen: Set<number>): number | null => {
+      if (levels.has(index)) return levels.get(index)!;
+      const parent = parents[index];
+      let level: number | null = 1;
+      if (parent && 'row' in parent) {
+        if (seen.has(index)) return null;
+        seen.add(index);
+        const above = levelOf(parent.row, seen);
+        level = above === null ? null : above + 1;
+      } else if (parent) level = parent.level + 1;
+      levels.set(index, level);
+      return level;
+    };
+    rows.forEach((row, index) => {
+      const level = levelOf(index, new Set());
+      if (level === null) row.errors.push('父项编号形成了循环');
+      else if (level > MAX_TREE_LEVELS) row.errors.push(`父子最多 ${MAX_TREE_LEVELS} 层，这一行会在第 ${level} 层`);
     });
     const invalid = rows.filter(row => row.errors.length > 0).length;
     const result = {
@@ -186,14 +223,21 @@ export class IssueImportService {
     if (dryRun || invalid > 0 || rows.length === 0) return result;
     // All or nothing: nested service transactions reuse this one.
     await tenantTransaction(this.runtime, actor, 'work', 'work.import_issues', async () => {
-      for (const row of rows) {
-        await this.work.createIssue(actor, projectId, {
+      // Parents first: a row is created once the row it hangs under exists.
+      const created = new Map<number, string>();
+      const order = rows.map((_row, index) => index).sort((left, right) => levels.get(left)! - levels.get(right)! || left - right);
+      for (const index of order) {
+        const row = rows[index]!;
+        const parent = parents[index];
+        const issue = await this.work.createIssue(actor, projectId, {
+          parentId: parent ? 'row' in parent ? created.get(parent.row)! : parent.issueId : null,
           title: row.title, body: row.body, acceptance: row.acceptance, kind: row.kind, ...(row.severity ? { severity: row.severity } : {}), priority: row.priority, labels: row.labels,
           estimateHours: row.estimateHours, targetDate: row.targetDate,
           moduleId: row.moduleName ? moduleIds.get(row.moduleName)! : null,
           milestoneId: row.milestoneName ? milestoneIds.get(row.milestoneName)! : null,
           scenarioVersion: scenario.version,
         });
+        created.set(index, issue.id);
       }
     });
     return { ...result, created: rows.length };

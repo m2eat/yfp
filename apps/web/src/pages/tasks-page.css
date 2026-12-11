@@ -39,6 +39,8 @@
   gap: 6px;
 }
 
+.work-detail-surface__tags .work-label.semi-tag { margin-left: 0; }
+
 .work-detail-facts {
   padding-block: 2px 16px;
   border-bottom: 1px solid var(--semi-color-border);
@@ -173,3 +175,11 @@
   color: var(--semi-color-text-1);
   font-size: 12px;
 }
+.work-detail-surface__parent { margin: 0 0 4px; color: var(--semi-color-text-2); font-size: 13px; }
+.work-detail-surface__parent .semi-button { padding: 0 4px; height: auto; }
+.work-children__summary, .work-children__hint { margin: 0; color: var(--semi-color-text-2); font-size: 13px; }
+.work-children__list { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.work-children__list li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--semi-color-border); }
+.work-children__meta { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; color: var(--semi-color-text-2); font-size: 13px; }
+.work-children__create { display: flex; flex-direction: column; gap: 6px; }
+.work-children__row { display: flex; align-items: center; gap: 8px; min-width: 0; }

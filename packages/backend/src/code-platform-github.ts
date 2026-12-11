@@ -8,7 +8,7 @@ import type {
 } from '@yfp/contracts';
 import { z } from 'zod';
 import type { CodePlatformAccess, CodePlatformPlugin } from './code-platform.js';
-import { createCodeHttp, listedRepository, readRepositoryPages } from './code-platform-http.js';
+import { createCodeHttp, listedPullNumbers, listedRepository, readRepositoryPages } from './code-platform-http.js';
 import { DomainError } from './errors.js';
 
 const PAGE_SIZE = 100;
@@ -109,6 +109,11 @@ export const githubCodePlatform: CodePlatformPlugin = {
       item => listedRepository(item, 'full_name', 'html_url'),
       search,
     );
+  },
+
+  async listRecentPullNumbers(access, limit): Promise<number[]> {
+    const path = `${repositoryPath(parseRepositoryIdentity(access.repository))}/pulls?state=all&sort=updated&direction=desc&per_page=${Math.min(Math.max(limit, 1), 20)}`;
+    return listedPullNumbers((await createCodeHttp(access, 'github').json<unknown>(path)).data, 'number', limit);
   },
 
   async inspectRepository(access): Promise<CodeRepository> {

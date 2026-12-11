@@ -20,14 +20,18 @@ function providerDetail(body: string): string | null {
  * for an HTTP error): the status, the provider's explanation, and a reason to show on the run.
  */
 export function modelFailure(errorMessage: string | undefined): { status: number | null; detail: string | null; reason: string } {
-  const match = /API error \((\d{3})\):?\s*([\s\S]*)$/.exec(errorMessage ?? '');
+  // `<provider> API error (<status>): <body>` from our own clients; `<status>: <body>` or `<status> <message>` from the
+  // OpenAI-compatible SDK (DeepSeek, Qwen and the like), which would otherwise hide the provider's explanation.
+  const match = /API error \((\d{3})\):?\s*([\s\S]*)$/.exec(errorMessage ?? '') ?? /^\s*([1-5]\d{2})(?::\s*|\s+)([\s\S]*)$/.exec(errorMessage ?? '');
   if (!match) {
     const unreachable = /fetch failed|ECONNREFUSED|ENOTFOUND|ECONNRESET|ETIMEDOUT|socket hang up/i.test(errorMessage ?? '');
     return { status: null, detail: null, reason: unreachable ? '无法连接模型服务，请检查网络或模型地址。' : GENERIC };
   }
   const status = Number(match[1]);
   const detail = providerDetail(match[2] ?? '');
-  const what = status === 401 || status === 403 ? `模型服务拒绝了 API 密钥（${status}），请管理员检查模型配置`
+  const overflow = /context length|context window|maximum context|too many tokens|tokens? (?:exceed|limit)|prompt is too long/i.test(detail ?? '');
+  const what = overflow ? `对话和工具说明超出了模型的上下文长度（${status}），请新建对话或换用上下文更长的模型`
+    : status === 401 || status === 403 ? `模型服务拒绝了 API 密钥（${status}），请管理员检查模型配置`
     : status === 404 ? '模型服务找不到这个模型（404），请管理员检查模型 ID'
     : status === 429 ? '模型服务限流或额度不足（429），请稍后重试'
     : status >= 500 ? `模型服务暂时不可用（${status}），请稍后重试或换用其他模型`

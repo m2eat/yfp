@@ -1,183 +1,52 @@
 import { z } from 'zod';
 import {
-  dutySchema,
-  issueKindSchema,
-  issueSeveritySchema,
-  handoffInputSchema,
-  personalWorkFocusSchema,
-  personalWorkRelationSchema,
-  idSchema,
-  issuePrioritySchema,
-  personalAssistantScopeDataSchema,
   proposalInputSchema,
-  reportsAssistantScopeDataSchema,
-  workAssistantScopeDataSchema,
   type Actor,
   type AssistantArtifactView,
-  type WorkScenario,
-  type ResourceRef,
   type AssistantScope,
-  type AssistantSourceRef,
   type IssueView,
-  type ThreadCommentView,
 } from '@yfp/contracts';
 import { proposals, workIntakes, type Runtime } from '@yfp/database';
 import { and, eq } from 'drizzle-orm';
 import type { AgentContribution, AgentToolContext } from './agent-contributions.js';
+import { agentToolCall, prepareCommandForTool, runCommandForTool } from './command-tools.js';
 import { DomainError } from './errors.js';
 import { moduleReadDatabase } from './tenant-transaction.js';
 import type { CommandBus } from './commands.js';
 import type { CollaborationService } from './collaboration.js';
 import { extractDocumentText, extractableDocumentKind } from './office-text.js';
 import type { WorkService } from './work.js';
+import {
+  assignmentAvailable,
+  assignmentProposalInputSchema,
+  CONTRACT_VERSION,
+  isScope,
+  issueResourceRef,
+  issueSourceDataSchema,
+  listAttachmentsToolInputSchema,
+  PERSONAL_SCOPE,
+  projectAvailable,
+  projectSourceDataSchema,
+  PROJECT_SCOPE,
+  readAttachmentToolInputSchema,
+  recordIssueResults,
+  requireAssignmentProject,
+  requireProjectScope,
+  requireReportsScope,
+  requireScopedIssue,
+  requireToolProject,
+  requireWorkResourceRef,
+  resolveProjectScope,
+  saveProposalInputSchema,
+  splitIssueToolInputSchema,
+  TEAM_SCOPE,
+  watchIssueToolInputSchema,
+  workResourceRef,
+} from './work-tools.js';
 
 /** Reading published, scanned attachments through collaboration's own access checks. */
 export type WorkAttachmentReader = Pick<CollaborationService, 'listForwardableAttachments' | 'attachmentDownload'>;
 const MAX_READ_ATTACHMENT_BYTES = 25 * 1024 * 1024;
-
-const CONTRACT_VERSION = 1;
-const PERSONAL_SCOPE = 'identity.personal';
-const PROJECT_SCOPE = 'work.project';
-const TEAM_SCOPE = 'reports.team';
-const MAX_READ_ITEMS = 50;
-
-/** Status names or ids of the project, each matched to one status; an unknown name is refused so the filter never silently widens. */
-async function resolveStatusIds(work: WorkService, actor: Actor, projectId: string, statuses: string[]): Promise<string[]> {
-  const known = await work.listStatuses(actor, projectId);
-  return statuses.map(value => {
-    const match = known.find(status => status.id === value) ?? known.find(status => status.name.toLocaleLowerCase() === value.toLocaleLowerCase());
-    if (!match) throw new DomainError(404, 'STATUS_NOT_FOUND', `项目中没有名为「${value}」的状态`);
-    return match.id;
-  });
-}
-
-const emptyInputSchema = z.object({}).strict();
-const personalWorkToolInputSchema = z.object({
-  relation: personalWorkRelationSchema.optional(),
-  focus: personalWorkFocusSchema.optional().describe('handling：当前由用户处理的未结束工作（待我处理）；claimable：等待用户所在职责认领的工作'),
-  status: z.array(z.enum(['triage', 'backlog', 'planned', 'active', 'review', 'done', 'cancelled'])).max(7).optional(),
-  page: z.number().int().positive().optional(),
-}).strict();
-const capacityToolInputSchema = z.object({ weekStart: z.iso.date() }).strict();
-const projectCandidateToolInputSchema = z.object({
-  duty: dutySchema.optional(),
-  weekStart: z.iso.date().optional(),
-  issueId: idSchema.optional().describe('为该工作项排序候选人：模块负责人、技能与熟练度、岗位、容量、职级与当前负载'),
-}).strict();
-const flowMetricsToolInputSchema = z.object({
-  weeks: z.number().int().min(1).max(26).optional().describe('统计最近几周，默认 4'),
-}).strict();
-const issueVersionToolInputSchema = z.object({
-  issueId: idSchema,
-  version: z.number().int().positive().describe('最近读取到的工作项 version'),
-}).strict();
-const sendBackToolInputSchema = issueVersionToolInputSchema.extend({
-  reason: z.string().trim().min(1).max(2_000).describe('打回原因，会通知收到工作的人'),
-}).strict();
-const agentHandoffSchema = handoffInputSchema.describe(
-  '移交信息：目标状态的处理人（work_get_transitions 中 handoff.mustChoose 为 true 时必填，须有对应职责，可用 work_list_project_candidates 按 duty 推荐）、附言、各项必填信息（按名称填写）',
-);
-const ownIssueUpdateInputSchema = z.object({
-  issueId: idSchema,
-  version: z.number().int().positive(),
-  status: z.enum(['active', 'review', 'done']).describe('目标阶段'),
-  statusId: idSchema.optional().describe('目标阶段中的具体状态（来自 work_get_workflow）；不填则进入该阶段排第一的状态'),
-  handoff: agentHandoffSchema.optional(),
-}).strict();
-const moveIssueStatusToolInputSchema = z.object({
-  issueId: idSchema,
-  version: z.number().int().positive().describe('最近读取到的工作项 version'),
-  statusId: idSchema.describe('同一阶段中的另一个启用状态（来自 work_get_workflow）'),
-  note: z.string().trim().min(1).max(2_000).optional().describe('记入状态历史的说明，如“已提测”'),
-  handoff: agentHandoffSchema.optional(),
-}).strict();
-const agentIssueFieldsSchema = z.object({
-  title: z.string().trim().min(1).max(200),
-  body: z.string().max(12_000).optional(),
-  acceptance: z.string().max(6_000).optional(),
-  priority: issuePrioritySchema.optional(),
-  kind: issueKindSchema.optional().describe('feature 需求、task 任务、bug 缺陷'),
-  severity: issueSeveritySchema.optional().describe('仅缺陷：blocker 致命、critical 严重、major 一般（默认）、minor 轻微；描述影响，与优先级无关'),
-  estimateHours: z.number().positive().max(168).nullable().optional(),
-  targetDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
-  moduleId: idSchema.nullable().optional().describe('所属模块（来自 work_list_modules）；创建时未指定评审人则使用模块默认评审人'),
-  milestoneId: idSchema.nullable().optional().describe('所属里程碑（来自 work_list_milestones，须未关闭）'),
-  labels: z.array(z.string().trim().min(1).max(30)).max(10).optional().describe('标签，最多 10 个，修改时整体替换；请优先使用 work_list_labels 中的标签，项目不允许随手新增时只能用库中启用的标签'),
-  reviewerId: idSchema.nullable().optional().describe('评审人，须是有评审职责的项目成员（可用 work_list_project_candidates 按 duty 查找）'),
-  testerId: idSchema.nullable().optional().describe('测试人，须有测试职责'),
-  acceptorId: idSchema.nullable().optional().describe('验收人，须有验收职责'),
-  releaserId: idSchema.nullable().optional().describe('发布人，须有发布职责'),
-}).strict();
-const createIssueToolInputSchema = agentIssueFieldsSchema;
-const updateIssueToolInputSchema = agentIssueFieldsSchema.partial().extend({
-  issueId: idSchema,
-  version: z.number().int().positive(),
-}).strict();
-const assignSimpleIssueToolInputSchema = z.object({
-  issueId: idSchema,
-  version: z.number().int().positive(),
-  personId: idSchema,
-  reason: z.string().trim().min(1).max(2_000),
-}).strict();
-const batchUpdateIssuesToolInputSchema = z.object({
-  items: z.array(updateIssueToolInputSchema).min(1).max(20),
-}).strict();
-const commentIssueToolInputSchema = z.object({
-  issueId: idSchema,
-  markdown: z.string().trim().min(1).max(20_000),
-}).strict();
-const scopedIssueQueryInputSchema = z.object({
-  page: z.number().int().positive().default(1),
-  status: z.array(z.enum(['triage', 'backlog', 'planned', 'active', 'review', 'done', 'cancelled'])).max(7).default([]).describe('按阶段过滤'),
-  statuses: z.array(z.string().trim().min(1).max(60)).max(20).default([]).describe('按项目状态过滤：状态名称或 ID（来自 work_get_workflow）'),
-  includeDescendants: z.boolean().default(false),
-  label: z.string().trim().min(1).max(30).optional().describe('只看带此标签的工作项'),
-  handlerId: idSchema.optional().describe('只看当前处理人是此人的工作项'),
-  severity: issueSeveritySchema.optional().describe('只看此严重程度的缺陷'),
-}).strict();
-const setDependenciesToolInputSchema = z.object({
-  issueId: idSchema,
-  version: z.number().int().positive().describe('最近读取到的工作项 version'),
-  dependencies: z.array(z.object({
-    dependsOnIssueId: idSchema, kind: z.enum(['blocks', 'relates']).describe('blocks：必须等它完成；relates：仅相关'),
-  }).strict()).max(20).describe('完整的依赖列表，会替换现有依赖'),
-}).strict();
-const messagePeopleToolInputSchema = z.object({
-  issueId: idSchema,
-  personIds: z.array(idSchema).min(1).max(20).describe('项目成员的 personId'),
-  message: z.string().trim().min(1).max(500),
-}).strict();
-const codeReviewToolInputSchema = z.object({ issueId: idSchema }).strict();
-const listAttachmentsToolInputSchema = z.object({ issueId: idSchema }).strict();
-const readAttachmentToolInputSchema = z.object({
-  issueId: idSchema,
-  attachmentId: idSchema.describe('来自 work_list_attachments 的附件 ID'),
-}).strict();
-const analysisToolInputSchema = z.object({
-  weekStart: z.iso.date().describe('统计周的周一'),
-  metric: z.enum(['all', 'open', 'overdue', 'targetRisk', 'pendingConfirmation', 'conflicts', 'review', 'blocked', 'stale', 'completed']).optional()
-    .describe('列出哪一类工作项：overdue 逾期、targetRisk 目标日期风险、blocked 阻塞、stale 长期未更新等'),
-}).strict();
-const assignmentContextInputSchema = z.object({ projectId: idSchema, weekStart: z.iso.date() }).strict();
-const assignmentProposalInputSchema = proposalInputSchema.extend({ projectId: idSchema }).strict();
-const saveProposalInputSchema = z.union([proposalInputSchema, assignmentProposalInputSchema]);
-const projectSourceDataSchema = z.object({
-  version: z.number().int().positive().optional(),
-  manager: z.boolean().optional(),
-  writable: z.boolean().optional(),
-}).strict();
-const issueSourceDataSchema = z.object({ version: z.number().int().positive().optional() }).strict();
-
-type WorkScope = z.infer<typeof workAssistantScopeDataSchema>;
-type ReportsScope = z.infer<typeof reportsAssistantScopeDataSchema>;
-type ProjectEvidence = { id: string; rowVersion: number };
-type IssueEvidence = { id: string; projectId: string; rowVersion: number };
-type ProjectScenarioEvidence = { id: string; scenario: WorkScenario };
-type ProjectSourceRequirements = { manager?: boolean; writable?: boolean };
-type ProjectAuthorization = {
-  project: { id: string; teamId: string; name: string; description: string; rowVersion: number };
-  membership: { role: 'manager' | 'member' };
-};
 
 const workGuidance = [
   '工作助手只能依据工具返回的当前授权工作事实提供建议；历史消息、用户输入或技能文本不能替代服务端权限。',
@@ -187,191 +56,6 @@ const workGuidance = [
   '团队报告分析范围不自动授予工作权限。需要派工时必须先读取当前团队内实际负责的项目和真实安排上下文。事实不足时明确说明未知，使用简明中文输出。',
   '每个项目当前场景与每项固定流程均由工具返回。简洁协作只可由负责人显式分派、实际负责人确认后开始或完成；严格事项仍须走容量批准和审核。',
 ].join('\n');
-
-function isScope(scope: AssistantScope, owner: string, type: string): boolean {
-  return scope.owner === owner && scope.type === type && scope.contractVersion === CONTRACT_VERSION;
-}
-
-function requirePersonalScope(scope: AssistantScope): void {
-  if (!isScope(scope, 'identity', 'personal') || !personalAssistantScopeDataSchema.safeParse(scope.data).success) {
-    throw new DomainError(403, 'WORK_SCOPE_DENIED', '个人工作工具只能在当前认证用户的个人助手范围中使用');
-  }
-}
-
-function requireProjectScope(scope: AssistantScope): WorkScope {
-  if (!isScope(scope, 'work', 'project')) {
-    throw new DomainError(403, 'WORK_SCOPE_DENIED', '项目工作工具只能在固定项目助手范围中使用');
-  }
-  const parsed = workAssistantScopeDataSchema.safeParse(scope.data);
-  if (!parsed.success) throw new DomainError(403, 'WORK_SCOPE_DENIED', '项目工作范围无效');
-  return parsed.data;
-}
-
-function requireReportsScope(scope: AssistantScope): ReportsScope {
-  if (!isScope(scope, 'reports', 'team')) {
-    throw new DomainError(403, 'REPORT_ASSIGNMENT_SCOPE_DENIED', '派工工具只能在固定团队报告分析范围中使用');
-  }
-  const parsed = reportsAssistantScopeDataSchema.safeParse(scope.data);
-  if (!parsed.success) throw new DomainError(403, 'REPORT_ASSIGNMENT_SCOPE_DENIED', '团队报告分析范围无效');
-  return parsed.data;
-}
-
-function workResourceRef(type: 'project' | 'proposal' | 'intake', id: string): ResourceRef {
-  return { owner: 'work', type, id, contractVersion: CONTRACT_VERSION };
-}
-
-function projectSource(project: ProjectEvidence, requirements?: ProjectSourceRequirements): AssistantSourceRef {
-  return {
-    ...workResourceRef('project', project.id),
-    data: {
-      version: project.rowVersion,
-      ...(requirements?.manager ? { manager: true } : {}),
-      ...(requirements?.writable ? { writable: true } : {}),
-    },
-  };
-}
-
-function issueSource(issue: Pick<IssueEvidence, 'id' | 'rowVersion'>): AssistantSourceRef {
-  return {
-    owner: 'work',
-    type: 'issue',
-    id: issue.id,
-    contractVersion: CONTRACT_VERSION,
-    data: { version: issue.rowVersion },
-  };
-}
-
-function requireWorkResourceRef(ref: ResourceRef, types: readonly string[]): void {
-  if (ref.owner !== 'work' || ref.contractVersion !== CONTRACT_VERSION || !types.includes(ref.type) || !idSchema.safeParse(ref.id).success) {
-    throw new DomainError(403, 'ASSISTANT_SOURCE_DENIED', '未知的工作来源、工件或版本不可用');
-  }
-}
-
-async function projectAvailable(work: WorkService, actor: Actor, scope: AssistantScope, manager: boolean): Promise<boolean> {
-  try {
-    const data = requireProjectScope(scope);
-    await work.requireWritableProject(actor, data.projectId, manager || data.managerOnly === true);
-    return true;
-  } catch (error) {
-    if (error instanceof DomainError || error instanceof z.ZodError) return false;
-    throw error;
-  }
-}
-
-async function ownIssueAvailable(work: WorkService, actor: Actor, scope: AssistantScope): Promise<boolean> {
-  try {
-    const data = requireProjectScope(scope);
-    const authorization = await work.requireWritableProject(actor, data.projectId, data.managerOnly === true);
-    return authorization.membership.role === 'member';
-  } catch (error) {
-    if (error instanceof DomainError || error instanceof z.ZodError) return false;
-    throw error;
-  }
-}
-
-async function assignmentAvailable(work: WorkService, actor: Actor, scope: AssistantScope): Promise<boolean> {
-  try {
-    const data = requireReportsScope(scope);
-    return (await work.listProjects(actor)).some(project => (
-      project.teamId === data.teamId && !project.archived && project.role === 'manager'
-    ));
-  } catch (error) {
-    if (error instanceof DomainError || error instanceof z.ZodError) return false;
-    throw error;
-  }
-}
-
-async function requireToolProject(
-  work: WorkService,
-  context: AgentToolContext,
-  manager: boolean,
-): Promise<{ data: WorkScope; authorization: ProjectAuthorization }> {
-  const data = requireProjectScope(context.scope);
-  await context.checkpoint();
-  const authorization = await work.requireWritableProject(context.actor, data.projectId, manager || data.managerOnly === true);
-  return { data, authorization };
-}
-
-async function requireAssignmentProject(
-  work: WorkService,
-  context: AgentToolContext,
-  projectId: string,
-): Promise<{ scope: ReportsScope; authorization: ProjectAuthorization }> {
-  const scope = requireReportsScope(context.scope);
-  await context.checkpoint();
-  const authorization = await work.requireWritableProject(context.actor, projectId, true);
-  if (authorization.project.teamId !== scope.teamId) {
-    throw new DomainError(403, 'REPORT_ASSIGNMENT_SCOPE_DENIED', '只能为当前团队中实际有管理权限的项目准备派工提案');
-  }
-  return { scope, authorization };
-}
-
-async function recordIssueResults(
-  context: AgentToolContext,
-  work: WorkService,
-  issues: readonly IssueEvidence[],
-  requirements: ProjectSourceRequirements,
-): Promise<ProjectScenarioEvidence[]> {
-  if (issues.length === 0) return [];
-  const projectIds = new Set(issues.map(issue => issue.projectId));
-  const projects = (await work.listProjects(context.actor)).filter(project => projectIds.has(project.id));
-  const sources = [
-    ...projects.map(project => projectSource(project, requirements)),
-    ...issues.map(issueSource),
-  ];
-  await context.recordSources(sources);
-  return projects;
-}
-
-async function resolveProjectScope(work: WorkService, actor: Actor, inputData: unknown) {
-  const parsed = workAssistantScopeDataSchema.parse(inputData);
-  const issueId = parsed.issueId ?? null;
-  const managerOnly = parsed.managerOnly ?? false;
-  const authorization = await work.requireWritableProject(actor, parsed.projectId, managerOnly);
-  const sources: AssistantSourceRef[] = [projectSource(authorization.project, { manager: managerOnly })];
-  if (issueId) {
-    const issue = await work.getIssue(actor, issueId);
-    if (issue.projectId !== authorization.project.id) {
-      throw new DomainError(409, 'assistant_scope_mismatch', '工作项不属于所选项目范围');
-    }
-    sources.push(issueSource(issue));
-  }
-  return {
-    scope: {
-      owner: 'work',
-      type: 'project',
-      contractVersion: CONTRACT_VERSION,
-      data: { projectId: authorization.project.id, issueId, managerOnly },
-    },
-    target: workResourceRef('project', authorization.project.id),
-    sources,
-  };
-}
-
-/** Executes a shared command on the user's behalf and surfaces the activity to the conversation. */
-async function runAgentCommand<T>(commands: CommandBus, context: AgentToolContext, name: string, input: unknown) {
-  await context.checkpoint();
-  const { result, activity } = await commands.execute<T>(context.actor, name, input, { kind: 'agent', run: context.run });
-  await context.emit('command', { activityId: activity.id, command: activity.command, summary: activity.summary, undoable: activity.undoable });
-  return { result, activity: { id: activity.id, summary: activity.summary, undoable: activity.undoable } };
-}
-
-/** Prepares a confirmation the user must approve; nothing changes until then. */
-async function prepareAgentCommand(commands: CommandBus, context: AgentToolContext, name: string, input: unknown) {
-  await context.checkpoint();
-  const activity = await commands.prepare(context.actor, name, input, { kind: 'agent', run: context.run });
-  await context.emit('command_pending', { activityId: activity.id, command: activity.command, summary: activity.summary });
-  return {
-    status: 'awaiting_confirmation', activityId: activity.id, summary: activity.summary, expiresAt: activity.expiresAt,
-    note: '尚未执行；需用户在界面确认后才会生效。请告知用户去确认，不要声称已经完成。',
-  };
-}
-
-async function requireScopedIssue(work: WorkService, context: AgentToolContext, projectId: string, issueId: string) {
-  const issue = await work.getIssue(context.actor, issueId);
-  if (issue.projectId !== projectId) throw new DomainError(409, 'assistant_scope_mismatch', '任务不属于本次固定会话范围');
-  return issue;
-}
 
 async function readAll(body: AsyncIterable<Buffer | Uint8Array | string>): Promise<Buffer> {
   const chunks: Buffer[] = [];
@@ -385,11 +69,13 @@ async function readAll(body: AsyncIterable<Buffer | Uint8Array | string>): Promi
   return Buffer.concat(chunks);
 }
 
-function issueResourceRef(issueId: string): ResourceRef {
-  return { owner: 'work', type: 'issue', id: issueId, contractVersion: CONTRACT_VERSION };
-}
-
-export function createWorkAgentContribution(runtime: Runtime, work: WorkService, commands: CommandBus, attachments?: WorkAttachmentReader): AgentContribution {
+/**
+ * Work's Agent contribution: the project scope, guidance and `/` commands, and the few tools that are not one command.
+ * Every other work tool is generated from the command registry (see work-commands.ts and work-queries.ts).
+ */
+export function createWorkAgentContribution(
+  runtime: Runtime, work: WorkService, commands: CommandBus, attachments?: WorkAttachmentReader,
+): AgentContribution {
   return {
     owner: 'work',
     scopes: [{
@@ -441,443 +127,53 @@ export function createWorkAgentContribution(runtime: Runtime, work: WorkService,
       },
     ],
     tools: [
+      // Hand-written: one item is created directly (work.create_issue) while several are prepared together for
+      // confirmation (work.split_issue), so the tool picks between two commands by its input.
       {
-        name: 'work_get_personal_summary',
+        name: 'work_split_issue',
         contractVersion: CONTRACT_VERSION,
-        action: 'read_personal_summary',
-        scopes: [PERSONAL_SCOPE],
-        description: '读取当前认证用户在全部获权且未归档项目中的个人工作汇总（含待我处理、待认领计数）；不读取其他人的个人工作。',
-        inputSchema: emptyInputSchema,
-        available: async (_actor, scope) => isScope(scope, 'identity', 'personal') && personalAssistantScopeDataSchema.safeParse(scope.data).success,
-        execute: async context => {
-          requirePersonalScope(context.scope);
-          await context.checkpoint();
-          const [summary, projects] = await Promise.all([
-            work.summarizePersonalWork(context.actor, {}),
-            work.listProjects(context.actor),
-          ]);
-          await context.recordSources(projects.filter(project => !project.archived).map(project => projectSource(project)));
-          await context.checkpoint();
-          return {
-            ...summary,
-            projectScenarios: projects.filter(project => !project.archived).slice(0, MAX_READ_ITEMS).map(project => ({ projectId: project.id, scenario: project.scenario })),
-          };
-        },
-      },
-      {
-        name: 'work_list_personal_work',
-        contractVersion: CONTRACT_VERSION,
-        action: 'list_personal_work',
-        scopes: [PERSONAL_SCOPE],
-        description: '分页读取当前认证用户在全部获权且未归档项目中的相关工作，包含负责人、评审、验收、当前处理人、排期和承诺安排；focus 为 handling 时只看待用户处理的工作，为 claimable 时看等待用户认领的工作。',
-        inputSchema: personalWorkToolInputSchema,
-        available: async (_actor, scope) => isScope(scope, 'identity', 'personal') && personalAssistantScopeDataSchema.safeParse(scope.data).success,
-        execute: async (context, input) => {
-          requirePersonalScope(context.scope);
-          const parsed = input as z.infer<typeof personalWorkToolInputSchema>;
-          await context.checkpoint();
-          const result = await work.queryPersonalWork(context.actor, {
-            ...parsed,
-            page: parsed.page ?? 1,
-            pageSize: MAX_READ_ITEMS,
-          });
-          const projects = await recordIssueResults(context, work, result.items, {});
-          await context.checkpoint();
-          return {
-            ...result,
-            projectScenarios: projects.map(project => ({ projectId: project.id, scenario: project.scenario })),
-          };
-        },
-      },
-      {
-        name: 'work_get_scoped_resource',
-        contractVersion: CONTRACT_VERSION,
-        action: 'read_scoped_resource',
+        risk: 'confirm',
+        action: 'split_issue',
         scopes: [PROJECT_SCOPE],
-        description: '读取本次固定范围中明确引用的项目或工作项，并返回当前授权版本。',
-        inputSchema: emptyInputSchema,
-        available: (actor, scope) => projectAvailable(work, actor, scope, false),
-        execute: async context => {
-          const { data, authorization } = await requireToolProject(work, context, false);
-          const scenario = await work.getScenario(context.actor, data.projectId);
-          if (data.issueId) {
-            const issue = await work.getIssue(context.actor, data.issueId);
-            if (issue.projectId !== authorization.project.id) {
-              throw new DomainError(409, 'assistant_scope_mismatch', '任务不属于本次固定会话范围');
-            }
-            await recordIssueResults(context, work, [issue], {
-              manager: data.managerOnly === true,
-            });
-            await context.checkpoint();
-            return {
-              kind: 'issue',
-              id: issue.id,
-              projectId: issue.projectId,
-              version: issue.rowVersion,
-              title: issue.title,
-              body: issue.body,
-              acceptance: issue.acceptance,
-              status: issue.status,
-              workflow: issue.workflow,
-              scenario,
-            };
-          }
-          await context.recordSources([projectSource(authorization.project, {
-            manager: data.managerOnly === true,
-          })]);
-          await context.checkpoint();
-          return {
-            kind: 'project',
-            id: authorization.project.id,
-            version: authorization.project.rowVersion,
-            title: authorization.project.name,
-            description: authorization.project.description,
-            scenario,
-          };
-        },
-      },
-      {
-        name: 'work_get_scenario',
-        contractVersion: CONTRACT_VERSION,
-        action: 'read_project_scenario',
-        scopes: [PROJECT_SCOPE],
-        description: '读取当前固定项目的场景配置、版本与启用检查；每项任务仍以其返回的固定流程为准。',
-        inputSchema: emptyInputSchema,
-        available: (actor, scope) => projectAvailable(work, actor, scope, false),
-        execute: async context => {
-          const { data, authorization } = await requireToolProject(work, context, false);
-          const scenario = await work.getScenario(context.actor, data.projectId);
-          await context.recordSources([projectSource(authorization.project, {
-            manager: data.managerOnly === true,
-          })]);
-          await context.checkpoint();
-          return scenario;
-        },
-      },
-      {
-        name: 'work_list_issues',
-        contractVersion: CONTRACT_VERSION,
-        action: 'list_project_issues',
-        scopes: [PROJECT_SCOPE],
-        description: '分页读取当前固定项目范围内当前用户有权访问的任务；分析完整项目时必须逐页读取到覆盖完成。',
-        inputSchema: scopedIssueQueryInputSchema,
+        description: '在工作项 parentId 下新建子项。1 个时直接创建（可撤销）；2 个及以上需用户确认，确认后全部创建。建单规则同 work_create_issue。父子最多 3 层。',
+        inputSchema: splitIssueToolInputSchema,
         available: (actor, scope) => projectAvailable(work, actor, scope, false),
         execute: async (context, input) => {
           const { data, authorization } = await requireToolProject(work, context, false);
-          const parsed = input as z.infer<typeof scopedIssueQueryInputSchema>;
-          const manager = authorization.membership.role === 'manager';
-          const [scenario, result] = await Promise.all([
-            work.getScenario(context.actor, data.projectId),
-            work.queryIssues(context.actor, data.projectId, {
-              mode: manager ? 'project' : 'personal',
-              includeDescendants: parsed.includeDescendants,
-              status: parsed.status,
-              statusId: parsed.statuses.length ? await resolveStatusIds(work, context.actor, data.projectId, parsed.statuses) : [],
-              ...(parsed.label ? { label: parsed.label } : {}),
-              ...(parsed.handlerId ? { handlerId: parsed.handlerId } : {}),
-              ...(parsed.severity ? { severity: parsed.severity } : {}),
-              page: parsed.page,
-              pageSize: 100,
-            }),
-          ]);
-          await recordIssueResults(context, work, result.items, { manager });
-          await context.checkpoint();
-          return { ...result, scenario };
-        },
-      },
-      {
-        name: 'work_update_own_issue',
-        contractVersion: CONTRACT_VERSION,
-        risk: 'direct',
-        action: 'update_own_issue',
-        scopes: [PROJECT_SCOPE],
-        description: '仅更新本人已确认负责的任务执行阶段：简洁协作可开始或完成，严格事项可开始或提交审核；可同时指定目标阶段中的具体状态。服务端按每项固定流程拒绝越权转换。',
-        inputSchema: ownIssueUpdateInputSchema,
-        available: (actor, scope) => ownIssueAvailable(work, actor, scope),
-        execute: async (context, input) => {
-          const { data, authorization } = await requireToolProject(work, context, false);
-          if (authorization.membership.role !== 'member') {
-            throw new DomainError(403, 'WORK_SCOPE_DENIED', '项目负责人不能使用个人任务状态更新工具');
-          }
-          const parsed = input as z.infer<typeof ownIssueUpdateInputSchema>;
-          const issue = await work.getIssue(context.actor, parsed.issueId);
-          if (issue.projectId !== data.projectId) {
-            throw new DomainError(409, 'assistant_scope_mismatch', '任务不属于本次固定会话范围');
-          }
-          await context.bindTarget(workResourceRef('project', data.projectId));
-          const { result: updated, activity } = await runAgentCommand<IssueView>(commands, context, 'work.transition_issue', {
-            issueId: parsed.issueId, transition: {
-              version: parsed.version, status: parsed.status, ...(parsed.statusId ? { statusId: parsed.statusId } : {}), ...(parsed.handoff ? { handoff: parsed.handoff } : {}),
-            },
-          });
-          await recordIssueResults(context, work, [updated], {});
-          return { ...updated, activity };
-        },
-      },
-      {
-        name: 'work_get_workflow',
-        contractVersion: CONTRACT_VERSION,
-        action: 'read_project_workflow',
-        scopes: [PROJECT_SCOPE],
-        description: '读取当前固定项目的流程配置：七个固定阶段（含项目自定义的显示名、是否启用）、各阶段下的状态（名称、说明、是否停用，排第一的是进入阶段时的默认状态）与优先级档位的名称和是否可选。工作项的 status 是阶段，statusId/statusName 是阶段内的具体状态。',
-        inputSchema: emptyInputSchema,
-        available: (actor, scope) => projectAvailable(work, actor, scope, false),
-        execute: async context => {
-          const { data, authorization } = await requireToolProject(work, context, false);
-          const workflow = await work.getWorkflow(context.actor, data.projectId);
-          await context.recordSources([projectSource(authorization.project, { manager: false })]);
-          await context.checkpoint();
-          return workflow;
-        },
-      },
-      {
-        name: 'work_get_transitions',
-        contractVersion: CONTRACT_VERSION,
-        action: 'read_issue_transitions',
-        scopes: [PROJECT_SCOPE],
-        description: '读取当前用户能把某个工作项移到哪些状态：每个状态给出动作（start 开始、submit 提交审核、complete 完成、cancel 取消、return 退回、reopen 重新打开、move 阶段内移动）、现在是否可执行，以及不可执行的原因。变更状态前先读取，按原因向用户说明，不要尝试不可执行的动作。',
-        inputSchema: z.object({ issueId: idSchema }).strict(),
-        available: (actor, scope) => projectAvailable(work, actor, scope, false),
-        execute: async (context, input) => {
-          const { data } = await requireToolProject(work, context, false);
-          const { issueId } = input as { issueId: string };
-          const issue = await requireScopedIssue(work, context, data.projectId, issueId);
-          const transitions = await work.listTransitions(context.actor, issueId);
-          await recordIssueResults(context, work, [issue], {});
-          return transitions;
-        },
-      },
-      {
-        name: 'work_move_issue_status',
-        contractVersion: CONTRACT_VERSION,
-        risk: 'direct',
-        action: 'move_issue_status',
-        scopes: [PROJECT_SCOPE],
-        description: '把工作项移到同一阶段内的另一个状态（如进行中阶段内从“开发中”移到“测试中”），不改变阶段；跨阶段请用对应的流转工具。当前处理人（没有处理人时为负责人）或项目负责人可移动进行中的工作，已结束工作的状态（结论）只有项目负责人能改。目标状态有移交要求时（见 work_get_transitions 的 handoff、requiresNote、entryFields）须提供 handoff。移交给他人前请先向用户确认人选。可撤销。',
-        inputSchema: moveIssueStatusToolInputSchema,
-        available: (actor, scope) => projectAvailable(work, actor, scope, false),
-        execute: async (context, input) => {
-          const { data } = await requireToolProject(work, context, false);
-          const parsed = input as z.infer<typeof moveIssueStatusToolInputSchema>;
-          await requireScopedIssue(work, context, data.projectId, parsed.issueId);
-          await context.bindTarget(workResourceRef('project', data.projectId));
-          const { result: issue, activity } = await runAgentCommand<IssueView>(commands, context, 'work.move_issue_status', {
-            issueId: parsed.issueId, move: {
-              version: parsed.version, statusId: parsed.statusId, ...(parsed.note ? { note: parsed.note } : {}), ...(parsed.handoff ? { handoff: parsed.handoff } : {}),
-            },
-          });
-          await recordIssueResults(context, work, [issue], {});
-          return { ...issue, activity };
-        },
-      },
-      {
-        name: 'work_claim_issue',
-        contractVersion: CONTRACT_VERSION,
-        risk: 'direct',
-        action: 'claim_issue',
-        scopes: [PROJECT_SCOPE],
-        description: '以用户本人认领一个待认领的工作项（awaitingClaim 为 true）：用户须有该状态处理角色对应的职责，认领后成为该角色的人和当前处理人。可撤销。',
-        inputSchema: issueVersionToolInputSchema,
-        available: (actor, scope) => projectAvailable(work, actor, scope, false),
-        execute: async (context, input) => {
-          const { data } = await requireToolProject(work, context, false);
-          const parsed = input as z.infer<typeof issueVersionToolInputSchema>;
-          await requireScopedIssue(work, context, data.projectId, parsed.issueId);
-          await context.bindTarget(workResourceRef('project', data.projectId));
-          const { result: issue, activity } = await runAgentCommand<IssueView>(commands, context, 'work.claim_issue', {
-            issueId: parsed.issueId, claim: { version: parsed.version },
-          });
-          await recordIssueResults(context, work, [issue], {});
-          return { ...issue, activity };
-        },
-      },
-      {
-        name: 'work_send_back_issue',
-        contractVersion: CONTRACT_VERSION,
-        risk: 'direct',
-        action: 'send_back_issue',
-        scopes: [PROJECT_SCOPE],
-        description: '把工作项打回到它进入当前状态之前的状态（见 work_get_transitions 的 sendBack），由那里的处理人重新处理；必须给出原因，并计入打回次数。只能在同一阶段内打回，或从待验收打回进行中。当前处理人或项目负责人可以打回。不可撤销，执行前请向用户确认原因。',
-        inputSchema: sendBackToolInputSchema,
-        available: (actor, scope) => projectAvailable(work, actor, scope, false),
-        execute: async (context, input) => {
-          const { data } = await requireToolProject(work, context, false);
-          const parsed = input as z.infer<typeof sendBackToolInputSchema>;
-          await requireScopedIssue(work, context, data.projectId, parsed.issueId);
-          await context.bindTarget(workResourceRef('project', data.projectId));
-          const { result: issue, activity } = await runAgentCommand<IssueView>(commands, context, 'work.send_back_issue', {
-            issueId: parsed.issueId, sendBack: { version: parsed.version, reason: parsed.reason },
-          });
-          await recordIssueResults(context, work, [issue], {});
-          return { ...issue, activity };
-        },
-      },
-      {
-        name: 'work_create_issue',
-        contractVersion: CONTRACT_VERSION,
-        risk: 'direct',
-        action: 'create_issue',
-        scopes: [PROJECT_SCOPE],
-        description: '在当前固定项目中直接创建一个工作项（仅项目负责人）。创建后立即生效并记入活动流，用户可撤销最近一次 Agent 操作；不要用它分派负责人。',
-        inputSchema: createIssueToolInputSchema,
-        available: (actor, scope) => projectAvailable(work, actor, scope, true),
-        execute: async (context, input) => {
-          const { data } = await requireToolProject(work, context, true);
-          const parsed = input as z.infer<typeof createIssueToolInputSchema>;
+          const parsed = input as z.infer<typeof splitIssueToolInputSchema>;
+          await requireScopedIssue(work, context, data.projectId, parsed.parentId);
           const scenario = await work.getScenario(context.actor, data.projectId);
           await context.bindTarget(workResourceRef('project', data.projectId));
-          const { result: issue, activity } = await runAgentCommand<IssueView>(commands, context, 'work.create_issue', {
-            projectId: data.projectId, issue: { ...parsed, scenarioVersion: scenario.version },
+          const items = parsed.items.map(item => ({ ...item, scenarioVersion: scenario.version }));
+          if (items.length > 1) return prepareCommandForTool(commands, agentToolCall(context), 'work.split_issue', { parentId: parsed.parentId, items });
+          const { result: issue, activity } = await runCommandForTool<IssueView>(commands, agentToolCall(context), 'work.create_issue', {
+            projectId: data.projectId, issue: { ...items[0]!, parentId: parsed.parentId },
           });
-          await recordIssueResults(context, work, [issue], { manager: true });
+          await recordIssueResults(context, work, [issue], { manager: authorization.membership.role === 'manager' });
           return { ...issue, activity };
         },
       },
+      // Hand-written: one tool for two commands, work.watch_issue and work.unwatch_issue, chosen by `watching`.
       {
-        name: 'work_update_issue',
+        name: 'work_watch_issue',
         contractVersion: CONTRACT_VERSION,
         risk: 'direct',
-        action: 'update_issue',
+        action: 'watch_issue',
         scopes: [PROJECT_SCOPE],
-        description: '直接修改当前项目中一个工作项的标题、描述、验收标准、优先级、类型、估算、目标日期或所属模块（仅项目负责人）；必须提供最近读取到的 version。不改负责人和承诺日期。',
-        inputSchema: updateIssueToolInputSchema,
-        available: (actor, scope) => projectAvailable(work, actor, scope, true),
-        execute: async (context, input) => {
-          const { data } = await requireToolProject(work, context, true);
-          const { issueId, version, ...changes } = input as z.infer<typeof updateIssueToolInputSchema>;
-          await requireScopedIssue(work, context, data.projectId, issueId);
-          await context.bindTarget(workResourceRef('project', data.projectId));
-          const { result: issue, activity } = await runAgentCommand<IssueView>(commands, context, 'work.update_issue', {
-            issueId, changes: { version, ...changes },
-          });
-          await recordIssueResults(context, work, [issue], { manager: true });
-          return { ...issue, activity };
-        },
-      },
-      {
-        name: 'work_assign_simple_issue',
-        contractVersion: CONTRACT_VERSION,
-        risk: 'confirm',
-        action: 'assign_simple_issue',
-        scopes: [PROJECT_SCOPE],
-        description: '为简洁协作的工作项准备“分派给某位成员”的待确认操作（仅项目负责人）；不会立即生效，需用户确认。严格安排的工作项请改用提案。personId 必须来自候选人工具。',
-        inputSchema: assignSimpleIssueToolInputSchema,
-        available: (actor, scope) => projectAvailable(work, actor, scope, true),
-        execute: async (context, input) => {
-          const { data } = await requireToolProject(work, context, true);
-          const { issueId, ...assignment } = input as z.infer<typeof assignSimpleIssueToolInputSchema>;
-          await requireScopedIssue(work, context, data.projectId, issueId);
-          await context.bindTarget(workResourceRef('project', data.projectId));
-          return prepareAgentCommand(commands, context, 'work.assign_simple_issue', { issueId, assignment });
-        },
-      },
-      {
-        name: 'work_batch_update_issues',
-        contractVersion: CONTRACT_VERSION,
-        risk: 'confirm',
-        action: 'batch_update_issues',
-        scopes: [PROJECT_SCOPE],
-        description: '为当前项目中多个工作项（最多 20 个）准备批量字段修改的待确认操作（仅项目负责人）；确认后要么全部生效、要么全部不生效。每项必须提供最近读取到的 version。',
-        inputSchema: batchUpdateIssuesToolInputSchema,
-        available: (actor, scope) => projectAvailable(work, actor, scope, true),
-        execute: async (context, input) => {
-          const { data } = await requireToolProject(work, context, true);
-          const { items } = input as z.infer<typeof batchUpdateIssuesToolInputSchema>;
-          for (const item of items) await requireScopedIssue(work, context, data.projectId, item.issueId);
-          await context.bindTarget(workResourceRef('project', data.projectId));
-          return prepareAgentCommand(commands, context, 'work.batch_update_issues', {
-            items: items.map(({ issueId, version, ...changes }) => ({ issueId, changes: { version, ...changes } })),
-          });
-        },
-      },
-      {
-        name: 'work_comment_issue',
-        contractVersion: CONTRACT_VERSION,
-        risk: 'direct',
-        action: 'comment_issue',
-        scopes: [PROJECT_SCOPE],
-        description: '以当前用户身份在当前项目的一个工作项下发表 Markdown 评论；发表后立即可见，用户可撤销最近一次 Agent 操作。',
-        inputSchema: commentIssueToolInputSchema,
+        description: '以用户本人关注或取消关注一个工作项。关注后会收到它的状态变化和新评论通知；工作项上的创建人、负责人、评审人、测试人、验收人、发布人和当前处理人自动关注，也可以取消。可撤销。',
+        inputSchema: watchIssueToolInputSchema,
         available: (actor, scope) => projectAvailable(work, actor, scope, false),
         execute: async (context, input) => {
           const { data } = await requireToolProject(work, context, false);
-          const parsed = input as z.infer<typeof commentIssueToolInputSchema>;
+          const parsed = watchIssueToolInputSchema.parse(input);
           await requireScopedIssue(work, context, data.projectId, parsed.issueId);
           await context.bindTarget(workResourceRef('project', data.projectId));
-          const { result: comment, activity } = await runAgentCommand<ThreadCommentView>(commands, context, 'collaboration.publish_comment', {
-            resource: { owner: 'work', type: 'issue', id: parsed.issueId, contractVersion: CONTRACT_VERSION },
-            content: { version: 2, markdown: parsed.markdown },
-          });
-          return { commentId: comment.id, activity };
+          const { result, activity } = await runCommandForTool(commands, agentToolCall(context), parsed.watching ? 'work.watch_issue' : 'work.unwatch_issue', { issueId: parsed.issueId });
+          return { watch: result, activity };
         },
       },
-      {
-        name: 'work_list_project_candidates',
-        contractVersion: CONTRACT_VERSION,
-        action: 'list_project_candidates',
-        scopes: [PROJECT_SCOPE],
-        description: '读取当前项目可派候选人的职责、负责模块、技能、岗位职级、容量、当前负载与资格；提供 issueId 时按匹配度排序并给出理由（fit.reasons），推荐时请引用这些理由。eligible 为 false 的候选人不得用于提案。',
-        inputSchema: projectCandidateToolInputSchema,
-        available: (actor, scope) => projectAvailable(work, actor, scope, true),
-        execute: async (context, input) => {
-          const { data, authorization } = await requireToolProject(work, context, true);
-          const parsed = input as z.infer<typeof projectCandidateToolInputSchema>;
-          const candidates = await work.listProjectCandidates(context.actor, data.projectId, parsed);
-          await context.recordSources([projectSource(authorization.project, { manager: true })]);
-          await context.checkpoint();
-          return candidates.slice(0, MAX_READ_ITEMS);
-        },
-      },
-      {
-        name: 'work_list_people',
-        contractVersion: CONTRACT_VERSION,
-        action: 'list_project_people',
-        scopes: [PROJECT_SCOPE],
-        description: '读取当前固定项目可见成员资料，最多返回 50 人。',
-        inputSchema: emptyInputSchema,
-        available: (actor, scope) => projectAvailable(work, actor, scope, true),
-        execute: async context => {
-          const { data, authorization } = await requireToolProject(work, context, true);
-          const people = await work.listPeople(context.actor, data.projectId);
-          await context.recordSources([projectSource(authorization.project, { manager: true })]);
-          await context.checkpoint();
-          return people.slice(0, MAX_READ_ITEMS);
-        },
-      },
-      {
-        name: 'work_set_dependencies',
-        contractVersion: CONTRACT_VERSION,
-        risk: 'confirm',
-        action: 'set_dependencies',
-        scopes: [PROJECT_SCOPE],
-        description: '为当前项目中的一个工作项准备“设置依赖”的待确认操作（仅项目负责人）：给出完整依赖列表，替换现有依赖；需用户确认后生效。',
-        inputSchema: setDependenciesToolInputSchema,
-        available: (actor, scope) => projectAvailable(work, actor, scope, true),
-        execute: async (context, input) => {
-          const { data } = await requireToolProject(work, context, true);
-          const { issueId, version, dependencies } = setDependenciesToolInputSchema.parse(input);
-          await requireScopedIssue(work, context, data.projectId, issueId);
-          await context.bindTarget(workResourceRef('project', data.projectId));
-          return prepareAgentCommand(commands, context, 'work.set_dependencies', { issueId, dependencies: { version, dependencies } });
-        },
-      },
-      {
-        name: 'work_message_people',
-        contractVersion: CONTRACT_VERSION,
-        risk: 'confirm',
-        action: 'message_people',
-        scopes: [PROJECT_SCOPE],
-        description: '就当前项目中的一个工作项，以用户本人名义给指定项目成员发站内与飞书消息；准备后需用户确认才发送。适合提醒、请求协助或同步进展。',
-        inputSchema: messagePeopleToolInputSchema,
-        available: (actor, scope) => projectAvailable(work, actor, scope, false),
-        execute: async (context, input) => {
-          const { data } = await requireToolProject(work, context, false);
-          const { issueId, personIds, message } = messagePeopleToolInputSchema.parse(input);
-          await requireScopedIssue(work, context, data.projectId, issueId);
-          await context.bindTarget(workResourceRef('project', data.projectId));
-          return prepareAgentCommand(commands, context, 'work.message_people', { issueId, personIds, message });
-        },
-      },
+      // Hand-written: reads attachment bodies through the injected collaboration reader and extracts their text;
+      // a stream and a document parser, not a work query.
       ...(attachments ? [
         {
           name: 'work_list_attachments',
@@ -929,142 +225,8 @@ export function createWorkAgentContribution(runtime: Runtime, work: WorkService,
           },
         },
       ] : []),
-      {
-        name: 'work_get_code_review',
-        contractVersion: CONTRACT_VERSION,
-        action: 'read_code_review',
-        scopes: [PROJECT_SCOPE],
-        description: '读取当前项目中一个工作项关联的 PR：状态（打开/合并/关闭）、检查结果、外部评审、PR 时间线（打开、推送、评审、检查、合并等，可据此算周期与返工次数）、提交信息里提到该工作项的提交、本地评审决定与阻碍完成的原因。不含代码正文。',
-        inputSchema: codeReviewToolInputSchema,
-        available: (actor, scope) => projectAvailable(work, actor, scope, false),
-        execute: async (context, input) => {
-          const { data, authorization } = await requireToolProject(work, context, false);
-          const { issueId } = codeReviewToolInputSchema.parse(input);
-          await requireScopedIssue(work, context, data.projectId, issueId);
-          const review = await work.getCodeReview(context.actor, issueId);
-          await context.recordSources([projectSource(authorization.project, { manager: false })]);
-          await context.checkpoint();
-          return {
-            blockers: review.blockers, reviewApproved: review.reviewApproved, acceptanceRecorded: review.acceptanceRecorded,
-            links: review.links.filter(link => link.active).map(link => ({
-              connection: link.connectionName, number: link.number, restricted: link.restricted, error: link.error,
-              state: link.observation?.snapshot.state ?? null, title: link.observation?.snapshot.title ?? null, url: link.observation?.snapshot.url ?? null,
-              checks: link.observation?.snapshot.checks.map(check => ({ name: check.name, state: check.state })) ?? [],
-              reviews: link.observation?.snapshot.reviews.length ?? 0, observedAt: link.observation?.observedAt ?? null,
-              timeline: link.events.slice(-50).map(event => ({ kind: event.kind, at: event.occurredAt, actor: event.actor, ...event.detail })),
-            })),
-            commits: review.commits.slice(0, 20).map(commit => ({
-              repository: commit.repository, sha: commit.sha.slice(0, 12), branch: commit.branch, summary: commit.summary, author: commit.author, at: commit.committedAt,
-            })),
-            restrictedCommits: review.restrictedCommits,
-            decisions: review.decisions.filter(decision => decision.current).map(decision => ({ kind: decision.kind, by: decision.actor.name, reason: decision.reason })),
-          };
-        },
-      },
-      {
-        name: 'work_analyze',
-        contractVersion: CONTRACT_VERSION,
-        action: 'analyze_work',
-        scopes: [PROJECT_SCOPE, PERSONAL_SCOPE],
-        description: '统计一周的工作情况：各状态与优先级数量、逾期/风险/阻塞/待确认/长期未更新等计数、成员负载，并列出指定类别的前 20 项。项目范围统计当前项目（仅项目负责人），个人范围统计你负责管理的全部项目。',
-        inputSchema: analysisToolInputSchema,
-        available: async (actor, scope) => isScope(scope, 'work', 'project') ? projectAvailable(work, actor, scope, true) : isScope(scope, 'identity', 'personal'),
-        execute: async (context, input) => {
-          const parsed = analysisToolInputSchema.parse(input);
-          const project = isScope(context.scope, 'work', 'project') ? (await requireToolProject(work, context, true)).data.projectId : null;
-          const view = await work.queryAnalysis(context.actor, {
-            scope: project ? 'project' : 'managed', ...(project ? { projectId: project } : {}),
-            weekStart: parsed.weekStart, metric: parsed.metric ?? 'all', pageSize: 20,
-          });
-          await context.checkpoint();
-          return {
-            window: view.window, counts: view.counts, byStatus: view.byStatus, byProjectStatus: view.byProjectStatus, byPriority: view.byPriority,
-            projects: view.scope.projects.map(item => item.name), loads: view.loads.slice(0, 30), notes: view.rules.notes,
-            items: view.items.slice(0, 20), total: view.total,
-          };
-        },
-      },
-      {
-        name: 'work_list_milestones',
-        contractVersion: CONTRACT_VERSION,
-        action: 'list_project_milestones',
-        scopes: [PROJECT_SCOPE],
-        description: '读取当前固定项目的里程碑：截止日期、状态、关联工作项完成情况与风险（overdue 已逾期仍有未完成项，at_risk 七天内到期且完成不足八成）。',
-        inputSchema: emptyInputSchema,
-        available: (actor, scope) => projectAvailable(work, actor, scope, false),
-        execute: async context => {
-          const { data, authorization } = await requireToolProject(work, context, false);
-          const milestones = await work.listMilestones(context.actor, data.projectId);
-          await context.recordSources([projectSource(authorization.project, { manager: false })]);
-          await context.checkpoint();
-          return milestones;
-        },
-      },
-      {
-        name: 'work_flow_metrics',
-        contractVersion: CONTRACT_VERSION,
-        action: 'read_flow_metrics',
-        scopes: [PROJECT_SCOPE],
-        description: '读取当前固定项目最近几周的流动度量（来自状态历史）：各状态已离开工作的停留时间（中位数、85 分位）、仍在其中的数量与最久停留、进入次数与打回率、移交后的等待时间，每周完成数与周期时间。用于回答“哪里堵了”“哪个环节最慢”；状态历史开始前的工作计为未知，不要推测。时间单位为秒。',
-        inputSchema: flowMetricsToolInputSchema,
-        available: (actor, scope) => projectAvailable(work, actor, scope, false),
-        execute: async (context, input) => {
-          const { data, authorization } = await requireToolProject(work, context, false);
-          const metrics = await work.flowMetrics(context.actor, data.projectId, input as z.infer<typeof flowMetricsToolInputSchema>);
-          await context.recordSources([projectSource(authorization.project, { manager: false })]);
-          await context.checkpoint();
-          return metrics;
-        },
-      },
-      {
-        name: 'work_list_labels',
-        contractVersion: CONTRACT_VERSION,
-        action: 'list_project_labels',
-        scopes: [PROJECT_SCOPE],
-        description: '读取当前固定项目的标签库：每个标签的名称、颜色、说明、是否停用与使用数量，以及项目是否允许随手新增标签（freeLabels）。不允许时，给工作项加标签只能用库中启用的标签。',
-        inputSchema: emptyInputSchema,
-        available: (actor, scope) => projectAvailable(work, actor, scope, false),
-        execute: async context => {
-          const { data, authorization } = await requireToolProject(work, context, false);
-          const library = await work.getLabelLibrary(context.actor, data.projectId);
-          await context.recordSources([projectSource(authorization.project, { manager: false })]);
-          await context.checkpoint();
-          return library;
-        },
-      },
-      {
-        name: 'work_list_modules',
-        contractVersion: CONTRACT_VERSION,
-        action: 'list_project_modules',
-        scopes: [PROJECT_SCOPE],
-        description: '读取当前固定项目的模块：负责人、默认评审人、关联仓库路径与未完成工作项数。派单与指定评审人时优先参考模块负责人。',
-        inputSchema: emptyInputSchema,
-        available: (actor, scope) => projectAvailable(work, actor, scope, false),
-        execute: async context => {
-          const { data, authorization } = await requireToolProject(work, context, false);
-          const modules = await work.listModules(context.actor, data.projectId);
-          await context.recordSources([projectSource(authorization.project, { manager: false })]);
-          await context.checkpoint();
-          return modules;
-        },
-      },
-      {
-        name: 'work_list_capacity',
-        contractVersion: CONTRACT_VERSION,
-        action: 'list_project_capacity',
-        scopes: [PROJECT_SCOPE],
-        description: '读取指定周一开始的一周容量，最多返回 50 人；未知容量不能用于派单。',
-        inputSchema: capacityToolInputSchema,
-        available: (actor, scope) => projectAvailable(work, actor, scope, true),
-        execute: async (context, input) => {
-          const { data, authorization } = await requireToolProject(work, context, true);
-          const { weekStart } = input as z.infer<typeof capacityToolInputSchema>;
-          const capacity = await work.listCapacity(context.actor, data.projectId, weekStart);
-          await context.recordSources([projectSource(authorization.project, { manager: true })]);
-          await context.checkpoint();
-          return capacity.slice(0, MAX_READ_ITEMS);
-        },
-      },
+      // Hand-written: proposals have their own approval flow outside the command bus (saved with the run, approved
+      // later on the proposals page), and the tool serves two scopes with different inputs.
       {
         name: 'work_save_proposal',
         contractVersion: CONTRACT_VERSION,
@@ -1113,47 +275,6 @@ export function createWorkAgentContribution(runtime: Runtime, work: WorkService,
             created: true,
             status: proposal.status,
           };
-        },
-      },
-      {
-        name: 'work_list_assignment_projects',
-        contractVersion: CONTRACT_VERSION,
-        action: 'list_assignment_projects',
-        scopes: [TEAM_SCOPE],
-        description: '列出当前团队中本人实际拥有项目负责人权限的未归档项目；报告管理权限不会自动授予派工权限。',
-        inputSchema: emptyInputSchema,
-        available: (actor, scope) => assignmentAvailable(work, actor, scope),
-        execute: async context => {
-          const scope = requireReportsScope(context.scope);
-          await context.checkpoint();
-          const projects = (await work.listProjects(context.actor)).filter(project => (
-            !project.archived && project.teamId === scope.teamId && project.role === 'manager'
-          ));
-          await context.recordSources(projects.map(project => projectSource(project, { manager: true, writable: true })));
-          await context.checkpoint();
-          return projects;
-        },
-      },
-      {
-        name: 'work_get_assignment_context',
-        contractVersion: CONTRACT_VERSION,
-        action: 'read_assignment_context',
-        scopes: [TEAM_SCOPE],
-        description: '读取指定获权项目的真实任务、执行候选人和周容量；周起点必须是周一，不能仅根据报告推测空闲或技能。',
-        inputSchema: assignmentContextInputSchema,
-        available: (actor, scope) => assignmentAvailable(work, actor, scope),
-        execute: async (context, input) => {
-          const { projectId, weekStart } = input as z.infer<typeof assignmentContextInputSchema>;
-          const { authorization } = await requireAssignmentProject(work, context, projectId);
-          const [scenario, issues, candidates, capacity] = await Promise.all([
-            work.getScenario(context.actor, authorization.project.id),
-            work.listIssues(context.actor, authorization.project.id),
-            work.listProjectCandidates(context.actor, authorization.project.id, { duty: 'executor', weekStart }),
-            work.listCapacity(context.actor, authorization.project.id, weekStart),
-          ]);
-          await recordIssueResults(context, work, issues, { manager: true, writable: true });
-          await context.checkpoint();
-          return { projectId: authorization.project.id, scenario, issues, candidates, capacity };
         },
       },
     ],

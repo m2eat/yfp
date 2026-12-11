@@ -1,0 +1,4 @@
+-- F0.6: switchable stage gates. Existing projects keep them off (the default); projects created from now on get rows turning them on for review and done.
+ALTER TABLE "project_stage_settings" ADD COLUMN "gates" jsonb DEFAULT '{"childrenClosed":false,"linkedBugsClosed":false}'::jsonb NOT NULL;--> statement-breakpoint
+ALTER TABLE "project_stage_settings" ADD CONSTRAINT "project_stage_setting_gates" CHECK (jsonb_typeof("project_stage_settings"."gates"->'childrenClosed') = 'boolean' and jsonb_typeof("project_stage_settings"."gates"->'linkedBugsClosed') = 'boolean'
+    and "project_stage_settings"."gates" - array['childrenClosed','linkedBugsClosed'] = '{}'::jsonb);

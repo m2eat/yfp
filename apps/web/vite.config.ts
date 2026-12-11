@@ -49,6 +49,11 @@ export default defineConfig({
         target: 'http://127.0.0.1:3000',
         changeOrigin: true,
       },
+      // External Agents (F1.5): the MCP endpoint and OAuth discovery documents sit outside /api.
+      '^/(mcp|\\.well-known/oauth-.*)$': {
+        target: 'http://127.0.0.1:3000',
+        changeOrigin: true,
+      },
     },
   },
 });

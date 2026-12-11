@@ -43,7 +43,7 @@ import {
   projects,
   type Runtime,
 } from '@yfp/database';
-import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { DomainError } from './errors.js';
 import { hasOrganizationAdmin } from './grants.js';
@@ -199,6 +199,39 @@ export class AgentManagementService implements ManagementAnalysisSink, Managemen
       visible.push(this.actionView(row));
     }
     return visible;
+  }
+
+  /**
+   * The open decision items the person now owns, across the projects they manage, most severe first; for 我的工作.
+   * Items whose project or source the person may no longer see are left out, as in the project list.
+   */
+  async listMyActions(actor: Actor): Promise<DecisionItemView[]> {
+    const checking = this.requireWorkChecking();
+    const rows = await this.runtime.db.select().from(decisionItems).where(and(
+      eq(decisionItems.tenantId, actor.tenantId),
+      eq(decisionItems.ownerId, actor.personId),
+      isNull(decisionItems.closedAt),
+    )).orderBy(desc(decisionItems.severity), desc(decisionItems.updatedAt), asc(decisionItems.id)).limit(200);
+    const allowed = new Map<string, boolean>();
+    const visible: DecisionItemView[] = [];
+    for (const row of rows) {
+      if (!allowed.has(row.projectId)) {
+        allowed.set(row.projectId, await checking.requireProject(actor, row.projectId, false).then(() => true, error => {
+          if (error instanceof DomainError) return false;
+          throw error;
+        }));
+      }
+      if (!allowed.get(row.projectId)) continue;
+      try {
+        await checking.authorizeActionSource(actor, row);
+      } catch (error) {
+        if (error instanceof DomainError) continue;
+        throw error;
+      }
+      visible.push(this.actionView(row));
+    }
+    const severity = { critical: 0, high: 1, medium: 2, low: 3 } as const;
+    return visible.sort((left, right) => severity[left.severity] - severity[right.severity] || right.updatedAt.localeCompare(left.updatedAt));
   }
 
   async getAction(actor: Actor, id: string): Promise<DecisionItemDetailView> {
@@ -366,7 +399,7 @@ export class AgentManagementService implements ManagementAnalysisSink, Managemen
         case 'adopt_proposal': {
           const proposal = (await checking.actionProposals(actor, action, tx)).find(candidate => candidate.id === parsed.proposalId);
           if (!proposal || proposal.contentHash !== parsed.contentHash) {
-            throw new DomainError(409, 'DECISION_PROPOSAL_MISMATCH', '提案不属于当前事项的源任务，或内容哈希已变化');
+            throw new DomainError(409, 'DECISION_PROPOSAL_MISMATCH', '提案不属于当前事项的源工作项，或内容哈希已变化');
           }
           if (proposal.status === 'rejected') {
             throw new DomainError(409, 'DECISION_PROPOSAL_REJECTED', '已退回的提案不能作为处置结果');

@@ -284,6 +284,21 @@ export class CollaborationService {
           personIds: recipients.map(recipient => recipient.id),
         });
       }
+      // Watchers of the resource who were not told above hear of the comment as watchers; without a writer nobody does.
+      const told = new Set([actor.personId, ...recipients.map(recipient => recipient.id)]);
+      const watchers = this.notificationEventWriter
+        ? (await this.resourceOwners.watchers(actor, thread.resource, tx)).filter(personId => !told.has(personId)) : [];
+      if (watchers.length > 0) {
+        const label = await this.resourceOwners.read(actor, thread.resource, tx).then(view => view.label, () => '');
+        await this.notificationEventWriter!.enqueueEvent(tx, {
+          actor,
+          source: (await this.prepareNotificationSource(actor, { owner: 'collaboration', type: 'comment', contractVersion: 1, id: comment.id }, tx)).source,
+          eventKey: `thread-comment-watch:${comment.id}`,
+          kind: 'issue_watch_comment',
+          message: `${author.name} 在你关注的「${label}」下发布了${parent ? '回复' : '评论'}`.slice(0, 1000),
+          personIds: watchers,
+        });
+      }
       return this.commentView({ comment, author });
     });
     await this.resourceOwners.changed(actor, resource, `thread-comment:${published.id}:${published.revision}`);

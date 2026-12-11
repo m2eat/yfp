@@ -10,6 +10,7 @@ export const accessCapabilitySchema = z.enum([
   'automation.create',
   'data.export',
   'audit.read',
+  'code.repository.connect',
 ]);
 export type AccessCapability = z.infer<typeof accessCapabilitySchema>;
 
@@ -19,6 +20,10 @@ export const accessCapabilityLabels: Record<AccessCapability, { name: string; de
   'automation.create': { name: '创建自动化', description: '可创建定时或事件触发的自动化与 Agent 任务，以本人身份运行。' },
   'data.export': { name: '导出数据', description: '可按自身权限范围导出工作项、周报与工时。' },
   'audit.read': { name: '查看审计记录', description: '可检索组织内的操作与 Agent 执行记录。' },
+  'code.repository.connect': {
+    name: '连接组织仓库',
+    description: '在自己管理的项目中，可从共享了组织令牌的代码平台实例上直接选择仓库连接，无需组织管理员事先分配；连接时自动记为分配，组织管理员可在「仓库与项目」中查看和收回。',
+  },
 };
 
 /**
@@ -69,7 +74,8 @@ export type AccessRoleUpdateInput = z.input<typeof accessRoleUpdateInputSchema>;
 
 export const agentRiskLevelSchema = z.enum(['read', 'direct', 'confirm']);
 export const agentScopeKindSchema = z.enum(['personal', 'project', 'team']);
-export const agentChannelSchema = z.enum(['web', 'feishu']);
+/** `mcp`: external Agents connected through the MCP server with the person's token (F1.5). */
+export const agentChannelSchema = z.enum(['web', 'feishu', 'mcp']);
 /** Tool areas; a tool's name starts with its area (`work_…`, `reports_…`). */
 export const agentToolDomainSchema = z.enum(['identity', 'work', 'reports', 'management', 'feishu', 'agent']);
 export type AgentRiskLevel = z.infer<typeof agentRiskLevelSchema>;
@@ -92,7 +98,7 @@ export const agentPolicyInputSchema = z.object({
   scopes: z.array(agentScopeKindSchema).min(1).max(3),
   toolDomains: z.array(agentToolDomainSchema).max(10),
   maxRisk: agentRiskLevelSchema,
-  channels: z.array(agentChannelSchema).max(2),
+  channels: z.array(agentChannelSchema).max(3),
   allowAutomation: z.boolean(),
 }).strict();
 export type AgentPolicyInput = z.input<typeof agentPolicyInputSchema>;

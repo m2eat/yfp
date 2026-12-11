@@ -12,6 +12,12 @@ import {
   Req,
 } from '@nestjs/common';
 import {
+  viewDeleteInputSchema,
+  viewListQuerySchema,
+  viewPinInputSchema,
+  viewRunInputSchema,
+  viewSaveInputSchema,
+  viewUpdateInputSchema,
   approveInputSchema,
   milestoneInputSchema,
   projectCandidatesQuerySchema,
@@ -39,17 +45,23 @@ import {
   intakeInputSchema,
   intakeRejectInputSchema,
   issueInputSchema,
+  issueBatchInputSchema,
   issueRoleSchema,
   issueKindSchema,
   issueSeveritySchema,
   claimIssueInputSchema,
   sendBackIssueInputSchema,
+  transitionCheckQuerySchema,
   projectRoleUpdateInputSchema,
   projectKindUpdateInputSchema,
   projectStatusRuleDeleteInputSchema,
   projectHandlerRuleInputSchema,
   projectHandlerRuleUpdateInputSchema,
   projectStatusRuleInputSchema,
+  deliverableSlotCreateInputSchema,
+  deliverableSlotDeleteInputSchema,
+  deliverableSlotReorderInputSchema,
+  deliverableSlotUpdateInputSchema,
   projectStatusRuleReorderInputSchema,
   projectStatusRuleUpdateInputSchema,
   projectLabelCreateInputSchema,
@@ -60,12 +72,17 @@ import {
   projectSeverityUpdateInputSchema,
   issueQuerySchema,
   issueUpdateInputSchema,
+  personalWorkBucketsQuerySchema,
   personalWorkQuerySchema,
   personalWorkSummaryQuerySchema,
   projectWorkSummariesQuerySchema,
   personInputSchema,
   proposalInputSchema,
   reopenInputSchema,
+  issueCopyInputSchema,
+  issueFreezeInputSchema,
+  issueNudgeInputSchema,
+  issueUnfreezeInputSchema,
   responseInputSchema,
   returnInputSchema,
   transitionInputSchema,
@@ -75,12 +92,14 @@ import {
   workScenarioUpdateInputSchema,
   issueWorkflowMigrationInputSchema,
   simpleIssueAssignmentInputSchema,
+  setIssueParentInputSchema,
   workAnalysisQuerySchema,
   planBaselineScopeSchema,
   planBaselinePreviewInputSchema,
   planBaselineApproveInputSchema,
   planBaselineCompareQuerySchema,
   codeVersionSchema,
+  codeCheckCandidatesSchema,
   createCodeConnectionSchema,
   decideCodeReviewSchema,
   linkCodePullSchema,
@@ -89,6 +108,7 @@ import {
 } from '@yfp/contracts';
 import { AuthService } from '@yfp/backend/auth';
 import { WorkService } from '@yfp/backend/work';
+import { ViewService } from '@yfp/backend/views';
 import { z } from 'zod';
 import { CodeWebhookService } from '@yfp/backend/code-webhooks';
 import { CommandBus } from '@yfp/backend/commands';
@@ -109,6 +129,15 @@ const ISSUE_QUERY_KEYS: Record<string, true> = {
   label: true,
   priority: true,
   search: true,
+  parentId: true,
+  hasChildren: true,
+  creatorId: true,
+  moduleId: true,
+  milestoneId: true,
+  dateField: true,
+  dateFrom: true,
+  dateTo: true,
+  nested: true,
   schedule: true,
   sort: true,
   windowStart: true,
@@ -131,6 +160,14 @@ const WORK_SUMMARY_QUERY_KEYS: Record<string, true> = {
   label: true,
   priority: true,
   search: true,
+  parentId: true,
+  hasChildren: true,
+  creatorId: true,
+  moduleId: true,
+  milestoneId: true,
+  dateField: true,
+  dateFrom: true,
+  dateTo: true,
 };
 const PROJECT_WORK_SUMMARIES_QUERY_KEYS: Record<string, true> = { projectIds: true };
 
@@ -172,6 +209,14 @@ function baseIssueQueryInput(query: Record<string, unknown>) {
     label: query.label,
     priority: query.priority,
     search: query.search,
+    parentId: query.parentId,
+    hasChildren: query.hasChildren === undefined ? undefined : query.hasChildren === 'true',
+    creatorId: query.creatorId,
+    moduleId: query.moduleId,
+    milestoneId: query.milestoneId,
+    dateField: query.dateField,
+    dateFrom: query.dateFrom,
+    dateTo: query.dateTo,
   };
 }
 
@@ -181,6 +226,7 @@ function parseIssueQuery(query: Record<string, unknown>) {
     ...baseIssueQueryInput(query),
     schedule: query.schedule,
     sort: query.sort,
+    nested: query.nested === undefined ? undefined : query.nested === 'true',
     windowStart: query.windowStart,
     windowEnd: query.windowEnd,
     page: query.page === undefined ? undefined : Number(query.page),
@@ -225,6 +271,17 @@ function parsePersonalWorkQuery(query: Record<string, unknown>) {
     sort: scalarQueryValue(query, 'sort'),
     page: page === undefined ? undefined : Number(page),
     pageSize: pageSize === undefined ? undefined : Number(pageSize),
+  });
+}
+
+function parsePersonalWorkBucketsQuery(query: Record<string, unknown>) {
+  requireAllowedQueryKeys(query, { projectId: true, search: true, bucket: true, limit: true });
+  const limit = scalarQueryValue(query, 'limit');
+  return personalWorkBucketsQuerySchema.parse({
+    projectId: scalarQueryValue(query, 'projectId'),
+    search: scalarQueryValue(query, 'search'),
+    bucket: scalarQueryValue(query, 'bucket'),
+    limit: limit === undefined ? undefined : Number(limit),
   });
 }
 
@@ -295,6 +352,8 @@ function parsePlanBaselineComparison(query: Record<string, unknown>) {
   });
 }
 
+const viewIdSchema = z.string().min(1).max(80);
+
 @Controller()
 export class WorkController {
   constructor(
@@ -302,7 +361,47 @@ export class WorkController {
     private readonly work: WorkService,
     private readonly commands: CommandBus,
     private readonly codeWebhooks: CodeWebhookService,
+    private readonly views: ViewService,
   ) {}
+
+  @Get('views')
+  listViews(@Req() request: Request, @Query() query: Record<string, unknown>) {
+    requireAllowedQueryKeys(query, { projectId: true });
+    return this.views.list(this.auth.requireActor(request), viewListQuerySchema.parse({ projectId: scalarQueryValue(query, 'projectId') }));
+  }
+
+  @Post('views/run')
+  @HttpCode(200)
+  runView(@Req() request: Request, @Body() body: unknown) {
+    return this.views.run(this.auth.requireActor(request), viewRunInputSchema.parse(body));
+  }
+
+  @Get('views/:viewId')
+  getView(@Req() request: Request, @Param('viewId') viewId: unknown) {
+    return this.views.get(this.auth.requireActor(request), viewIdSchema.parse(viewId));
+  }
+
+  @Post('views')
+  saveView(@Req() request: Request, @Body() body: unknown) {
+    return this.uiCommand(request, 'views.save', { view: viewSaveInputSchema.parse(body) });
+  }
+
+  @Put('views/:viewId')
+  updateView(@Req() request: Request, @Param('viewId') viewId: unknown, @Body() body: unknown) {
+    return this.uiCommand(request, 'views.update', { viewId: idSchema.parse(viewId), changes: viewUpdateInputSchema.parse(body) });
+  }
+
+  @Post('views/:viewId/pin')
+  @HttpCode(200)
+  pinView(@Req() request: Request, @Param('viewId') viewId: unknown, @Body() body: unknown) {
+    return this.uiCommand(request, 'views.pin', { viewId: idSchema.parse(viewId), pin: viewPinInputSchema.parse(body) });
+  }
+
+  @Post('views/:viewId/delete')
+  @HttpCode(200)
+  deleteView(@Req() request: Request, @Param('viewId') viewId: unknown, @Body() body: unknown) {
+    return this.uiCommand(request, 'views.delete', { viewId: idSchema.parse(viewId), delete: viewDeleteInputSchema.parse(body) });
+  }
 
   private async uiCommand<T>(request: Request, name: string, input: unknown): Promise<T> {
     return this.command(request, name, async actor => (await this.commands.execute<T>(actor, name, input, { kind: 'ui' })).result);
@@ -373,6 +472,11 @@ export class WorkController {
   @Get('projects/:projectId/labels')
   listLabels(@Req() request: Request, @Param('projectId') projectId: unknown) {
     return this.work.listLabels(this.auth.requireActor(request), idSchema.parse(projectId));
+  }
+
+  @Get('projects/:projectId/overview')
+  overview(@Req() request: Request, @Param('projectId') projectId: unknown) {
+    return this.work.projectOverview(this.auth.requireActor(request), idSchema.parse(projectId));
   }
 
   @Get('projects/:projectId/flow')
@@ -515,6 +619,32 @@ export class WorkController {
       this.work.deleteStatusRule(actor, idSchema.parse(projectId), idSchema.parse(ruleId), projectStatusRuleDeleteInputSchema.parse(body)));
   }
 
+  @Post('projects/:projectId/workflow/deliverable-slots')
+  createDeliverableSlot(@Req() request: Request, @Param('projectId') projectId: unknown, @Body() body: unknown) {
+    return this.uiCommand(request, 'work.create_deliverable_slot', { projectId: idSchema.parse(projectId), slot: deliverableSlotCreateInputSchema.parse(body) });
+  }
+
+  @Post('projects/:projectId/workflow/deliverable-slots/reorder')
+  @HttpCode(200)
+  reorderDeliverableSlots(@Req() request: Request, @Param('projectId') projectId: unknown, @Body() body: unknown) {
+    return this.uiCommand(request, 'work.reorder_deliverable_slots', { projectId: idSchema.parse(projectId), order: deliverableSlotReorderInputSchema.parse(body) });
+  }
+
+  @Put('projects/:projectId/workflow/deliverable-slots/:slotId')
+  updateDeliverableSlot(@Req() request: Request, @Param('projectId') projectId: unknown, @Param('slotId') slotId: unknown, @Body() body: unknown) {
+    return this.uiCommand(request, 'work.update_deliverable_slot', {
+      projectId: idSchema.parse(projectId), slotId: idSchema.parse(slotId), changes: deliverableSlotUpdateInputSchema.parse(body),
+    });
+  }
+
+  @Post('projects/:projectId/workflow/deliverable-slots/:slotId/delete')
+  @HttpCode(200)
+  deleteDeliverableSlot(@Req() request: Request, @Param('projectId') projectId: unknown, @Param('slotId') slotId: unknown, @Body() body: unknown) {
+    return this.uiCommand(request, 'work.delete_deliverable_slot', {
+      projectId: idSchema.parse(projectId), slotId: idSchema.parse(slotId), delete: deliverableSlotDeleteInputSchema.parse(body),
+    });
+  }
+
   @Put('projects/:projectId/workflow/severities/:level')
   updateSeverityLevel(@Req() request: Request, @Param('projectId') projectId: unknown, @Param('level') level: unknown, @Body() body: unknown) {
     return this.command(request, 'work.updateSeverityLevel', actor =>
@@ -607,6 +737,11 @@ export class WorkController {
     return this.work.queryPersonalWork(this.auth.requireActor(request), parsePersonalWorkQuery(query));
   }
 
+  @Get('me/work/buckets')
+  personalWorkBuckets(@Req() request: Request, @Query() query: Record<string, unknown>) {
+    return this.work.personalWorkBuckets(this.auth.requireActor(request), parsePersonalWorkBucketsQuery(query));
+  }
+
   @Get('me/work/summary')
   summarizePersonalWork(@Req() request: Request, @Query() query: Record<string, unknown>) {
     return this.work.summarizePersonalWork(this.auth.requireActor(request), parsePersonalWorkSummaryQuery(query));
@@ -636,6 +771,27 @@ export class WorkController {
   @Get('projects/:projectId/code-connections')
   listCodeConnections(@Req() request: Request, @Param('projectId') projectId: unknown) {
     return this.work.listCodeConnections(this.auth.requireActor(request), idSchema.parse(projectId));
+  }
+
+  /** A read: resolves code platform addresses (repositories, PRs, commits) into cards. */
+  @Post('code-links/previews')
+  previewCodeLinks(@Req() request: Request, @Body() body: unknown) {
+    return this.work.previewCodeLinks(this.auth.requireActor(request), body);
+  }
+
+  @Get('projects/:projectId/code-connections/instances/:instanceId/repositories')
+  listProjectCodeRepositories(
+    @Req() request: Request, @Param('projectId') projectId: unknown, @Param('instanceId') instanceId: unknown, @Query('q') search: unknown,
+  ) {
+    return this.work.listProjectCodeRepositories(
+      this.auth.requireActor(request), idSchema.parse(projectId), idSchema.parse(instanceId), typeof search === 'string' ? search : '',
+    );
+  }
+
+  /** A read, sent as POST because it may carry the token a new connection will use. */
+  @Post('projects/:projectId/code-connections/check-candidates')
+  listCodeCheckCandidates(@Req() request: Request, @Param('projectId') projectId: unknown, @Body() body: unknown) {
+    return this.work.listCodeCheckCandidates(this.auth.requireActor(request), idSchema.parse(projectId), codeCheckCandidatesSchema.parse(body));
   }
 
   @Post('projects/:projectId/code-connections')
@@ -754,9 +910,41 @@ export class WorkController {
       actor, idSchema.parse(issueId), decideCodeReviewSchema.parse(body),
     ));
   }
+  @Post('issues/batch')
+  @HttpCode(200)
+  batchUpdateIssues(@Req() request: Request, @Body() body: unknown) {
+    return this.uiCommand(request, 'work.batch_update_issues', issueBatchInputSchema.parse(body));
+  }
+
   @Get('issues/:issueId')
   getIssue(@Req() request: Request, @Param('issueId') issueId: unknown) {
     return this.work.getIssue(this.auth.requireActor(request), idSchema.parse(issueId));
+  }
+
+  @Get('issues/:issueId/timeline')
+  getIssueTimeline(@Req() request: Request, @Param('issueId') issueId: unknown) {
+    return this.work.getIssueTimeline(this.auth.requireActor(request), idSchema.parse(issueId));
+  }
+
+  @Get('issues/:issueId/deliverables')
+  getIssueDeliverables(@Req() request: Request, @Param('issueId') issueId: unknown) {
+    return this.work.getIssueDeliverables(this.auth.requireActor(request), idSchema.parse(issueId));
+  }
+
+  @Get('issues/:issueId/activity')
+  getIssueActivity(@Req() request: Request, @Param('issueId') issueId: unknown) {
+    return this.work.getIssueActivity(this.auth.requireActor(request), idSchema.parse(issueId));
+  }
+
+  @Get('issues/:issueId/children')
+  listIssueChildren(@Req() request: Request, @Param('issueId') issueId: unknown) {
+    return this.work.listChildren(this.auth.requireActor(request), idSchema.parse(issueId));
+  }
+
+  @Post('issues/:issueId/parent')
+  @HttpCode(200)
+  setIssueParent(@Req() request: Request, @Param('issueId') issueId: unknown, @Body() body: unknown) {
+    return this.uiCommand(request, 'work.set_parent', { issueId: idSchema.parse(issueId), parent: setIssueParentInputSchema.parse(body) });
   }
 
   @Get('issues/:issueId/versions')
@@ -789,6 +977,13 @@ export class WorkController {
   @Get('issues/:issueId/transitions')
   listTransitions(@Req() request: Request, @Param('issueId') issueId: unknown) {
     return this.work.listTransitions(this.auth.requireActor(request), idSchema.parse(issueId));
+  }
+
+  @Get('issues/:issueId/transition-check')
+  checkTransition(@Req() request: Request, @Param('issueId') issueId: unknown, @Query('status') status: unknown, @Query('statusId') statusId: unknown) {
+    return this.work.checkIssueTransition(this.auth.requireActor(request), idSchema.parse(issueId), transitionCheckQuerySchema.parse({
+      ...(status === undefined || status === '' ? {} : { status }), ...(statusId === undefined || statusId === '' ? {} : { statusId }),
+    }));
   }
 
   @Post('issues/:issueId/claim')
@@ -828,7 +1023,46 @@ export class WorkController {
 
   @Post('issues/:issueId/reopen')
   reopenIssue(@Req() request: Request, @Param('issueId') issueId: unknown, @Body() body: unknown) {
-    return this.command(request, 'work.reopenIssue', actor => this.work.reopenIssue(actor, idSchema.parse(issueId), reopenInputSchema.parse(body)));
+    return this.uiCommand(request, 'work.reopen_issue', { issueId: idSchema.parse(issueId), reopen: reopenInputSchema.parse(body) });
+  }
+
+  @Post('issues/:issueId/freeze')
+  @HttpCode(200)
+  freezeIssue(@Req() request: Request, @Param('issueId') issueId: unknown, @Body() body: unknown) {
+    return this.uiCommand(request, 'work.freeze_issue', { issueId: idSchema.parse(issueId), freeze: issueFreezeInputSchema.parse(body) });
+  }
+
+  @Post('issues/:issueId/unfreeze')
+  @HttpCode(200)
+  unfreezeIssue(@Req() request: Request, @Param('issueId') issueId: unknown, @Body() body: unknown) {
+    return this.uiCommand(request, 'work.unfreeze_issue', { issueId: idSchema.parse(issueId), unfreeze: issueUnfreezeInputSchema.parse(body) });
+  }
+
+  @Post('issues/:issueId/copy')
+  copyIssue(@Req() request: Request, @Param('issueId') issueId: unknown, @Body() body: unknown) {
+    return this.uiCommand(request, 'work.copy_issue', { issueId: idSchema.parse(issueId), copy: issueCopyInputSchema.parse(body ?? {}) });
+  }
+
+  @Get('issues/:issueId/watch')
+  getIssueWatch(@Req() request: Request, @Param('issueId') issueId: unknown) {
+    return this.work.getIssueWatch(this.auth.requireActor(request), idSchema.parse(issueId));
+  }
+
+  @Put('issues/:issueId/watch')
+  setIssueWatch(@Req() request: Request, @Param('issueId') issueId: unknown, @Body() body: unknown) {
+    const { watching } = z.object({ watching: z.boolean() }).strict().parse(body);
+    return this.uiCommand(request, watching ? 'work.watch_issue' : 'work.unwatch_issue', { issueId: idSchema.parse(issueId) });
+  }
+
+  @Get('issues/:issueId/nudge')
+  nudgeStatus(@Req() request: Request, @Param('issueId') issueId: unknown) {
+    return this.work.nudgeStatus(this.auth.requireActor(request), idSchema.parse(issueId));
+  }
+
+  @Post('issues/:issueId/nudge')
+  @HttpCode(200)
+  nudgeHandler(@Req() request: Request, @Param('issueId') issueId: unknown, @Body() body: unknown) {
+    return this.uiCommand(request, 'work.nudge_handler', { issueId: idSchema.parse(issueId), nudge: issueNudgeInputSchema.parse(body ?? {}) });
   }
 
   @Get('issues/:issueId/commitments')

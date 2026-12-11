@@ -10,3 +10,9 @@
 .agent-home__attention-agent { background: var(--semi-color-primary-light-default); color: var(--semi-color-primary); }
 .agent-home__attention-clear { color: var(--semi-color-text-2); }
 .agent-home__attention strong { font-variant-numeric: tabular-nums; }
+.agent-home__scope { display: flex; align-items: center; gap: 8px; margin-left: auto; color: var(--semi-color-text-2); font-size: 12px; }
+.agent-home__scope .semi-select { width: 200px; }
+@media (max-width: 640px) {
+  .agent-home__scope { width: 100%; margin-left: 0; }
+  .agent-home__scope .semi-select { flex: 1; width: auto; }
+}

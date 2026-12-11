@@ -87,7 +87,7 @@ function OrganizationRoleDialog({ overview, onAuthorizationChanged }: {
     <Button onClick={() => { setFormError(null); setSearch(""); setPage(1); setOpen(true); }} theme="solid">管理组织管理员</Button>
     <Modal bodyStyle={modalBodyStyle} centered closable={!command.isPending} footer={null} maskClosable={!command.isPending} onCancel={() => { if (!command.isPending) setOpen(false); }} title="管理组织管理员" visible={open} width={compactModalWidth}>
       <div className="authorization-dialog">
-        <p>仅在此处授予或撤销组织后台管理资格；选择标注「已配置组织管理员」的人员将撤销，其他在职人员将授予。组织管理员不会自动获得项目任务、团队报告或任何业务内容的阅读权限。</p>
+        <p>仅在此处授予或撤销组织后台管理资格；选择标注「已配置组织管理员」的人员将撤销，其他在职人员将授予。组织管理员不会自动获得项目工作项、团队报告或任何业务内容的阅读权限。</p>
         <Input aria-label="搜索组织成员" disabled={command.isPending} onChange={value => { setSearch(value); setPage(1); setFormError(null); }} placeholder="按姓名、职位或技能搜索" showClear value={search} />
         {directory.isError ? <Banner bordered description={commandError(directory.error, "无法读取人员目录")} fullMode={false} title="无法选择人员" type="danger" /> : null}
         {directory.isPending || directory.isFetching ? <p className="authorization-dialog__state">正在加载组织成员…</p> : <Form<OrganizationRoleValues> autoScrollToError initValues={{ personId: undefined }} key={`${page}:${search}:${overview.authorizationVersion}:${open ? "open" : "closed"}`} onSubmit={submit} onSubmitFail={focusFirstInvalidField}>
@@ -214,7 +214,7 @@ export function AuthorizationSettings() {
     <header className="administration-surface__header">
       <div className="administration-surface__heading">
         <h2 id="authorization-title">角色与授权</h2>
-        <p>先核对人员实际拥有的业务范围；组织管理员只能管理后台，不自动获得项目、任务或报告内容读取权限。</p>
+        <p>先核对人员实际拥有的业务范围；组织管理员只能管理后台，不自动获得项目、工作项或报告内容读取权限。</p>
       </div>
       <div className="administration-surface__header-actions"><Tag color="blue" type="light">授权版本 {overview.authorizationVersion}</Tag><OrganizationRoleDialog onAuthorizationChanged={authorizationChanged} overview={overview} /></div>
     </header>

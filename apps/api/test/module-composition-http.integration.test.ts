@@ -211,7 +211,10 @@ describe('module-composed HTTP boundary', () => {
       expect(granted.status).toBe(200);
       const grantedVersion = (await granted.json()).authorizationVersion;
       expect(grantedVersion).toBeGreaterThan(before.authorizationVersion);
-      expect((await fetch(`${origin}/api/v1/projects/${manager.projectId}/issues`, { headers: readerHeaders })).status).toBe(403);
+      // A member reads all of the project's work.
+      const listed = await fetch(`${origin}/api/v1/projects/${manager.projectId}/issues`, { headers: readerHeaders });
+      expect(listed.status).toBe(200);
+      await expect(listed.json()).resolves.toMatchObject({ items: [expect.objectContaining({ id: manager.issueId })] });
       const body = await fetch(`${origin}/api/v1/issues/${manager.issueId}`, { headers: readerHeaders });
       expect(body.status).toBe(200);
       await expect(body.json()).resolves.toMatchObject({ id: manager.issueId, title: '真实装配可查询工作项' });

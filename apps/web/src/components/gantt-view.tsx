@@ -5,6 +5,7 @@ import { IconCalendarClock, IconChevronDown, IconChevronUp, IconLink } from "@do
 import { formatDate } from "@/lib/format";
 import type { WorkItem, WorkQueryResult, WorkStatus } from "@/lib/work-api";
 import type { GanttScale } from "@/lib/work-query";
+import type { MilestoneView } from "@yfp/contracts";
 
 const DAY_MS = 86_400_000;
 const statusLabels: Record<WorkStatus, string> = {
@@ -58,7 +59,30 @@ function ScheduleBar({ item, start, totalDays, onOpenDetail }: {
   return <Button aria-label={`打开 ${item.title}`} title={`${item.title} · ${formatDate(item.plannedStart)} — ${formatDate(item.plannedEnd)}`} className="work-gantt__bar" onClick={() => onOpenDetail(item.id)} style={{ background: barColor(item), left: `${startOffset / totalDays * 100}%`, width: `${duration / totalDays * 100}%` }} theme="borderless">{item.title}</Button>;
 }
 
-export function GanttView({ scheduled, scheduledPage, unscheduled, unscheduledPage, window, scale, earliestPlannedStart, canSchedule, onWindowChange, onToday, onScheduledPageChange, onUnscheduledPageChange, onOpenDetail, onSchedule }: {
+const milestoneToneLabels = { on_track: "正常", at_risk: "有风险", overdue: "已逾期", closed: "已关闭", done: "已达成", cancelled: "已取消" } as const;
+
+/** Today line and milestone due-date lines over the timeline; milestones outside the window are left out. */
+function TimelineMarkers({ start, totalDays, milestones }: { start: Date; totalDays: number; milestones: MilestoneView[] }) {
+  const at = (date: Date) => dayDistance(start, date);
+  const left = (offset: number) => `${(offset + 0.5) / totalDays * 100}%`;
+  const today = at(localDate(dateString(new Date())));
+  const visible = milestones
+    .filter(milestone => milestone.status !== "cancelled")
+    .map(milestone => ({ milestone, offset: at(localDate(milestone.dueDate)) }))
+    .filter(({ offset }) => offset >= 0 && offset < totalDays);
+  return <div className="work-gantt__markers">
+    {today >= 0 && today < totalDays ? <span className="work-gantt__today" style={{ left: left(today) }} title="今天" /> : null}
+    {visible.map(({ milestone, offset }) => {
+      const tone = milestone.status === "open" ? milestone.risk : milestone.status;
+      const progress = milestone.totalIssues ? ` · 完成 ${Math.round(milestone.doneIssues / milestone.totalIssues * 100)}%` : "";
+      return <span className={`work-gantt__milestone work-gantt__milestone--${tone}`} key={milestone.id} style={{ left: left(offset) }}>
+        <span className="work-gantt__milestone-flag" title={`里程碑 ${milestone.name} · ${formatDate(milestone.dueDate)} · ${milestoneToneLabels[tone]}${progress}`}><i aria-hidden="true" />{milestone.name}</span>
+      </span>;
+    })}
+  </div>;
+}
+
+export function GanttView({ milestones = [], scheduled, scheduledPage, unscheduled, unscheduledPage, window, scale, earliestPlannedStart, canSchedule, onWindowChange, onToday, onScheduledPageChange, onUnscheduledPageChange, onOpenDetail, onSchedule }: {
   scheduled: WorkQueryResult;
   scheduledPage: number;
   unscheduled: WorkQueryResult;
@@ -73,6 +97,7 @@ export function GanttView({ scheduled, scheduledPage, unscheduled, unscheduledPa
   onUnscheduledPageChange: (page: number) => void;
   onOpenDetail: (id: string) => void;
   onSchedule: (item: WorkItem) => void;
+  milestones?: MilestoneView[];
 }) {
   const [unplannedOpen, setUnplannedOpen] = useState(true);
   const rangeStart = localDate(window.start);
@@ -103,9 +128,9 @@ export function GanttView({ scheduled, scheduledPage, unscheduled, unscheduledPa
         <div className="work-gantt-controls__scale" aria-label="时间轴刻度"><Button aria-pressed={scale === "week"} onClick={() => changeScale("week")} size="small" theme={scale === "week" ? "light" : "borderless"}>周</Button><Button aria-pressed={scale === "month"} onClick={() => changeScale("month")} size="small" theme={scale === "month" ? "light" : "borderless"}>月</Button></div>
       </div>
     </div>
-    {scheduled.items.length ? <div className="work-gantt" role="region" aria-label="已排期需求，可上下滚动需求、横向滚动时间轴" tabIndex={0}>
+    {scheduled.items.length ? <div className="work-gantt" role="region" aria-label="已排期工作项，可上下滚动工作项、横向滚动时间轴" tabIndex={0}>
       <div className="work-gantt__labels">
-        <div className="work-gantt__heading">需求 / 负责人</div>
+        <div className="work-gantt__heading">工作项 / 负责人</div>
         {scheduled.items.map(item => <div className="work-gantt__row work-gantt__label" key={item.id}>
           <Button title={item.title} onClick={() => onOpenDetail(item.id)} theme="borderless">{item.title}</Button>
           <span className="work-gantt__subline">{item.assignee?.name ?? "未分配"} · {item.blockedReason ? "阻塞" : item.statusName}</span>
@@ -113,14 +138,15 @@ export function GanttView({ scheduled, scheduledPage, unscheduled, unscheduledPa
       </div>
       <div className="work-gantt__timeline" style={{ minWidth: totalDays * 44 }}>
         <div className="work-gantt__day-columns" aria-hidden="true" style={{ gridTemplateColumns: `repeat(${totalDays}, minmax(0, 1fr))` }}>{days.map(day => <span className={day.getDay() === 0 || day.getDay() === 6 ? "work-gantt__day--weekend" : undefined} key={dateString(day)} />)}</div>
+        <TimelineMarkers milestones={milestones} start={rangeStart} totalDays={totalDays} />
         <div className="work-gantt__heading work-gantt__dates" style={{ gridTemplateColumns: `repeat(${totalDays}, minmax(0, 1fr))` }}>{days.map(day => <span className={day.getDay() === 0 || day.getDay() === 6 ? "work-gantt__date--weekend" : undefined} key={dateString(day)}><strong>{day.getMonth() + 1}/{day.getDate()}</strong><small>周{"日一二三四五六"[day.getDay()]}</small></span>)}</div>
         {scheduled.items.map(item => <div className="work-gantt__row work-gantt__bar-row" key={item.id}><ScheduleBar item={item} onOpenDetail={onOpenDetail} start={rangeStart} totalDays={totalDays} />{item.dependencySummaries.length ? <span className="work-gantt__dependency" title={`依赖 ${item.dependencySummaries.length} 项`}><IconLink /> {item.dependencySummaries.length}</span> : null}</div>)}
       </div>
-    </div> : <div className="work-empty">{earliestPlannedStart ? <div className="flex flex-col items-center gap-3"><span>当前窗口没有已排期需求。</span><Button onClick={() => { const earliest = localDate(earliestPlannedStart); const end = new Date(earliest); end.setDate(end.getDate() + (scale === "month" ? 30 : 13)); onWindowChange(dateString(earliest), dateString(end), scale); }} theme="outline">定位首个排期</Button></div> : "当前筛选范围没有已排期需求。"}</div>}
+    </div> : <div className="work-empty">{earliestPlannedStart ? <div className="flex flex-col items-center gap-3"><span>当前窗口没有已排期工作项。</span><Button onClick={() => { const earliest = localDate(earliestPlannedStart); const end = new Date(earliest); end.setDate(end.getDate() + (scale === "month" ? 30 : 13)); onWindowChange(dateString(earliest), dateString(end), scale); }} theme="outline">定位首个排期</Button></div> : "当前筛选范围没有已排期工作项。"}</div>}
     {scheduled.total > 50 ? <Pagination currentPage={scheduledPage} onPageChange={onScheduledPageChange} pageSize={50} showQuickJumper showTotal total={scheduled.total} /> : null}
-    <section className="work-gantt__unplanned" aria-label="未排期需求">
-      <header><div><strong>待安排 <span>{unscheduled.total}</span></strong><span>尚未设置起止日期的需求</span></div><Button aria-expanded={unplannedOpen} icon={unplannedOpen ? <IconChevronUp /> : <IconChevronDown />} onClick={() => setUnplannedOpen(open => !open)} size="small" theme="borderless">{unplannedOpen ? "收起" : "展开"}</Button></header>
-      {unplannedOpen ? <>{unscheduled.items.length ? <div className="work-gantt__unplanned-list">{unscheduled.items.map(item => <div className="work-gantt__unplanned-item" key={item.id}><div><Button onClick={() => onOpenDetail(item.id)} theme="borderless">{item.title}</Button><p>{item.assignee?.name ?? "未分配"} · {item.workflow.preset === "strict" ? item.estimateHours === null ? "缺少估算" : `${item.estimateHours} 小时` : "简洁协作"} · {item.dependencySummaries.length ? `依赖 ${item.dependencySummaries.length} 项` : "无依赖"}</p></div>{canSchedule && item.workflow.preset === "strict" ? <Button icon={<IconCalendarClock />} onClick={() => onSchedule(item)} size="small" theme="outline">安排</Button> : null}</div>)}</div> : <p>当前筛选范围内没有未排期需求。</p>}{unscheduled.total > 50 ? <Pagination currentPage={unscheduledPage} onPageChange={onUnscheduledPageChange} pageSize={50} showQuickJumper showTotal total={unscheduled.total} /> : null}</> : null}
+    <section className="work-gantt__unplanned" aria-label="未排期工作项">
+      <header><div><strong>待安排 <span>{unscheduled.total}</span></strong><span>尚未设置起止日期的工作项</span></div><Button aria-expanded={unplannedOpen} icon={unplannedOpen ? <IconChevronUp /> : <IconChevronDown />} onClick={() => setUnplannedOpen(open => !open)} size="small" theme="borderless">{unplannedOpen ? "收起" : "展开"}</Button></header>
+      {unplannedOpen ? <>{unscheduled.items.length ? <div className="work-gantt__unplanned-list">{unscheduled.items.map(item => <div className="work-gantt__unplanned-item" key={item.id}><div><Button onClick={() => onOpenDetail(item.id)} theme="borderless">{item.title}</Button><p>{item.assignee?.name ?? "未分配"} · {item.workflow.preset === "strict" ? item.estimateHours === null ? "缺少估算" : `${item.estimateHours} 小时` : "简洁协作"} · {item.dependencySummaries.length ? `依赖 ${item.dependencySummaries.length} 项` : "无依赖"}</p></div>{canSchedule && item.workflow.preset === "strict" ? <Button icon={<IconCalendarClock />} onClick={() => onSchedule(item)} size="small" theme="outline">安排</Button> : null}</div>)}</div> : <p>当前筛选范围内没有未排期工作项。</p>}{unscheduled.total > 50 ? <Pagination currentPage={unscheduledPage} onPageChange={onUnscheduledPageChange} pageSize={50} showQuickJumper showTotal total={unscheduled.total} /> : null}</> : null}
     </section>
   </div>;
 }

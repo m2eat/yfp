@@ -6,11 +6,12 @@ type Executor = Runtime['db'] | ModuleTransaction;
 
 /** Who to tell, by role rather than by name; automations and notifications name roles. */
 export type RecipientRole =
-  | 'assignee' | 'reviewer' | 'tester' | 'acceptor' | 'releaser' | 'creator'
+  | 'handler' | 'assignee' | 'reviewer' | 'tester' | 'acceptor' | 'releaser' | 'creator'
   | 'project_lead' | 'project_managers' | 'module_owner'
   | 'assignee_manager' | 'actor_manager';
 
 export const recipientRoleLabels: Record<RecipientRole, string> = {
+  handler: '当前处理人',
   assignee: '执行人',
   reviewer: '评审人',
   tester: '测试人',
@@ -43,6 +44,7 @@ export async function resolveRecipients(db: Executor, context: RecipientContext,
 
   for (const role of new Set(roles)) {
     switch (role) {
+      case 'handler': add(issue?.handlerId); break;
       case 'assignee': add(issue?.assigneeId); break;
       case 'reviewer': add(issue?.reviewerId); break;
       case 'tester': add(issue?.testerId); break;

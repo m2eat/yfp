@@ -74,7 +74,7 @@ import type {
   RunStatus,
   RunView,
 } from '@yfp/contracts';
-import { assistantCommandToken, assistantMentionToken, assistantPlainText } from '@yfp/contracts';
+import { assistantCommandToken, assistantMentionToken, assistantMentionTokenPattern, assistantPlainText } from '@yfp/contracts';
 import { api, isApiClientError } from '@/lib/api';
 import { assistantApi } from '@/lib/assistant-api';
 import { formatDateTime, runStatusLabel } from '@/lib/format';
@@ -83,6 +83,7 @@ import { modalBodyStyle } from '@/lib/form';
 import { AgentActivityList, LatestAgentAction, RunResults } from '@/components/agent-activity';
 import { activityQueryKey } from '@/lib/activity-api';
 import { moduleAvailable, useWorkspace } from '@/components/workspace';
+import { workApi } from '@/lib/work-api';
 import { usePanelDraft } from '@/components/workspace-panel';
 import { invalidateWorkData } from '@/components/work-view';
 import { AgentWorkContext } from '@/components/agent-work-context';
@@ -92,6 +93,7 @@ import { Markdown, type MarkdownComponents } from '@/components/markdown';
 import { LiveAnswer, ThinkingBlock, type StreamPart } from '@/components/agent-chat/live-answer';
 import { isFileTool, isWriteTool, ToolActivity } from '@/components/agent-chat/tool-activity';
 import { useMentionExtension, useMentionSearch } from '@/components/agent-chat/mentions';
+import { CodeLinkCardList, CodeLinkCards, CodeLinkContext, useCodeLinkPreviews } from '@/components/agent-chat/code-link-cards';
 import {
   isPersonalScope,
   isReportsRef,
@@ -155,7 +157,10 @@ const markdownComponents: MarkdownComponents = {
 function ChatText({ text, message }: { text: string; message?: { role?: string } }) {
   const base = 'semi-ai-chat-dialogue-content';
   const layout = message?.role === 'user' ? `${base}-userBubble ${base}-user` : `${base}-no-bubble`;
-  return text ? <div className={`${base} ${layout}`}><Markdown components={markdownComponents} text={text} /></div> : null;
+  if (!text) return null;
+  const body = <div className={`${base} ${layout}`}><Markdown components={markdownComponents} text={text} /></div>;
+  // Code platform links the person sent show as cards under their message.
+  return message?.role === 'user' ? <>{body}<CodeLinkCards className="agent-chat__link-cards" text={text} /></> : body;
 }
 const textItem = (item: { text?: string; refusal?: string }, message?: { role?: string }) => <ChatText message={message} text={item.text ?? item.refusal ?? ''} />;
 
@@ -295,6 +300,8 @@ const commandIcons: Record<string, ReactNode> = {
   'team-digest': <IconArticle />,
 };
 
+const emptyLinkSet: ReadonlySet<string> = new Set();
+
 /** Turns `@` mention nodes and the chosen `/` command into the tokens the server understands. */
 function serializeInput(contents: Array<{ type: string; [key: string]: unknown }>): string {
   return contents.map(content => {
@@ -332,6 +339,15 @@ export type AgentAssistantProps = {
   workspaceToolbar?: ReactNode;
   /** A reference placed in the empty composer once, e.g. the task the person came from. `id` is `type/uuid`. */
   initialMention?: { id: string; label: string } | null;
+  /** Text placed in the empty composer once, after `initialMention`. */
+  initialPrompt?: string;
+  /**
+   * Offered when a conversation in “我的工作” names a project with `@`: that range reads only, so making or changing
+   * work in the project needs a conversation in the project's range. Gets the project and the request without it.
+   */
+  onSwitchToProject?: (project: { id: string; label: string }, request: string) => void;
+  /** The side tab to open first in the workspace presentation, e.g. `management` from 我的工作. */
+  initialContextTab?: string;
 };
 
 type DraftImage = AssistantImageInput & {
@@ -369,7 +385,7 @@ type PendingRunInput = {
 };
 
 
-export function AgentAssistant({ open, suggestedScope, presentation = 'panel', initialSessionId = null, onSessionChange, workspaceToolbar, initialMention = null }: AgentAssistantProps) {
+export function AgentAssistant({ open, suggestedScope, presentation = 'panel', initialSessionId = null, onSessionChange, workspaceToolbar, initialMention = null, initialPrompt = '', onSwitchToProject, initialContextTab }: AgentAssistantProps) {
   const { refreshSession, session: workspaceSession, workAuthorizationEpoch } = useWorkspace();
   const queryClient = useQueryClient();
   const [selectedSessionId, setSelectedSessionId] = useState<string | null>(initialSessionId);
@@ -930,6 +946,8 @@ export function AgentAssistant({ open, suggestedScope, presentation = 'panel', i
 
   return <AssistantPanel
     initialMention={initialMention}
+    initialPrompt={initialPrompt}
+    onSwitchToProject={onSwitchToProject}
     cancelPending={cancelRun.isPending}
     commands={commandsQuery.data ?? []}
     createPending={createSession.isPending}
@@ -961,6 +979,7 @@ export function AgentAssistant({ open, suggestedScope, presentation = 'panel', i
     modelsLoading={modelsQuery.isPending}
     open={open}
     presentation={presentation}
+    initialContextTab={initialContextTab}
     workspaceToolbar={workspaceToolbar}
     onAddImages={addDraftImages}
     onAddFiles={addDraftFiles}
@@ -1012,6 +1031,8 @@ export function AgentAssistant({ open, suggestedScope, presentation = 'panel', i
 
 type AssistantPanelProps = {
   initialMention: { id: string; label: string } | null;
+  initialPrompt: string;
+  onSwitchToProject?: (project: { id: string; label: string }, request: string) => void;
   cancelPending: boolean;
   capabilitiesError: unknown;
   capabilitiesLoading: boolean;
@@ -1036,6 +1057,7 @@ type AssistantPanelProps = {
   modelsLoading: boolean;
   open: boolean;
   presentation: 'panel' | 'workspace';
+  initialContextTab?: string;
   workspaceToolbar?: ReactNode;
   onAddImages: (files: File[]) => void;
   onAddFiles: (files: File[]) => void;
@@ -1090,6 +1112,8 @@ function readContextPanelOpen(): boolean {
 
 function AssistantPanel({
   initialMention,
+  initialPrompt,
+  onSwitchToProject,
   cancelPending,
   capabilitiesError,
   capabilitiesLoading,
@@ -1114,6 +1138,7 @@ function AssistantPanel({
   modelsLoading,
   open,
   presentation,
+  initialContextTab,
   workspaceToolbar,
   onAddImages,
   onAddFiles,
@@ -1160,9 +1185,9 @@ function AssistantPanel({
   const [historyOpen, setHistoryOpen] = useState(false);
   const [activityOpen, setActivityOpen] = useState(false);
   const [contextOpen, setContextOpen] = useState(false);
-  const [contextPanelOpen, setContextPanelOpen] = useState(readContextPanelOpen);
+  const [contextPanelOpen, setContextPanelOpen] = useState(() => Boolean(initialContextTab) || readContextPanelOpen());
   const [workspacePane, setWorkspacePane] = useState<'history' | 'conversation' | 'context'>('conversation');
-  const [workspaceContextTab, setWorkspaceContextTab] = useState('work');
+  const [workspaceContextTab, setWorkspaceContextTab] = useState(initialContextTab ?? 'work');
   const workspace = presentation === 'workspace';
   useEffect(() => {
     if (open) return;
@@ -1178,13 +1203,14 @@ function AssistantPanel({
   }, [draftStale]);
   const insertedMention = useRef<string | null>(null);
   useEffect(() => {
-    if (!initialMention || insertedMention.current === initialMention.id || draftStale) return;
+    const key = `${initialMention?.id ?? ''}|${initialPrompt}`;
+    if ((!initialMention && !initialPrompt) || insertedMention.current === key || draftStale) return;
     const editor = inputRef.current?.getEditor();
     if (!editor || !editor.isEmpty) return;
-    insertedMention.current = initialMention.id;
+    insertedMention.current = key;
     editor.chain().focus('end').insertContent([
-      { type: 'mention', attrs: { id: initialMention.id, label: initialMention.label } },
-      { type: 'text', text: ' ' },
+      ...initialMention ? [{ type: 'mention', attrs: { id: initialMention.id, label: initialMention.label } }, { type: 'text', text: ' ' }] : [],
+      ...initialPrompt ? [{ type: 'text', text: initialPrompt }] : [],
     ]).run();
   });
   const sessionScope = detail?.scope ?? null;
@@ -1192,13 +1218,19 @@ function AssistantPanel({
   const running = activeRuns.length > 0;
   const scopeMismatch = Boolean(sessionScope && suggestedScope && !scopesEqual(sessionScope, suggestedScope.scope));
   const promptScope = selectedSessionId ? sessionScope : suggestedScope?.scope;
-  const promptLabel = sessionScope ? scopeLabel(sessionScope) : suggestedScope?.label ?? '';
+  const sessionScopeLabel = useScopeLabel(sessionScope);
+  const promptLabel = sessionScope ? sessionScopeLabel : suggestedScope?.label ?? '';
   const promptWorkScope = workProjectScopeData(promptScope);
   const scopeManager = Boolean(promptWorkScope && projects.some(project => project.id === promptWorkScope.projectId && project.role === 'manager'));
   const managementProjectId = scopeManager ? promptWorkScope?.projectId ?? null : null;
   const capabilityUnavailable = Boolean(promptScope) && !reportsExecutionDisabled && !capabilitiesLoading && !capabilitiesError && !executionAvailable;
   const mentionSearch = useMentionSearch(promptScope ?? null, workspaceCsrfToken);
   const mention = useMentionExtension(mentionSearch);
+  const codeLinkContext = useMemo(() => ({ csrfToken: workspaceCsrfToken, projectId: promptWorkScope?.projectId ?? null }), [workspaceCsrfToken, promptWorkScope?.projectId]);
+  const [dismissedLinks, setDismissedLinks] = useState<{ key: number; urls: ReadonlySet<string> }>({ key: draftResetKey, urls: new Set() });
+  const dismissedLinkUrls = dismissedLinks.key === draftResetKey ? dismissedLinks.urls : emptyLinkSet;
+  const dismissLink = (url: string) => setDismissedLinks({ key: draftResetKey, urls: new Set([...dismissedLinkUrls, url]) });
+  const draftLinks = useCodeLinkPreviews(draft, codeLinkContext, { dismissed: dismissedLinkUrls, debounceMs: 400 });
   const skills = useMemo(() => commands.map(command => ({ value: command.key, label: command.label, description: command.owner === 'custom' ? (command.description ? `我的命令 · ${command.description}` : '我的命令') : command.description })), [commands]);
   useEffect(() => {
     if (!managementProjectId && workspaceContextTab === 'management') setWorkspaceContextTab('activity');
@@ -1295,9 +1327,26 @@ function AssistantPanel({
     if (files.length > 0) onAddFiles(files);
   }
 
+  // “我的工作” reads only; a project named with `@` there is offered as the range to continue in.
+  const mentionedProject = useMemo(() => {
+    if (!onSwitchToProject || !sessionScope || !isPersonalScope(sessionScope)) return null;
+    const lastAsked = [...detail?.messages ?? []].reverse().find(message => message.role === 'user')?.content ?? '';
+    for (const match of lastAsked.matchAll(new RegExp(assistantMentionTokenPattern.source, 'g'))) {
+      const [token, label, type, id] = match;
+      if (type !== 'work.project' || !label || !id) continue;
+      if (!projects.some(project => project.id === id && !project.archived)) continue;
+      return { project: { id, label }, request: assistantPlainText(lastAsked.replace(token, '')).trim() };
+    }
+    return null;
+  }, [detail?.messages, onSwitchToProject, projects, sessionScope]);
+
   const notices = <>
+    {mentionedProject && onSwitchToProject ? <Banner bordered closeIcon={null} description={<span>
+      这个对话在“我的工作”范围内，只能查看，不能新建或修改工作项。要在「{mentionedProject.project.label}」里新建或修改工作项，请换到该项目的范围继续。
+      <Button onClick={() => onSwitchToProject(mentionedProject.project, mentionedProject.request)} size="small" theme="borderless">切换到该项目</Button>
+    </span>} fullMode={false} type="info" /> : null}
     {agentBlockedReason ? <Banner bordered closeIcon={null} description={agentBlockedReason} fullMode={false} title="暂时无法发送" type="warning" /> : null}
-    {scopeMismatch && sessionScope && suggestedScope ? <Banner bordered description={`当前页面为 ${suggestedScope.label}；此会话固定在 ${scopeLabel(sessionScope)}。如需切换范围，请新建对话。`} fullMode={false} type="info" /> : null}
+    {scopeMismatch && sessionScope && suggestedScope ? <Banner bordered description={`当前页面为 ${suggestedScope.label}；此会话固定在 ${sessionScopeLabel}。如需切换范围，请新建对话。`} fullMode={false} type="info" /> : null}
     {reportsExecutionDisabled ? <Banner bordered closeIcon={null} description="工作报告已停用。会话与历史仍可查看；你的本地 Agent 输入未提交，重新启用后也不会自动发送。" fullMode={false} title="报告范围已停止执行" type="warning" /> : null}
     {draftStale ? <Banner bordered closeIcon={null} description={<span>Work 访问范围已在当前输入开始后变更。输入仍保留且不会发送；放弃后可按当前范围重新输入。<Button onClick={onDiscardDraft} size="small" theme="borderless">放弃当前输入</Button></span>} fullMode={false} title="Agent 输入版本已过期" type="warning" /> : null}
     {capabilitiesError ? <p className="agent-chat__notice" role="alert"><IconAlertCircle />无法确认已部署的助手能力；普通执行已停用，会话、历史和设置仍可使用。</p> : null}
@@ -1309,12 +1358,12 @@ function AssistantPanel({
     {compaction ? <CompactionResult compaction={compaction} /> : null}
   </>;
 
-  const conversation = <section className="agent-chat" aria-label="Agent 助手">
+  const conversation = <CodeLinkContext.Provider value={codeLinkContext}><section className="agent-chat" aria-label="Agent 助手">
     <header className="agent-chat__header">
       <div className="agent-chat__heading">
         <h2 className="agent-chat__title">{detail ? assistantPlainText(detail.title) : '新对话'}</h2>
         <button className="agent-chat__scope" onClick={() => setContextOpen(true)} type="button" aria-label="查看会话范围">
-          <IconHash />{sessionScope ? scopeLabel(sessionScope) : suggestedScope?.label ?? '未选择范围'}
+          <IconHash />{sessionScope ? sessionScopeLabel : suggestedScope?.label ?? '未选择范围'}
         </button>
         {running ? <span className="agent-chat__live"><span />运行中</span> : null}
       </div>
@@ -1440,7 +1489,8 @@ function AssistantPanel({
               onChange={value => { if (value === 'steer' || value === 'follow_up') onSteerKindChange(value); }}
             /> : null}
           </div>}
-          renderTopSlot={() => draftImages.length > 0 || draftDocuments.length > 0 ? <>
+          renderTopSlot={() => draftLinks.length > 0 || draftImages.length > 0 || draftDocuments.length > 0 ? <>
+            <CodeLinkCardList className="code-link-cards--composer" onDismiss={dismissLink} previews={draftLinks} />
             {draftImages.length > 0 ? <DraftImages images={draftImages} onRemove={onRemoveImage} /> : null}
             {draftDocuments.length > 0 ? <DraftDocuments documents={draftDocuments} onRemove={onRemoveDocument} /> : null}
           </> : null}
@@ -1512,7 +1562,7 @@ function AssistantPanel({
     <Modal bodyStyle={{ ...modalBodyStyle, maxHeight: 'min(68svh, 620px)' }} centered footer={null} onCancel={() => setContextOpen(false)} title="会话信息" visible={contextOpen} width="min(620px, calc(100vw - 32px))">
       <TechnicalContext detail={detail} suggestedScope={suggestedScope} />
     </Modal>
-  </section>;
+  </section></CodeLinkContext.Provider>;
 
   if (!workspace) return conversation;
 
@@ -1652,7 +1702,7 @@ function SessionHistory({
           type="button"
         >
           <span className="agent-sessions__title">{assistantPlainText(item.title)}</span>
-          <span className="agent-sessions__meta">{scopeLabel(item.scope)} · {formatDateTime(item.updatedAt).slice(-5)}</span>
+          <span className="agent-sessions__meta"><ScopeName scope={item.scope} /> · {formatDateTime(item.updatedAt).slice(-5)}</span>
         </button>)}
       </div>)}
     </nav>
@@ -1690,7 +1740,7 @@ function ConversationWelcome({ suggestions, onFillDraft, workspace }: {
   return <section className="agent-assistant-empty" aria-label="开始新对话">
     <Avatar className="agent-assistant-welcome-avatar" shape="square" size="large"><IconAIStrokedLevel3 size="extra-large" /></Avatar>
     <h2>{workspace ? '把目标交给 Agent' : '让工作更有条理'}</h2>
-    <p>{workspace ? '从任务梳理到风险跟进，在一个工作台持续推进。' : <>梳理任务、规划下一步，<br />一起把注意力放在重要的事上。</>}</p>
+    <p>{workspace ? '从工作梳理到风险跟进，在一个工作台持续推进。' : <>梳理工作、规划下一步，<br />一起把注意力放在重要的事上。</>}</p>
     {suggestions.length > 0 ? <div className="agent-assistant-empty-suggestions">
       <span className="agent-assistant-suggestions-label">试着从这里开始</span>
       {suggestions.map((suggestion, index) => {
@@ -1923,7 +1973,7 @@ function ProposalConfirmation({
       {proposal.status === 'pending' && !canApprove(proposal.projectId) ? <p className="agent-assistant-muted">此提案等待项目负责人确认。</p> : null}
       {confirmation?.proposal.id === proposal.id ? <div className="agent-assistant-proposal-confirm">
         <strong>{confirmation.action === 'approve' ? '确认批准此不可变提案？' : '确认拒绝此提案？'}</strong>
-        <p>{confirmation.action === 'approve' ? '服务端会重新校验任务、容量、版本和内容哈希；通过后才会生效。' : '拒绝后原提案不会被修改。'}</p>
+        <p>{confirmation.action === 'approve' ? '服务端会重新校验工作项、容量和版本；通过后才会生效。' : '拒绝后原提案不会被修改。'}</p>
         <div className="agent-assistant-proposal-actions">
           <Button disabled={pending} onClick={() => setConfirmation(null)} size="small" theme="borderless">返回</Button>
           <Button loading={pending} onClick={() => confirmation.action === 'approve' ? approve.mutate(proposal) : reject.mutate(proposal)} size="small" theme="solid" type={confirmation.action === 'approve' ? 'primary' : 'danger'}>
@@ -2024,7 +2074,7 @@ function emptySuggestionsFor(scope: AssistantScopeInput | AssistantScope, label:
   if (reportsTeamScopeData(scope)) return [
     { title: '梳理工作内容', description: '整理已提交报告中的事实、产出和下一步。', prompt: '读取当前固定范围的已提交报告，整理实际进展、产出和下一步。请区分事实与未知。' },
     { title: '发现协作阻塞', description: '分析阻塞、依赖和需要协调的事项。', prompt: '分析当前范围报告中的阻塞、依赖与需要协调的事项，不进行绩效排名。' },
-    { title: '辅助安排工作', description: '基于真实权限与容量生成待人工审批的建议。', prompt: '结合当前范围报告，查看我有管理权限的本团队项目、真实任务、候选人和容量，必要时生成一条待人工审批的派工提案；不能仅根据缺报推断空闲。' },
+    { title: '辅助安排工作', description: '基于真实权限与容量生成待人工审批的建议。', prompt: '结合当前范围报告，查看我有管理权限的本团队项目、真实工作项、候选人和容量，必要时生成一条待人工审批的派工提案；不能仅根据缺报推断空闲。' },
   ];
   const workScope = workProjectScopeData(scope);
   if (!workScope) return [];
@@ -2037,7 +2087,7 @@ function emptySuggestionsFor(scope: AssistantScopeInput | AssistantScope, label:
   return [
     { title: '查看项目待办', description: '查看未完成事项与推进顺序。', prompt: `查看 ${label} 的未完成事项。` },
     { title: '聚焦近期重点', description: '梳理近期工作重点。', prompt: `整理 ${label} 的近期工作重点。` },
-    ...(manager ? [{ title: '制定派单方案', description: '基于资格与容量生成待人工审批的建议。', prompt: `检查 ${label} 未分配的待安排任务，结合候选人职责、技能与真实容量，生成一条合理的待确认派单提案；不要跳过审批。` }] : []),
+    ...(manager ? [{ title: '制定派单方案', description: '基于资格与容量生成待人工审批的建议。', prompt: `检查 ${label} 未分配的待安排工作项，结合候选人职责、技能与真实容量，生成一条合理的待确认派单提案；不要跳过审批。` }] : []),
   ];
 }
 
@@ -2049,6 +2099,33 @@ function scopeLabel(scope: AssistantScope): string {
   if (workScope?.issueId) return `工作项 ${workScope.issueId.slice(0, 8)}`;
   if (workScope) return `项目 ${workScope.projectId.slice(0, 8)}`;
   return `${scope.owner} / ${scope.type}`;
+}
+
+/**
+ * The scope by name: the project's name, or the work item's key and title. A project or work item the person can no
+ * longer see (no access, archived or deleted) gets a general description instead of a raw ID.
+ */
+function useScopeLabel(scope: AssistantScope | null): string {
+  const { workAvailable, workContext } = useWorkspace();
+  const work = scope ? workProjectScopeData(scope) : null;
+  const issueId = work?.issueId ?? null;
+  const issue = useQuery({
+    queryKey: ['issue', issueId], queryFn: () => workApi.issue(issueId as string),
+    enabled: Boolean(issueId && workAvailable), retry: false, staleTime: 60_000,
+  });
+  if (!scope) return '';
+  if (!work) return scopeLabel(scope);
+  const project = workContext?.projects.find(candidate => candidate.id === work.projectId);
+  if (issueId) {
+    if (issue.data) return `工作项：${issue.data.key} ${issue.data.title}`;
+    if (issue.isError || !workAvailable) return '工作项（无权查看或已删除）';
+    return project ? `${project.name} 的工作项` : '工作项';
+  }
+  return project ? `项目：${project.name}` : '项目（无权查看、已归档或已删除）';
+}
+
+function ScopeName({ scope }: { scope: AssistantScope }) {
+  return <>{useScopeLabel(scope)}</>;
 }
 
 function scopeInputLabel(scope: AssistantScopeInput | AssistantScope): string {

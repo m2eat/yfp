@@ -1,6 +1,11 @@
 import { Module, Controller, Get, Inject, type Type } from '@nestjs/common';
 import { RuntimeToken, type Runtime } from '@yfp/database';
 import { WorkService } from '@yfp/backend/work';
+import { ViewService } from '@yfp/backend/views';
+import { CommandToolCatalog } from '@yfp/backend/command-tool-catalog';
+import { AccessTokenService } from '@yfp/backend/access-tokens';
+import { McpService } from '@yfp/backend/mcp';
+import { OrgSetupService } from '@yfp/backend/org-setup';
 import { AuthService } from '@yfp/backend/auth';
 import { ExternalOperationControlService } from '@yfp/backend/external-operation-control';
 import { AuthorizationService } from '@yfp/backend/authorization';
@@ -54,6 +59,8 @@ import { ResourceOwnerRegistry } from '@yfp/backend/resource-owners';
 import { ResourcesController } from './resources.controller.js';
 import { NotificationsController } from './notifications.controller.js';
 import { CommandsController } from './commands.controller.js';
+import { McpController } from './mcp.controller.js';
+import { ConnectionsController } from './connections.controller.js';
 
 const controllers: Record<BackendHttpContribution, Type> = {
   auth: AuthController,
@@ -71,6 +78,8 @@ const controllers: Record<BackendHttpContribution, Type> = {
   agent: AgentController,
   management: AgentManagementController,
   commands: CommandsController,
+  mcp: McpController,
+  connections: ConnectionsController,
 };
 
 const serviceTokens: { [K in BackendServiceKey]: Type<BackendServices[K]> } = {
@@ -82,6 +91,7 @@ const serviceTokens: { [K in BackendServiceKey]: Type<BackendServices[K]> } = {
   notifications: NotificationService,
   work: WorkService,
   administration: AdministrationService,
+  orgSetup: OrgSetupService,
   access: AccessService,
   agentPolicy: AgentPolicyService,
   domainEvents: DomainEventDispatcher,
@@ -105,6 +115,10 @@ const serviceTokens: { [K in BackendServiceKey]: Type<BackendServices[K]> } = {
   feishuBot: FeishuBotService,
   dailyDigest: DailyDigestService,
   agentFiles: AgentFileService,
+  views: ViewService,
+  commandTools: CommandToolCatalog,
+  accessTokens: AccessTokenService,
+  mcp: McpService,
 };
 
 @Controller()

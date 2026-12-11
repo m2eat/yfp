@@ -4,9 +4,10 @@ import type { ResourceRef } from './resources.js';
 import type { TenantModuleAvailabilityView } from './tenant-modules.js';
 import type { IssueWorkflow, WorkScenario } from './work-scenarios.js';
 import { issuePrioritySchema, type IssuePriority } from './priorities.js';
-import { handoffInputSchema, type ProjectStatusColor } from './project-statuses.js';
+import { handoffInputSchema, type ProjectStatusColor, type TransitionBlocker } from './project-statuses.js';
 import { dutySchema, type Duty, type IssueRole } from './issue-roles.js';
 import { issueKindSchema, issueSeveritySchema, type IssueKind, type IssueSeverity } from './issue-kinds.js';
+import { issueCancellationSchema, type IssueCancelReason, type IssueFrozenView } from './issue-lifecycle.js';
 export const idSchema = z.uuid();
 export const dateSchema = z.iso.date();
 export const dateTimeSchema = z.iso.datetime({ offset: true });
@@ -43,15 +44,68 @@ export const issueInputSchema = z.object({
   milestoneId: idSchema.nullable().default(null),
   labels: issueLabelsSchema.default([]),
   scenarioVersion: z.number().int().positive().default(1),
+  /**
+   * Where the new item starts. A manager's starts in `backlog` unless `triage` is chosen; a member's always starts in
+   * `triage` (in `backlog` where the work has no triage stage), and naming another stage is refused.
+   */
+  stage: z.enum(['triage', 'backlog']).optional(),
+  /** Makes the new item a child of this one, in the same project; a tree is at most three levels deep. */
+  parentId: idSchema.nullable().default(null),
 }).strict();
-export const issueUpdateInputSchema = z.object({
-  version: z.number().int().positive(), title: text(200).min(1).optional(), body: text(12_000).optional(),
+/** Puts an issue under another one of its project, or with `null` takes it out from under its parent. */
+export const setIssueParentInputSchema = z.object({ version: z.number().int().positive(), parentId: idSchema.nullable() }).strict();
+const issueUpdateFieldsSchema = z.object({
+  title: text(200).min(1).optional(), body: text(12_000).optional(),
   acceptance: text(6_000).optional(), priority: issuePrioritySchema.optional(),
   kind: issueKindSchema.optional(), severity: issueSeveritySchema.optional(), estimateHours: hours.positive().nullable().optional(),
   targetDate: dateSchema.nullable().optional(), reviewerId: idSchema.nullable().optional(), testerId: idSchema.nullable().optional(),
   acceptorId: idSchema.nullable().optional(), releaserId: idSchema.nullable().optional(), moduleId: idSchema.nullable().optional(), milestoneId: idSchema.nullable().optional(),
   labels: issueLabelsSchema.optional(),
-}).strict().refine(input => Object.keys(input).length > 1, '请至少修改一个工作项字段');
+}).strict();
+export const issueUpdateInputSchema = issueUpdateFieldsSchema.extend({ version: z.number().int().positive() }).strict()
+  .refine(input => Object.keys(input).length > 1, '请至少修改一个工作项字段');
+
+/** At most this many work items in one batch from the UI; a batch the Agent prepares takes at most `ISSUE_BATCH_AGENT_LIMIT`. */
+export const ISSUE_BATCH_LIMIT = 100;
+export const ISSUE_BATCH_AGENT_LIMIT = 20;
+const batchLabels = z.array(text(30).min(1)).min(1).max(10);
+/**
+ * One work item's part of a batch, at the version last read. Either an edit — fields as on a single edit, labels added
+ * or taken off (the others stay), a new parent, another status of the item's stage — or a move to another stage.
+ */
+export const issueBatchItemSchema = z.object({
+  issueId: idSchema,
+  version: z.number().int().positive(),
+  changes: issueUpdateFieldsSchema.optional(),
+  addLabels: batchLabels.optional(),
+  removeLabels: batchLabels.optional(),
+  /** `null` takes the item out from under its parent. */
+  parentId: idSchema.nullable().optional(),
+  /** Another status of the stage the item is in. */
+  statusId: idSchema.optional(),
+  /** A move to another stage, checked against all its gates like a single transition. */
+  transition: z.object({
+    status: z.enum(['backlog', 'active', 'review', 'done', 'cancelled']),
+    statusId: idSchema.optional(),
+    handoff: handoffInputSchema.optional(),
+    cascadeChildren: z.boolean().optional(),
+    /** Required when terminating (moving to cancelled). */
+    cancellation: issueCancellationSchema.optional(),
+  }).strict().refine(transition => transition.status !== 'cancelled' || transition.cancellation !== undefined, { message: '终止工作项时请选择原因', path: ['cancellation'] })
+    .refine(transition => transition.status === 'cancelled' || transition.cancellation === undefined, { message: '只有终止时可以填写终止原因', path: ['cancellation'] }).optional(),
+}).strict()
+  .refine(item => item.changes !== undefined || item.addLabels !== undefined || item.removeLabels !== undefined || item.parentId !== undefined
+    || item.statusId !== undefined || item.transition !== undefined, '请至少修改一项')
+  .refine(item => !item.transition || (item.changes === undefined && item.addLabels === undefined && item.removeLabels === undefined
+    && item.parentId === undefined && item.statusId === undefined), '流转不能与其他修改放在同一项中')
+  .refine(item => !item.changes?.labels || (item.addLabels === undefined && item.removeLabels === undefined), '整体设置标签时不能同时加减标签')
+  .refine(item => !item.transition?.cascadeChildren || item.transition.status === 'cancelled', '只有取消时可以一并取消子项');
+export const issueBatchInputSchema = z.object({
+  items: z.array(issueBatchItemSchema).min(1).max(ISSUE_BATCH_LIMIT)
+    .refine(items => new Set(items.map(item => item.issueId)).size === items.length, '同一工作项不能重复出现'),
+}).strict();
+export type IssueBatchItemInput = z.input<typeof issueBatchItemSchema>;
+export type IssueBatchInput = z.input<typeof issueBatchInputSchema>;
 const issueBaseQuerySchema = z.object({
   mode: z.enum(['project', 'personal']).default('project'),
   includeDescendants: z.boolean().default(false),
@@ -64,17 +118,32 @@ const issueBaseQuerySchema = z.object({
   label: text(30).min(1).optional(),
   /** Work carrying any label of this label group. */
   labelGroup: text(20).min(1).optional(),
+  /** Direct children of this issue. */
+  parentId: idSchema.optional(),
+  /** Only issues with (or without) children. */
+  hasChildren: z.boolean().optional(),
+  /** Who created the item. */
+  creatorId: idSchema.optional(),
+  moduleId: idSchema.optional(),
+  milestoneId: idSchema.optional(),
+  /** A date of the item within `dateFrom`–`dateTo` (inclusive, either may be open); `planned` means the planned dates overlap it. */
+  dateField: z.enum(['created', 'updated', 'target', 'committed', 'planned']).optional(),
+  dateFrom: dateSchema.optional(), dateTo: dateSchema.optional(),
 }).strict();
 export const issueQuerySchema = issueBaseQuerySchema.extend({
   schedule: z.enum(['all', 'scheduled', 'unscheduled']).default('all'),
   windowStart: dateSchema.optional(), windowEnd: dateSchema.optional(),
-  /** `created`: newest first; `manual`: the project's shared manual order. */
-  sort: z.enum(['created', 'manual']).default('created'),
+  /** `created`: newest first; `manual`: the project's shared manual order; `updated`: latest change first; `priority`: most urgent first; `due`: earliest due first. */
+  sort: z.enum(['created', 'manual', 'updated', 'priority', 'due']).default('created'),
+  /** Children right after their parent, siblings in `sort` order; an item whose parent is filtered out stands at the top level. */
+  nested: z.boolean().default(false),
   page: z.number().int().positive().default(1), pageSize: z.number().int().min(1).max(100).default(50),
 }).strict()
   .refine(input => (input.windowStart === undefined) === (input.windowEnd === undefined), '排期窗口必须同时提供开始和结束日期')
   .refine(input => !input.windowStart || !input.windowEnd || input.windowStart <= input.windowEnd, '排期窗口结束日期不能早于开始日期')
-  .refine(input => input.schedule === 'scheduled' || (input.windowStart === undefined && input.windowEnd === undefined), '排期窗口仅适用于已排期集合');
+  .refine(input => input.schedule === 'scheduled' || (input.windowStart === undefined && input.windowEnd === undefined), '排期窗口仅适用于已排期集合')
+  .refine(input => input.dateField !== undefined || (input.dateFrom === undefined && input.dateTo === undefined), '日期范围需要指定日期字段')
+  .refine(input => !input.dateFrom || !input.dateTo || input.dateFrom <= input.dateTo, '日期范围的结束日期不能早于开始日期');
 export const workSummaryQuerySchema = issueBaseQuerySchema;
 export const projectWorkSummariesQuerySchema = z.object({
   projectIds: z.array(idSchema).min(1).max(50).refine(ids => new Set(ids).size === ids.length, '项目范围不能包含重复项目'),
@@ -90,6 +159,21 @@ export const personalWorkQuerySchema = personalWorkSummaryQuerySchema.extend({
   status: z.array(issueStatusSchema).max(7).default([]),
   sort: z.enum(['updated', 'schedule']).default('updated'),
   page: z.number().int().positive().default(1), pageSize: z.number().int().min(1).max(100).default(20),
+}).strict();
+/**
+ * 我的工作 buckets, in the order an item is tried: its due date (the earlier of the committed due date, as a local date,
+ * and the target date) before today, today, later this week (through Sunday), later still, or no due date at all.
+ */
+export const personalWorkBuckets = ['overdue', 'today', 'this_week', 'later', 'unscheduled'] as const;
+export const personalWorkBucketSchema = z.enum(personalWorkBuckets);
+export const personalWorkBucketLabels: Record<(typeof personalWorkBuckets)[number], string> = {
+  overdue: '已延期', today: '今天', this_week: '本周', later: '之后', unscheduled: '未排期',
+};
+export const personalWorkBucketsQuerySchema = z.object({
+  projectId: idSchema.optional(), search: text(200).optional(),
+  /** Only the items of this bucket; the counts still cover every bucket. */
+  bucket: personalWorkBucketSchema.optional(),
+  limit: z.number().int().min(1).max(500).default(200),
 }).strict();
 export const capacityInputSchema = z.object({
   personId: idSchema, weekStart: weekSchema, grossHours: hours,
@@ -112,11 +196,18 @@ export const responseInputSchema = z.object({
   version: z.number().int().positive(), response: z.enum(['accept', 'conflict']), note: text(2000),
 }).strict().refine(value => value.response !== 'conflict' || value.note.length > 0, '反馈冲突时请填写原因');
 export const transitionInputSchema = z.object({
-  version: z.number().int().positive(), status: z.enum(['active', 'review', 'done', 'cancelled']),
+  /** `backlog` only takes work out of triage. */
+  version: z.number().int().positive(), status: z.enum(['backlog', 'active', 'review', 'done', 'cancelled']),
   /** A status of the target stage; without one the issue lands on the stage's first status. */
   statusId: idSchema.optional(),
   handoff: handoffInputSchema.optional(),
-}).strict();
+  /** Cancelling only: also cancel the issue's children (and theirs) that are not finished yet. */
+  cascadeChildren: z.boolean().optional(),
+  /** Terminating (moving to cancelled) only, and then required: why, recorded in the status history. */
+  cancellation: issueCancellationSchema.optional(),
+}).strict().refine(input => !input.cascadeChildren || input.status === 'cancelled', '只有取消时可以一并取消子项')
+  .refine(input => input.status !== 'cancelled' || input.cancellation !== undefined, { message: '终止工作项时请选择原因', path: ['cancellation'] })
+  .refine(input => input.status === 'cancelled' || input.cancellation === undefined, { message: '只有终止时可以填写终止原因', path: ['cancellation'] });
 export const blockInputSchema = z.object({ version: z.number().int().positive(), reason: text(2000).nullable() }).strict();
 /** Returns reviewed work to the active stage, to `statusId` when given. */
 export const returnInputSchema = z.object({
@@ -189,6 +280,8 @@ export const profileUpdateInputSchema = z.object({
   skills: z.array(text(80).min(1)).max(30), responsibilities: text(2000),
   skillLevels: skillLevelsSchema.optional(),
   defaultPage: z.enum(['agent', 'home', 'projects', 'tasks']),
+  /** Show the count of work waiting on the person beside 我的工作; left out, it stays as it was. */
+  workBadge: z.boolean().optional(),
 }).strict();
 export const positionInputSchema = z.object({
   name: text(60).min(1), description: text(500), defaultDuties: z.array(dutySchema).max(6),
@@ -209,6 +302,7 @@ export type Actor = { tenantId: string; personId: string };
 export type IssueInput = z.input<typeof issueInputSchema>;
 export type CapacityInput = z.input<typeof capacityInputSchema>;
 export type IssueUpdateInput = z.input<typeof issueUpdateInputSchema>;
+export type SetIssueParentInput = z.input<typeof setIssueParentInputSchema>;
 export type IssueQuery = z.output<typeof issueQuerySchema>;
 export type WorkSummaryQuery = z.output<typeof workSummaryQuerySchema>;
 export type ProjectWorkSummariesQuery = z.output<typeof projectWorkSummariesQuerySchema>;
@@ -277,6 +371,9 @@ export const notificationKindLabels = {
   issue_urgent: '工作项被标为紧急',
   issue_handed_off: '移交给我的工作项',
   issue_claimable: '等待我所在职责认领的工作项',
+  issue_watch_status: '我关注的工作项状态变化',
+  issue_watch_comment: '我关注的工作项有新评论',
+  issue_nudge: '同事催办我处理的工作项',
 } as const;
 const hhmm = z.string().regex(/^([01][0-9]|2[0-3]):[0-5][0-9]$/, '时间格式为 HH:MM');
 export const notificationPreferencesInputSchema = z.object({
@@ -371,7 +468,7 @@ export type DepartmentView = {
   memberCount: number; active: boolean;
 };
 export type ProfileSettingsView = {
-  person: PersonView; rowVersion: number; defaultPage: 'agent' | 'home' | 'projects' | 'tasks';
+  person: PersonView; rowVersion: number; defaultPage: 'agent' | 'home' | 'projects' | 'tasks'; workBadge: boolean;
 };
 export type DirectoryPage = { items: AdminPersonView[]; total: number };
 export type WorkContextView = {
@@ -380,7 +477,7 @@ export type WorkContextView = {
 };
 export type SessionView = {
   person: PersonView; tenant: { id: string; name: string; timezone: string };
-  isAdmin: boolean; preferences: { defaultPage: 'agent' | 'home' | 'projects' | 'tasks' };
+  isAdmin: boolean; preferences: { defaultPage: 'agent' | 'home' | 'projects' | 'tasks'; workBadge: boolean };
   csrfToken: string; integrations: { feishu: boolean; model: boolean };
   /** Cross-cutting capabilities from the person's roles; business data access is checked per resource. */
   capabilities: import('./access.js').AccessCapability[];
@@ -426,6 +523,13 @@ export type WorkItemVersionView = {
   createdBy: string; approvedBy: string | null; approvedAt: string | null; createdAt: string; wasCurrent: boolean;
 };
 export type DependencySummary = { id: string; title: string; status: IssueStatus; kind: 'blocks' | 'relates' };
+/** How one item of a batch went: changed (with the item as it is now), or left as it was and why. */
+export type IssueBatchItemResult =
+  | { issueId: string; ok: true; issue: IssueView }
+  | { issueId: string; ok: false; error: { code: string; message: string; blockers?: TransitionBlocker[] } };
+/** Each item of a batch on its own: the ones that failed stay as they were, the others are changed. */
+export type IssueBatchResult = { items: IssueBatchItemResult[]; succeeded: number; failed: number };
+
 export type IssueView = {
   /** `number` is per project; `key` is the display key such as `PAY-12`. */
   number: number; key: string; moduleId: string | null; milestoneId: string | null; labels: string[];
@@ -444,9 +548,18 @@ export type IssueView = {
   assignmentStatus: AssignmentStatus | null; proposedDueAt: string | null; committedDueAt: string | null; responseNote: string | null;
   plannedStart: string | null; plannedEnd: string | null; blockedReason: string | null; actualStartedAt: string | null; actualCompletedAt: string | null;
   dependencyIds: string[]; dependencySummaries: DependencySummary[];
+  /** The issue this one is a child of. */
+  parentId: string | null; parent: { id: string; key: string; title: string } | null;
+  /** Direct children: how many, how many finished (done or cancelled), and their estimates added up. */
+  children: IssueChildrenSummary;
   rowVersion: number; createdAt: string; updatedAt: string;
   workflow: IssueWorkflow;
+  /** Frozen work is read-only except for comments and unfreezing. */
+  frozen: IssueFrozenView | null;
+  /** Cancelled work: why it was terminated, as recorded when it entered the stage (null reason for older cancellations). */
+  cancellation: { reason: IssueCancelReason | null; note: string | null } | null;
 };
+export type IssueChildrenSummary = { total: number; closed: number; estimateHours: number };
 export type WorkQueryView = {
   asOf: string; scope: { projectId: string; includeDescendants: boolean; mode: 'project' | 'personal' }; filters: IssueQuery;
   total: number; items: IssueView[];
@@ -459,7 +572,7 @@ export type WorkSummaryView = {
   scheduled: number; unscheduled: number; earliestPlannedStart: string | null;
 };
 export type ProjectWorkSummariesView = {
-  asOf: string; items: Array<{ projectId: string; scope: 'project' | 'personal'; open: number; active: number; overdue: number }>;
+  asOf: string; items: Array<{ projectId: string; open: number; active: number; overdue: number }>;
 };
 export type WorkbenchView = {
   asOf: string; scope: 'project' | 'personal';
@@ -472,6 +585,34 @@ export type PersonalWorkQuery = z.output<typeof personalWorkQuerySchema>;
 export type PersonalWorkSummaryQuery = z.output<typeof personalWorkSummaryQuerySchema>;
 export type PersonalWorkItemView = IssueView & { relations: Array<Exclude<PersonalWorkRelation, 'all'>> };
 export type PersonalWorkQueryView = { asOf: string; filters: PersonalWorkQuery; total: number; items: PersonalWorkItemView[] };
+export type PersonalWorkBucket = z.output<typeof personalWorkBucketSchema>;
+export type PersonalWorkBucketsQuery = z.output<typeof personalWorkBucketsQuerySchema>;
+/** An unfinished hard predecessor of a blocked item, with whoever handles it now (the one to nudge). */
+export type PersonalWorkPredecessor = {
+  id: string; key: string; title: string; projectId: string; status: IssueStatus; statusName: string;
+  handlerId: string | null; handlerName: string | null;
+};
+export type PersonalWorkBucketItem = PersonalWorkItemView & {
+  bucket: PersonalWorkBucket;
+  /** The local date the bucket was taken from; null when unscheduled. */
+  dueDate: string | null;
+  /** An unfinished hard predecessor, or a recorded reason for being blocked. */
+  blocked: boolean;
+  /** The unfinished hard predecessors the person may see; `hiddenPredecessors` counts the others. */
+  predecessors: PersonalWorkPredecessor[]; hiddenPredecessors: number;
+};
+export type PersonalWorkBucketsView = {
+  asOf: string;
+  /** The day and week the buckets were taken against, in `timeZone`. */
+  today: string; weekEnd: string; timeZone: string;
+  filters: PersonalWorkBucketsQuery;
+  /** Over all of the person's open work in scope, whatever `bucket` and `limit` select. */
+  counts: Record<PersonalWorkBucket, number> & { total: number; pendingConfirmation: number; handling: number; blocked: number };
+  /** In bucket order, then by due date, priority and last update; at most `limit`. */
+  items: PersonalWorkBucketItem[];
+  /** More items matched than `limit` returned. */
+  truncated: boolean;
+};
 export type PersonalWorkSummaryView = {
   asOf: string; total: number; byStatus: Record<IssueStatus, number>;
   counts: { open: number; pendingConfirmation: number; review: number; conflicts: number; overdue: number; handling: number; claimable: number };
@@ -513,9 +654,10 @@ export type RunView = {
   thinking?: AssistantRunThinkingView;
 };
 export type RunEventView = { id: number; runId: string; type: string; payload: Record<string, unknown>; createdAt: string };
-export type ApiError = { error: { code: string; message: string } };
+export type ApiError = { error: { code: string; message: string; details?: Record<string, unknown> } };
 
 export * from './collaboration.js';
+export * from './issue-lifecycle.js';
 export * from './markdown.js';
 export * from './integrations.js';
 export * from './assistant.js';
@@ -547,3 +689,9 @@ export * from './issue-kinds.js';
 export * from './labels.js';
 export * from './status-rules.js';
 export * from './flow-metrics.js';
+export * from './views.js';
+export * from './issue-timeline.js';
+export * from './project-overview.js';
+export * from './deliverables.js';
+export * from './connections.js';
+export * from './org-setup.js';

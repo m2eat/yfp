@@ -33,10 +33,10 @@ export type IssueCopyInput = z.input<typeof issueCopyInputSchema>;
 export type IssueCopyResult = { sourceId: string; issueId: string; key: string; title: string; childCount: number };
 
 /** The roles on a work item whose holder watches it without asking, in the order they are shown. */
-export const issueWatchRoles = ['creator', 'assignee', 'reviewer', 'tester', 'acceptor', 'releaser', 'handler'] as const;
+export const issueWatchRoles = ['creator', 'assignee', 'reviewer', 'tester', 'acceptor', 'releaser', 'handler', 'collaborator'] as const;
 export type IssueWatchRole = typeof issueWatchRoles[number];
 export const issueWatchRoleLabels: Record<IssueWatchRole, string> = {
-  creator: '创建人', assignee: '负责人', reviewer: '评审人', tester: '测试人', acceptor: '验收人', releaser: '发布人', handler: '当前处理人',
+  creator: '创建人', assignee: '负责人', reviewer: '评审人', tester: '测试人', acceptor: '验收人', releaser: '发布人', handler: '当前处理人', collaborator: '协作人',
 };
 
 /** Whether the viewer watches the work item, and why: by choice, or because they hold a role on it. */

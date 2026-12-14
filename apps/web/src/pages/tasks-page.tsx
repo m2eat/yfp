@@ -71,6 +71,7 @@ type IssueFormValues = {
   moduleId?: string | null;
   milestoneId?: string | null;
   labels?: string[];
+  collaboratorIds?: string[];
 };
 type IntakeValues = { title?: string; body?: string; requestedDate?: Date | string | null };
 type ReasonValues = { reason?: string };
@@ -107,6 +108,7 @@ function issueInput(values: IssueFormValues): IssuePayloadValues | null {
     moduleId: values.moduleId || null,
     milestoneId: values.milestoneId || null,
     labels: (values.labels ?? []).map(label => label.trim()).filter(Boolean).slice(0, 10),
+    collaboratorIds: (values.collaboratorIds ?? []).slice(0, 10),
   };
 }
 
@@ -144,6 +146,20 @@ function roleOptions(people: RolePerson[], role: "reviewer" | "tester" | "accept
   const holder = typeof current === "string" && current ? people.find(person => person.id === current) : undefined;
   if (holder && !eligible(holder)) options.push({ value: holder.id, label: `${holder.name}（不具备该职责）` });
   return [{ value: "", label: "未指定" }, ...options];
+}
+
+/**
+ * The people who may help as collaborators: active project members, whatever their duties and whether they take work,
+ * since collaborators own nothing. Those already on the item stay listed, marked, when they no longer qualify.
+ */
+function collaboratorOptions(people: RolePerson[], current: unknown) {
+  const options = people.filter(person => person.active).map(person => ({ value: person.id, label: person.name }));
+  for (const id of Array.isArray(current) ? current : []) {
+    if (typeof id !== "string" || options.some(option => option.value === id)) continue;
+    const person = people.find(entry => entry.id === id);
+    options.push({ value: id, label: `${person?.name ?? "已无法显示"}（已不是项目在职成员）` });
+  }
+  return options;
 }
 
 function issueResource(id: string): MarkdownViewSource {
@@ -201,6 +217,7 @@ function IssueFields({ projectId, currentPriority, currentKind, people, scenario
       <Form.Select disabled={disabled} extraText="只列出有测试职责且接单的成员。" field="testerId" filter label={roleName(workflow.data, "tester")} optionList={roleOptions(people, "tester", formValues?.testerId)} />
       <Form.Select disabled={disabled} extraText="只列出有发布职责且接单的成员。" field="releaserId" filter label={roleName(workflow.data, "releaser")} optionList={roleOptions(people, "releaser", formValues?.releaserId)} />
     </div> : null}
+    {includePeople ? <Form.Select disabled={disabled} extraText="协助完成这项工作的项目成员，最多 10 人。他们会自动关注、在“我的工作”中看到它，但不承担交付承诺，也不占用容量；负责人仍只有一位。" field="collaboratorIds" filter label="协作人" max={10} multiple optionList={collaboratorOptions(people, formValues?.collaboratorIds)} placeholder="不指定" style={{ width: "100%" }} /> : null}
   </>;
 }
 
@@ -459,7 +476,7 @@ function DetailEditor({ item, people, scenario, onSaved }: { item: WorkItem; peo
   }
   if (!draftItem) return <Button icon={<IconEditStroked />} onClick={() => { setError(null); setDraftItem(item); }} theme="outline">编辑详情</Button>;
   return <Form<IssueFormValues> autoScrollToError onSubmitFail={focusFirstInvalidField} className="work-detail-editor"
-    initValues={{ title: draftItem.title, body: draftItem.body, acceptance: draftItem.acceptance, kind: draftItem.kind, severity: draftItem.severity ?? undefined, priority: draftItem.priority, estimateHours: draftItem.estimateHours === null ? "" : String(draftItem.estimateHours), targetDate: draftItem.targetDate ?? undefined, reviewerId: draftItem.reviewerId, testerId: draftItem.testerId, acceptorId: draftItem.acceptorId, releaserId: draftItem.releaserId, moduleId: draftItem.moduleId ?? "", milestoneId: draftItem.milestoneId ?? "", labels: draftItem.labels }}
+    initValues={{ title: draftItem.title, body: draftItem.body, acceptance: draftItem.acceptance, kind: draftItem.kind, severity: draftItem.severity ?? undefined, priority: draftItem.priority, estimateHours: draftItem.estimateHours === null ? "" : String(draftItem.estimateHours), targetDate: draftItem.targetDate ?? undefined, reviewerId: draftItem.reviewerId, testerId: draftItem.testerId, collaboratorIds: draftItem.collaboratorIds, acceptorId: draftItem.acceptorId, releaserId: draftItem.releaserId, moduleId: draftItem.moduleId ?? "", milestoneId: draftItem.milestoneId ?? "", labels: draftItem.labels }}
     key={`${draftItem.id}:${draftItem.rowVersion}`} onValueChange={() => setDirty(true)} onSubmit={submit}>{draftItem.rowVersion !== item.rowVersion ? <Banner closeIcon={null} fullMode={false} type="warning" title="内容已被更新" description="上方详情已显示最新事实；你的输入和原始版本仍保留。核对后可取消本次编辑，再从最新版本重新编辑。" /> : null}
   <IssueFields currentKind={item.kind} currentMilestoneId={item.milestoneId} currentModuleId={item.moduleId} currentPriority={item.priority} projectId={item.projectId} includePeople labels={(projectLabels.data ?? []).map(entry => entry.label)} milestones={milestones.data ?? []} modules={modules.data ?? []} people={people} scenario={scenario} />
   {error ? <Banner bordered description={error} fullMode={false} title="未保存" type="danger" /> : null}
@@ -975,6 +992,7 @@ export function TaskDetailSurface({ taskId, initialIntent, embedded = false }: {
               {issueRolePeople(item, simpleWorkflow).map(({ role, personId }) => <div key={role}>
                 <dt>{roleName(workflow.data, role)}</dt><dd>{personId ? people.find(person => person.id === personId)?.name ?? personId : "未指定"}</dd>
               </div>)}
+              <div><dt>协作人</dt><dd>{item.collaborators.length ? item.collaborators.map(person => person.name).join("、") : "未指定"}</dd></div>
             </dl>
             <section className="work-detail-stack work-detail-relations"><h2>关联与依赖</h2>
               {item.dependencySummaries.length ? <ul className="work-relation-list">{item.dependencySummaries.map(dependency => <li key={dependency.id}><Button onClick={() => panel.openDetail(dependency.id)} theme="borderless">{dependency.title}</Button> · {dependency.kind === "blocks" ? "阻塞关系" : "关联"} · {workStatusMeta[dependency.status].label}</li>)}</ul> : <p className="work-detail-empty">尚无关联工作项。</p>}

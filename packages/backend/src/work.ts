@@ -616,13 +616,15 @@ function assertHandlerRoleFits(stage: IssueStatus, role: IssueRole | null): void
 /** Role capabilities as the access service resolves them; work only asks, it does not own them. */
 export type CapabilityReader = { hasCapability(actor: Actor, capability: AccessCapability, db?: Runtime['db'] | ModuleTransaction): Promise<boolean> };
 
-type IssueRoleField = 'ownerId' | 'assigneeId' | 'reviewerId' | 'testerId' | 'acceptorId' | 'releaserId' | 'handlerId';
-const issueRoleFields: Record<IssueWatchRole, IssueRoleField> = {
+type IssueRoleField = 'ownerId' | 'assigneeId' | 'reviewerId' | 'testerId' | 'acceptorId' | 'releaserId' | 'handlerId' | 'collaboratorIds';
+const issueRoleFields: Record<Exclude<IssueWatchRole, 'collaborator'>, Exclude<IssueRoleField, 'collaboratorIds'>> = {
   creator: 'ownerId', assignee: 'assigneeId', reviewer: 'reviewerId', tester: 'testerId', acceptor: 'acceptorId', releaser: 'releaserId', handler: 'handlerId',
 };
-/** Who holds `role` on the issue now. */
-function issueRoleHolder(issue: Pick<IssueRecord, IssueRoleField>, role: IssueWatchRole): string | null {
-  return issue[issueRoleFields[role]];
+/** Who holds `role` on the issue now; collaborators are several, every other role one person or nobody. */
+function issueRoleHolders(issue: Pick<IssueRecord, IssueRoleField>, role: IssueWatchRole): string[] {
+  if (role === 'collaborator') return issue.collaboratorIds;
+  const holder = issue[issueRoleFields[role]];
+  return holder ? [holder] : [];
 }
 
 export class WorkService {
@@ -1697,6 +1699,7 @@ export class WorkService {
     const reviewing = eq(issues.reviewerId, actor.personId);
     const accepting = eq(issues.acceptorId, actor.personId);
     const handling = eq(issues.handlerId, actor.personId);
+    const collaborating = sql<boolean>`${actor.personId}::uuid = any(${issues.collaboratorIds})`;
     const relation = input.relation === 'assigned'
       ? assigned
       : input.relation === 'created'
@@ -1707,7 +1710,9 @@ export class WorkService {
             ? accepting
             : input.relation === 'handling'
               ? handling
-              : or(assigned, created, reviewing, accepting, handling);
+              : input.relation === 'collaborating'
+                ? collaborating
+                : or(assigned, created, reviewing, accepting, handling, collaborating);
     const open = sql`${issues.status} not in ('done', 'cancelled')`;
     const focus = input.focus === 'pending'
       ? and(open, assigned, eq(issues.assignmentStatus, 'pending_ack'))
@@ -2241,6 +2246,10 @@ export class WorkService {
       if (!manager && appointedIssueRoles.some(role => parsed[`${role}Id`] !== null && parsed[`${role}Id`] !== actor.personId)) {
         throw new DomainError(403, 'ISSUE_CREATE_ASSIGNMENT_RESTRICTED', '项目成员新建工作项时，评审、测试、验收、发布等角色只能填自己或留空；由谁来做由项目负责人安排');
       }
+      if (!manager && parsed.collaboratorIds.some(personId => personId !== actor.personId)) {
+        throw new DomainError(403, 'ISSUE_CREATE_ASSIGNMENT_RESTRICTED', '项目成员新建工作项时，协作人只能填自己或留空；请谁协作由项目负责人安排');
+      }
+      await this.assertCollaboratorsEligible(tx, actor.tenantId, projectId, parsed.collaboratorIds, []);
       await this.assertPriorityEnabled(tx, actor.tenantId, projectId, parsed.priority);
       await this.assertKindEnabled(tx, actor.tenantId, projectId, parsed.kind);
       const module = parsed.moduleId ? await this.requireActiveModule(tx, actor.tenantId, projectId, parsed.moduleId) : null;
@@ -2261,10 +2270,12 @@ export class WorkService {
         severity: severityFor(parsed.kind, parsed.severity, null),
         estimateHours: parsed.estimateHours, targetDate: parsed.targetDate, reviewerId, testerId: parsed.testerId, acceptorId: parsed.acceptorId,
         releaserId: parsed.releaserId, status: stage, assigneeId: null, assignmentStatus: null,
+        collaboratorIds: parsed.collaboratorIds,
         workflow,
       }).returning().catch(error => { throw hierarchyError(error) ?? error; });
       await this.recordStatusChange(tx, actor, null, issue!);
       await this.audit(tx, actor, 'issue.created', issue!.id, { projectId, stage, ...(parsed.parentId ? { parentId: parsed.parentId } : {}) });
+      await this.notifyNewCollaborators(tx, actor, issue!, []);
       return (await this.toIssueViews(actor, [issue], await this.authorizedProjectIds(actor), tx))[0]!;
     });
     await this.requestManagementScan(actor, projectId, `issue:${created.id}:created:${created.rowVersion}`);
@@ -2295,10 +2306,12 @@ export class WorkService {
         testerId: parsed.testerId === undefined ? issue.testerId : parsed.testerId,
         acceptorId: parsed.acceptorId === undefined ? issue.acceptorId : parsed.acceptorId,
         releaserId: parsed.releaserId === undefined ? issue.releaserId : parsed.releaserId,
+        collaboratorIds: parsed.collaboratorIds ?? issue.collaboratorIds,
         rowVersion: sql`${issues.rowVersion} + 1`, updatedAt: new Date().toISOString(),
       }).where(and(eq(issues.tenantId, actor.tenantId), eq(issues.id, issueId), eq(issues.rowVersion, parsed.version))).returning();
       if (!updated) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '工作项已被其他操作更新，请刷新后重试');
       await this.audit(tx, actor, 'issue.updated', issueId, { version: parsed.version });
+      await this.notifyNewCollaborators(tx, actor, updated, issue.collaboratorIds);
       if (updated.priority === 'urgent' && issue.priority !== 'urgent' && updated.assigneeId && updated.assigneeId !== actor.personId) {
         await this.enqueueNotification(tx, {
           actor,
@@ -2318,6 +2331,7 @@ export class WorkService {
   /** Whether the changed values are allowed now, as `updateIssue` checks them before writing. */
   private async assertIssueValuesAllowed(tx: Transaction, actor: Actor, issue: IssueRecord, parsed: IssueUpdateInput): Promise<void> {
     await this.assertIssueRolesEligible(tx, actor.tenantId, issue.projectId, parsed);
+    if (parsed.collaboratorIds) await this.assertCollaboratorsEligible(tx, actor.tenantId, issue.projectId, parsed.collaboratorIds, issue.collaboratorIds);
     if (parsed.priority && parsed.priority !== issue.priority) await this.assertPriorityEnabled(tx, actor.tenantId, issue.projectId, parsed.priority);
     if (parsed.kind && parsed.kind !== issue.kind) await this.assertKindEnabled(tx, actor.tenantId, issue.projectId, parsed.kind);
     if (parsed.moduleId && parsed.moduleId !== issue.moduleId) await this.requireActiveModule(tx, actor.tenantId, issue.projectId, parsed.moduleId);
@@ -2738,7 +2752,7 @@ export class WorkService {
       const where = and(eq(issueWatchers.tenantId, actor.tenantId), eq(issueWatchers.issueId, issueId), eq(issueWatchers.personId, actor.personId));
       const [current] = await tx.select({ watching: issueWatchers.watching }).from(issueWatchers).where(where).for('update');
       // Watching again while holding a role only takes back the opt-out: once replaced in the role, they stop watching.
-      const holdsRole = issueWatchRoles.some(role => issueRoleHolder(issue, role) === actor.personId);
+      const holdsRole = issueWatchRoles.some(role => issueRoleHolders(issue, role).includes(actor.personId));
       if (watching === null || (watching && holdsRole)) await tx.delete(issueWatchers).where(where);
       else {
         await tx.insert(issueWatchers).values({ tenantId: actor.tenantId, issueId, personId: actor.personId, watching })
@@ -2750,7 +2764,7 @@ export class WorkService {
 
   private async issueWatchView(tx: Transaction, actor: Actor, issue: IssueRecord): Promise<IssueWatchView> {
     const watchers = await this.issueWatcherIds(tx, issue);
-    const implicit = issueWatchRoles.filter(role => issueRoleHolder(issue, role) === actor.personId);
+    const implicit = issueWatchRoles.filter(role => issueRoleHolders(issue, role).includes(actor.personId));
     const [own] = await tx.select({ watching: issueWatchers.watching }).from(issueWatchers).where(and(
       eq(issueWatchers.tenantId, issue.tenantId), eq(issueWatchers.issueId, issue.id), eq(issueWatchers.personId, actor.personId),
     ));
@@ -4380,7 +4394,7 @@ export class WorkService {
     if (records.length === 0) return [];
     const db: Executor = tx ?? moduleReadDatabase(this.runtime);
     const issueIds = records.map(issue => issue.id);
-    const assigneeIds = [...new Set(records.flatMap(issue => [issue.assigneeId, issue.handlerId, issue.frozenBy]).filter((id): id is string => id !== null))];
+    const assigneeIds = [...new Set(records.flatMap(issue => [issue.assigneeId, issue.handlerId, issue.frozenBy, ...issue.collaboratorIds]).filter((id): id is string => id !== null))];
     const cancelledIds = records.filter(issue => issue.status === 'cancelled').map(issue => issue.id);
     const statusIds = [...new Set(records.map(issue => issue.statusId))];
     const projectIds = [...new Set(records.map(issue => issue.projectId))];
@@ -4461,6 +4475,8 @@ export class WorkService {
         reviewerId: issue.reviewerId, testerId: issue.testerId, acceptorId: issue.acceptorId, releaserId: issue.releaserId, status: issue.status,
         statusId: issue.statusId, assigneeId: issue.assigneeId,
         assignee: assignee ? toPersonView(assignee) : null, assignmentStatus: issue.assignmentStatus, proposedDueAt: issue.proposedDueAt,
+        collaboratorIds: issue.collaboratorIds,
+        collaborators: issue.collaboratorIds.flatMap(id => { const person = assigneeMap.get(id); return person ? [toPersonView(person)] : []; }),
         committedDueAt: issue.committedDueAt, responseNote: issue.responseNote, plannedStart: issue.plannedStart, plannedEnd: issue.plannedEnd,
         blockedReason: issue.blockedReason, actualStartedAt: issue.actualStartedAt, actualCompletedAt: issue.actualCompletedAt,
         dependencyIds: dependencySummaries.map(dependency => dependency.id), dependencySummaries,
@@ -4499,6 +4515,7 @@ export class WorkService {
       if (issue.reviewerId === actor.personId) relations.push('reviewing');
       if (issue.acceptorId === actor.personId) relations.push('accepting');
       if (issue.handlerId === actor.personId) relations.push('handling');
+      if (issue.collaboratorIds.includes(actor.personId)) relations.push('collaborating');
       return { ...views[index]!, relations };
     });
   }
@@ -4775,7 +4792,7 @@ export class WorkService {
     const rows = await db.select({ personId: issueWatchers.personId, watching: issueWatchers.watching }).from(issueWatchers)
       .where(and(eq(issueWatchers.tenantId, issue.tenantId), eq(issueWatchers.issueId, issue.id)));
     const optedOut = new Set(rows.filter(row => !row.watching).map(row => row.personId));
-    const watchers = new Set(issueWatchRoles.map(role => issueRoleHolder(issue, role)).filter((id): id is string => id !== null && !optedOut.has(id)));
+    const watchers = new Set(issueWatchRoles.flatMap(role => issueRoleHolders(issue, role)).filter(id => !optedOut.has(id)));
     for (const row of rows) if (row.watching) watchers.add(row.personId);
     return [...watchers];
   }
@@ -5156,6 +5173,36 @@ export class WorkService {
   }
 
   /** Whether the person is an active, writable member of the project accepting work with the duty; read-only, unlike `eligibleMember`. */
+  /**
+   * Each collaborator newly added must be an active project member who may write in it; no duty or taking work is
+   * needed, as collaborators own nothing. Those already on the item stay even if they no longer qualify.
+   */
+  private async assertCollaboratorsEligible(tx: Transaction, tenantId: string, projectId: string, collaboratorIds: string[], current: string[]): Promise<void> {
+    const added = collaboratorIds.filter(id => !current.includes(id));
+    if (added.length === 0) return;
+    const rows = await tx.select({ id: people.id }).from(people)
+      .innerJoin(memberships, and(eq(memberships.tenantId, people.tenantId), eq(memberships.personId, people.id), eq(memberships.projectId, projectId)))
+      .innerJoin(roleGrants, workProjectGrantPredicate(tenantId, memberships.projectId, memberships.personId, true))
+      .where(and(eq(people.tenantId, tenantId), eq(people.active, true), inArray(people.id, added)));
+    const eligible = new Set(rows.map(row => row.id));
+    const refused = added.filter(id => !eligible.has(id));
+    if (refused.length === 0) return;
+    const names = await tx.select({ id: people.id, name: people.name }).from(people).where(and(eq(people.tenantId, tenantId), inArray(people.id, refused)));
+    const nameById = new Map(names.map(row => [row.id, row.name]));
+    throw new DomainError(409, 'COLLABORATOR_NOT_ELIGIBLE',
+      `${refused.map(id => nameById.get(id) ?? '该人员').join('、')}不能作为协作人：须是本项目在职且可写的成员。`, { refused });
+  }
+
+  /** Tells people just added as collaborators, the actor aside, that the work is shared with them. */
+  private async notifyNewCollaborators(tx: Transaction, actor: Actor, issue: IssueRecord, before: string[]): Promise<void> {
+    const added = issue.collaboratorIds.filter(id => !before.includes(id) && id !== actor.personId);
+    if (added.length === 0 || !this.notifications) return;
+    await this.enqueueNotification(tx, {
+      actor, source: issueNotificationSource(issue.id, issue.rowVersion), eventKey: `issue:${issue.id}:collaborators:${issue.rowVersion}`,
+      kind: 'issue_collaborator_added', message: `你被加为 ${issue.key} ${issue.title} 的协作人`, personIds: added,
+    });
+  }
+
   private async holdsDuty(db: Executor, tenantId: string, projectId: string, personId: string, duty: Exclude<Duty, 'backup'>): Promise<boolean> {
     const [row] = await db.select({ id: people.id }).from(people)
       .innerJoin(memberships, and(eq(memberships.tenantId, people.tenantId), eq(memberships.personId, people.id)))

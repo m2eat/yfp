@@ -410,6 +410,11 @@ export const issues = pgTable('issues', {
   moduleId: uuid('module_id'), milestoneId: uuid('milestone_id'),
   /** Free-form labels; suggestions come from labels already used in the project. */
   labels: text().array().notNull().default(sql`'{}'::text[]`),
+  /**
+   * People helping with the work beside the assignee, all project members when added. Not a role: no commitment, no
+   * capacity, nobody to hand the work to; they watch it and see it among their own work.
+   */
+  collaboratorIds: uuid('collaborator_ids').array().notNull().default(sql`'{}'::uuid[]`),
   /** Set by the database when omitted; always a status of the issue's project in the issue's stage. */
   statusId: uuid('status_id').notNull().$defaultFn(() => sql`null`),
   /** Manual order within the project, smallest first; new work goes on top. Not a business fact, so no version bump. */
@@ -444,6 +449,8 @@ export const issues = pgTable('issues', {
   foreignKey({ columns: [t.tenantId, t.projectId, t.statusId, t.status], foreignColumns: [projectStatuses.tenantId, projectStatuses.projectId, projectStatuses.id, projectStatuses.stage], name: 'issues_status_fk' }),
   check('issue_labels', sql`cardinality(${t.labels}) <= 10`),
   index('issues_labels_idx').using('gin', t.labels),
+  check('issue_collaborators', sql`cardinality(${t.collaboratorIds}) <= 10`),
+  index('issues_collaborators_idx').using('gin', t.collaboratorIds),
   foreignKey({ columns: [t.tenantId, t.milestoneId], foreignColumns: [milestones.tenantId, milestones.id] }),
   foreignKey({ columns: [t.tenantId, t.moduleId], foreignColumns: [projectModules.tenantId, projectModules.id] }),
   unique('issues_project_number_unique').on(t.tenantId, t.projectId, t.number),

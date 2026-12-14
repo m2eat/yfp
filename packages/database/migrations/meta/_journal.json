@@ -743,6 +743,13 @@
       "when": 1796979472580,
       "tag": "0105_agent_organization_switch",
       "breakpoints": true
+    },
+    {
+      "idx": 106,
+      "version": "7",
+      "when": 1797275054851,
+      "tag": "0106_issue_collaborators",
+      "breakpoints": true
     }
   ]
 }

@@ -795,6 +795,33 @@ describe('真实数据库中的派单和员工反馈', () => {
     expect(await urgentNotices()).toEqual([f.employee.personId, f.employee.personId]);
   });
 
+  it('协作人：只能是项目在职成员，自动关注并出现在我的工作中，不承担负责人；成员新建时只能填自己', async () => {
+    const f = await fixture(false);
+    const issue = await work.createIssue(f.manager, f.projectId, { ...issueInput, collaboratorIds: [f.employee.personId, f.employee.personId] });
+    expect(issue.collaboratorIds).toEqual([f.employee.personId]);
+    expect(issue.collaborators.map(person => person.name)).toEqual(['工程师']);
+    expect(issue.assigneeId).toBeNull();
+    const added = await runtime.db.select({ personId: notifications.personId }).from(notifications)
+      .where(and(eq(notifications.tenantId, f.tenantId), eq(notifications.kind, 'issue_collaborator_added')));
+    expect(added.map(row => row.personId)).toEqual([f.employee.personId]);
+    expect(await work.getIssueWatch(f.employee, issue.id)).toMatchObject({ watching: true, implicit: ['collaborator'] });
+    const mine = await work.queryPersonalWork(f.employee, { relation: 'collaborating' });
+    expect(mine.items.map(item => [item.id, item.relations])).toEqual([[issue.id, ['collaborating']]]);
+    expect((await work.queryPersonalWork(f.employee, {})).items.map(item => item.id)).toContain(issue.id);
+
+    await expect(work.updateIssue(f.manager, issue.id, { version: issue.rowVersion, collaboratorIds: [f.outsider.personId] }))
+      .rejects.toMatchObject({ code: 'COLLABORATOR_NOT_ELIGIBLE', status: 409 });
+    await expect(work.createIssue(f.employee, f.projectId, { ...issueInput, collaboratorIds: [f.manager.personId] }))
+      .rejects.toMatchObject({ code: 'ISSUE_CREATE_ASSIGNMENT_RESTRICTED', status: 403 });
+    const own = await work.createIssue(f.employee, f.projectId, { ...issueInput, collaboratorIds: [f.employee.personId] });
+    expect(own.collaboratorIds).toEqual([f.employee.personId]);
+
+    const cleared = await work.updateIssue(f.manager, issue.id, { version: issue.rowVersion, collaboratorIds: [] });
+    expect(cleared.collaborators).toEqual([]);
+    expect(await work.getIssueWatch(f.employee, issue.id)).toMatchObject({ watching: false, implicit: [] });
+    expect((await work.queryPersonalWork(f.employee, { relation: 'collaborating' })).items.map(item => item.id)).toEqual([own.id]);
+  });
+
   it('项目模板更新不改变已确认严格承诺，仅显式迁移未安排事项并拒绝旧场景版本', async () => {
     const f = await fixture();
     const { issue, proposal } = await assignment(f);

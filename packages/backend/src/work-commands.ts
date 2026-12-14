@@ -81,7 +81,7 @@ import {
 
 const id = z.uuid();
 const editableIssueFields = [
-  'title', 'body', 'acceptance', 'priority', 'kind', 'severity', 'estimateHours', 'targetDate', 'reviewerId', 'testerId', 'acceptorId', 'releaserId', 'moduleId', 'milestoneId', 'labels',
+  'title', 'body', 'acceptance', 'priority', 'kind', 'severity', 'estimateHours', 'targetDate', 'reviewerId', 'testerId', 'acceptorId', 'releaserId', 'moduleId', 'milestoneId', 'labels', 'collaboratorIds',
 ] as const satisfies readonly (keyof IssueView)[];
 
 export const createIssueCommandInput = z.object({ projectId: id, issue: issueInputSchema }).strict();
@@ -161,7 +161,7 @@ export function createWorkCommands(runtime: Runtime, work: WorkService, collabor
       name: 'work_create_issue',
       action: 'create_issue',
       scopes: [PROJECT_SCOPE],
-      description: '在当前固定项目中直接创建一个工作项，项目负责人和项目成员都可以使用。创建后立即生效并记入活动流，用户可撤销。不能指定负责人，分派另行处理。项目成员新建的工作项进入待分诊，由项目负责人安排；成员只能把评审、测试、验收、发布等角色填为自己或留空。',
+      description: '在当前固定项目中直接创建一个工作项，项目负责人和项目成员都可以使用。创建后立即生效并记入活动流，用户可撤销。不能指定负责人，分派另行处理。项目成员新建的工作项进入待分诊，由项目负责人安排；成员只能把评审、测试、验收、发布等角色和协作人填为自己或留空。',
       input: createIssueToolInputSchema,
       available: (actor, scope) => projectAvailable(work, actor, scope, false),
       async bind(call, parsed: z.infer<typeof createIssueToolInputSchema>) {
@@ -201,7 +201,7 @@ export function createWorkCommands(runtime: Runtime, work: WorkService, collabor
       name: 'work_update_issue',
       action: 'update_issue',
       scopes: [PROJECT_SCOPE],
-      description: '直接修改当前项目中一个工作项的标题、描述、验收标准、优先级、类型、估算、目标日期或所属模块（仅项目负责人）；必须提供最近读取到的 version。不改负责人和承诺日期。',
+      description: '直接修改当前项目中一个工作项的标题、描述、验收标准、优先级、类型、估算、目标日期、所属模块或协作人（仅项目负责人）；必须提供最近读取到的 version。不改负责人和承诺日期。',
       input: updateIssueToolInputSchema,
       available: (actor, scope) => projectAvailable(work, actor, scope, true),
       async bind(call, { issueId, version, ...changes }: z.infer<typeof updateIssueToolInputSchema>) {
@@ -993,7 +993,7 @@ type BatchItem = z.output<typeof issueBatchItemSchema>;
 const batchFieldNames: Record<keyof NonNullable<BatchItem['changes']>, string> = {
   title: '标题', body: '描述', acceptance: '验收标准', priority: '优先级', kind: '类型', severity: '严重程度', estimateHours: '估算',
   targetDate: '目标日期', reviewerId: '评审人', testerId: '测试人', acceptorId: '验收人', releaserId: '发布人', moduleId: '模块',
-  milestoneId: '里程碑', labels: '标签',
+  milestoneId: '里程碑', labels: '标签', collaboratorIds: '协作人',
 };
 
 /**
@@ -1091,6 +1091,7 @@ async function issueChanges(work: WorkService, actor: Actor, before: IssueView, 
       case 'moduleId': return named('modules', issue.moduleId);
       case 'milestoneId': return named('milestones', issue.milestoneId);
       case 'labels': return issue.labels.length > 0 ? issue.labels.join('、') : null;
+      case 'collaboratorIds': return issue.collaborators.length > 0 ? issue.collaborators.map(person => person.name).join('、') : null;
       default: return issue[field];
     }
   };

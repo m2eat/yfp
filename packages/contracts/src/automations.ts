@@ -31,13 +31,13 @@ export const automationStayStages = ['triage', 'backlog', 'planned', 'active', '
 /** Work-item fields a `field_changed` trigger can watch: those `work.update_issue` changes. */
 export const automationWatchedFields = [
   'title', 'body', 'acceptance', 'priority', 'kind', 'severity', 'estimateHours', 'targetDate', 'reviewerId', 'testerId', 'acceptorId', 'releaserId',
-  'moduleId', 'milestoneId', 'labels',
+  'moduleId', 'milestoneId', 'labels', 'collaboratorIds',
 ] as const;
 export type AutomationWatchedField = typeof automationWatchedFields[number];
 export const automationWatchedFieldLabels: Record<AutomationWatchedField, string> = {
   title: '标题', body: '描述', acceptance: '验收标准', priority: '优先级', kind: '类型', severity: '严重程度', estimateHours: '估算',
   targetDate: '目标日期', reviewerId: '评审人', testerId: '测试人', acceptorId: '验收人', releaserId: '发布人', moduleId: '模块', milestoneId: '里程碑',
-  labels: '标签',
+  labels: '标签', collaboratorIds: '协作人',
 };
 
 /**

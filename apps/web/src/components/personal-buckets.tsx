@@ -17,7 +17,7 @@ import type { WorkItem } from "@/lib/work-api";
 export type BucketFilter = PersonalWorkBucket | "pending";
 
 const relationLabels: Record<PersonalWorkItemView["relations"][number], string> = {
-  assigned: "我负责", created: "我发起", reviewing: "我评审", accepting: "我验收", handling: "我处理",
+  assigned: "我负责", created: "我发起", reviewing: "我评审", accepting: "我验收", handling: "我处理", collaborating: "我协作",
 };
 
 function dueText(item: PersonalWorkBucketItem): string {

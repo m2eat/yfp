@@ -59,6 +59,8 @@ function ScheduleBar({ item, start, totalDays, onOpenDetail }: {
   return <Button aria-label={`打开 ${item.title}`} title={`${item.title} · ${formatDate(item.plannedStart)} — ${formatDate(item.plannedEnd)}`} className="work-gantt__bar" onClick={() => onOpenDetail(item.id)} style={{ background: barColor(item), left: `${startOffset / totalDays * 100}%`, width: `${duration / totalDays * 100}%` }} theme="borderless">{item.title}</Button>;
 }
 
+const GANTT_MIN_DAY_WIDTH = 44;
+const GANTT_FLAG_MAX_WIDTH = 160;
 const milestoneToneLabels = { on_track: "正常", at_risk: "有风险", overdue: "已逾期", closed: "已关闭", done: "已达成", cancelled: "已取消" } as const;
 
 /** Today line and milestone due-date lines over the timeline; milestones outside the window are left out. */
@@ -69,14 +71,26 @@ function TimelineMarkers({ start, totalDays, milestones }: { start: Date; totalD
   const visible = milestones
     .filter(milestone => milestone.status !== "cancelled")
     .map(milestone => ({ milestone, offset: at(localDate(milestone.dueDate)) }))
-    .filter(({ offset }) => offset >= 0 && offset < totalDays);
+    .filter(({ offset }) => offset >= 0 && offset < totalDays)
+    .sort((a, b) => a.offset - b.offset);
+  // Flags close in time would cover each other: stack each into the first row whose previous flag ends before it starts,
+  // measured at the narrowest day width the timeline allows.
+  const laneEnds: number[] = [];
+  const lanes = visible.map(({ milestone, offset }) => {
+    const x = (offset + 0.5) * GANTT_MIN_DAY_WIDTH;
+    const width = Math.min(GANTT_FLAG_MAX_WIDTH, 24 + milestone.name.length * 11);
+    let lane = laneEnds.findIndex(end => end + 4 <= x);
+    if (lane === -1) lane = laneEnds.length;
+    laneEnds[lane] = x + width;
+    return lane;
+  });
   return <div className="work-gantt__markers">
     {today >= 0 && today < totalDays ? <span className="work-gantt__today" style={{ left: left(today) }} title="今天" /> : null}
-    {visible.map(({ milestone, offset }) => {
+    {visible.map(({ milestone, offset }, index) => {
       const tone = milestone.status === "open" ? milestone.risk : milestone.status;
       const progress = milestone.totalIssues ? ` · 完成 ${Math.round(milestone.doneIssues / milestone.totalIssues * 100)}%` : "";
       return <span className={`work-gantt__milestone work-gantt__milestone--${tone}`} key={milestone.id} style={{ left: left(offset) }}>
-        <span className="work-gantt__milestone-flag" title={`里程碑 ${milestone.name} · ${formatDate(milestone.dueDate)} · ${milestoneToneLabels[tone]}${progress}`}><i aria-hidden="true" />{milestone.name}</span>
+        <span className="work-gantt__milestone-flag" style={{ top: 2 + lanes[index]! * 20 }} title={`里程碑 ${milestone.name} · ${formatDate(milestone.dueDate)} · ${milestoneToneLabels[tone]}${progress}`}><i aria-hidden="true" />{milestone.name}</span>
       </span>;
     })}
   </div>;
@@ -136,7 +150,7 @@ export function GanttView({ milestones = [], scheduled, scheduledPage, unschedul
           <span className="work-gantt__subline">{item.assignee?.name ?? "未分配"} · {item.blockedReason ? "阻塞" : item.statusName}</span>
         </div>)}
       </div>
-      <div className="work-gantt__timeline" style={{ minWidth: totalDays * 44 }}>
+      <div className="work-gantt__timeline" style={{ minWidth: totalDays * GANTT_MIN_DAY_WIDTH }}>
         <div className="work-gantt__day-columns" aria-hidden="true" style={{ gridTemplateColumns: `repeat(${totalDays}, minmax(0, 1fr))` }}>{days.map(day => <span className={day.getDay() === 0 || day.getDay() === 6 ? "work-gantt__day--weekend" : undefined} key={dateString(day)} />)}</div>
         <TimelineMarkers milestones={milestones} start={rangeStart} totalDays={totalDays} />
         <div className="work-gantt__heading work-gantt__dates" style={{ gridTemplateColumns: `repeat(${totalDays}, minmax(0, 1fr))` }}>{days.map(day => <span className={day.getDay() === 0 || day.getDay() === 6 ? "work-gantt__date--weekend" : undefined} key={dateString(day)}><strong>{day.getMonth() + 1}/{day.getDate()}</strong><small>周{"日一二三四五六"[day.getDay()]}</small></span>)}</div>

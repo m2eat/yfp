@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { IconChevronDown, IconChevronUp, IconEditStroked, IconPlus } from "@douyinfe/semi-icons";
 import { Banner, Button, Form, Modal, Progress, Tag, Toast, Tooltip } from "@douyinfe/semi-ui";
@@ -151,15 +151,73 @@ function MilestoneSummary({ milestones, today }: { milestones: MilestoneView[]; 
   </div>;
 }
 
-/** Horizontal roadmap: one diamond per milestone on a date axis with month ticks and a today line. */
+const LABEL_WIDTH = 148;
+const LABEL_GAP = 12;
+const LABEL_LINE = 17;
+const LEVEL_GAP = 8;
+const STEM = 14;
+const MONTH_ROW = 20;
+const TODAY_ROW = 24;
+const AXIS_ROW = 12;
+const MAX_NAMES = 3;
+
+type RoadmapGroup = { date: string; milestones: MilestoneView[]; x: number; height: number; side: "above" | "below"; level: number; offset: number };
+
+/** Milestones due on the same day share one marker; each label takes the first lane (alternating above/below the axis) where it does not collide with a neighbour. */
+function layoutRoadmap(milestones: MilestoneView[], position: (date: string) => number) {
+  const byDate = new Map<string, MilestoneView[]>();
+  for (const milestone of [...milestones].sort((a, b) => a.dueDate.localeCompare(b.dueDate))) {
+    byDate.set(milestone.dueDate, [...(byDate.get(milestone.dueDate) ?? []), milestone]);
+  }
+  const lanes = { above: [] as number[], below: [] as number[] };
+  const groups: RoadmapGroup[] = [];
+  for (const [date, members] of byDate) {
+    const x = position(date);
+    const lines = members.length === 1 ? 2 : 1 + Math.min(members.length, MAX_NAMES) + (members.length > MAX_NAMES ? 1 : 0);
+    let side: "above" | "below" = "above";
+    let level = 0;
+    for (let depth = 0; ; depth += 1) {
+      const preferred: ("above" | "below")[] = groups.length % 2 ? ["below", "above"] : ["above", "below"];
+      const free = preferred.find(candidate => (lanes[candidate][depth] ?? -Infinity) + LABEL_GAP <= x - LABEL_WIDTH / 2);
+      if (free) { side = free; level = depth; break; }
+    }
+    lanes[side][level] = x + LABEL_WIDTH / 2;
+    groups.push({ date, milestones: members, x, height: lines * LABEL_LINE, side, level, offset: 0 });
+  }
+  const levelHeights = { above: [] as number[], below: [] as number[] };
+  for (const group of groups) levelHeights[group.side][group.level] = Math.max(levelHeights[group.side][group.level] ?? 0, group.height);
+  const extent = (side: "above" | "below") => levelHeights[side].reduce((sum, height) => sum + height + LEVEL_GAP, 0);
+  for (const group of groups) {
+    group.offset = STEM + levelHeights[group.side].slice(0, group.level).reduce((sum, height) => sum + height + LEVEL_GAP, 0);
+  }
+  const axisTop = MONTH_ROW + STEM + extent("above") + AXIS_ROW / 2;
+  return { groups, axisTop, height: axisTop + AXIS_ROW / 2 + STEM + extent("below") + TODAY_ROW };
+}
+
+/** Horizontal roadmap: one diamond per due date on a date axis with month ticks and a today line. */
 function MilestoneRoadmap({ milestones, today }: { milestones: MilestoneView[]; today: string }) {
+  const canvasRef = useRef<HTMLDivElement>(null);
+  const [measuredWidth, setMeasuredWidth] = useState(0);
   const shown = milestones.filter(milestone => milestone.status !== "cancelled");
-  if (shown.length === 0) return null;
+  const hasShown = shown.length > 0;
+  useLayoutEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    setMeasuredWidth(canvas.clientWidth);
+    const observer = new ResizeObserver(([entry]) => setMeasuredWidth(entry!.contentRect.width));
+    observer.observe(canvas);
+    return () => observer.disconnect();
+  }, [hasShown]);
+  if (!hasShown) return null;
   const dates = [today, ...shown.map(milestone => milestone.dueDate)].sort();
   const start = addDays(dates[0]!, -10);
   const end = addDays(dates[dates.length - 1]!, 10);
   const span = Math.max(1, daysBetween(start, end));
-  const position = (date: string) => `${daysBetween(start, date) / span * 100}%`;
+  const minWidth = Math.max(640, span * 8);
+  const width = Math.max(minWidth, measuredWidth);
+  const ratio = (date: string) => daysBetween(start, date) / span;
+  const position = (date: string) => `${ratio(date) * 100}%`;
+  const layout = layoutRoadmap(shown, date => ratio(date) * width);
   const months: { key: string; label: string; at: string }[] = [];
   const cursor = noon(start);
   cursor.setDate(1);
@@ -173,16 +231,30 @@ function MilestoneRoadmap({ milestones, today }: { milestones: MilestoneView[]; 
       {(["on_track", "at_risk", "overdue", "done"] as const).map(tone => <span key={tone}><i className={`milestone-diamond milestone-diamond--${tone}`} />{toneLabels[tone]}</span>)}
     </div></header>
     <div className="milestone-roadmap__scroll" tabIndex={0} aria-label="可横向滚动查看完整时间轴">
-      <div className="milestone-roadmap__canvas" style={{ minWidth: Math.max(640, span * 8) }}>
+      <div className="milestone-roadmap__canvas" ref={canvasRef} style={{ minWidth, height: layout.height }}>
         {months.map(month => <span className="milestone-roadmap__month" key={month.key} style={{ left: position(month.at) }}>{month.label}</span>)}
-        <div className="milestone-roadmap__axis" />
-        <span className="milestone-roadmap__today" style={{ left: position(today) }}><b>今天</b></span>
-        {shown.map((milestone, index) => {
-          const tone = milestoneTone(milestone);
-          return <Tooltip content={<div className="milestone-roadmap__tip"><strong>{milestone.name}</strong><span>{formatDate(milestone.dueDate)} · {countdown(milestone, today)}</span><span>{milestone.totalIssues ? `完成 ${percentDone(milestone)}%（${milestone.doneIssues}/${milestone.totalIssues}）` : "未关联工作项"}</span></div>} key={milestone.id}>
-            <div className={`milestone-roadmap__marker milestone-roadmap__marker--${index % 2 ? "below" : "above"}`} style={{ left: position(milestone.dueDate) }} tabIndex={0} aria-label={`${milestone.name}，${formatDate(milestone.dueDate)}，${toneLabels[tone]}`}>
+        <div className="milestone-roadmap__axis" style={{ top: layout.axisTop - 1 }} />
+        <span className="milestone-roadmap__today" style={{ left: position(today), top: MONTH_ROW }}><b>今天</b></span>
+        {layout.groups.map(group => {
+          const tones = group.milestones.map(milestoneTone);
+          const tone = (["overdue", "at_risk", "on_track", "done", "closed"] as const).find(candidate => tones.includes(candidate)) ?? tones[0]!;
+          const single = group.milestones.length === 1 ? group.milestones[0]! : null;
+          const shortDate = group.date.slice(5).replace("-", "/");
+          const label = group.milestones.map(milestone => `${milestone.name}（${toneLabels[milestoneTone(milestone)]}）`).join("、");
+          return <Tooltip content={<div className="milestone-roadmap__tip">{group.milestones.map(milestone => <div key={milestone.id}><strong>{milestone.name}</strong><span>{formatDate(milestone.dueDate)} · {countdown(milestone, today)}</span><span>{milestone.totalIssues ? `完成 ${percentDone(milestone)}%（${milestone.doneIssues}/${milestone.totalIssues}）` : "未关联工作项"}</span></div>)}</div>} key={group.date}>
+            <div aria-label={`${formatDate(group.date)}：${label}`} className={`milestone-roadmap__marker milestone-roadmap__marker--${group.side}`} style={{ left: position(group.date), top: layout.axisTop }} tabIndex={0}>
+              <span className="milestone-roadmap__stem" style={{ height: group.offset }} />
               <i className={`milestone-diamond milestone-diamond--${tone}`} />
-              <span className="milestone-roadmap__label"><strong>{milestone.name}</strong><small>{milestone.dueDate.slice(5).replace("-", "/")} · {milestone.status === "open" && milestone.totalIssues ? `${percentDone(milestone)}%` : toneLabels[tone]}</small></span>
+              {group.milestones.length > 1 ? <b className="milestone-roadmap__count">{group.milestones.length}</b> : null}
+              <span className="milestone-roadmap__label" style={{ [group.side === "above" ? "bottom" : "top"]: group.offset, width: LABEL_WIDTH }}>
+                {single
+                  ? <><strong>{single.name}</strong><small>{shortDate} · {single.status === "open" && single.totalIssues ? `${percentDone(single)}%` : toneLabels[tone]}</small></>
+                  : <>
+                    <small>{shortDate} · {group.milestones.length} 个里程碑</small>
+                    {group.milestones.slice(0, MAX_NAMES).map(milestone => <strong className="milestone-roadmap__member" key={milestone.id}><i className={`milestone-diamond milestone-diamond--${milestoneTone(milestone)}`} /><span>{milestone.name}</span></strong>)}
+                    {group.milestones.length > MAX_NAMES ? <small>另 {group.milestones.length - MAX_NAMES} 个</small> : null}
+                  </>}
+              </span>
             </div>
           </Tooltip>;
         })}

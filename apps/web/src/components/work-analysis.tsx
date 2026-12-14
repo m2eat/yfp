@@ -276,7 +276,7 @@ function FlowFacts({ projectId }: { projectId: string }) {
         <div><dt>移交后等待</dt><dd>{flowValue(flow.data.handoffWait)}</dd><small>{flow.data.handoffWait.count} 次移交</small></div>
         <div><dt>每周完成</dt><dd>{flow.data.throughput.map(week => week.done).join(" / ")}</dd><small>自 {flow.data.throughput[0]?.weekStart} 起逐周</small></div>
       </dl>
-      <table className="work-analysis__flow-table">
+      <div className="work-analysis__flow-scroll"><table className="work-analysis__flow-table">
         <thead><tr><th>状态</th><th>停留（中位数）</th><th>当前</th><th>最久</th><th>进入 / 打回</th><th>移交等待</th></tr></thead>
         <tbody>{flow.data.statuses.filter(status => status.stage !== "done" && status.stage !== "cancelled").map(status => <tr key={status.statusId}>
           <td><Tag color={status.color} size="small" type="light">{status.name}</Tag></td>
@@ -287,7 +287,7 @@ function FlowFacts({ projectId }: { projectId: string }) {
           <td>{status.entries} / {status.sentBack}{status.sendBackRate !== null && status.sentBack > 0 ? `（${Math.round(status.sendBackRate * 100)}%）` : ""}</td>
           <td>{flowValue(status.handoffWait)}</td>
         </tr>)}</tbody>
-      </table>
+      </table></div>
     </>}
   </section>;
 }

@@ -191,7 +191,7 @@
 
 .administration-models__model {
   display: grid;
-  grid-template-columns: minmax(160px, 1.4fr) 96px minmax(160px, 2fr) auto;
+  grid-template-columns: minmax(160px, 1.4fr) minmax(96px, auto) minmax(160px, 2fr) auto;
   align-items: center;
   gap: 12px;
   min-height: 52px;

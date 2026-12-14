@@ -4544,11 +4544,17 @@ export class WorkService {
     }
     if (refused.length > 0) {
       const ids = [...new Set(refused.map(entry => entry.personId))];
-      const rows = await tx.select({ id: people.id, name: people.name, active: people.active, duties: memberships.duties, acceptingWork: memberships.acceptingWork })
+      // A membership whose grant has lapsed counts as no membership.
+      const rows = await tx.select({
+        id: people.id, name: people.name, active: people.active, grantId: roleGrants.id,
+        duties: memberships.duties, acceptingWork: memberships.acceptingWork,
+      })
         .from(people)
         .leftJoin(memberships, and(eq(memberships.tenantId, people.tenantId), eq(memberships.personId, people.id), eq(memberships.projectId, projectId)))
+        .leftJoin(roleGrants, currentMembershipGrant(tenantId))
         .where(and(eq(people.tenantId, tenantId), inArray(people.id, ids)));
-      const byId = new Map(rows.map(row => [row.id, row]));
+      const byId = new Map<string, (typeof rows)[number]>();
+      for (const row of rows) if (!byId.has(row.id) || row.grantId) byId.set(row.id, row.grantId ? row : { ...row, duties: null, acceptingWork: null });
       const reasons: string[] = [];
       for (const { role, personId } of refused) {
         const label = await this.roleLabel(tx, tenantId, projectId, role);

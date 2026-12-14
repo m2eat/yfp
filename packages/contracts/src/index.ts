@@ -31,6 +31,11 @@ export const workCalendarInputSchema = z.object({ defaultWeeklyHours: weeklyHour
 /** Up to 10 distinct labels of up to 30 characters, trimmed. */
 export const issueLabelsSchema = z.array(z.string().trim().min(1).max(30)).max(10)
   .transform(labels => [...new Set(labels)]);
+/**
+ * Up to 10 distinct collaborators: project members who help with the work without owning it. They watch it and see it
+ * among their own work, but make no commitment and take no capacity; the assignee alone answers for delivery.
+ */
+export const issueCollaboratorsSchema = z.array(idSchema).max(10).transform(ids => [...new Set(ids)]);
 export const issueInputSchema = z.object({
   title: text(200).min(1), body: text(12_000).default(''), acceptance: text(6_000).default(''),
   priority: issuePrioritySchema.default('medium'), kind: issueKindSchema.default('feature'),
@@ -43,6 +48,7 @@ export const issueInputSchema = z.object({
   moduleId: idSchema.nullable().default(null),
   milestoneId: idSchema.nullable().default(null),
   labels: issueLabelsSchema.default([]),
+  collaboratorIds: issueCollaboratorsSchema.default([]),
   scenarioVersion: z.number().int().positive().default(1),
   /**
    * Where the new item starts. A manager's starts in `backlog` unless `triage` is chosen; a member's always starts in
@@ -60,7 +66,7 @@ const issueUpdateFieldsSchema = z.object({
   kind: issueKindSchema.optional(), severity: issueSeveritySchema.optional(), estimateHours: hours.positive().nullable().optional(),
   targetDate: dateSchema.nullable().optional(), reviewerId: idSchema.nullable().optional(), testerId: idSchema.nullable().optional(),
   acceptorId: idSchema.nullable().optional(), releaserId: idSchema.nullable().optional(), moduleId: idSchema.nullable().optional(), milestoneId: idSchema.nullable().optional(),
-  labels: issueLabelsSchema.optional(),
+  labels: issueLabelsSchema.optional(), collaboratorIds: issueCollaboratorsSchema.optional(),
 }).strict();
 export const issueUpdateInputSchema = issueUpdateFieldsSchema.extend({ version: z.number().int().positive() }).strict()
   .refine(input => Object.keys(input).length > 1, '请至少修改一个工作项字段');
@@ -148,7 +154,7 @@ export const workSummaryQuerySchema = issueBaseQuerySchema;
 export const projectWorkSummariesQuerySchema = z.object({
   projectIds: z.array(idSchema).min(1).max(50).refine(ids => new Set(ids).size === ids.length, '项目范围不能包含重复项目'),
 }).strict();
-export const personalWorkRelationSchema = z.enum(['all', 'assigned', 'created', 'reviewing', 'accepting', 'handling']);
+export const personalWorkRelationSchema = z.enum(['all', 'assigned', 'created', 'reviewing', 'accepting', 'handling', 'collaborating']);
 /** `handling`: open work the person handles now; `claimable`: work waiting for a claim by someone with the person's duty. */
 export const personalWorkFocusSchema = z.enum(['all', 'pending', 'review', 'conflict', 'overdue', 'handling', 'claimable']);
 export const personalWorkSummaryQuerySchema = z.object({
@@ -376,6 +382,7 @@ export const notificationKindLabels = {
   issue_watch_status: '我关注的工作项状态变化',
   issue_watch_comment: '我关注的工作项有新评论',
   issue_nudge: '同事催办我处理的工作项',
+  issue_collaborator_added: '我被加为协作人的工作项',
 } as const;
 const hhmm = z.string().regex(/^([01][0-9]|2[0-3]):[0-5][0-9]$/, '时间格式为 HH:MM');
 export const notificationPreferencesInputSchema = z.object({
@@ -541,6 +548,8 @@ export type IssueView = {
   id: string; projectId: string; teamId: string; title: string; body: string; acceptance: string;
   ownerId: string | null; priority: IssuePriority; kind: IssueKind; estimateHours: number | null; targetDate: string | null;
   reviewerId: string | null; testerId: string | null; acceptorId: string | null; releaserId: string | null; status: IssueStatus; assigneeId: string | null; assignee: PersonView | null;
+  /** People helping with the work beside the assignee; they own nothing, so no commitment or capacity is theirs. */
+  collaboratorIds: string[]; collaborators: PersonView[];
   /** The project's status and how the project names and colors it and the priority. */
   statusId: string; statusName: string; statusColor: ProjectStatusColor; priorityLabel: string; priorityColor: ProjectStatusColor;
   kindLabel: string; kindColor: ProjectStatusColor;

@@ -1117,10 +1117,11 @@ exports[`Agent tool catalogue > keeps every tool name, risk, action, description
                       "moduleId",
                       "milestoneId",
                       "labels",
+                      "collaboratorIds",
                     ],
                     "type": "string",
                   },
-                  "maxItems": 15,
+                  "maxItems": 16,
                   "minItems": 1,
                   "type": "array",
                 },
@@ -3144,6 +3145,16 @@ exports[`Agent tool catalogue > keeps every tool name, risk, action, description
                 "maxLength": 12000,
                 "type": "string",
               },
+              "collaboratorIds": {
+                "description": "协作人，最多 10 人，修改时整体替换；须是本项目在职成员，不需要特定职责。协作人只协助，不承担交付承诺，负责人仍只有一位",
+                "items": {
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                  "type": "string",
+                },
+                "maxItems": 10,
+                "type": "array",
+              },
               "estimateHours": {
                 "anyOf": [
                   {
@@ -3570,7 +3581,7 @@ exports[`Agent tool catalogue > keeps every tool name, risk, action, description
   {
     "action": "create_issue",
     "contractVersion": 1,
-    "description": "在当前固定项目中直接创建一个工作项，项目负责人和项目成员都可以使用。创建后立即生效并记入活动流，用户可撤销。不能指定负责人，分派另行处理。项目成员新建的工作项进入待分诊，由项目负责人安排；成员只能把评审、测试、验收、发布等角色填为自己或留空。",
+    "description": "在当前固定项目中直接创建一个工作项，项目负责人和项目成员都可以使用。创建后立即生效并记入活动流，用户可撤销。不能指定负责人，分派另行处理。项目成员新建的工作项进入待分诊，由项目负责人安排；成员只能把评审、测试、验收、发布等角色和协作人填为自己或留空。",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -3595,6 +3606,16 @@ exports[`Agent tool catalogue > keeps every tool name, risk, action, description
         "body": {
           "maxLength": 12000,
           "type": "string",
+        },
+        "collaboratorIds": {
+          "description": "协作人，最多 10 人，修改时整体替换；须是本项目在职成员，不需要特定职责。协作人只协助，不承担交付承诺，负责人仍只有一位",
+          "items": {
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+            "type": "string",
+          },
+          "maxItems": 10,
+          "type": "array",
         },
         "estimateHours": {
           "anyOf": [
@@ -4301,6 +4322,7 @@ exports[`Agent tool catalogue > keeps every tool name, risk, action, description
             "reviewing",
             "accepting",
             "handling",
+            "collaborating",
           ],
           "type": "string",
         },
@@ -5894,7 +5916,7 @@ exports[`Agent tool catalogue > keeps every tool name, risk, action, description
   {
     "action": "update_issue",
     "contractVersion": 1,
-    "description": "直接修改当前项目中一个工作项的标题、描述、验收标准、优先级、类型、估算、目标日期或所属模块（仅项目负责人）；必须提供最近读取到的 version。不改负责人和承诺日期。",
+    "description": "直接修改当前项目中一个工作项的标题、描述、验收标准、优先级、类型、估算、目标日期、所属模块或协作人（仅项目负责人）；必须提供最近读取到的 version。不改负责人和承诺日期。",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -5919,6 +5941,16 @@ exports[`Agent tool catalogue > keeps every tool name, risk, action, description
         "body": {
           "maxLength": 12000,
           "type": "string",
+        },
+        "collaboratorIds": {
+          "description": "协作人，最多 10 人，修改时整体替换；须是本项目在职成员，不需要特定职责。协作人只协助，不承担交付承诺，负责人仍只有一位",
+          "items": {
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+            "type": "string",
+          },
+          "maxItems": 10,
+          "type": "array",
         },
         "estimateHours": {
           "anyOf": [

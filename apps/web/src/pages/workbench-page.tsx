@@ -14,7 +14,7 @@ import { formatDate, formatDateTime } from "@/lib/format";
 import "./workbench-page.css";
 
 const relations: Record<PersonalWorkRelation, string> = {
-  all: "与我相关", assigned: "我执行", created: "我发起", reviewing: "我评审", accepting: "我验收", handling: "我处理",
+  all: "与我相关", assigned: "我执行", created: "我发起", reviewing: "我评审", accepting: "我验收", handling: "我处理", collaborating: "我协作",
 };
 const focusLabels: Record<PersonalWorkFocus, string> = {
   all: "全部工作项", pending: "待我确认的安排", review: "待我审核", conflict: "安排有冲突", overdue: "承诺已逾期",

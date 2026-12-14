@@ -107,6 +107,7 @@ const agentIssueFieldsSchema = z.object({
   testerId: idSchema.nullable().optional().describe('测试人，须有测试职责'),
   acceptorId: idSchema.nullable().optional().describe('验收人，须有验收职责'),
   releaserId: idSchema.nullable().optional().describe('发布人，须有发布职责'),
+  collaboratorIds: z.array(idSchema).max(10).optional().describe('协作人，最多 10 人，修改时整体替换；须是本项目在职成员，不需要特定职责。协作人只协助，不承担交付承诺，负责人仍只有一位'),
 }).strict();
 const stageFieldSchema = z.enum(['triage', 'backlog']).optional().describe('进入的阶段：triage 待分诊、backlog 待规划。项目负责人默认待规划；成员新建的一律进入待分诊（项目不经过待分诊时为待规划），不要为成员填写');
 export const createIssueToolInputSchema = agentIssueFieldsSchema.extend({

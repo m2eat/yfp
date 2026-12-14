@@ -1507,6 +1507,24 @@ describe('角色人员', () => {
     expect((await work.updateIssue(f.manager, issue.id, { version: updated.rowVersion, testerId: null })).testerId).toBeNull();
   });
 
+  it('一次列出所有不能担任的角色，并说明是谁、为什么', async () => {
+    const f = await fixture(false);
+    await runtime.db.update(memberships).set({ duties: ['executor', 'tester'], acceptingWork: false })
+      .where(and(eq(memberships.tenantId, f.tenantId), eq(memberships.projectId, f.projectId), eq(memberships.personId, f.employee.personId)));
+    const refusal = work.createIssue(f.manager, f.projectId, {
+      ...issueInput, reviewerId: f.manager.personId, testerId: f.employee.personId, releaserId: f.outsider.personId,
+    });
+    await expect(refusal).rejects.toMatchObject({
+      code: 'ASSIGNEE_NOT_ELIGIBLE',
+      message: '管理者不能担任评审人：没有「评审人」职责；工程师不能担任测试人：已暂停接单；其他项目管理员不能担任发布人：不是本项目成员。',
+      details: { refused: [
+        { role: 'reviewer', personId: f.manager.personId },
+        { role: 'tester', personId: f.employee.personId },
+        { role: 'releaser', personId: f.outsider.personId },
+      ] },
+    });
+  });
+
   it('项目负责人可以修改角色的显示名，留空恢复默认名', async () => {
     const f = await fixture(false);
     expect((await work.getWorkflow(f.employee, f.projectId)).roles.map(role => role.label)).toEqual(['创建人', '负责人', '评审人', '测试人', '验收人', '发布人']);

@@ -127,8 +127,23 @@ function issueError(error: unknown, fallback: string): string {
   return error instanceof Error ? error.message : fallback;
 }
 
-function toPeople(members: ProjectMemberDuty[]): WorkPerson[] {
-  return members.map(member => ({ id: member.id, name: member.name, jobTitle: member.jobTitle, active: member.active }));
+/** A project member as the role pickers see them: whether they take work, and in which roles. */
+type RolePerson = WorkPerson & { duties?: readonly string[]; acceptingWork?: boolean };
+
+function toPeople(members: ProjectMemberDuty[]): RolePerson[] {
+  return members.map(member => ({ id: member.id, name: member.name, jobTitle: member.jobTitle, active: member.active, duties: member.duties, acceptingWork: member.acceptingWork }));
+}
+
+/**
+ * The people a role may go to: active members holding the role's duty and taking work. The current holder stays
+ * listed, marked, when they no longer qualify, so an edit shows who is there instead of a bare id.
+ */
+function roleOptions(people: RolePerson[], role: "reviewer" | "tester" | "acceptor" | "releaser", current: unknown) {
+  const eligible = (person: RolePerson) => person.active && person.acceptingWork !== false && (!person.duties || person.duties.includes(role));
+  const options = people.filter(eligible).map(person => ({ value: person.id, label: person.name }));
+  const holder = typeof current === "string" && current ? people.find(person => person.id === current) : undefined;
+  if (holder && !eligible(holder)) options.push({ value: holder.id, label: `${holder.name}（不具备该职责）` });
+  return [{ value: "", label: "未指定" }, ...options];
 }
 
 function issueResource(id: string): MarkdownViewSource {
@@ -139,7 +154,7 @@ function IssueFields({ projectId, currentPriority, currentKind, people, scenario
   projectId: string;
   currentPriority?: WorkPriority;
   currentKind?: WorkKind;
-  people: WorkPerson[];
+  people: RolePerson[];
   modules?: ProjectModuleView[];
   currentModuleId?: string | null;
   milestones?: MilestoneView[];
@@ -152,10 +167,10 @@ function IssueFields({ projectId, currentPriority, currentKind, people, scenario
   const visible = new Set(scenario.visibleFields);
   const strict = scenario.preset === "strict";
   const workflow = useProjectWorkflow(projectId);
-  const formKind = useFormState().values?.kind as WorkKind | undefined;
+  const formValues = useFormState().values as Record<string, unknown> | undefined;
+  const formKind = formValues?.kind as WorkKind | undefined;
   const library = useQuery({ queryKey: ["labelLibrary", projectId], queryFn: () => workApi.labelLibrary(projectId), staleTime: 30_000 });
   const freeLabels = library.data?.freeLabels ?? true;
-  const peopleOptions = [{ value: "", label: "未指定" }, ...people.filter(person => person.active).map(person => ({ value: person.id, label: person.name }))];
   const moduleOptions = [{ value: "", label: "不指定" }, ...modules
     .filter(module => !module.archived || module.id === currentModuleId)
     .map(module => ({ value: module.id, label: module.reviewerName ? `${module.name}（默认评审：${module.reviewerName}）` : module.name }))];
@@ -179,12 +194,12 @@ function IssueFields({ projectId, currentPriority, currentKind, people, scenario
     {strict ? <div className="grid gap-4 sm:grid-cols-2">
       <Form.Input allowEmptyString disabled={disabled} field="estimateHours" label="估算工时" min="0" step="0.5" type="number" />
       {visible.has("targetDate") ? <Form.DatePicker disabled={disabled} field="targetDate" format="yyyy-MM-dd" label="目标日期" /> : null}
-      {includePeople ? <Form.Select disabled={disabled} field="reviewerId" filter label={roleName(workflow.data, "reviewer")} optionList={peopleOptions} /> : null}
-      {includePeople ? <Form.Select disabled={disabled} field="acceptorId" filter label={roleName(workflow.data, "acceptor")} optionList={peopleOptions} /> : null}
+      {includePeople ? <Form.Select disabled={disabled} extraText="只列出有评审职责且接单的成员。" field="reviewerId" filter label={roleName(workflow.data, "reviewer")} optionList={roleOptions(people, "reviewer", formValues?.reviewerId)} /> : null}
+      {includePeople ? <Form.Select disabled={disabled} extraText="只列出有验收职责且接单的成员。" field="acceptorId" filter label={roleName(workflow.data, "acceptor")} optionList={roleOptions(people, "acceptor", formValues?.acceptorId)} /> : null}
     </div> : visible.has("targetDate") ? <Form.DatePicker disabled={disabled} field="targetDate" format="yyyy-MM-dd" label="目标日期" /> : null}
     {includePeople ? <div className="grid gap-4 sm:grid-cols-2">
-      <Form.Select disabled={disabled} extraText="须有测试职责。" field="testerId" filter label={roleName(workflow.data, "tester")} optionList={peopleOptions} />
-      <Form.Select disabled={disabled} extraText="须有发布职责。" field="releaserId" filter label={roleName(workflow.data, "releaser")} optionList={peopleOptions} />
+      <Form.Select disabled={disabled} extraText="只列出有测试职责且接单的成员。" field="testerId" filter label={roleName(workflow.data, "tester")} optionList={roleOptions(people, "tester", formValues?.testerId)} />
+      <Form.Select disabled={disabled} extraText="只列出有发布职责且接单的成员。" field="releaserId" filter label={roleName(workflow.data, "releaser")} optionList={roleOptions(people, "releaser", formValues?.releaserId)} />
     </div> : null}
   </>;
 }
@@ -419,7 +434,7 @@ function WorkflowMigrationActions({ item, scenario, onSaved }: { item: WorkItem;
   </Form>;
 }
 
-function DetailEditor({ item, people, scenario, onSaved }: { item: WorkItem; people: WorkPerson[]; scenario: WorkScenario; onSaved: (next: WorkItem) => void }) {
+function DetailEditor({ item, people, scenario, onSaved }: { item: WorkItem; people: RolePerson[]; scenario: WorkScenario; onSaved: (next: WorkItem) => void }) {
   const { session } = useWorkspace();
   const queryClient = useQueryClient();
   const [draftItem, setDraftItem] = useState<WorkItem | null>(null);

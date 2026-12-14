@@ -4530,10 +4530,45 @@ export class WorkService {
   }
 
 
-  /** Each appointed role must go to a writable project member holding the duty of the same name. */
+  /**
+   * Each appointed role must go to a writable project member holding the duty of the same name. Every refused role is
+   * reported at once, each with the person and why, so the form can be fixed in one pass.
+   */
   private async assertIssueRolesEligible(
     tx: Transaction, tenantId: string, projectId: string, roles: Partial<Record<`${AppointedIssueRole}Id`, string | null>>,
   ): Promise<void> {
+    const refused: Array<{ role: AppointedIssueRole; personId: string }> = [];
+    for (const role of appointedIssueRoles) {
+      const personId = roles[`${role}Id`];
+      if (personId && !await this.holdsDuty(tx, tenantId, projectId, personId, role)) refused.push({ role, personId });
+    }
+    if (refused.length > 0) {
+      const ids = [...new Set(refused.map(entry => entry.personId))];
+      // A membership whose grant has lapsed counts as no membership.
+      const rows = await tx.select({
+        id: people.id, name: people.name, active: people.active, grantId: roleGrants.id,
+        duties: memberships.duties, acceptingWork: memberships.acceptingWork,
+      })
+        .from(people)
+        .leftJoin(memberships, and(eq(memberships.tenantId, people.tenantId), eq(memberships.personId, people.id), eq(memberships.projectId, projectId)))
+        .leftJoin(roleGrants, currentMembershipGrant(tenantId))
+        .where(and(eq(people.tenantId, tenantId), inArray(people.id, ids)));
+      const byId = new Map<string, (typeof rows)[number]>();
+      for (const row of rows) if (!byId.has(row.id) || row.grantId) byId.set(row.id, row.grantId ? row : { ...row, duties: null, acceptingWork: null });
+      const reasons: string[] = [];
+      for (const { role, personId } of refused) {
+        const label = await this.roleLabel(tx, tenantId, projectId, role);
+        const person = byId.get(personId);
+        const why = !person ? '人员不存在'
+          : !person.active ? '已离职或停用'
+          : !person.duties ? '不是本项目成员'
+          : !person.duties.includes(role) ? `没有「${label}」职责`
+          : !person.acceptingWork ? '已暂停接单'
+          : '在本项目没有可写权限';
+        reasons.push(`${person?.name ?? '该人员'}不能担任${label}：${why}`);
+      }
+      throw new DomainError(409, 'ASSIGNEE_NOT_ELIGIBLE', `${reasons.join('；')}。`, { refused });
+    }
     for (const role of appointedIssueRoles) {
       const personId = roles[`${role}Id`];
       if (personId) await this.eligibleMember(tx, tenantId, projectId, personId, role);

@@ -15,13 +15,19 @@ export const projectOverviewDecisionLimit = 5;
  * end after the due date.
  */
 export type ProjectOverviewMilestone = MilestoneView & {
+  /** The project the milestone belongs to, which may be a sub-project when the overview covers them. */
+  projectName: string;
   deviation: 'past_due' | 'late_work' | null;
   /** Open work under it whose planned end is after its due date. */
   lateIssues: number;
 };
 
 /** A status holding more open work than its work-in-progress limit. */
-export type ProjectOverviewWipStatus = { statusId: string; name: string; stage: IssueStatus; color: ProjectStatusColor; limit: number; open: number };
+export type ProjectOverviewWipStatus = {
+  statusId: string; name: string; stage: IssueStatus; color: ProjectStatusColor; limit: number; open: number;
+  /** Statuses belong to one project each; with sub-projects covered, which one. */
+  projectId: string; projectName: string;
+};
 
 /** Someone whose known, current capacity this week is less than the hours allocated to them. */
 export type ProjectOverviewOverloadedPerson = { personId: string; name: string; availableHours: number; allocatedHours: number; overHours: number };
@@ -35,11 +41,20 @@ export type ProjectOverviewCompleted = { id: string; key: string; title: string;
 export type ProjectOverviewSubproject = { id: string; name: string; archived: boolean; open: number; active: number; overdue: number };
 
 /**
- * A project at a glance, for one project (sub-projects are summarised separately, each only when the viewer may read
- * it). Sections only project managers may see are null for others, with `restrictions` saying why.
+ * `project` covers the project alone; `tree` the project and all its sub-projects, for managers who may manage them
+ * (the work list's 包含获授权子项目). Without a choice the overview covers the tree whenever the viewer may.
+ */
+export const projectOverviewScopes = ['project', 'tree'] as const;
+export type ProjectOverviewScope = typeof projectOverviewScopes[number];
+
+/**
+ * A project at a glance, for the project alone or together with its sub-projects (`scope`). Sections only project
+ * managers may see are null for others, with `restrictions` saying why.
  */
 export type ProjectOverviewView = {
   projectId: string; projectName: string; asOf: string;
+  /** What the numbers cover; `projects` names every project counted, the overview's own first. */
+  scope: { current: ProjectOverviewScope; treeAvailable: boolean; projects: Array<{ id: string; name: string }> };
   /** The local day the dates were read against, in `timeZone` (the organization's). */
   today: string; timeZone: string;
   viewer: { manager: boolean };

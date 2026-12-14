@@ -244,4 +244,42 @@ describe('项目概览', () => {
     // The parent's own numbers never include a sub-project's work.
     expect((await work.projectOverview(f.manager, f.projectId)).stages.total).toBe(0);
   });
+
+  it('获授子项目管理范围的负责人默认看到含子项目的汇总，可切回仅本项目；其他人只看本项目', async () => {
+    const f = await fixture();
+    await runtime.db.update(roleGrants).set({ includeDescendants: true })
+      .where(and(eq(roleGrants.tenantId, f.tenantId), eq(roleGrants.personId, f.manager.personId), eq(roleGrants.resourceId, f.projectId)));
+    const childId = randomUUID(), grandchildId = randomUUID();
+    await runtime.db.insert(projects).values([
+      { id: childId, tenantId: f.tenantId, teamId: f.teamId, parentId: f.projectId, name: '前端' },
+      { id: grandchildId, tenantId: f.tenantId, teamId: f.teamId, parentId: childId, name: '小程序' },
+    ]);
+    const today = localDate(new Date(), 'Asia/Shanghai');
+    await work.createIssue(f.manager, f.projectId, { title: '总体方案' });
+    await work.createIssue(f.manager, childId, { title: '首页改版' });
+    const deep = await work.createIssue(f.manager, grandchildId, { title: '登录页' });
+    const childMilestone = await work.createMilestone(f.manager, childId, { name: '前端提测', description: '', dueDate: addDays(today, 5) });
+
+    const tree = await work.projectOverview(f.manager, f.projectId);
+    expect(tree.scope).toEqual({ current: 'tree', treeAvailable: true, projects: [{ id: f.projectId, name: '支付平台' }, { id: childId, name: '前端' }, { id: grandchildId, name: '小程序' }] });
+    expect(tree.stages.total).toBe(3);
+    expect(tree.stages.total).toBe((await work.queryIssues(f.manager, f.projectId, { includeDescendants: true })).total);
+    expect(tree.milestones.items).toEqual([expect.objectContaining({ id: childMilestone.id, projectId: childId, projectName: '前端' })]);
+    expect(tree.subprojects).toEqual([{ id: childId, name: '前端', archived: false, open: 2, active: 0, overdue: 0 }]);
+
+    const own = await work.projectOverview(f.manager, f.projectId, undefined, 'project');
+    expect(own.scope).toMatchObject({ current: 'project', treeAvailable: true, projects: [{ id: f.projectId }] });
+    expect(own.stages.total).toBe(1);
+    expect(own.milestones.items).toEqual([]);
+
+    // A member of the parent may not see the sub-projects' work, so asking for them still gives the project alone.
+    const member = await work.projectOverview(f.member, f.projectId, undefined, 'tree');
+    expect(member.scope).toMatchObject({ current: 'project', treeAvailable: false });
+    expect(member.stages.total).toBe(1);
+    expect(JSON.stringify(member)).not.toContain(deep.title);
+
+    const summaries = await work.projectWorkSummaries(f.manager, [f.projectId]);
+    expect(summaries.items).toEqual([{ projectId: f.projectId, open: 1, active: 0, overdue: 0, tree: { projects: 3, open: 3, active: 0, overdue: 0 } }]);
+    expect((await work.projectWorkSummaries(f.member, [f.projectId])).items[0]!.tree).toBeNull();
+  });
 });

@@ -1,8 +1,9 @@
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
+import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Progress, Tag } from "@douyinfe/semi-ui";
-import { type FlowDurations, type IssueStatus, type ManagementActionKind, type ManagementSeverity, type ProjectOverviewMilestone, type ProjectOverviewView } from "@yfp/contracts";
+import { Progress, Radio, RadioGroup, Tag } from "@douyinfe/semi-ui";
+import { type FlowDurations, type IssueStatus, type ManagementActionKind, type ManagementSeverity, type ProjectOverviewMilestone, type ProjectOverviewScope, type ProjectOverviewView } from "@yfp/contracts";
 
 import { ErrorPanel, IssueKey, LoadingPanel } from "@/components/states";
 import { useWorkspace } from "@/components/workspace";
@@ -27,6 +28,11 @@ const severityTags: Record<ManagementSeverity, { label: string; color: "red" | "
 export function workListHref(projectId: string, filters: Record<string, string>): string {
   const params = new URLSearchParams({ project: projectId, status: "open", ...filters });
   return `/tasks?${params.toString()}`;
+}
+
+/** A work-list link over what the overview counts: with sub-projects rolled in, the list includes them too. */
+function scopedHref(view: ProjectOverviewView, filters: Record<string, string>): string {
+  return workListHref(view.projectId, view.scope.current === "tree" ? { ...filters, descendants: "1" } : filters);
 }
 
 function days(seconds: number): string {
@@ -60,7 +66,7 @@ function StagesCard({ view }: { view: ProjectOverviewView }) {
   const shown = openStages.filter(stage => enabled(stage) || view.stages.byStage[stage] > 0);
   const open = shown.reduce((sum, stage) => sum + view.stages.byStage[stage], 0);
   const name = (stage: IssueStatus) => stageName(workflow.data, stage) ?? issueStatusLabel(stage);
-  return <Card title="阶段分布" extra={<Link className="overview-card__more" to={workListHref(view.projectId, {})}>全部工作项</Link>}>
+  return <Card title="阶段分布" extra={<Link className="overview-card__more" to={scopedHref(view, {})}>全部工作项</Link>}>
     <div className="overview-stack" role="img" aria-label={shown.map(stage => `${name(stage)} ${view.stages.byStage[stage]} 项`).join("，")}>
       {open === 0 ? null : shown.filter(stage => view.stages.byStage[stage] > 0).map(stage =>
         <span data-stage={stage} key={stage} style={{ flexGrow: view.stages.byStage[stage] }} title={`${name(stage)} ${view.stages.byStage[stage]} 项`} />)}
@@ -95,10 +101,10 @@ function FlowCard({ view, analysisHref }: { view: ProjectOverviewView; analysisH
 function Summary({ view, analysisHref }: { view: ProjectOverviewView; analysisHref: string | null }) {
   const median = view.flow.cycle.medianSeconds;
   const items: Array<{ label: string; value: ReactNode; to?: string; alert?: boolean; hint?: string }> = [
-    { label: "未结束", value: view.stages.open, to: workListHref(view.projectId, {}) },
-    { label: "进行中", value: view.stages.byStage.active, to: workListHref(view.projectId, { status: "active" }) },
-    { label: "已延期", value: view.stages.overdue, to: workListHref(view.projectId, { overdue: "1" }), alert: view.stages.overdue > 0 },
-    { label: "近 7 天完成", value: view.recent.completed.total, to: workListHref(view.projectId, { status: "done", sort: "updated" }) },
+    { label: "未结束", value: view.stages.open, to: scopedHref(view, {}) },
+    { label: "进行中", value: view.stages.byStage.active, to: scopedHref(view, { status: "active" }) },
+    { label: "已延期", value: view.stages.overdue, to: scopedHref(view, { overdue: "1" }), alert: view.stages.overdue > 0 },
+    { label: "近 7 天完成", value: view.recent.completed.total, to: scopedHref(view, { status: "done", sort: "updated" }) },
     { label: "周期时间中位", value: median === null ? "—" : days(median), hint: median === null ? cycleText(view.flow.cycle) : undefined },
   ];
   if (view.decisions) items.push({ label: "待处理事项", value: view.decisions.total, alert: view.decisions.total > 0 });
@@ -123,7 +129,8 @@ function MilestonesCard({ view }: { view: ProjectOverviewView }) {
         const percent = item.totalIssues === 0 ? 0 : Math.round(item.doneIssues / item.totalIssues * 100);
         return <li className="overview-milestone" key={item.id}>
           <div className="overview-milestone__head">
-            <Link to={workListHref(view.projectId, { milestone: item.id })}>{item.name}</Link>
+            <Link to={workListHref(item.projectId, { milestone: item.id })}>{item.name}</Link>
+            {view.scope.current === "tree" ? <Tag className="overview-project-tag" size="small" type="ghost">{item.projectName}</Tag> : null}
             {deviationTag(item)}
           </div>
           <div className="overview-milestone__meta">
@@ -166,7 +173,7 @@ function WipCard({ view }: { view: ProjectOverviewView }) {
   return <Card title="超出在制品上限" tone="alert">
     <ul className="overview-list">
       {view.wip.map(status => <li className="overview-row" key={status.statusId}>
-        <Link className="overview-row__title" to={workListHref(view.projectId, { status: status.stage, statusId: status.statusId })}>{status.name}</Link>
+        <Link className="overview-row__title" to={workListHref(status.projectId, { status: status.stage, statusId: status.statusId })}>{view.scope.current === "tree" ? `${status.projectName} · ` : ""}{status.name}</Link>
         <span className="overview-row__value" data-alert>{status.open} / 上限 {status.limit}</span>
       </li>)}
     </ul>
@@ -179,7 +186,7 @@ function CapacityCard({ view }: { view: ProjectOverviewView }) {
   return <Card title="本周过载的人" tone={capacity.overloaded.length ? "alert" : undefined}>
     {capacity.overloaded.length === 0 ? <p className="overview-card__empty">已登记容量的 {capacity.withCapacity} 人本周都没有超出。</p> : <ul className="overview-list">
       {capacity.overloaded.map(person => <li className="overview-row" key={person.personId}>
-        <Link className="overview-row__title" to={workListHref(view.projectId, { assignee: person.personId })}>{person.name}</Link>
+        <Link className="overview-row__title" to={scopedHref(view, { assignee: person.personId })}>{person.name}</Link>
         <span className="overview-row__value" data-alert>已排 {person.allocatedHours} 小时 / 可用 {person.availableHours} 小时</span>
       </li>)}
     </ul>}
@@ -216,14 +223,26 @@ function RecentCard({ view }: { view: ProjectOverviewView }) {
  */
 export function ProjectOverviewPanel({ projectId }: { projectId: string }) {
   const { project } = useWorkspace();
-  const overview = useQuery({ queryKey: ["project-overview", projectId], queryFn: () => workApi.projectOverview(projectId), staleTime: 30_000 });
+  // Unset lets the server choose: sub-projects rolled in whenever the viewer may see them.
+  const [scope, setScope] = useState<ProjectOverviewScope | undefined>(undefined);
+  const overview = useQuery({ queryKey: ["project-overview", projectId, scope ?? "default"], queryFn: () => workApi.projectOverview(projectId, scope), staleTime: 30_000, placeholderData: previous => previous?.projectId === projectId ? previous : undefined });
   if (overview.isPending) return <LoadingPanel rows={4} />;
   if (overview.isError) return <ErrorPanel error={overview.error} onRetry={() => overview.refetch()} title="无法加载项目概览" />;
   const view = overview.data;
   // 管理分析 lives on the work list; only managers of a project that is still open may use it.
   const analysisHref = view.viewer.manager && !(project?.id === projectId && project.archived)
     ? `/tasks?${new URLSearchParams({ project: projectId, analysis: "1" }).toString()}` : null;
+  const subprojects = view.scope.projects.slice(1).map(entry => entry.name);
   return <section className="project-overview" aria-label="项目概览">
+    {view.scope.treeAvailable ? <div className="project-overview__scope">
+      <RadioGroup aria-label="统计范围" onChange={event => setScope(event.target.value as ProjectOverviewScope)} type="button" value={view.scope.current}>
+        <Radio value="tree">含子项目</Radio>
+        <Radio value="project">仅本项目</Radio>
+      </RadioGroup>
+      <span className="project-overview__scope-note" title={subprojects.join("、")}>
+        {view.scope.current === "tree" ? `统计本项目及 ${subprojects.length} 个子项目：${subprojects.join("、")}` : "只统计本项目自己的工作项"}
+      </span>
+    </div> : null}
     <Summary analysisHref={analysisHref} view={view} />
     {view.restrictions.length ? <p className="project-overview__note">{view.restrictions.join(" ")}</p> : null}
     <div className="project-overview__grid">

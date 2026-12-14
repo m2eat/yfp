@@ -11,7 +11,7 @@
 .milestone-diamond { display: inline-block; flex: none; width: 10px; height: 10px; transform: rotate(45deg); border-radius: 2px; background: var(--milestone-tone); }
 
 .milestone-summary { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
-.milestone-summary__item { display: grid; align-content: start; gap: 4px; min-width: 0; padding: 14px 16px; border: 1px solid var(--semi-color-border); border-radius: 8px; background: var(--semi-color-bg-0); }
+.milestone-summary__item { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 4px; min-width: 0; padding: 14px 16px; border: 1px solid var(--semi-color-border); border-radius: 8px; background: var(--semi-color-bg-0); }
 .milestone-summary__item > span { color: var(--semi-color-text-2); font-size: 12px; }
 .milestone-summary__item > strong { color: var(--semi-color-text-0); font-size: 26px; font-weight: 600; line-height: 34px; font-variant-numeric: tabular-nums; }
 .milestone-summary__item > strong em { color: var(--semi-color-text-2); font-size: 14px; font-style: normal; font-weight: 400; }
@@ -21,7 +21,7 @@
 .milestone-summary__item--alert > strong { color: var(--semi-color-danger); }
 .milestone-summary__name.milestone-summary__name { overflow: hidden; font-size: 18px; text-overflow: ellipsis; white-space: nowrap; }
 
-.milestone-roadmap { display: grid; gap: 8px; padding: 14px 16px 6px; border: 1px solid var(--semi-color-border); border-radius: 8px; background: var(--semi-color-bg-0); }
+.milestone-roadmap { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 14px 16px 6px; border: 1px solid var(--semi-color-border); border-radius: 8px; background: var(--semi-color-bg-0); }
 .milestone-roadmap > header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
 .milestone-roadmap h3 { color: var(--semi-color-text-0); font-size: 14px; font-weight: 600; }
 .milestone-roadmap__legend { display: flex; flex-wrap: wrap; gap: 12px; color: var(--semi-color-text-2); font-size: 12px; }
@@ -29,26 +29,35 @@
 .milestone-roadmap__legend .milestone-diamond { width: 8px; height: 8px; }
 .milestone-roadmap__scroll { overflow-x: auto; padding-bottom: 8px; }
 .milestone-roadmap__scroll:focus-visible { outline: 2px solid var(--semi-color-primary); outline-offset: 2px; }
-.milestone-roadmap__canvas { position: relative; height: 150px; margin: 0 68px; }
-.milestone-roadmap__axis { position: absolute; top: 75px; right: 0; left: 0; height: 2px; border-radius: 1px; background: var(--semi-color-border); }
-.milestone-roadmap__month { position: absolute; top: 0; bottom: 0; padding-left: 4px; border-left: 1px dashed var(--semi-color-border); color: var(--semi-color-text-2); font-size: 11px; white-space: nowrap; }
-.milestone-roadmap__today { position: absolute; top: 14px; bottom: 0; width: 0; border-left: 2px solid var(--semi-color-primary); }
-.milestone-roadmap__today b { position: absolute; bottom: 0; left: 0; transform: translateX(-50%); padding: 0 6px; border-radius: 8px; color: var(--semi-color-white); background: var(--semi-color-primary); font-size: 11px; font-weight: 500; line-height: 18px; white-space: nowrap; }
-.milestone-roadmap__marker { position: absolute; top: 70px; width: 0; height: 12px; outline: none; cursor: default; }
-.milestone-roadmap__marker > .milestone-diamond { position: absolute; top: 0; left: -6px; width: 12px; height: 12px; box-shadow: 0 0 0 3px var(--semi-color-bg-0); }
+.milestone-roadmap__canvas { position: relative; margin: 0 78px; }
+.milestone-roadmap__axis { position: absolute; right: 0; left: 0; height: 2px; border-radius: 1px; background: var(--semi-color-border); }
+.milestone-roadmap__month { position: absolute; top: 0; bottom: 0; padding-left: 4px; border-left: 1px dashed var(--semi-color-border); color: var(--semi-color-text-2); font-size: 11px; line-height: 16px; white-space: nowrap; }
+.milestone-roadmap__today { position: absolute; bottom: 0; width: 0; border-left: 2px solid var(--semi-color-primary); }
+.milestone-roadmap__today b { position: absolute; bottom: 0; left: -1px; z-index: 3; transform: translateX(-50%); padding: 0 6px; border-radius: 8px; color: var(--semi-color-white); background: var(--semi-color-primary); font-size: 11px; font-weight: 500; line-height: 18px; white-space: nowrap; }
+.milestone-roadmap__marker { position: absolute; width: 0; height: 0; outline: none; cursor: default; }
+.milestone-roadmap__marker > .milestone-diamond { position: absolute; top: -6px; left: -6px; z-index: 2; width: 12px; height: 12px; box-shadow: 0 0 0 3px var(--semi-color-bg-0); }
 .milestone-roadmap__marker:focus-visible > .milestone-diamond { outline: 2px solid var(--semi-color-primary); outline-offset: 3px; }
-.milestone-roadmap__label { position: absolute; left: 0; display: grid; gap: 1px; width: max-content; max-width: 132px; transform: translateX(-50%); text-align: center; }
-.milestone-roadmap__marker--above .milestone-roadmap__label { bottom: 20px; }
-.milestone-roadmap__marker--below .milestone-roadmap__label { top: 20px; }
-.milestone-roadmap__label strong { overflow: hidden; color: var(--semi-color-text-0); font-size: 12px; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
+.milestone-roadmap__count { position: absolute; top: -17px; left: 5px; z-index: 2; min-width: 14px; padding: 0 3px; border-radius: 7px; color: var(--semi-color-white); background: var(--semi-color-text-1); font-size: 10px; font-weight: 600; line-height: 14px; text-align: center; }
+.milestone-roadmap__stem { position: absolute; left: 0; width: 1px; transform: translateX(-50%); background: var(--semi-color-border); }
+.milestone-roadmap__marker--above .milestone-roadmap__stem { bottom: 0; }
+.milestone-roadmap__marker--below .milestone-roadmap__stem { top: 0; }
+.milestone-roadmap__label { position: absolute; left: 0; z-index: 1; display: grid; gap: 0; box-sizing: border-box; padding: 0 4px; transform: translateX(-50%); border-radius: 4px; background: var(--semi-color-bg-0); text-align: center; }
+.milestone-roadmap__label strong, .milestone-roadmap__label small { overflow: hidden; line-height: 17px; text-overflow: ellipsis; white-space: nowrap; }
+.milestone-roadmap__label strong { color: var(--semi-color-text-0); font-size: 12px; font-weight: 500; }
 .milestone-roadmap__label small { color: var(--semi-color-text-2); font-size: 11px; font-variant-numeric: tabular-nums; }
-.milestone-roadmap__tip { display: grid; gap: 2px; font-size: 12px; }
+.milestone-roadmap__member.milestone-roadmap__member { display: flex; align-items: center; justify-content: center; gap: 5px; min-width: 0; }
+.milestone-roadmap__member > span { overflow: hidden; min-width: 0; text-overflow: ellipsis; }
+.milestone-roadmap__member > .milestone-diamond { width: 6px; height: 6px; }
+.milestone-roadmap__tip { display: grid; gap: 8px; font-size: 12px; }
+.milestone-roadmap__tip > div { display: grid; gap: 2px; }
 
 .milestone-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 12px; }
 .milestone-cards__none { color: var(--semi-color-text-2); font-size: 13px; }
-.milestone-card { display: grid; align-content: start; gap: 10px; min-width: 0; padding: 14px 16px; border: 1px solid var(--semi-color-border); border-left: 3px solid var(--milestone-tone); border-radius: 8px; background: var(--semi-color-bg-0); }
+.milestone-card { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 10px; min-width: 0; padding: 14px 16px; border: 1px solid var(--semi-color-border); border-left: 3px solid var(--milestone-tone); border-radius: 8px; background: var(--semi-color-bg-0); }
 .milestone-card > header { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
-.milestone-card__title { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.milestone-card__title { display: flex; flex: 1; align-items: center; gap: 8px; min-width: 0; }
+.milestone-card__title > .semi-tag { flex: none; }
+.milestone-card > header > .semi-button { flex: none; margin: -4px -6px 0 0; }
 .milestone-card__title h3 { overflow: hidden; color: var(--semi-color-text-0); font-size: 15px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 .milestone-card__date { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; color: var(--semi-color-text-2); font-size: 12px; }
 .milestone-card__date strong { color: var(--milestone-tone); font-weight: 600; }

@@ -3945,16 +3945,18 @@ export class WorkService {
       ));
       if (pending) throw new DomainError(409, 'ISSUE_REPLAN_PENDING', '工作项已有待处理的安排变更提案');
       const assignee = await this.eligibleMember(tx, actor.tenantId, projectId, parsed.personId, 'executor');
+      // Capacity informs the approver; it never blocks. Without a current record the person's weekly hours stand in.
       const [capacity] = await tx.select().from(capacityWindows).where(and(
         eq(capacityWindows.tenantId, actor.tenantId), eq(capacityWindows.personId, parsed.personId), eq(capacityWindows.weekStart, parsed.weekStart),
       )).for('update');
-      if (!capacity || !this.isFreshCapacity(capacity)) throw new DomainError(409, 'CAPACITY_UNKNOWN', '人员容量缺失或已过期，不能创建安排提案');
+      const capacityKnown = Boolean(capacity && this.isFreshCapacity(capacity));
       const [previousAllocation] = await tx.select().from(allocations).where(and(
         eq(allocations.tenantId, actor.tenantId), eq(allocations.issueId, issue.id),
       )).for('update');
       const capacityUsed = await this.capacityUsed(tx, actor.tenantId, parsed.personId, parsed.weekStart, previousAllocation);
-      const capacityRemaining = this.availableHours(capacity) - capacityUsed;
-      if (capacityRemaining < parsed.hours) throw new DomainError(409, 'CAPACITY_EXCEEDED', '该人员在所选周没有足够可安排容量');
+      const available = capacityKnown ? this.availableHours(capacity!) : await this.defaultWeeklyHours(tx, actor.tenantId, assignee);
+      const capacityRemaining = available - capacityUsed;
+      const overCapacityHours = Math.max(0, parsed.hours - capacityRemaining);
       if (this.shanghaiDate(parsed.dueAt) < parsed.weekStart || this.shanghaiDate(parsed.dueAt) >= this.weekAfter(parsed.weekStart)) {
         throw new DomainError(409, 'DUE_DATE_OUTSIDE_WINDOW', '承诺日期必须位于所选容量周内（亚洲/上海时区）');
       }
@@ -3962,11 +3964,13 @@ export class WorkService {
         ...parsed,
         action: issue.assigneeId ? 'replan' : 'assign',
         issueVersion: issue.rowVersion,
-        capacityVersion: capacity.rowVersion,
+        capacityVersion: capacityKnown ? capacity!.rowVersion : null,
         capacityUsed,
         issueTitle: issue.title,
         personName: assignee.name,
         capacityRemaining,
+        capacityKnown,
+        overCapacityHours,
         priorAssigneeId: issue.assigneeId,
         priorWeekStart: previousAllocation?.weekStart ?? null,
         priorHours: previousAllocation?.hours ?? null,
@@ -4022,15 +4026,6 @@ export class WorkService {
       const [previousAllocation] = await tx.select().from(allocations).where(and(
         eq(allocations.tenantId, actor.tenantId), eq(allocations.issueId, issue.id),
       )).for('update');
-      const [capacity] = await tx.select().from(capacityWindows).where(and(
-        eq(capacityWindows.tenantId, actor.tenantId), eq(capacityWindows.personId, proposal.content.personId), eq(capacityWindows.weekStart, proposal.content.weekStart),
-      )).for('update');
-      if (!capacity || !this.isFreshCapacity(capacity)) throw new DomainError(409, 'CAPACITY_UNKNOWN', '人员容量缺失或已过期，不能批准安排');
-      const used = await this.capacityUsed(tx, actor.tenantId, proposal.content.personId, proposal.content.weekStart, previousAllocation);
-      const remaining = this.availableHours(capacity) - used;
-      if (capacity.rowVersion !== proposal.content.capacityVersion || used !== proposal.content.capacityUsed || remaining < proposal.content.hours) {
-        throw new DomainError(409, 'CAPACITY_CHANGED', '容量已变更，请重新生成安排提案');
-      }
       await this.releaseAllocation(tx, actor.tenantId, issue.id);
       await tx.update(issueCommitments).set({ state: 'superseded', supersededAt: new Date().toISOString() }).where(and(
         eq(issueCommitments.tenantId, actor.tenantId), eq(issueCommitments.issueId, issue.id),
@@ -5532,6 +5527,13 @@ export class WorkService {
 
   private availableHours(capacity: CapacityRecord): number {
     return capacity.grossHours - capacity.unavailableHours - capacity.fixedHours - capacity.bufferHours;
+  }
+
+  /** The hours a person is taken to have in a week with no current capacity record. */
+  private async defaultWeeklyHours(tx: Transaction, tenantId: string, person: typeof people.$inferSelect): Promise<number> {
+    if (person.weeklyHours !== null) return person.weeklyHours;
+    const [tenant] = await tx.select({ defaultWeeklyHours: tenants.defaultWeeklyHours }).from(tenants).where(eq(tenants.id, tenantId));
+    return tenant?.defaultWeeklyHours ?? 40;
   }
 
   private isFreshCapacity(capacity: CapacityRecord): boolean {

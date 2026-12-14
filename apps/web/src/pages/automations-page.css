@@ -5,6 +5,7 @@
 
 .automation-card {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
   padding: 14px 16px;
   border: 1px solid var(--semi-color-border);
@@ -44,6 +45,7 @@
 
 .automation-card__runs {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 4px;
   margin: 0;
   padding: 0;
@@ -56,6 +58,10 @@
   align-items: center;
   gap: 8px;
   color: var(--semi-color-text-2);
+}
+
+.automation-card__runs li > :not(.automation-card__detail) {
+  flex: none;
 }
 
 .automation-card__detail {

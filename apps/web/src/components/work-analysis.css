@@ -121,6 +121,7 @@
 
 .work-analysis__section {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   min-width: 0;
   gap: 12px;
   padding: 16px;
@@ -304,6 +305,7 @@
 .work-analysis__load-grid > article,
 .work-analysis__issue-list > article {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 12px;
   min-width: 0;
   padding: 14px;
@@ -345,6 +347,7 @@
 
 .work-analysis__issue-list {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 10px;
 }
 
@@ -448,7 +451,7 @@
 }
 
 .work-analysis__status-count { display: inline-flex; align-items: center; gap: 6px; margin: 4px 12px 4px 0; }
-.work-analysis__flow-table { width: 100%; margin-top: 12px; border-collapse: collapse; font-size: 13px; }
+.work-analysis__flow-table { width: 100%; border-collapse: collapse; font-size: 13px; }
 .work-analysis__flow-table th, .work-analysis__flow-table td { padding: 6px 8px; border-bottom: 1px solid var(--semi-color-border); text-align: left; white-space: nowrap; }
 .work-analysis__flow-table th { color: var(--semi-color-text-2); font-weight: 500; }
-@media (max-width: 720px) { .work-analysis__flow-table { display: block; overflow-x: auto; } }
+.work-analysis__flow-scroll { max-width: 100%; margin-top: 12px; overflow-x: auto; }

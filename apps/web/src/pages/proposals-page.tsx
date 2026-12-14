@@ -105,14 +105,6 @@ function ManualProposalDialog({ project }: { project: ProjectView }) {
       setFormError("承诺截止时间必须落在所选的 Asia/Shanghai 容量周内。");
       return;
     }
-    if (!selectedCapacity?.known) {
-      setFormError("成员本周容量未知或已过期，不能创建可审批提案。");
-      return;
-    }
-    if (selectedCapacity.remainingHours === null || numericHours > selectedCapacity.remainingHours) {
-      setFormError("提案工时超过当前剩余容量。请先更新容量或调整分配。");
-      return;
-    }
     createProposal.mutate({
       issueId,
       personId,
@@ -225,9 +217,9 @@ function ManualProposalDialog({ project }: { project: ProjectView }) {
               className="proposals-page__capacity-preview"
               description={(
                 <>
-                  当前：{selectedCapacity.known ? `剩余 ${formatHours(selectedCapacity.remainingHours)}` : "未知或已过期"}；
-                  提案后：{selectedCapacity.known && selectedCapacity.remainingHours !== null && Number.isFinite(Number(hours)) ? formatHours(selectedCapacity.remainingHours - Number(hours)) : "无法计算"}。
-                  批准时仍会在事务中重新校验，不会依据此页面直接分配。
+                  当前：{selectedCapacity.known ? `剩余 ${formatHours(selectedCapacity.remainingHours)}` : `未填写或已过期，按每周 ${formatHours(selectedCapacity.defaultGrossHours)} 估算`}；
+                  提案后：{Number.isFinite(Number(hours)) ? formatHours((selectedCapacity.known && selectedCapacity.remainingHours !== null ? selectedCapacity.remainingHours : selectedCapacity.defaultGrossHours - selectedCapacity.allocatedHours) - Number(hours)) : "无法计算"}。
+                  容量只作参考：超出也可以提交和批准，审批人会看到提示。
                 </>
               )}
               fullMode={false}
@@ -364,7 +356,8 @@ function ProposalCard({ proposal, project }: { proposal: ProposalView; project: 
           <div><dt>分配工时</dt><dd>{formatHours(content.hours)}</dd></div>
           <div><dt>承诺截止</dt><dd>{formatDateTime(content.dueAt)}</dd></div>
           <div><dt>记录的容量占用</dt><dd>{formatHours(content.capacityUsed)}</dd></div>
-          <div><dt>记录的剩余容量</dt><dd>{formatHours(content.capacityRemaining)}</dd></div>
+          <div><dt>记录的剩余容量</dt><dd>{formatHours(content.capacityRemaining)}{content.capacityKnown === false ? "（按默认工时估算）" : ""}</dd></div>
+          {content.overCapacityHours ? <div><dt>超出容量</dt><dd className="text-[var(--semi-color-warning)]">{formatHours(content.overCapacityHours)}</dd></div> : null}
         </dl>
         <Divider style={{ margin: 0 }} />
         <div><span className="proposals-page__rationale-label">分配理由</span><p className="proposals-page__rationale">{content.rationale}</p></div>
@@ -372,7 +365,7 @@ function ProposalCard({ proposal, project }: { proposal: ProposalView; project: 
           <summary>查看校验快照与记录信息</summary>
           <div>
             <span>工作项版本快照：{content.issueVersion}</span>
-            <span>容量版本快照：{content.capacityVersion}</span>
+            <span>容量版本快照：{content.capacityVersion ?? "无（按默认工时估算）"}</span>
             <span>提案版本：{proposal.version}</span>
             <span className="proposals-page__audit-hash">内容哈希：{proposal.contentHash}</span>
             <span className="proposals-page__audit-hash">创建于 {formatDateTime(proposal.createdAt)} · 过期于 {formatDateTime(proposal.expiresAt)}{proposal.runId ? " · 由 Agent 运行创建" : " · 手动创建"}</span>

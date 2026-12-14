@@ -354,7 +354,7 @@ export const workApi = {
   candidates: (projectId: string, issueId: string, duty: Duty = "executor") =>
     request<ProjectCandidateView[]>(`/projects/${projectId}/candidates?issueId=${encodeURIComponent(issueId)}&duty=${duty}`),
   labels: (projectId: string) => request<Array<{ label: string; count: number; color: ProjectStatusColor; description: string }>>(`/projects/${projectId}/labels`),
-  projectOverview: (projectId: string) => request<ProjectOverviewView>(`/projects/${projectId}/overview`),
+  projectOverview: (projectId: string, scope?: "project" | "tree") => request<ProjectOverviewView>(`/projects/${projectId}/overview${scope ? `?scope=${scope}` : ""}`),
   flowMetrics: (projectId: string, weeks: number) => request<FlowMetricsView>(`/projects/${projectId}/flow?weeks=${weeks}`),
   labelLibrary: (projectId: string) => request<ProjectLabelLibraryView>(`/projects/${projectId}/label-library`),
   createLabel: (projectId: string, input: ProjectLabelCreateInput, csrfToken: string) =>

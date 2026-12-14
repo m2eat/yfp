@@ -91,6 +91,7 @@ import {
   type WorkbenchView,
   type WorkContextView,
   type WorkQueryView,
+  type ProjectWorkCounts,
   type ProjectWorkSummariesView,
   type WorkSummaryQuery,
   type ManagementEventScanScheduler,
@@ -179,6 +180,7 @@ import {
   flowMetricsQuerySchema,
   type FlowMetricsQuery,
   type FlowMetricsView,
+  type ProjectOverviewScope,
   type ProjectOverviewView,
   projectStatusRuleDeleteInputSchema,
   projectStatusRuleInputSchema,
@@ -627,6 +629,17 @@ function issueRoleHolders(issue: Pick<IssueRecord, IssueRoleField>, role: IssueW
   return holder ? [holder] : [];
 }
 
+/** Given every project's parent, the ids of a project and all projects under it, the project first. */
+function subtreeOf(rows: Array<{ id: string; parentId: string | null }>): (rootId: string) => string[] {
+  const children = new Map<string | null, string[]>();
+  for (const row of rows) children.set(row.parentId, [...children.get(row.parentId) ?? [], row.id]);
+  return rootId => {
+    const result = [rootId];
+    for (let index = 0; index < result.length; index += 1) result.push(...children.get(result[index]!) ?? []);
+    return result;
+  };
+}
+
 export class WorkService {
   private managementScanScheduler: ManagementEventScanScheduler | null = null;
   /** Per transaction and issue, who has been sent a notice about it; their watch notice is left out. */
@@ -653,8 +666,8 @@ export class WorkService {
   }
 
   /** The project at a glance; see `queryProjectOverview`. */
-  projectOverview(actor: Actor, projectId: string, now?: Date): Promise<ProjectOverviewView> {
-    return queryProjectOverview(this.runtime, this, this.overviewDecisions, actor, projectId, now);
+  projectOverview(actor: Actor, projectId: string, now?: Date, scope?: ProjectOverviewScope): Promise<ProjectOverviewView> {
+    return queryProjectOverview(this.runtime, this, this.overviewDecisions, actor, projectId, now, scope);
   }
 
   /** Whether the actor holds the role capability; false until the access service is wired in. */
@@ -1628,27 +1641,56 @@ export class WorkService {
     for (const projectId of parsed.projectIds) {
       if (!visibleProjects.has(projectId)) throw new DomainError(403, 'PROJECT_SCOPE_DENIED', '请求的项目范围无效或无权访问');
     }
+    const db = moduleReadDatabase(this.runtime);
+    // Sub-projects roll up only for managers who may manage them, the same scope as the work list's 包含获授权子项目.
+    const rolledUp = parsed.projectIds.filter(projectId => {
+      const project = visibleProjects.get(projectId)!;
+      return project.role === 'manager' && project.includeDescendants;
+    });
+    const trees = new Map<string, string[]>();
+    if (rolledUp.length > 0) {
+      const subtree = subtreeOf(await db.select({ id: projects.id, parentId: projects.parentId }).from(projects).where(eq(projects.tenantId, actor.tenantId)));
+      for (const projectId of rolledUp) {
+        const ids = subtree(projectId);
+        if (ids.length > 1) trees.set(projectId, ids);
+      }
+    }
+    const counted = [...new Set([...parsed.projectIds, ...[...trees.values()].flat()])];
     const asOf = new Date().toISOString();
-    const rows = await moduleReadDatabase(this.runtime).select({
+    const rows = await db.select({
       projectId: issues.projectId,
       open: sql<number>`count(*) filter (where ${issues.status} not in ('done', 'cancelled'))`,
       active: sql<number>`count(*) filter (where ${issues.status} = 'active')`,
       overdue: sql<number>`count(*) filter (where ${issues.status} not in ('done', 'cancelled') and ${issues.committedDueAt} < ${asOf})`,
-    }).from(issues).where(and(eq(issues.tenantId, actor.tenantId), inArray(issues.projectId, parsed.projectIds))).groupBy(issues.projectId);
-    const countsByProjectId = new Map<string, (typeof rows)[number]>();
-    for (const row of rows) countsByProjectId.set(row.projectId, row);
+    }).from(issues).where(and(eq(issues.tenantId, actor.tenantId), inArray(issues.projectId, counted))).groupBy(issues.projectId);
+    const countsByProjectId = new Map<string, ProjectWorkCounts>();
+    for (const row of rows) countsByProjectId.set(row.projectId, { open: Number(row.open), active: Number(row.active), overdue: Number(row.overdue) });
+    const countsOf = (projectId: string): ProjectWorkCounts => countsByProjectId.get(projectId) ?? { open: 0, active: 0, overdue: 0 };
     return {
       asOf,
       items: parsed.projectIds.map(projectId => {
-        const counts = countsByProjectId.get(projectId);
+        const tree = trees.get(projectId);
         return {
           projectId,
-          open: Number(counts?.open ?? 0),
-          active: Number(counts?.active ?? 0),
-          overdue: Number(counts?.overdue ?? 0),
+          ...countsOf(projectId),
+          tree: tree ? {
+            projects: tree.length,
+            ...tree.map(countsOf).reduce((sum, counts) => ({ open: sum.open + counts.open, active: sum.active + counts.active, overdue: sum.overdue + counts.overdue })),
+          } : null,
         };
       }),
     };
+  }
+
+  /**
+   * The projects a roll-up over `projectId` covers: the project and all its sub-projects when the actor may manage
+   * them (the same scope as the work list's 包含获授权子项目); null when they may not, or there are none.
+   */
+  async descendantScope(actor: Actor, projectId: string): Promise<string[] | null> {
+    const authorization = await this.requireProject(actor, projectId);
+    if (!authorization.canManageDescendants) return null;
+    const ids = await this.subtreeProjectIds(actor.tenantId, projectId, moduleReadDatabase(this.runtime));
+    return ids.length > 1 ? ids : null;
   }
 
   private async resolveIssueScope(actor: Actor, projectId: string, input: IssueScopeInput) {
@@ -3094,21 +3136,29 @@ export class WorkService {
   }
 
   /** How work moved through the project over the last weeks, from status history; any project member may read it. */
-  async flowMetrics(actor: Actor, projectId: string, input: FlowMetricsQuery = {}): Promise<FlowMetricsView> {
+  /** With `includeDescendants`, over the project and all its sub-projects, for managers who may manage them. */
+  async flowMetrics(actor: Actor, projectId: string, input: FlowMetricsQuery = {}, includeDescendants = false): Promise<FlowMetricsView> {
     const parsed = flowMetricsQuerySchema.parse(input);
-    await this.requireProject(actor, projectId);
+    let projectIds = [projectId];
+    if (includeDescendants) {
+      const authorization = await this.requireProject(actor, projectId);
+      if (!authorization.canManageDescendants) throw new DomainError(403, 'DESCENDANT_SCOPE_DENIED', '仅显式获授子项目管理范围的负责人可以汇总后代项目');
+      projectIds = await this.subtreeProjectIds(actor.tenantId, projectId, moduleReadDatabase(this.runtime));
+    } else {
+      await this.requireProject(actor, projectId);
+    }
     const db = moduleReadDatabase(this.runtime);
     const [statuses, placements, changes] = await Promise.all([
-      this.listStatuses(actor, projectId),
+      Promise.all(projectIds.map(id => this.listStatuses(actor, id))).then(lists => lists.flat()),
       db.select({ issueId: issues.id, statusId: issues.statusId }).from(issues)
-        .where(and(eq(issues.tenantId, actor.tenantId), eq(issues.projectId, projectId))),
+        .where(and(eq(issues.tenantId, actor.tenantId), inArray(issues.projectId, projectIds))),
       db.select({
         issueId: issueStatusChanges.issueId, fromStatusId: issueStatusChanges.fromStatusId, toStatusId: issueStatusChanges.toStatusId,
         fromStage: issueStatusChanges.fromStage, toStage: issueStatusChanges.toStage, fromHandlerId: issueStatusChanges.fromHandlerId,
         toHandlerId: issueStatusChanges.toHandlerId, sentBack: issueStatusChanges.sentBack, at: issueStatusChanges.createdAt,
       }).from(issueStatusChanges)
         .innerJoin(issues, and(eq(issues.tenantId, issueStatusChanges.tenantId), eq(issues.id, issueStatusChanges.issueId)))
-        .where(and(eq(issueStatusChanges.tenantId, actor.tenantId), eq(issues.projectId, projectId))),
+        .where(and(eq(issueStatusChanges.tenantId, actor.tenantId), inArray(issues.projectId, projectIds))),
     ]);
     return computeFlowMetrics(projectId, statuses, changes.map(change => ({ ...change, at: new Date(change.at).toISOString() })), placements, new Date(), parsed.weeks);
   }
@@ -4527,18 +4577,7 @@ export class WorkService {
   }
 
   private async subtreeProjectIds(tenantId: string, rootId: string, db: Executor): Promise<string[]> {
-    const rows = await db.select({ id: projects.id, parentId: projects.parentId }).from(projects).where(eq(projects.tenantId, tenantId));
-    const children = new Map<string | null, string[]>();
-    for (const row of rows) {
-      const current = children.get(row.parentId) ?? [];
-      current.push(row.id);
-      children.set(row.parentId, current);
-    }
-    const result = [rootId];
-    for (let index = 0; index < result.length; index += 1) {
-      for (const child of children.get(result[index]!) ?? []) result.push(child);
-    }
-    return result;
+    return subtreeOf(await db.select({ id: projects.id, parentId: projects.parentId }).from(projects).where(eq(projects.tenantId, tenantId)))(rootId);
   }
 
 

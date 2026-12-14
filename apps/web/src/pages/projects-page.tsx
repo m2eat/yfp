@@ -748,6 +748,8 @@ type ProjectCardSummary = {
   open: number;
   active: number;
   overdue: number;
+  /** With all sub-projects, for managers who may manage them. */
+  tree: { open: number; active: number; overdue: number; projects: number } | null;
 };
 
 
@@ -766,6 +768,9 @@ function ProjectSummaryCounts({
     <div><dt>未完成</dt><dd>{summary.open}</dd></div>
     <div><dt>进行中</dt><dd>{summary.active}</dd></div>
     <div><dt>承诺逾期</dt><dd>{summary.overdue}</dd></div>
+    {summary.tree ? <p className="project-card__tree" title={`本项目及 ${summary.tree.projects - 1} 个子项目合计`}>
+      含子项目：未完成 {summary.tree.open} · 进行中 {summary.tree.active} · <span data-alert={summary.tree.overdue > 0 || undefined}>逾期 {summary.tree.overdue}</span>
+    </p> : null}
   </dl>;
 }
 

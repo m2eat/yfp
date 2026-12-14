@@ -585,8 +585,15 @@ export type WorkSummaryView = {
   bySeverity: Record<IssueSeverity, number>; pendingConfirmation: number; conflicts: number; overdue: number;
   scheduled: number; unscheduled: number; earliestPlannedStart: string | null;
 };
+/** Open, active and overdue work of a project, or of a project and its sub-projects together. */
+export type ProjectWorkCounts = { open: number; active: number; overdue: number };
 export type ProjectWorkSummariesView = {
-  asOf: string; items: Array<{ projectId: string; open: number; active: number; overdue: number }>;
+  asOf: string;
+  /**
+   * `tree` is the project together with all its sub-projects (`projects` of them in all), only for viewers who may
+   * manage those sub-projects and only when there are any; null otherwise.
+   */
+  items: Array<{ projectId: string } & ProjectWorkCounts & { tree: (ProjectWorkCounts & { projects: number }) | null }>;
 };
 export type WorkbenchView = {
   asOf: string; scope: 'project' | 'personal';

@@ -105,6 +105,7 @@ import {
   linkCodePullSchema,
   unlinkCodePullSchema,
   updateCodeConnectionSchema,
+  projectOverviewScopes,
 } from '@yfp/contracts';
 import { AuthService } from '@yfp/backend/auth';
 import { WorkService } from '@yfp/backend/work';
@@ -475,8 +476,10 @@ export class WorkController {
   }
 
   @Get('projects/:projectId/overview')
-  overview(@Req() request: Request, @Param('projectId') projectId: unknown) {
-    return this.work.projectOverview(this.auth.requireActor(request), idSchema.parse(projectId));
+  overview(@Req() request: Request, @Param('projectId') projectId: unknown, @Query() query: Record<string, unknown>) {
+    requireAllowedQueryKeys(query, { scope: true });
+    const scope = query.scope === undefined ? undefined : z.enum(projectOverviewScopes).parse(query.scope);
+    return this.work.projectOverview(this.auth.requireActor(request), idSchema.parse(projectId), undefined, scope);
   }
 
   @Get('projects/:projectId/flow')

@@ -920,7 +920,6 @@ export function ScheduleProposalSurface({ item, people, canApprove, initialDates
     if (!validWeek) return setError("容量周必须从周一开始。");
     if (!plannedStart || !plannedEnd || plannedEnd < plannedStart) return setError("请填写有效的计划开始和结束日期。");
     if (!input.personId || !dueAt || !Number.isFinite(hours) || hours <= 0) return setError("请指定负责人、承诺截止时间和大于 0 的计划工时。");
-    if (!selectedCapacity?.known) return setError("该成员容量未知或已过期，请先在团队页更新容量。");
     if (!rationale) return setError("请说明安排理由。");
     setError(null);
     setSubmitting(true);
@@ -956,8 +955,9 @@ export function ScheduleProposalSurface({ item, people, canApprove, initialDates
         <div><dt>容量周</dt><dd>{proposal.content.weekStart}</dd></div>
         <div><dt>计划区间</dt><dd>{formatDate(proposal.content.plannedStart)} — {formatDate(proposal.content.plannedEnd)}</dd></div>
         <div><dt>承诺截止</dt><dd>{formatDateTime(proposal.content.dueAt)}</dd></div>
-        <div><dt>计划工时 / 可用容量</dt><dd>{formatHours(proposal.content.hours)} / {formatHours(proposal.content.capacityRemaining)}</dd></div>
+        <div><dt>计划工时 / 可用容量</dt><dd>{formatHours(proposal.content.hours)} / {formatHours(proposal.content.capacityRemaining)}{proposal.content.capacityKnown === false ? "（按每周默认工时估算）" : ""}</dd></div>
       </dl>
+      {proposal.content.overCapacityHours ? <Banner bordered closeIcon={null} description={`计划工时超出本周剩余容量 ${formatHours(proposal.content.overCapacityHours)}，仍可批准；请确认这是有意加急。`} fullMode={false} title="超出容量" type="warning" /> : null}
       <p className="whitespace-pre-wrap text-sm">{proposal.content.rationale}</p>
       {error ? <Banner bordered description={error} fullMode={false} title="无法处理安排" type="danger" /> : null}
       <div className="flex flex-wrap gap-2">
@@ -972,7 +972,7 @@ export function ScheduleProposalSurface({ item, people, canApprove, initialDates
       <Form.Select field="personId" filter label="负责人" optionList={people.filter(person => person.active).map(person => ({ value: person.id, label: person.name }))} rules={[{ required: true, message: "请选择负责人。" }]} />
       <Form.Input field="weekStart" label="容量周（周一）" type="date" rules={[{ required: true, message: "请选择容量周。" }]} />
     </div>
-    {validWeek && values.personId ? capacity.isPending ? <LoadingPanel rows={1} /> : capacity.isError ? <ErrorPanel error={capacity.error} onRetry={() => capacity.refetch()} title="无法加载容量" /> : <p className="text-sm">{selectedCapacity?.known ? `本周剩余 ${formatHours(selectedCapacity.remainingHours)}；改派/改期时服务端重新计算原占用。` : "容量未知或已过期，请先在团队页更新。"}<Button theme="borderless" size="small" onClick={() => void capacity.refetch()}>刷新容量</Button></p> : null}
+    {validWeek && values.personId ? capacity.isPending ? <LoadingPanel rows={1} /> : capacity.isError ? <ErrorPanel error={capacity.error} onRetry={() => capacity.refetch()} title="无法加载容量" /> : <p className="text-sm">{capacityHint(selectedCapacity, Number(values.hours))}<Button theme="borderless" size="small" onClick={() => void capacity.refetch()}>刷新容量</Button></p> : null}
     <div className="grid gap-4 sm:grid-cols-2">
       <Form.DatePicker field="plannedStart" format="yyyy-MM-dd" label="计划开始" rules={[{ required: true, message: "请选择计划开始。" }]} />
       <Form.DatePicker field="plannedEnd" format="yyyy-MM-dd" label="计划结束" rules={[{ required: true, message: "请选择计划结束。" }]} />
@@ -1122,4 +1122,13 @@ export function WorkSurface({ projectId, value, onChange, canUseManager, canIncl
       ) : null}
     </div>
   </section>;
+}
+
+/** What the schedule form says about the chosen person's week: remaining hours, any overrun, or the estimate used. */
+function capacityHint(capacity: { known: boolean; remainingHours: number | null; allocatedHours: number; defaultGrossHours: number } | undefined, hours: number): string {
+  if (!capacity) return "";
+  const remaining = capacity.known && capacity.remainingHours !== null ? capacity.remainingHours : capacity.defaultGrossHours - capacity.allocatedHours;
+  const basis = capacity.known ? `本周剩余 ${formatHours(remaining)}` : `容量未填写或已过期，按每周 ${formatHours(capacity.defaultGrossHours)} 估算剩余 ${formatHours(remaining)}`;
+  const over = Number.isFinite(hours) && hours > remaining ? `；超出 ${formatHours(hours - remaining)}，可以提交，审批人会看到提示` : "";
+  return `${basis}${over}。容量只作参考，不阻止安排。`;
 }

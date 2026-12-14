@@ -208,32 +208,31 @@ describe('真实数据库中的派单和员工反馈', () => {
     });
   });
 
-  it('并发批准同一人员容量只成功一次，重复批准不重复占用或通知', async () => {
+  it('容量只作参考：同一人员同周可以超额批准，超出部分记在提案上，重复批准不重复占用或通知', async () => {
     const f = await fixture();
     const a = await assignment(f, '任务 A');
     const b = await assignment(f, '任务 B');
-    const results = await Promise.allSettled([
+    expect(a.proposal.content).toMatchObject({ capacityKnown: true, capacityRemaining: 16, overCapacityHours: 0 });
+    await Promise.all([
       work.approveProposal(f.manager, a.proposal.id, approval(a.proposal)),
       work.approveProposal(f.manager, b.proposal.id, approval(b.proposal)),
     ]);
-    expect(results.filter(result => result.status === 'fulfilled')).toHaveLength(1);
-    expect(results.filter(result => result.status === 'rejected')).toHaveLength(1);
-    const [applied] = (await work.listProposals(f.manager, f.projectId)).filter(proposal => proposal.status === 'applied');
-    const replay = await work.approveProposal(f.manager, applied.id, approval(applied));
-    expect(replay.id).toBe(applied.id);
+    const applied = (await work.listProposals(f.manager, f.projectId)).filter(proposal => proposal.status === 'applied');
+    expect(applied).toHaveLength(2);
+    const replay = await work.approveProposal(f.manager, applied[0]!.id, approval(applied[0]!));
+    expect(replay.id).toBe(applied[0]!.id);
     const capacity = (await work.listCapacity(f.manager, f.projectId, weekStart)).find(row => row.person.id === f.employee.personId)!;
-    expect(capacity.allocatedHours).toBe(12);
-    expect(capacity.remainingHours).toBe(4);
-    expect(await work.listNotifications(f.employee)).toHaveLength(1);
-    expect((await work.listIssues(f.employee, f.projectId)).filter(issue => issue.assignmentStatus === 'pending_ack')).toHaveLength(1);
+    expect(capacity.allocatedHours).toBe(24);
+    expect(capacity.remainingHours).toBe(-8);
+    expect(await work.listNotifications(f.employee)).toHaveLength(2);
+    const c = await assignment(f, '任务 C');
+    expect(c.proposal.content).toMatchObject({ capacityKnown: true, capacityRemaining: -8, overCapacityHours: 20 });
   });
 
-  it('容量修改、错误内容哈希和过期提案均不能消耗批准', async () => {
+  it('错误内容哈希和过期提案均不能消耗批准', async () => {
     const f = await fixture();
     const a = await assignment(f);
     await expect(work.approveProposal(f.manager, a.proposal.id, { version: 1, contentHash: '0'.repeat(64) })).rejects.toMatchObject({ status: 409 });
-    await work.setCapacity(f.employee, f.projectId, { personId: f.employee.personId, weekStart, grossHours: 24, unavailableHours: 1, fixedHours: 4, bufferHours: 4, expectedVersion: 1 });
-    await expect(work.approveProposal(f.manager, a.proposal.id, approval(a.proposal))).rejects.toMatchObject({ status: 409 });
     const b = await assignment(f, '过期提案');
     await runtime.db.update(proposals).set({ expiresAt: new Date(Date.now() - 60000).toISOString() }).where(eq(proposals.id, b.proposal.id));
     await expect(work.approveProposal(f.manager, b.proposal.id, approval(b.proposal))).rejects.toMatchObject({ status: 409 });
@@ -274,14 +273,17 @@ describe('真实数据库中的派单和员工反馈', () => {
     expect((await work.listCapacity(f.manager, f.projectId, weekStart)).find(row => row.person.id === f.employee.personId)?.remainingHours).toBe(16);
   });
 
-  it('缺失或陈旧容量不是空闲，均拒绝生成派单提案', async () => {
+  it('缺失或陈旧容量不是空闲：按每周默认工时估算并在提案上标明，不拒绝', async () => {
     const f = await fixture();
     const issue = await work.createIssue(f.manager, f.projectId, issueInput);
-    const input = { issueId: issue.id, personId: f.manager.personId, weekStart, hours: 12, dueAt, rationale: '测试未知数据保护' };
-    await expect(work.createProposal(f.manager, f.projectId, input)).rejects.toMatchObject({ status: 409 });
+    const missing = await work.createProposal(f.manager, f.projectId, { issueId: issue.id, personId: f.manager.personId, weekStart, hours: 12, dueAt, rationale: '没有容量记录' });
+    expect(missing.content).toMatchObject({ capacityKnown: false, capacityVersion: null, capacityRemaining: 40, overCapacityHours: 0 });
     await runtime.db.update(capacityWindows).set({ updatedAt: new Date(Date.now() - 15 * 86400000).toISOString() }).where(eq(capacityWindows.personId, f.employee.personId));
-    await expect(work.createProposal(f.manager, f.projectId, { ...input, personId: f.employee.personId })).rejects.toMatchObject({ status: 409 });
+    const other = await work.createIssue(f.manager, f.projectId, { ...issueInput, title: '另一项' });
+    const stale = await work.createProposal(f.manager, f.projectId, { issueId: other.id, personId: f.employee.personId, weekStart, hours: 50, dueAt, rationale: '容量已过期且超出' });
+    expect(stale.content).toMatchObject({ capacityKnown: false, capacityRemaining: 40, overCapacityHours: 10 });
     expect((await work.listCapacity(f.manager, f.projectId, weekStart)).find(row => row.person.id === f.employee.personId)?.known).toBe(false);
+    await work.approveProposal(f.manager, stale.id, approval(stale));
   });
 
   it('候选人汇总保留项目授权、资格原因与所选周容量', async () => {
@@ -821,7 +823,7 @@ describe('真实数据库中的派单和员工反馈', () => {
     expect((await work.transitionIssue(f.manager, review.id, { version: review.rowVersion, status: 'done' })).status).toBe('done');
   });
 
-  it('场景配置和直接分派不能绕过项目资格、版本或严格容量未知约束', async () => {
+  it('场景配置和直接分派不能绕过项目资格或版本，容量未知的严格安排在提案上标明', async () => {
     const f = await fixture(false);
     const update = { expectedVersion: 1, settings: workScenarioDefaults('simple'), reason: '项目负责人选择场景' };
     await expect(work.updateScenario(f.employee, f.projectId, update)).rejects.toMatchObject({ code: 'MANAGER_ROLE_REQUIRED' });
@@ -829,8 +831,8 @@ describe('真实数据库中的派单和员工反馈', () => {
     const strict = await work.createIssue(f.manager, f.projectId, issueInput);
     await expect(work.assignSimpleIssue(f.manager, strict.id, { version: strict.rowVersion, personId: f.employee.personId, reason: '禁止绕过严格批准' }))
       .rejects.toMatchObject({ code: 'STRICT_ASSIGNMENT_REQUIRED' });
-    await expect(work.createProposal(f.manager, f.projectId, { issueId: strict.id, personId: f.employee.personId, weekStart, hours: 4, dueAt, rationale: '未知容量不算空闲' }))
-      .rejects.toMatchObject({ code: 'CAPACITY_UNKNOWN' });
+    expect((await work.createProposal(f.manager, f.projectId, { issueId: strict.id, personId: f.employee.personId, weekStart, hours: 4, dueAt, rationale: '未知容量不算空闲' })).content)
+      .toMatchObject({ capacityKnown: false, capacityVersion: null });
     const results = await Promise.allSettled([
       work.updateScenario(f.manager, f.projectId, update),
       work.updateScenario(f.manager, f.projectId, { ...update, settings: { ...update.settings, defaultView: 'table' } }),

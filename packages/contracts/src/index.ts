@@ -623,8 +623,14 @@ export type PersonalWorkSummaryView = {
   counts: { open: number; pendingConfirmation: number; review: number; conflicts: number; overdue: number; handling: number; claimable: number };
 };
 export type ProposalContent = z.output<typeof proposalInputSchema> & {
-  action: 'assign' | 'replan'; issueVersion: number; capacityVersion: number; capacityUsed: number;
+  action: 'assign' | 'replan'; issueVersion: number;
+  /** The capacity record the proposal read; null when none was current and the person's weekly hours stood in. */
+  capacityVersion: number | null; capacityUsed: number;
   issueTitle: string; personName: string; capacityRemaining: number; priorAssigneeId: string | null;
+  /** Whether a current capacity record backed the numbers (absent on proposals made before capacity became advisory). */
+  capacityKnown?: boolean;
+  /** Planned hours beyond the remaining capacity: shown to the approver, never a refusal. */
+  overCapacityHours?: number;
   priorWeekStart: string | null; priorHours: number | null; priorCommittedDueAt: string | null;
 };
 export type ProposalView = {

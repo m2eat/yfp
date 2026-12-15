@@ -3,7 +3,7 @@ import type { CSSProperties, ReactNode } from 'react';
 import { Link, useBlocker, useLocation, useNavigate } from 'react-router-dom';
 import type { BlockerFunction, Location } from 'react-router-dom';
 import { Button, Modal, Resizable, SideSheet, Tooltip } from '@douyinfe/semi-ui';
-import { IconExpand, IconSidebar } from '@douyinfe/semi-icons';
+import { IconClose, IconExpand, IconShrink } from '@douyinfe/semi-icons';
 import { useQuery } from '@tanstack/react-query';
 import type { SessionView } from '@yfp/contracts';
 import { useWorkspace } from '@/components/workspace';
@@ -32,13 +32,12 @@ type PanelValue = {
   setDraft: (key: string, dirty: boolean, kind: DraftKind) => void;
 };
 const PanelContext = createContext<PanelValue | null>(null);
-const panelKeys = ['detail', 'panel', 'createMode', 'intent', 'version', 'comment', 'detailTab', 'analysisDetailSource'];
+const panelKeys = ['detail', 'detailView', 'panel', 'createMode', 'intent', 'version', 'comment', 'detailTab', 'analysisDetailSource'];
 type ResizablePanelKind = Exclude<PanelMode, 'closed'>;
 type PanelWidths = Record<ResizablePanelKind, number>;
 
 const PANEL_MIN_WIDTH = 420;
 const PANEL_MAX_WIDTH = 720;
-const PANEL_MAIN_MIN_WIDTH = 560;
 const PANEL_WIDTH_STEP = 24;
 const defaultPanelWidths: PanelWidths = { detail: 560, create: 560 };
 
@@ -53,25 +52,6 @@ function panelWidthFromResize(value: string | number | undefined): number | null
   return Number.isFinite(width) ? width : null;
 }
 
-
-/**
- * Docked: the panel sits beside the content and the content narrows. Floating: the panel slides over the content
- * behind a mask. "auto" docks on wide screens only; a person can pin either choice, and docking is never offered
- * where the content would be squeezed below a usable width.
- */
-type PanelLayoutPreference = 'auto' | 'docked' | 'floating';
-const PANEL_AUTO_DOCK_VIEWPORT = 1280;
-const PANEL_DOCK_MIN_VIEWPORT = PANEL_MIN_WIDTH + PANEL_MAIN_MIN_WIDTH + 32;
-const PANEL_LAYOUT_KEY = 'yfp.workspace-panel-layout.v1';
-function readPanelLayout(): PanelLayoutPreference {
-  try {
-    const stored = localStorage.getItem(PANEL_LAYOUT_KEY);
-    return stored === 'docked' || stored === 'floating' ? stored : 'auto';
-  } catch { return 'auto'; }
-}
-function savePanelLayout(value: PanelLayoutPreference): void {
-  try { localStorage.setItem(PANEL_LAYOUT_KEY, value); } catch { /* The choice holds for this visit. */ }
-}
 
 function panelWidthStorageKey(session: SessionView): string {
   return `yfp.workspace-panel-widths.v1:${session.tenant.id}:${session.person.id}`;
@@ -177,23 +157,15 @@ export function WorkspacePanelProvider({ children }: { children: ReactNode }) {
   const contentRef = useRef<HTMLDivElement | null>(null);
   const width = useViewportWidth();
   const phone = width < 768;
-  const [layoutPreference, setLayoutPreference] = useState<PanelLayoutPreference>(readPanelLayout);
-  const canDock = width >= PANEL_DOCK_MIN_VIEWPORT;
-  const docked = canDock && (layoutPreference === 'docked' || (layoutPreference === 'auto' && width >= PANEL_AUTO_DOCK_VIEWPORT));
-  const modal = !docked;
-  const toggleLayout = useCallback(() => {
-    const next: PanelLayoutPreference = docked ? 'floating' : 'docked';
-    setLayoutPreference(next);
-    savePanelLayout(next);
-  }, [docked]);
+  /** The detail shown large, in a centred overlay, instead of in the side panel. */
+  const wide = mode === 'detail' && params.get('detailView') === 'wide';
   const [panelWidths, setPanelWidths] = useState<PanelWidths>(() => readPanelWidths(session));
   const panelWidthsRef = useRef(panelWidths);
   const panelKind: ResizablePanelKind = mode === 'closed' ? 'detail' : mode;
-  const panelMaxWidth = phone ? PANEL_MIN_WIDTH : modal
-    ? Math.max(PANEL_MIN_WIDTH, Math.min(PANEL_MAX_WIDTH, width - 32))
-    : Math.max(PANEL_MIN_WIDTH, Math.min(PANEL_MAX_WIDTH, width - PANEL_MAIN_MIN_WIDTH));
+  const panelMaxWidth = phone ? PANEL_MIN_WIDTH : Math.max(PANEL_MIN_WIDTH, Math.min(PANEL_MAX_WIDTH, width - 32));
   const panelWidth = Math.min(panelWidths[panelKind], panelMaxWidth);
   const visible = mode !== 'closed';
+  const panelVisible = visible && !wide;
   const setPanelWidth = useCallback((kind: ResizablePanelKind, nextWidth: number, persist = false) => {
     const boundedWidth = Math.min(panelMaxWidth, Math.max(PANEL_MIN_WIDTH, nextWidth));
     const next = { ...panelWidthsRef.current, [kind]: boundedWidth };
@@ -336,6 +308,17 @@ export function WorkspacePanelProvider({ children }: { children: ReactNode }) {
   }, [location.search, hasCreate, navigatePanel]);
 
 
+  /** Switches the open detail between the side panel and the large overlay; the URL keeps the choice for links. */
+  const setDetailView = useCallback((view: 'panel' | 'wide') => {
+    const apply = () => {
+      const next = new URLSearchParams(location.search);
+      if (view === 'wide') next.set('detailView', 'wide'); else next.delete('detailView');
+      navigate({ pathname: location.pathname, search: next.toString(), hash: location.hash }, { replace: true, state: location.state });
+    };
+    if (!hasBusinessDraft()) return apply();
+    Modal.confirm({ title: '放弃未保存的修改？', content: '切换显示方式会重新打开详情，未保存的修改将丢失。', okText: '放弃修改', cancelText: '继续编辑', onOk: () => { clearBusinessDrafts(); apply(); } });
+  }, [location, navigate, hasBusinessDraft, clearBusinessDrafts]);
+
   const value = useMemo<PanelValue>(() => ({
     mode, detailId, openDetail, openCreate, openAgent, closePanel, returnToContent, returnToCollection, returnFromAgent, loadedItems, setLoadedItems, setDraft,
   }), [mode, detailId, openDetail, openCreate, openAgent, closePanel, returnToContent, returnToCollection, returnFromAgent, loadedItems, setDraft]);
@@ -349,46 +332,34 @@ export function WorkspacePanelProvider({ children }: { children: ReactNode }) {
     pathname: location.pathname, search: collectionSearch(location.search, location.pathname), hash: '',
   };
 
-  useEffect(() => {
-    if (!visible || !modal) return;
-    const trap = (event: KeyboardEvent) => {
-      if (event.key !== 'Tab' || event.defaultPrevented || blocker.state === 'blocked') return;
-      const container = contentRef.current?.closest('[role="dialog"]') ?? contentRef.current;
-      if (!container) return;
-      const active = document.activeElement;
-      // Semi popovers render in a portal and manage their own keyboard focus.
-      if (active instanceof Element && !container.contains(active) && active.closest('[role="listbox"], [role="menu"], [role="dialog"]')) return;
-      const focusable = Array.from(container.querySelectorAll<HTMLElement>('button:not([disabled]), a[href], input:not([disabled]), textarea:not([disabled]), select:not([disabled]), [tabindex="0"]')).filter(element => element.getClientRects().length > 0);
-      const first = focusable[0];
-      const last = focusable.at(-1);
-      if (!first) { event.preventDefault(); contentRef.current?.focus(); }
-      else if (event.shiftKey && (active === first || !container.contains(active))) { event.preventDefault(); last?.focus(); }
-      else if (!event.shiftKey && (active === last || !container.contains(active))) { event.preventDefault(); first.focus(); }
-    };
-    document.addEventListener('keydown', trap);
-    return () => document.removeEventListener('keydown', trap);
-  }, [visible, modal, blocker.state]);
+  const detailPageLink = mode === 'detail' && detailId
+    ? <Link to={{ pathname: `/tasks/${encodeURIComponent(detailId)}`, search: detailPageParams.toString(), hash: location.hash }} state={{ workspaceDetailOrigin: detailPageOrigin }}>在新页面打开</Link>
+    : null;
+  const detailSurface = workReady && detailId
+    ? <Suspense fallback={<LoadingPanel rows={5} />}><TaskDetailSurface key={`${detailId}:${detailGeneration}:${wide ? 'wide' : 'panel'}`} taskId={detailId} initialIntent={detailIntent?.id === detailId ? detailIntent.intent : undefined} embedded /></Suspense>
+    : null;
 
   return <PanelContext.Provider value={value}>
-    <div className={`workspace-shell${isAgentWorkspace ? ' workspace-shell--agent' : ''}${visible && !modal ? ' workspace-shell--panel' : ''}${/^\/tasks\/[^/]+$/.test(location.pathname) ? ' workspace-shell--focused' : ''}`} style={{ '--workspace-panel-width': `${panelWidth}px` } as CSSProperties} inert={visible && modal ? true : undefined}>
+    <div className={`workspace-shell${isAgentWorkspace ? ' workspace-shell--agent' : ''}${/^\/tasks\/[^/]+$/.test(location.pathname) ? ' workspace-shell--focused' : ''}`} inert={wide ? true : undefined}>
       {children}
     </div>
+    {/* Floats over the content without a mask: the list behind stays usable, and choosing another row swaps the detail. */}
     <SideSheet
       title={<div className="workspace-panel-heading">
         <span>{mode === 'create' ? (createMode === 'intake' ? '提交需求请求' : '新建工作项') : '工作项详情'}</span>
         <div className="workspace-panel-navigation">
-          {mode === 'detail' && detailId ? <Link to={{ pathname: `/tasks/${encodeURIComponent(detailId)}`, search: detailPageParams.toString(), hash: location.hash }} state={{ workspaceDetailOrigin: detailPageOrigin }}>进入详情页</Link> : null}
-          {canDock ? <Tooltip content={docked ? '改为悬浮：侧栏浮在内容上方，不挤压列表' : '固定在右侧：侧栏与内容并排显示'} position="bottomRight">
-            <Button aria-label={docked ? '侧栏改为悬浮' : '侧栏固定在右侧'} aria-pressed={docked} className="workspace-panel-layout-toggle" icon={docked ? <IconSidebar /> : <IconExpand />} onClick={toggleLayout} size="small" theme="borderless" type="tertiary" />
+          {detailPageLink}
+          {mode === 'detail' && !phone ? <Tooltip content="展开：放大显示详情" position="bottomRight">
+            <Button aria-label="展开详情" className="workspace-panel-layout-toggle" icon={<IconExpand />} onClick={() => setDetailView('wide')} size="small" theme="borderless" type="tertiary" />
           </Tooltip> : null}
         </div>
       </div>}
-      visible={visible} placement="right" width={phone ? '100%' : panelWidth}
-      mask={modal} disableScroll={modal} closeOnEsc keepDOM onCancel={closePanel}
-      className={`workspace-panel${modal ? '' : ' workspace-panel--docked'}`} bodyStyle={{ padding: 0, overflow: 'visible' }}
+      visible={panelVisible} placement="right" width={phone ? '100%' : panelWidth}
+      mask={false} disableScroll={false} closeOnEsc keepDOM onCancel={closePanel}
+      className="workspace-panel" bodyStyle={{ padding: 0, overflow: 'visible' }}
       afterVisibleChange={open => {
         if (open) contentRef.current?.focus({ preventScroll: true });
-        else {
+        else if (!wide) {
           const target = previousFocus.current?.isConnected && previousFocus.current.getClientRects().length ? previousFocus.current : document.querySelector<HTMLElement>('[data-workspace-main]');
           target?.focus({ preventScroll: true });
           previousFocus.current = null;
@@ -428,12 +399,27 @@ export function WorkspacePanelProvider({ children }: { children: ReactNode }) {
         }}
       >
       <div id="workspace-panel-content" ref={contentRef} tabIndex={-1} className="workspace-panel-body">
-        {workReady && detailId ? <div className="workspace-panel-detail" hidden={mode !== 'detail'}><Suspense fallback={<LoadingPanel rows={5} />}><TaskDetailSurface key={`${detailId}:${detailGeneration}`} taskId={detailId} initialIntent={detailIntent?.id === detailId ? detailIntent.intent : undefined} embedded /></Suspense></div> : null}
+        {!wide && detailSurface ? <div className="workspace-panel-detail" hidden={mode !== 'detail'}>{detailSurface}</div> : null}
         {workReady && hasCreate && projectId ? <div hidden={mode !== 'create'}><Suspense fallback={<LoadingPanel rows={3} />}><CreateWorkSurface key={`${projectId}:${createMode}`} projectId={projectId} mode={createMode} /></Suspense></div> : null}
         {workReady && mode === 'create' && !projectId ? <p className="workspace-panel-notice">请先选择有权操作的项目。</p> : null}
       </div>
       </Resizable>
     </SideSheet>
+    {/* The same detail, large: the layout the work item's own page uses. Esc shrinks it back to the side panel. */}
+    <Modal
+      className="workspace-detail-overlay" closable={false} footer={null} visible={wide} width="calc(100vw - 48px)"
+      onCancel={() => setDetailView('panel')} centered keepDOM={false} bodyStyle={{ padding: 0 }}
+      header={<div className="workspace-panel-heading workspace-detail-overlay__heading">
+        <span>工作项详情</span>
+        <div className="workspace-panel-navigation">
+          {detailPageLink}
+          <Tooltip content="收起为侧栏" position="bottomRight"><Button aria-label="收起为侧栏" className="workspace-panel-layout-toggle" icon={<IconShrink />} onClick={() => setDetailView('panel')} size="small" theme="borderless" type="tertiary" /></Tooltip>
+          <Button aria-label="关闭详情" className="workspace-panel-layout-toggle" icon={<IconClose />} onClick={closePanel} size="small" theme="borderless" type="tertiary" />
+        </div>
+      </div>}
+    >
+      {wide ? <div className="workspace-detail-overlay__body">{detailSurface}</div> : null}
+    </Modal>
     <Modal visible={blocker.state === 'blocked'} title="放弃未保存的修改？" okText="放弃修改" cancelText="继续编辑"
       onCancel={() => { if (blocker.state === 'blocked') blocker.reset(); }}
       onOk={() => { if (blocker.state === 'blocked') { clearBusinessDrafts(); if ((location.pathname === '/agent') !== (blocker.location.pathname === '/agent')) clearAgentDrafts(); blocker.proceed(); } }}>

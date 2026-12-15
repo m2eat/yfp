@@ -1,7 +1,8 @@
 .thread-panel__opening {
   display: grid;
-  gap: 16px;
-  padding: 20px;
+  flex: none;
+  gap: 6px;
+  padding: 10px 14px;
   border: 1px solid var(--semi-color-border);
   border-radius: var(--semi-border-radius-large);
   background: var(--semi-color-fill-0);
@@ -19,7 +20,7 @@
 .thread-panel__opening h2 {
   margin: 0;
   color: var(--semi-color-text-0);
-  font-size: 16px;
+  font-size: 14px;
   line-height: 1.6;
   overflow-wrap: anywhere;
 }
@@ -389,3 +390,9 @@
 }
 
 .live-markdown__resource .thread-panel__attachment-image img { max-height: 180px; }
+
+/* The work item's text as the discussion's start: one line until opened, leaving the height to the messages. */
+.thread-panel__opening { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
+.thread-panel__opening > h2 { flex: 1 1 200px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.thread-panel__opening > .thread-panel__opening-details { flex: 1 0 100%; }
+.thread-panel__opening > .thread-panel__opening-details:not([open]) { flex: 0 0 auto; order: 3; }

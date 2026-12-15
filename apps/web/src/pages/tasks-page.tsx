@@ -8,6 +8,7 @@ import { IconAlertCircle, IconArrowLeft, IconCalendarClock, IconChevronDown, Ico
 import { issueCancelReasonLabels, workScenarioDefaults, type HandlerScope, type IssueRole, type IssueSeverity, type IssueTimelineView, type IssueTransitionOption, type IssueTransitionsView, type MilestoneView, type ProjectModuleView, type WorkScenario } from "@yfp/contracts";
 
 import { MarkdownView, type MarkdownViewSource } from "@/components/markdown-view";
+import { collaborationApi } from "@/lib/collaboration-api";
 import { MarkdownEditorField } from "@/components/markdown-editor-field";
 import { ReminderDialog } from "@/components/project-integrations";
 import { ThreadPanel } from "@/components/thread-panel";
@@ -174,7 +175,7 @@ function issueResource(id: string): MarkdownViewSource {
   return { owner: "work", type: "issue", contractVersion: 1, id };
 }
 
-function IssueFields({ projectId, currentPriority, currentKind, people, scenario, disabled = false, includePeople = true, modules = [], currentModuleId = null, milestones = [], currentMilestoneId = null, labels = [] }: {
+function IssueFields({ projectId, currentPriority, currentKind, people, scenario, disabled = false, includePeople = true, modules = [], currentModuleId = null, milestones = [], currentMilestoneId = null, labels = [], contentResource }: {
   projectId: string;
   currentPriority?: WorkPriority;
   currentKind?: WorkKind;
@@ -187,6 +188,8 @@ function IssueFields({ projectId, currentPriority, currentKind, people, scenario
   scenario: WorkScenario;
   disabled?: boolean;
   includePeople?: boolean;
+  /** The saved work item, whose description and acceptance criteria can then hold uploaded images. */
+  contentResource?: MarkdownViewSource;
 }) {
   const visible = new Set(scenario.visibleFields);
   const strict = scenario.preset === "strict";
@@ -220,8 +223,8 @@ function IssueFields({ projectId, currentPriority, currentKind, people, scenario
         return { isRenderInTag: false, content: <Tag className="work-label-choice" closable color={entry?.color ?? "grey"} onClose={(content, event) => { event.stopPropagation(); props.onClose(content, event); }} size="small" type="light">{entry?.group ? `${entry.group} · ${name}` : name}</Tag> };
       }) as RenderMultipleSelectedItemFn}
       placeholder="添加标签" style={{ width: "100%" }} />
-    <MarkdownEditorField disabled={disabled} field="body" label="描述" maxLength={12000} placeholder="补充背景、目标或需要解决的问题" rows={4} />
-    {visible.has("acceptance") ? <MarkdownEditorField disabled={disabled} field="acceptance" label="验收标准" maxLength={6000} placeholder="列出可验证的交付结果" rows={3} /> : null}
+    <MarkdownEditorField disabled={disabled} field="body" label="描述" maxLength={12000} placeholder="补充背景、目标或需要解决的问题；可粘贴图片、飞书文档或代码仓库链接" rows={4} uploadTarget={contentResource} />
+    {visible.has("acceptance") ? <MarkdownEditorField disabled={disabled} field="acceptance" label="验收标准" maxLength={6000} placeholder="列出可验证的交付结果" rows={3} uploadTarget={contentResource} /> : null}
     {strict ? <div className="grid gap-4 sm:grid-cols-2">
       <Form.Input allowEmptyString disabled={disabled} field="estimateHours" label="估算工时" min="0" step="0.5" type="number" />
       {visible.has("targetDate") ? <Form.DatePicker disabled={disabled} field="targetDate" format="yyyy-MM-dd" label="目标日期" /> : null}
@@ -467,10 +470,11 @@ function WorkflowMigrationActions({ item, scenario, onSaved }: { item: WorkItem;
   </Form>;
 }
 
-function DetailEditor({ item, people, scenario, onSaved }: { item: WorkItem; people: RolePerson[]; scenario: WorkScenario; onSaved: (next: WorkItem) => void }) {
+/** Editing a work item's fields; it replaces the detail's main column until saved or cancelled. */
+function DetailEditForm({ item, people, scenario, onSaved, onClose }: { item: WorkItem; people: RolePerson[]; scenario: WorkScenario; onSaved: (next: WorkItem) => void; onClose: () => void }) {
   const { session } = useWorkspace();
   const queryClient = useQueryClient();
-  const [draftItem, setDraftItem] = useState<WorkItem | null>(null);
+  const [draftItem] = useState<WorkItem>(item);
   const [error, setError] = useState<string | null>(null);
   const [refused, setRefused] = useState<{ error: unknown; input: IssueUpdateInput } | null>(null);
   const [dirty, setDirty] = useState(false);
@@ -481,14 +485,14 @@ function DetailEditor({ item, people, scenario, onSaved }: { item: WorkItem; peo
   const projectLabels = useProjectLabels(item.projectId);
   function submit(values: IssueFormValues) {
     const input = issueInput(values);
-    if (!input || !draftItem) return setError("请填写标题；工时估算须为大于 0 的数字或留空。");
+    if (!input) return setError("请填写标题；工时估算须为大于 0 的数字或留空。");
     send({ ...input, version: draftItem.rowVersion });
   }
   function send(input: IssueUpdateInput) {
     setError(null);
     setRefused(null);
     save.mutate(input, {
-      onSuccess: updated => { setDraftItem(null); setDirty(false); markClean(); onSaved(updated); },
+      onSuccess: updated => { setDirty(false); markClean(); onSaved(updated); onClose(); },
       onError: reason => {
         setError(issueError(reason, "无法保存。已保留输入，请核对最新内容。"));
         setRefused({ error: reason, input });
@@ -496,15 +500,14 @@ function DetailEditor({ item, people, scenario, onSaved }: { item: WorkItem; peo
       },
     });
   }
-  if (!draftItem) return <Button icon={<IconEditStroked />} onClick={() => { setError(null); setDraftItem(item); }} theme="outline">编辑详情</Button>;
   return <Form<IssueFormValues> autoScrollToError onSubmitFail={focusFirstInvalidField} className="work-detail-editor"
     initValues={{ title: draftItem.title, body: draftItem.body, acceptance: draftItem.acceptance, kind: draftItem.kind, severity: draftItem.severity ?? undefined, priority: draftItem.priority, estimateHours: draftItem.estimateHours === null ? "" : String(draftItem.estimateHours), targetDate: draftItem.targetDate ?? undefined, reviewerId: draftItem.reviewerId, testerId: draftItem.testerId, collaboratorIds: draftItem.collaboratorIds, acceptorId: draftItem.acceptorId, releaserId: draftItem.releaserId, moduleId: draftItem.moduleId ?? "", milestoneId: draftItem.milestoneId ?? "", labels: draftItem.labels }}
-    key={`${draftItem.id}:${draftItem.rowVersion}`} onValueChange={() => setDirty(true)} onSubmit={submit}>{draftItem.rowVersion !== item.rowVersion ? <Banner closeIcon={null} fullMode={false} type="warning" title="内容已被更新" description="上方详情已显示最新事实；你的输入和原始版本仍保留。核对后可取消本次编辑，再从最新版本重新编辑。" /> : null}
-  <IssueFields currentKind={item.kind} currentMilestoneId={item.milestoneId} currentModuleId={item.moduleId} currentPriority={item.priority} projectId={item.projectId} includePeople labels={(projectLabels.data ?? []).map(entry => entry.label)} milestones={milestones.data ?? []} modules={modules.data ?? []} people={people} scenario={scenario} />
+    key={`${draftItem.id}:${draftItem.rowVersion}`} onValueChange={() => setDirty(true)} onSubmit={submit}><h2 className="work-detail-editor__title">编辑工作项</h2>{draftItem.rowVersion !== item.rowVersion ? <Banner closeIcon={null} fullMode={false} type="warning" title="内容已被更新" description="属性栏已显示最新事实；你的输入和原始版本仍保留。核对后可取消本次编辑，再从最新版本重新编辑。" /> : null}
+  <IssueFields contentResource={issueResource(item.id)} currentKind={item.kind} currentMilestoneId={item.milestoneId} currentModuleId={item.moduleId} currentPriority={item.priority} projectId={item.projectId} includePeople labels={(projectLabels.data ?? []).map(entry => entry.label)} milestones={milestones.data ?? []} modules={modules.data ?? []} people={people} scenario={scenario} />
   {error ? <Banner bordered description={<>{error}{refused ? <div className="mt-2"><MissingDutyFix error={refused.error} manager onFixed={() => send(refused.input)} projectId={item.projectId} /></div> : null}</>} fullMode={false} title="未保存" type="danger" /> : null}
-  <div className="flex gap-2">
+  <div className="work-detail-editor__actions">
     <Button theme="solid" htmlType="submit" loading={save.isPending}>保存</Button>
-    <Button disabled={save.isPending} onClick={() => { setDraftItem(null); setDirty(false); markClean(); }} theme="outline">取消编辑</Button>
+    <Button disabled={save.isPending} onClick={() => { setDirty(false); markClean(); onClose(); }} theme="outline">取消编辑</Button>
   </div></Form>;
 }
 
@@ -845,6 +848,27 @@ function DetailHeader({ item, timeline, canEdit, canMove, canManage, fromList, o
   </header>;
 }
 
+/** The latest two discussion threads under the description, with a way into the whole discussion. */
+function RecentDiscussion({ resource, source, onOpen }: { resource: MarkdownViewSource; source: MarkdownViewSource; onOpen: () => void }) {
+  const recent = useQuery({
+    queryKey: ["thread", resource.owner, resource.type, resource.contractVersion, resource.id, "recent"],
+    queryFn: () => collaborationApi.thread(resource, { limit: 2 }),
+  });
+  const comments = (recent.data?.comments ?? []).filter(comment => !comment.deleted && comment.content).slice(0, 2).reverse();
+  return <section className="work-detail-stack work-detail-recent" aria-label="最近讨论">
+    <h2>最近讨论</h2>
+    {recent.isPending ? <LoadingPanel rows={1} /> : recent.isError ? <p className="work-detail-empty">讨论暂时无法读取。</p>
+      : comments.length === 0 ? <p className="work-detail-empty">还没有讨论。<Button onClick={onOpen} size="small" theme="borderless">发起讨论</Button></p>
+      : <>
+        <ol className="work-detail-recent__list">{comments.map(comment => <li key={comment.id}>
+          <header><strong>{comment.author.name}</strong><time dateTime={comment.createdAt}>{formatDateTime(comment.createdAt)}</time>{comment.replyCount ? <span>{comment.replyCount} 条回复</span> : null}</header>
+          <MarkdownView markdown={comment.content!.markdown} source={source} />
+        </li>)}</ol>
+        <Button className="work-detail-recent__more" onClick={onOpen} size="small" theme="borderless">查看全部讨论</Button>
+      </>}
+  </section>;
+}
+
 export function TaskDetailSurface({ taskId, initialIntent, embedded = false }: { taskId: string; initialIntent?: DetailIntent; embedded?: boolean }) {
   const { project, projectId: collectionProjectId, session, workAvailable, workContext } = useWorkspace();
   const projectAncestors = workContext?.projectAncestors ?? [];
@@ -867,6 +891,7 @@ export function TaskDetailSurface({ taskId, initialIntent, embedded = false }: {
   const requestedSchedule = initialIntent?.kind === "schedule" || params.get("intent") === "schedule";
   const [scheduleOpen, setScheduleOpen] = useState(requestedSchedule);
   const [scheduleVisited, setScheduleVisited] = useState(requestedSchedule);
+  const [editing, setEditing] = useState(false);
   const detail = useQuery({ queryKey: ["issue", taskId], queryFn: () => workApi.issue(taskId), enabled: Boolean(taskId) });
   const members = useQuery({
     queryKey: ["project-members", detail.data?.projectId],
@@ -955,12 +980,12 @@ export function TaskDetailSurface({ taskId, initialIntent, embedded = false }: {
     {!isArchivedDetail && detailProject ? <StatusActions item={item} onSaved={saved} primary /> : null}
     {canManage && simpleWorkflow && membersReady && (item.status === "backlog" || item.status === "planned") && item.assignmentStatus !== "accepted" ? <SimpleAssignmentActions item={item} onSaved={saved} people={members.data} /> : null}
     {canManage && item.status === "cancelled" && !item.frozen ? <RestoreCancelledButton item={item} onSaved={saved} primary /> : null}
-    {canManage && !simpleWorkflow && membersReady && (item.status === "backlog" || item.assignmentStatus === "conflict") ? <Button icon={<IconCalendarClock />} onClick={() => { setScheduleVisited(true); setScheduleOpen(true); }} theme="solid">安排执行</Button> : null}
+    {canManage && !simpleWorkflow && membersReady && (item.status === "backlog" || item.assignmentStatus === "conflict") ? <Button icon={<IconCalendarClock />} onClick={() => { setEditing(false); setScheduleVisited(true); setScheduleOpen(true); }} theme="solid">安排执行</Button> : null}
+    {canManage && membersReady && !isArchivedDetail ? <Button disabled={editing} icon={<IconEditStroked />} onClick={() => { setScheduleOpen(false); setEditing(true); }} theme="outline">编辑</Button> : null}
     <Button icon={<IconComment />} onClick={panel.openAgent} theme="light" type="tertiary">让助手帮忙</Button>
     {!isArchivedDetail && (canManage || canBlock || canReturn || item.handlerId === session.person.id) ? <details className="work-detail-more-actions"><summary>更多操作</summary><div className="work-detail-actions work-detail-actions--more">
-      {canManage && membersReady ? <DetailEditor item={item} onSaved={saved} people={people} scenario={itemScenario} /> : null}
       {canManage && detailProject ? <WorkflowMigrationActions item={item} onSaved={saved} scenario={detailProject.scenario} /> : null}
-      {canManage && !simpleWorkflow && membersReady && item.status !== "backlog" && item.status !== "triage" && item.status !== "done" && item.status !== "cancelled" ? <Button icon={<IconCalendarClock />} onClick={() => { setScheduleVisited(true); setScheduleOpen(true); }}>调整安排</Button> : null}
+      {canManage && !simpleWorkflow && membersReady && item.status !== "backlog" && item.status !== "triage" && item.status !== "done" && item.status !== "cancelled" ? <Button icon={<IconCalendarClock />} onClick={() => { setEditing(false); setScheduleVisited(true); setScheduleOpen(true); }}>调整安排</Button> : null}
       <StatusActions item={item} onSaved={saved} />
       {canBlock ? <BlockActions item={item} onSaved={saved} /> : null}
       <LifecycleActions item={item} onSaved={saved} sendBackRequested={intent === "send-back" && expectedVersion === item.rowVersion} />
@@ -968,6 +993,25 @@ export function TaskDetailSurface({ taskId, initialIntent, embedded = false }: {
       {canManage ? <ReminderDialog projectId={item.projectId} source={{ resource: issueResource(item.id), label: item.title }} /> : null}
     </div></details> : null}
   </fieldset>;
+
+  // Shown twice: in the side column of the wide layout, and inside the overview in the narrow one.
+  const facts = <dl className="work-plan-dates work-detail-facts">
+    <div><dt>{roleName(workflow.data, "assignee")}</dt><dd>{item.assignee?.name ?? "未分配"}</dd></div>
+    {item.handlerRole ? <div><dt>当前处理人</dt><dd>
+      {item.awaitingClaim ? `待认领（${roleName(workflow.data, item.handlerRole)}）` : `${item.handler?.name ?? "未指定"} · ${roleName(workflow.data, item.handlerRole)}`}
+    </dd></div> : null}
+    {item.sendBackCount > 0 ? <div><dt>打回次数</dt><dd>{item.sendBackCount}</dd></div> : null}
+    {item.committedDueAt || itemScenario.visibleFields.includes("targetDate") ? <div><dt>{item.committedDueAt ? "承诺截止" : "目标日期"}</dt><dd>{item.committedDueAt ? formatDateTime(item.committedDueAt) : formatDate(item.targetDate)}</dd></div> : null}
+    <div><dt>所属项目</dt><dd>{projectLabel}</dd></div>
+    <div><dt>固定流程</dt><dd>{simpleWorkflow ? "简洁协作" : "严格安排"} · 契约 v{item.workflow.contractVersion} · 配置 v{item.workflow.scenarioVersion}</dd></div>
+    <div><dt>创建时间</dt><dd>{formatDateTime(item.createdAt)}</dd></div>
+    {item.committedDueAt && itemScenario.visibleFields.includes("targetDate") ? <div><dt>目标日期</dt><dd>{formatDate(item.targetDate)}</dd></div> : null}
+    <div><dt>计划区间</dt><dd>{formatDate(item.plannedStart)} — {formatDate(item.plannedEnd)}</dd></div>
+    {issueRolePeople(item, simpleWorkflow).map(({ role, personId }) => <div key={role}>
+      <dt>{roleName(workflow.data, role)}</dt><dd>{personId ? people.find(person => person.id === personId)?.name ?? personId : "未指定"}</dd>
+    </div>)}
+    <div><dt>协作人</dt><dd>{item.collaborators.length ? item.collaborators.map(person => person.name).join("、") : "未指定"}</dd></div>
+  </dl>;
 
   const content = <div className="work-detail-surface">
     <DetailHeader canEdit={canEditFields && !item.frozen} canManage={canManage} fromList={embedded || Boolean((location.state as { workspaceDetailOrigin?: unknown } | null)?.workspaceDetailOrigin)} canMove={!isArchivedDetail && Boolean(detailProject) && workAvailable} item={item} onSaved={saved} timeline={timeline.data}>
@@ -989,35 +1033,22 @@ export function TaskDetailSurface({ taskId, initialIntent, embedded = false }: {
     {outsideCurrentFilter ? <Banner bordered closeIcon={null} description={`该工作项位于 ${projectLabel}，仍按实际项目权限显示；关闭后将回到原筛选集合。`} fullMode={false} title={analysisCollection ? "不在当前已加载的分析来源页中" : "当前筛选外的工作项"} type="info" /> : null}
     {workReadOnly ? <Banner bordered closeIcon={null} description={workAvailable ? "该项目已归档，工作项、历史和讨论仍可查看，但不能继续写入或安排。" : "Work 当前已停用。工作项、历史和讨论仍可查看，但不能继续写入或安排；重新启用不会自动提交任何本地输入。"} fullMode={false} title={workAvailable ? "项目已归档" : "Work 当前只读"} type="warning" /> : null}
     {members.isError ? <ErrorPanel error={members.error} onRetry={() => members.refetch()} title="成员资料暂不可用，人员相关操作已暂停" /> : null}
+    <div className={`work-detail-layout is-tab-${activeTab}${editing ? " is-editing" : ""}${scheduleOpen ? " is-scheduling" : ""}`}>
+    <div className="work-detail-main">
+    {editing && canManage && membersReady ? <div className="work-detail-editing"><DetailEditForm item={item} onClose={() => setEditing(false)} onSaved={saved} people={people} scenario={itemScenario} /></div> : null}
     {scheduleVisited && !simpleWorkflow && canManage && membersReady ? <div className="work-detail-schedule" hidden={!scheduleOpen}>
       <ScheduleProposalSurface key={`${item.id}:${initialIntent?.dates?.start ?? ""}:${initialIntent?.dates?.end ?? ""}`} canApprove initialDates={initialIntent?.dates} item={item} onDone={() => setScheduleOpen(false)} people={toPeople(members.data.filter(member => member.active && (workflow.data?.handlerScope === "open" || member.duties.includes("executor"))))} />
     </div> : null}
     {scheduleOpen && simpleWorkflow ? <Banner closeIcon={null} fullMode={false} type="info" title="简洁协作不需要安排提案" description="请返回概览，由项目管理者直接分派；实际负责人确认后可以开始和完成。" /> : scheduleOpen && (!canManage || !membersReady) ? <Banner closeIcon={null} fullMode={false} type="warning" title="暂不能安排" description="安排需要当前项目管理资格及可用的成员资料。" /> : null}
-    <div className="work-detail-content" hidden={scheduleOpen && !simpleWorkflow && canManage && membersReady}>
+    <div className="work-detail-content" hidden={editing || (scheduleOpen && !simpleWorkflow && canManage && membersReady)}>
       <Tabs activeKey={isTaskDetailSlotKey(activeTab) && !taskDetailSlots.some(slot => slot.tabKey === activeTab) ? "overview" : activeTab} className="work-detail-tabs" keepDOM lazyRender onChange={changeTab} size="medium" tabPaneMotion={false}>
         <TabPane itemKey="overview" tab="概览">
           <section className="work-detail-overview" aria-label="工作项概览">
-            {actions}
             {item.responseNote ? <Banner closeIcon={null} description={item.responseNote} fullMode={false} title="成员反馈" type="warning" /> : null}
             {simpleWorkflow ? <Banner bordered closeIcon={null} description="此工作项固定为简洁协作：项目管理者直接分派，实际负责人确认后开始并完成；不会要求工时、容量、评审或验收。" fullMode={false} title="简洁协作流程" type="info" /> : null}
             <RequirementContent item={item} scenario={itemScenario} />
-            <dl className="work-plan-dates work-detail-facts">
-              <div><dt>{roleName(workflow.data, "assignee")}</dt><dd>{item.assignee?.name ?? "未分配"}</dd></div>
-              {item.handlerRole ? <div><dt>当前处理人</dt><dd>
-                {item.awaitingClaim ? `待认领（${roleName(workflow.data, item.handlerRole)}）` : `${item.handler?.name ?? "未指定"} · ${roleName(workflow.data, item.handlerRole)}`}
-              </dd></div> : null}
-              {item.sendBackCount > 0 ? <div><dt>打回次数</dt><dd>{item.sendBackCount}</dd></div> : null}
-              {item.committedDueAt || itemScenario.visibleFields.includes("targetDate") ? <div><dt>{item.committedDueAt ? "承诺截止" : "目标日期"}</dt><dd>{item.committedDueAt ? formatDateTime(item.committedDueAt) : formatDate(item.targetDate)}</dd></div> : null}
-              <div><dt>所属项目</dt><dd>{projectLabel}</dd></div>
-              <div><dt>固定流程</dt><dd>{simpleWorkflow ? "简洁协作" : "严格安排"} · 契约 v{item.workflow.contractVersion} · 配置 v{item.workflow.scenarioVersion}</dd></div>
-              <div><dt>创建时间</dt><dd>{formatDateTime(item.createdAt)}</dd></div>
-              {item.committedDueAt && itemScenario.visibleFields.includes("targetDate") ? <div><dt>目标日期</dt><dd>{formatDate(item.targetDate)}</dd></div> : null}
-              <div><dt>计划区间</dt><dd>{formatDate(item.plannedStart)} — {formatDate(item.plannedEnd)}</dd></div>
-              {issueRolePeople(item, simpleWorkflow).map(({ role, personId }) => <div key={role}>
-                <dt>{roleName(workflow.data, role)}</dt><dd>{personId ? people.find(person => person.id === personId)?.name ?? personId : "未指定"}</dd>
-              </div>)}
-              <div><dt>协作人</dt><dd>{item.collaborators.length ? item.collaborators.map(person => person.name).join("、") : "未指定"}</dd></div>
-            </dl>
+            <div className="work-detail-facts-inline">{facts}</div>
+            <RecentDiscussion onOpen={() => changeTab("discussion")} resource={issueResource(item.id)} source={issueResource(item.id)} />
             <section className="work-detail-stack work-detail-relations"><h2>关联与依赖</h2>
               {item.dependencySummaries.length ? <ul className="work-relation-list">{item.dependencySummaries.map(dependency => <li key={dependency.id}><Button onClick={() => panel.openDetail(dependency.id)} theme="borderless">{dependency.title}</Button> · {dependency.kind === "blocks" ? "阻塞关系" : "关联"} · {workStatusMeta[dependency.status].label}</li>)}</ul> : <p className="work-detail-empty">尚无关联工作项。</p>}
             </section>
@@ -1050,6 +1081,12 @@ export function TaskDetailSurface({ taskId, initialIntent, embedded = false }: {
           <IssueActivityLog issueId={item.id} version={item.rowVersion} />
         </TabPane>
       </Tabs>
+    </div>
+    </div>
+    <aside aria-label="操作与属性" className="work-detail-side">
+      {actions}
+      <div className="work-detail-side__facts">{facts}</div>
+    </aside>
     </div>
   </div>;
   return content;

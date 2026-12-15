@@ -1,0 +1,346 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>工作项详情布局设计</title>
+<style>
+:root {
+  --bg: #f5f6f8; --surface: #fff; --fill: #f2f3f5; --fill2: #e9ebef; --border: #e3e5e9;
+  --text0: #1c1f23; --text1: #41464f; --text2: #6b7075; --text3: #a0a4aa;
+  --primary: #0064fa; --primary-soft: #e8f1ff; --green: #1fae5b; --orange: #f08c00; --red: #e5484d; --violet: #7b5cff;
+  --shadow: 0 12px 40px rgba(20, 25, 35, .16), 0 2px 8px rgba(20, 25, 35, .08);
+  --r: 8px;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text0); font: 14px/1.6 -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", "Microsoft YaHei", sans-serif; }
+main { max-width: 1240px; margin: 0 auto; padding: 32px 16px 80px; }
+h1 { font-size: 26px; margin: 0 0 6px; }
+h2 { font-size: 19px; margin: 44px 0 12px; padding-top: 12px; border-top: 1px solid var(--border); }
+h3 { font-size: 15px; margin: 22px 0 8px; }
+p, li { color: var(--text1); }
+.lead { color: var(--text2); margin: 0 0 20px; }
+.grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 14px; }
+.card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; }
+.card h4 { margin: 0 0 6px; font-size: 14px; }
+.card p { margin: 0; font-size: 13px; }
+.bad { border-left: 3px solid var(--red); }
+.good { border-left: 3px solid var(--green); }
+table { width: 100%; border-collapse: collapse; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; overflow: hidden; font-size: 13px; }
+th, td { padding: 8px 12px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; }
+th { background: var(--fill); font-weight: 600; color: var(--text1); }
+tr:last-child td { border-bottom: 0; }
+code { background: var(--fill2); padding: 1px 5px; border-radius: 4px; font-size: 12.5px; }
+.tabs { display: flex; gap: 6px; flex-wrap: wrap; margin: 12px 0; }
+.tabs button { border: 1px solid var(--border); background: var(--surface); padding: 6px 14px; border-radius: 999px; cursor: pointer; font: inherit; color: var(--text1); }
+.tabs button[aria-pressed="true"] { background: var(--primary); border-color: var(--primary); color: #fff; }
+.caption { font-size: 13px; color: var(--text2); margin: 8px 2px 0; }
+
+/* ---------- mock screen ---------- */
+.screen { position: relative; height: 640px; border: 1px solid #cfd3da; border-radius: 12px; overflow: hidden; background: var(--surface); box-shadow: 0 1px 3px rgba(0,0,0,.06); font-size: 12px; }
+.topbar { height: 40px; display: flex; align-items: center; gap: 14px; padding: 0 14px; border-bottom: 1px solid var(--border); background: #fff; }
+.brand { display: flex; align-items: center; gap: 6px; font-weight: 600; }
+.brand i { width: 20px; height: 20px; border-radius: 6px; background: var(--primary); display: inline-block; }
+.nav { display: flex; gap: 4px; margin: 0 auto; }
+.nav span { padding: 3px 9px; border-radius: 6px; color: var(--text1); }
+.nav span.on { background: var(--primary-soft); color: var(--primary); }
+.ctx { height: 36px; display: flex; align-items: center; gap: 10px; padding: 0 14px; background: #fafbfc; border-bottom: 1px solid var(--border); color: var(--text1); }
+.list { padding: 12px 14px; }
+.list .row { display: grid; grid-template-columns: 22px 1fr 60px 70px 80px; gap: 10px; align-items: center; padding: 9px 8px; border-bottom: 1px solid var(--border); }
+.list .row.sel { background: var(--primary-soft); border-radius: 6px; }
+.bar { height: 8px; border-radius: 4px; background: var(--fill2); }
+.bar.w40 { width: 40%; } .bar.w60 { width: 60%; } .bar.w80 { width: 80%; } .bar.w30 { width: 30%; } .bar.w50 { width: 50%; } .bar.w90 { width: 90%; }
+.chip { display: inline-flex; align-items: center; height: 18px; padding: 0 6px; border-radius: 4px; font-size: 11px; white-space: nowrap; }
+.c-blue { background: #e8f1ff; color: var(--primary); } .c-orange { background: #fff3e0; color: var(--orange); } .c-violet { background: #f1edff; color: var(--violet); } .c-green { background: #e6f7ee; color: var(--green); } .c-grey { background: var(--fill); color: var(--text1); } .c-cyan { background: #e3f7f8; color: #0f9aa6; }
+.scrim { position: absolute; inset: 76px 0 0 0; background: rgba(20,25,35,.0); }
+.scrim.dim { background: rgba(20,25,35,.28); inset: 0; }
+
+/* floating side panel */
+.float-panel { position: absolute; top: 48px; right: 8px; bottom: 8px; width: 46%; background: var(--surface); border-radius: 12px; box-shadow: var(--shadow); display: flex; flex-direction: column; overflow: hidden; border: 1px solid var(--border); }
+.ph { display: flex; align-items: center; gap: 8px; height: 40px; padding: 0 10px 0 14px; border-bottom: 1px solid var(--border); font-weight: 600; }
+.ph .sp { flex: 1; }
+.icon { width: 24px; height: 24px; border-radius: 6px; display: inline-grid; place-items: center; color: var(--text2); border: 0; background: transparent; font-size: 13px; }
+.icon.hl { outline: 2px solid var(--orange); outline-offset: 1px; color: var(--primary); background: var(--primary-soft); }
+.lnk { color: var(--primary); font-weight: 400; font-size: 11.5px; }
+.pbody { flex: 1; overflow: auto; padding: 12px 14px; }
+.meta { color: var(--text2); font-size: 11px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.title { font-size: 15px; font-weight: 600; margin: 4px 0 6px; }
+.tags { display: flex; gap: 4px; flex-wrap: wrap; }
+.stages { display: flex; gap: 3px; margin: 8px 0 4px; }
+.stages span { flex: 1; height: 4px; border-radius: 2px; background: var(--fill2); }
+.stages span.done { background: var(--green); } .stages span.cur { background: var(--primary); }
+.stage-labels { display: flex; justify-content: space-between; color: var(--text3); font-size: 10px; }
+.stage-labels b { color: var(--primary); font-weight: 600; }
+.ptabs { display: flex; gap: 14px; border-bottom: 1px solid var(--border); margin: 10px 0; color: var(--text1); }
+.ptabs span { padding: 6px 0; }
+.ptabs span.on { color: var(--text0); font-weight: 600; box-shadow: inset 0 -2px var(--primary); }
+.sec { margin: 10px 0; }
+.sec h5 { margin: 0 0 4px; font-size: 12px; }
+.sec .bar { margin: 6px 0; }
+.btn { display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 9px; border-radius: 6px; border: 1px solid var(--border); background: #fff; color: var(--text1); font-size: 11.5px; white-space: nowrap; }
+.btn.pri { background: var(--primary); border-color: var(--primary); color: #fff; }
+.btn.soft { background: var(--primary-soft); border-color: transparent; color: var(--primary); }
+
+/* wide layout: expanded overlay and full route share it */
+.overlay { position: absolute; inset: 20px 28px; background: var(--surface); border-radius: 14px; box-shadow: var(--shadow); display: flex; flex-direction: column; overflow: hidden; }
+.route { position: absolute; inset: 40px 0 0 0; display: flex; flex-direction: column; overflow: hidden; background: var(--surface); }
+.wide-head { padding: 12px 20px 0; border-bottom: 1px solid var(--border); }
+.wide-head .line1 { display: flex; align-items: center; gap: 8px; }
+.wide-head .line1 .sp { flex: 1; }
+.wide-head .title { font-size: 17px; margin: 6px 0 4px; }
+.wide-head .line2 { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.mini-stage { display: flex; align-items: center; gap: 6px; color: var(--text2); font-size: 11px; }
+.mini-stage .stages { width: 220px; margin: 0; }
+.wide-tabs { display: flex; gap: 18px; margin-top: 8px; color: var(--text1); }
+.wide-tabs span { padding: 7px 0; cursor: pointer; }
+.wide-tabs span.on { color: var(--text0); font-weight: 600; box-shadow: inset 0 -2px var(--primary); }
+.wide-tabs em { font-style: normal; color: var(--text3); margin-left: 3px; }
+.wide-body { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 280px; }
+.wide-main { min-height: 0; overflow: auto; padding: 14px 20px; }
+.wide-main.chat { display: flex; flex-direction: column; padding: 0; overflow: hidden; }
+.side { min-height: 0; overflow: auto; border-left: 1px solid var(--border); background: #fbfbfc; padding: 14px 16px; }
+.side h6 { margin: 12px 0 6px; font-size: 11px; color: var(--text2); font-weight: 600; letter-spacing: .02em; }
+.side h6:first-child { margin-top: 0; }
+.kv { display: grid; grid-template-columns: 64px 1fr; gap: 6px 8px; font-size: 11.5px; }
+.kv dt { color: var(--text2); } .kv dd { margin: 0; color: var(--text0); }
+.next { border: 1px solid #cfe0ff; background: var(--primary-soft); border-radius: 8px; padding: 9px 10px; }
+.next p { margin: 0 0 6px; font-size: 11.5px; color: var(--text1); }
+.next .acts { display: flex; gap: 6px; flex-wrap: wrap; }
+.desc h5 { margin: 12px 0 4px; font-size: 13px; }
+.desc h5:first-child { margin-top: 0; }
+.desc p { margin: 0 0 6px; font-size: 12px; }
+.codecard { display: flex; gap: 8px; align-items: center; border: 1px solid var(--border); border-left: 3px solid var(--primary); border-radius: 8px; padding: 6px 9px; width: 300px; margin: 6px 0; }
+.codecard .ic { width: 20px; height: 20px; border-radius: 5px; background: var(--fill); }
+.msgs { flex: 1; overflow: auto; padding: 12px 20px; display: flex; flex-direction: column; gap: 10px; }
+.msg { display: grid; grid-template-columns: 26px 1fr; gap: 8px; }
+.av { width: 26px; height: 26px; border-radius: 50%; background: #9bbcf5; color: #fff; display: grid; place-items: center; font-size: 10px; }
+.bubble { border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; }
+.bubble .who { font-weight: 600; font-size: 11.5px; } .bubble .who span { color: var(--text3); font-weight: 400; margin-left: 6px; }
+.mention { background: var(--primary-soft); color: var(--primary); border-radius: 4px; padding: 0 4px; }
+.composer { border-top: 1px solid var(--border); padding: 10px 20px; }
+.composer .box { border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; color: var(--text3); height: 54px; }
+.ruler { position: absolute; right: 6px; background: rgba(229,72,77,.1); border: 1px dashed var(--red); color: var(--red); font-size: 10px; display: grid; place-items: center; border-radius: 4px; }
+.note { position: absolute; background: #fffbe6; border: 1px solid #f5d76e; color: #7a5b00; font-size: 11px; padding: 4px 8px; border-radius: 6px; box-shadow: 0 2px 6px rgba(0,0,0,.08); max-width: 220px; }
+.hide { display: none !important; }
+.flow { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px; }
+.flow .card { font-size: 13px; }
+.arrow { color: var(--text3); }
+pre { background: #1e2228; color: #e6e9ee; padding: 14px 16px; border-radius: 10px; overflow: auto; font-size: 12.5px; line-height: 1.55; }
+.q { border-left: 3px solid var(--primary); }
+@media (max-width: 760px) { .screen { height: 560px; } .wide-body { grid-template-columns: 1fr; } .side { display: none; } .float-panel { width: calc(100% - 16px); } }
+</style>
+</head>
+<body>
+<main>
+  <h1>工作项详情：悬浮面板 + 宽版详情</h1>
+  <p class="lead">2026-12-16 · 方案稿，待确认后实施。下文的界面都是示意图，数据是假的；可以点切换按钮看不同状态。</p>
+
+  <h2>一、现状问题</h2>
+  <div class="grid2">
+    <div class="card bad"><h4>1. 侧栏有“固定 / 悬浮”两种模式</h4><p>宽屏（≥1280px）默认固定在右侧，把列表挤窄；右上角的图标其实是“切换固定/悬浮”，不是“展开”，用户会误读（截图 3）。两种模式还各有一套焦点、遮罩、inert 逻辑。</p></div>
+    <div class="card bad"><h4>2. 全屏详情页内容区很小</h4><p>页面最宽 960px，在 1560px 的屏上浪费近 40% 宽度；标题、标签、阶段条、提示条、标签页一共占了约 380px 高，下面的标签页区域又是单独的滚动区，实际可见内容只剩约 400px（截图 4）。</p></div>
+    <div class="card bad"><h4>3. 讨论只能看到一两条</h4><p>讨论标签页里还要放“工作项原文”卡片（约 110px）和输入框（约 130px），留给消息的只有 200px 左右。</p></div>
+    <div class="card bad"><h4>4. 属性和操作混在正文里</h4><p>负责人、日期、角色等 12 项事实排在描述下方，要往下滚才能看到；“编辑详情”的整张表单藏在“更多操作”折叠区里（我之前在浏览器里测试时就是因为这个找不到表单）。</p></div>
+  </div>
+
+  <h2>二、整体方案</h2>
+  <div class="flow">
+    <div class="card"><h4>① 悬浮面板</h4><p>点列表行 → 右侧弹出悬浮卡片，<b>不再挤压列表</b>，也<b>不加深色遮罩</b>：列表仍可点，点另一行就切换详情。去掉固定模式。宽度仍可拖动。</p></div>
+    <div class="card"><h4>② 展开 = 悬浮宽版详情</h4><p>面板右上角的“展开”按钮 → 同一个工作项放大成居中的大浮层（四周留 24px，带遮罩）。URL 记为 <code>?detail=ID&amp;detailView=wide</code>，刷新、分享都能还原；Esc / 收起回到小面板。</p></div>
+    <div class="card"><h4>③ 完整路由保留</h4><p><code>/tasks/:id</code> 照旧存在，供飞书消息、通知、复制链接等外部跳转；它渲染的就是 ② 里的同一个宽版组件，只是铺满页面。</p></div>
+    <div class="card"><h4>④ 一个组件，按宽度自适应</h4><p>抽出 <code>WorkItemDetail</code>，用容器查询决定布局：窄（&lt;880px，面板、手机）单栏；宽（≥880px，浮层、路由页）正文 + 右侧属性栏。不用另写一套页面。</p></div>
+  </div>
+
+  <h2>三、示意图</h2>
+  <div class="tabs" role="group" aria-label="切换示意图">
+    <button aria-pressed="true" data-frame="panel">① 悬浮面板</button>
+    <button aria-pressed="false" data-frame="wide">② 展开后的宽版浮层</button>
+    <button aria-pressed="false" data-frame="route">③ 完整路由页</button>
+    <button aria-pressed="false" data-frame="before">对比：现在的全屏页</button>
+  </div>
+
+  <div class="screen" id="screen">
+    <div class="topbar"><span class="brand"><i></i>研发协作</span><div class="nav"><span>首页</span><span>我的工作</span><span class="on">项目</span><span>视图</span><span>工作报告</span></div><span class="av" style="width:22px;height:22px">李</span></div>
+    <div class="ctx" data-show="panel wide"><b>小橘师范</b> / AI 算法服务　｜　概览　<span style="color:var(--primary)">工作项</span>　里程碑　成员与设置</div>
+
+    <!-- list behind -->
+    <div class="list" data-show="panel wide">
+      <div class="row"><i></i><div class="bar w60"></div><span class="chip c-blue">需求</span><span class="chip c-grey">已计划</span><div class="bar w50"></div></div>
+      <div class="row sel"><i></i><div><b style="font-size:12px">ALGO-3 LibreFace2 调研与测试</b></div><span class="chip c-cyan">任务</span><span class="chip c-blue">已计划</span><span>符建西</span></div>
+      <div class="row"><i></i><div class="bar w80"></div><span class="chip c-blue">需求</span><span class="chip c-orange">待验收</span><div class="bar w40"></div></div>
+      <div class="row"><i></i><div class="bar w50"></div><span class="chip c-blue">需求</span><span class="chip c-green">进行中</span><div class="bar w60"></div></div>
+      <div class="row"><i></i><div class="bar w90"></div><span class="chip c-blue">需求</span><span class="chip c-grey">已计划</span><div class="bar w30"></div></div>
+      <div class="row"><i></i><div class="bar w40"></div><span class="chip c-blue">需求</span><span class="chip c-green">进行中</span><div class="bar w50"></div></div>
+      <div class="row"><i></i><div class="bar w60"></div><span class="chip c-blue">需求</span><span class="chip c-grey">待规划</span><div class="bar w40"></div></div>
+      <div class="row"><i></i><div class="bar w80"></div><span class="chip c-blue">需求</span><span class="chip c-grey">已计划</span><div class="bar w30"></div></div>
+    </div>
+
+    <!-- ① floating panel -->
+    <div class="float-panel" data-show="panel">
+      <div class="ph"><span>工作项详情</span><span class="sp"></span><span class="lnk">在新页面打开 ↗</span><button class="icon hl" title="展开">⤢</button><button class="icon">✕</button></div>
+      <div class="pbody">
+        <div class="meta">ALGO-3 <span class="chip c-blue">已计划</span> 已停留 1 分钟 · 更新于 12/16 00:20</div>
+        <div class="title">LibreFace2 调研与测试</div>
+        <div class="tags"><span class="chip c-cyan">任务</span><span class="chip c-orange">高优先级</span><span class="chip c-violet">调研</span><span class="chip c-orange">待确认安排</span></div>
+        <div class="stages"><span class="done"></span><span class="done"></span><span class="cur"></span><span></span><span></span><span></span></div>
+        <div class="stage-labels"><span>待分诊</span><span>待规划</span><b>已计划</b><span>进行中</span><span>待验收</span><span>已完成</span></div>
+        <div class="next" style="margin-top:10px"><p><b>下一步：</b>请核对工作项及容量，再生成安排提案。</p><div class="acts"><span class="btn pri">安排执行</span><span class="btn">编辑</span><span class="btn">让助手帮忙</span><span class="btn">更多 ▾</span></div></div>
+        <div class="ptabs"><span class="on">概览</span><span>讨论 4</span><span>子项</span><span>交付物</span><span>代码</span><span>记录</span></div>
+        <div class="sec"><h5>描述</h5><p style="margin:0;font-size:12px">调研下 libreface2 微表情算法，跑通、标签列表、舱体数据测试……</p><div class="codecard"><span class="ic"></span><span><b>ihp-lab/LibreFace</b><br><span style="color:var(--text2)">GitHub · 仓库 · main</span></span></div></div>
+        <div class="sec"><h5>验收标准</h5><p style="margin:0;font-size:12px">对应的结论、报告</p></div>
+        <div class="sec"><h5>属性</h5><dl class="kv"><dt>负责人</dt><dd>符建西</dd><dt>处理人</dt><dd>符建西 · 负责人</dd><dt>目标日期</dt><dd>2026-12-16</dd><dt>项目</dt><dd>小橘师范 / AI 算法服务</dd></dl></div>
+      </div>
+    </div>
+    <div class="note" data-show="panel" style="top:56px; left:18px">列表不被挤压、不变暗，仍可点；点另一行直接切换右侧详情</div>
+    <div class="note" data-show="panel" style="top:86px; right:46px; transform:translateY(-100%)">⤢ 展开：放大成宽版浮层</div>
+
+    <!-- ② expanded overlay (wide) -->
+    <div class="scrim dim" data-show="wide"></div>
+    <div class="overlay" data-show="wide" id="wideHost"></div>
+
+    <!-- ③ full route -->
+    <div class="route" data-show="route" id="routeHost"></div>
+
+    <!-- before -->
+    <div class="route hide" data-show="before" style="align-items:center">
+      <div style="width:62%; height:100%; display:flex; flex-direction:column; padding:10px 0 0">
+        <div class="meta">← 返回 · 工作项详情</div>
+        <div class="meta" style="margin-top:8px">ALGO-3 <span class="chip c-blue">已计划</span> 已停留 6 分钟 · 更新于 12/16 00:20</div>
+        <div class="title">LibreFace2 调研与测试</div>
+        <div class="tags"><span class="chip c-cyan">任务</span><span class="chip c-orange">高优先级</span><span class="chip c-violet">调研</span><span class="chip c-orange">待确认安排</span></div>
+        <div class="stages"><span class="done"></span><span class="done"></span><span class="cur"></span><span></span><span></span><span></span></div>
+        <div class="stage-labels"><span>待分诊</span><span>待规划</span><b>已计划</b><span>进行中</span><span>待验收</span><span>已完成</span></div>
+        <div class="next" style="margin:10px 0"><p><b>待处理动作</b> 请核对工作项及容量，再生成安排提案。</p></div>
+        <div class="ptabs"><span class="on">概览</span><span>子项</span><span>交付物</span><span>代码</span><span>讨论</span><span>操作记录</span></div>
+        <div style="flex:1; min-height:0; overflow:hidden; position:relative; border:2px dashed var(--red); border-radius:6px; padding:8px">
+          <span class="btn">让助手帮忙</span> <span style="color:var(--text2)">› 更多操作</span>
+          <div class="sec"><h5>描述</h5><div class="bar w90"></div><div class="bar w60"></div></div>
+          <div class="sec"><h5>验收标准</h5><div class="bar w40"></div></div>
+          <div class="sec"><h5>负责人 / 当前处理人 / 目标日期 / 所属项目 …</h5><div class="bar w80"></div><div class="bar w80"></div></div>
+          <div class="note" style="right:8px; bottom:8px">真正可滚动的内容区只剩这块（约 40% 高度）</div>
+        </div>
+      </div>
+      <div class="note" style="top:40px; right:12px">左右两侧约 40% 宽度空着</div>
+    </div>
+  </div>
+  <p class="caption" id="caption"></p>
+
+  <template id="wideTpl">
+    <div class="wide-head">
+      <div class="line1"><span class="meta">小橘师范 / AI 算法服务 · <b style="color:var(--text1)">ALGO-3</b> · 更新于 12/16 00:20</span><span class="sp"></span>
+        <span class="btn soft">🔔 已关注 · 2</span><span class="btn">催办</span><button class="icon">🔗</button><button class="icon">⋯</button><span data-only="wide"><button class="icon" title="收起为面板">⤡</button><button class="icon">✕</button></span></div>
+      <div class="title">LibreFace2 调研与测试</div>
+      <div class="line2"><span class="chip c-blue">已计划 · 已停留 6 分钟</span><span class="mini-stage"><div class="stages"><span class="done"></span><span class="done"></span><span class="cur"></span><span></span><span></span><span></span></div>3 / 6 阶段 ▾</span>
+        <span class="tags"><span class="chip c-cyan">任务</span><span class="chip c-orange">高优先级</span><span class="chip c-violet">调研</span><span class="chip c-violet">算法</span><span class="chip c-orange">待确认安排</span></span></div>
+      <div class="wide-tabs"><span data-tab="overview" class="on">概览</span><span data-tab="chat">讨论<em>4</em></span><span>子项</span><span>交付物</span><span>代码</span><span>操作记录</span></div>
+    </div>
+    <div class="wide-body">
+      <div class="wide-main" data-pane="overview">
+        <div class="desc">
+          <h5>描述</h5>
+          <p>调研下 libreface2 微表情算法，跑通、标签列表、舱体数据测试。结合舱体数据分析标签类型是否可以应用到教学情感面部分析。</p>
+          <div class="codecard"><span class="ic"></span><span><b>ihp-lab/LibreFace</b><br><span style="color:var(--text2)">GitHub · 仓库 · 默认分支 main</span></span></div>
+          <p><a class="lnk" style="font-size:12px">https://libreface.github.io</a></p>
+          <h5>验收标准</h5>
+          <p>对应的结论、报告</p>
+          <h5>关联与依赖</h5>
+          <p style="color:var(--text2)">尚无关联工作项。</p>
+          <h5>最近讨论</h5>
+          <div class="msg"><span class="av">李</span><div class="bubble"><div class="who">李晓翔<span>12/16 10:02</span></div><span class="mention">@符建西</span> 舱体数据下周二前能给到吗？</div></div>
+          <p style="margin-top:6px"><a class="lnk" style="font-size:12px">查看全部 4 条讨论 →</a></p>
+          <h5>承诺记录 · 历史版本</h5>
+          <p style="color:var(--text2)">› 展开</p>
+        </div>
+      </div>
+      <div class="wide-main chat hide" data-pane="chat">
+        <div class="msgs">
+          <div class="meta">工作项原文 · 12/16 00:20 · <a class="lnk">查看描述</a></div>
+          <div class="msg"><span class="av">符</span><div class="bubble"><div class="who">符建西<span>12/16 09:12</span></div>已经跑通官方 demo，模型在 3090 上 38fps。</div></div>
+          <div class="msg"><span class="av">李</span><div class="bubble"><div class="who">李晓翔<span>12/16 10:02</span></div><span class="mention">@符建西</span> 舱体数据下周二前能给到吗？</div></div>
+          <div class="msg"><span class="av">符</span><div class="bubble"><div class="who">符建西<span>12/16 10:20</span></div>可以，我先整理标签列表，结果贴在这里：<div class="codecard" style="width:260px"><span class="ic"></span><span><b>标签列表.xlsx</b><br><span style="color:var(--text2)">飞书表格</span></span></div></div></div>
+          <div class="msg"><span class="av">王</span><div class="bubble"><div class="who">王敏<span>12/16 11:41</span></div>情感分析那边需要 AU 编码对照表，顺便一起给。</div></div>
+          <div class="msg"><span class="av">符</span><div class="bubble"><div class="who">符建西<span>12/16 11:50</span></div>收到。</div></div>
+        </div>
+        <div class="composer"><div class="box">写下探讨，输入 @ 提及成员，可粘贴图片…</div></div>
+      </div>
+      <aside class="side">
+        <h6>下一步</h6>
+        <div class="next"><p>请核对工作项及容量，再生成安排提案。</p><div class="acts"><span class="btn pri">安排执行</span><span class="btn">反馈冲突</span></div></div>
+        <div style="display:flex; gap:6px; margin-top:8px"><span class="btn">✎ 编辑</span><span class="btn">让助手帮忙</span><span class="btn">更多 ▾</span></div>
+        <h6>人员</h6>
+        <dl class="kv"><dt>负责人</dt><dd>符建西</dd><dt>当前处理</dt><dd>符建西 · 负责人</dd><dt>评审人</dt><dd>李晓翔</dd><dt>测试人</dt><dd>未指定</dd><dt>验收人</dt><dd>王敏</dd><dt>协作人</dt><dd>未指定</dd></dl>
+        <h6>时间</h6>
+        <dl class="kv"><dt>目标日期</dt><dd>2026-12-16</dd><dt>计划区间</dt><dd>12-16 — 12-16</dd><dt>计划工时</dt><dd>8 小时</dd><dt>创建</dt><dd>12/16 00:20 · 陈曦</dd></dl>
+        <h6>归属</h6>
+        <dl class="kv"><dt>项目</dt><dd>小橘师范 / AI 算法服务</dd><dt>模块</dt><dd>不指定</dd><dt>里程碑</dt><dd>不指定</dd><dt>流程</dt><dd>严格安排 · v1</dd></dl>
+      </aside>
+    </div>
+  </template>
+
+  <h2>四、宽版布局要点</h2>
+  <table>
+    <tr><th style="width:150px">区域</th><th>内容</th><th style="width:34%">相比现在</th></tr>
+    <tr><td>页头（约 110px）</td><td>项目路径、编号、关注/催办/链接/更多；标题；状态 + <b>迷你阶段条</b>（点开看完整阶段详情）+ 标签同一行；下方直接是标签页</td><td>原来约 380px，标签和完整阶段条各占一行，提示条单独一块</td></tr>
+    <tr><td>主栏（自适应）</td><td>按标签页切换：概览（描述、验收、关联、最近 1–2 条讨论、承诺/历史）、讨论、子项、交付物、代码、操作记录。<b>主栏独立滚动，高度到窗口底</b></td><td>原来 960px 定宽、居中；滚动区域被页头压缩</td></tr>
+    <tr><td>右侧属性栏（280px）</td><td>“下一步”卡片（把“待处理动作”提示和主按钮合在一起）、编辑/助手/更多；人员、时间、归属三组属性。独立滚动</td><td>原来属性排在描述下面，要滚动才看得到；提示条和按钮分开</td></tr>
+    <tr><td>讨论标签页</td><td>消息列表占满主栏高度，输入框固定在底部；工作项原文缩成一行“查看描述”</td><td>在 900px 高的屏上，消息区从约 200px 变成约 560px，大约多显示 3 倍消息</td></tr>
+    <tr><td>编辑</td><td>“编辑”按钮放到属性栏；点击后主栏原地变成表单（描述、验收、类型等），保存/取消固定在底部</td><td>原来表单藏在“更多操作”折叠区里</td></tr>
+    <tr><td>安排执行</td><td>点“安排执行”后主栏换成安排提案表单，页头和属性栏不动，可以边看属性边填</td><td>原来整块替换掉全部内容（截图 2）</td></tr>
+  </table>
+
+  <h3>窄版（悬浮面板、手机）</h3>
+  <p>同一个组件，容器宽度小于 880px 时：页头不变；“下一步”卡片放在标签页上方；属性组折叠成两列网格，放在概览里描述之后（和现在接近）；讨论标签页同样让消息占满剩余高度。</p>
+
+  <h2>五、组件与路由拆分</h2>
+<pre>WorkItemDetail（新，纯展示 + 交互，不关心自己在哪）
+├─ DetailHeader          页头：路径、编号、操作、标题、状态+迷你阶段条、标签、标签页
+├─ DetailMain            主栏：按 tab 渲染 概览 / 讨论 / 子项 / 交付物 / 代码 / 操作记录 / 编辑表单 / 安排表单
+└─ DetailSidebar         属性栏：下一步卡片、人员、时间、归属（窄版时并入概览）
+   布局由 CSS 容器查询决定：@container work-detail (min-width: 880px)
+
+宿主（只负责外壳、尺寸和关闭方式）
+├─ WorkspacePanel        悬浮侧栏（去掉固定模式），右上角：在新页面打开 ↗ · 展开 ⤢ · 关闭
+├─ DetailExpandedOverlay 宽版浮层，URL ?detail=ID&amp;detailView=wide，Esc/⤡ 收起回面板
+└─ TaskDetailPage        /tasks/:id 完整路由，外部链接入口，铺满页面</pre>
+  <p>现有 <code>TaskDetailSurface</code>（tasks-page.tsx 里约 210 行）拆成上面三块并移到独立文件 <code>components/work-detail/</code>；<code>tasks-page.tsx</code> 会因此减少约 400 行。数据请求、权限判断、各动作组件原样复用，不改接口。</p>
+
+  <h2>六、需要你确认的点</h2>
+  <div class="grid2">
+    <div class="card q"><h4>1. 悬浮面板要不要遮罩？</h4><p>建议<b>不要</b>：列表保持可点，点另一行直接切换。代价是焦点不再锁在面板里（键盘 Tab 可以走到列表），这是有意的。</p></div>
+    <div class="card q"><h4>2. 宽版浮层和路由页是否完全一样？</h4><p>建议一样，只是浮层多了“收起”和“关闭”按钮；路由页多一个“返回”。</p></div>
+    <div class="card q"><h4>3. 概览里是否显示“最近讨论”？</h4><p>建议显示最近 1–2 条，加“查看全部”。不需要的话概览会更短。</p></div>
+    <div class="card q"><h4>4. 超宽屏（≥1600px）是否让讨论常驻第三栏？</h4><p>本次建议<b>不做</b>，先保持两栏；以后有需要再加，不影响这次的组件拆分。</p></div>
+  </div>
+</main>
+<script>
+const screen = document.getElementById('screen');
+const tpl = document.getElementById('wideTpl');
+document.getElementById('wideHost').append(tpl.content.cloneNode(true));
+const route = document.getElementById('routeHost');
+route.append(tpl.content.cloneNode(true));
+route.querySelectorAll('[data-only="wide"]').forEach(el => el.remove());
+const back = document.createElement('span'); back.className = 'meta'; back.textContent = '← 返回列表 · '; route.querySelector('.line1').prepend(back);
+
+const captions = {
+  panel: '① 悬浮面板：浮在列表之上、不挤压列表、不加深色遮罩。右上角三个入口：在新页面打开（完整路由）、展开（宽版浮层）、关闭。',
+  wide: '② 点“展开”后：同一工作项在居中的大浮层里用宽版布局显示。点“讨论”标签页可以看消息区的高度。',
+  route: '③ /tasks/:id 完整路由：与 ② 是同一个组件，铺满页面，供外部链接跳转。',
+  before: '对比：现在的全屏详情页（示意），红框是实际能滚动的内容区。',
+};
+function show(frame) {
+  screen.querySelectorAll('[data-show]').forEach(el => el.classList.toggle('hide', !el.dataset.show.split(' ').includes(frame)));
+  document.querySelectorAll('.tabs button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.frame === frame)));
+  document.getElementById('caption').textContent = captions[frame];
+}
+document.querySelectorAll('.tabs button').forEach(b => b.addEventListener('click', () => show(b.dataset.frame)));
+screen.addEventListener('click', event => {
+  const tab = event.target.closest('[data-tab]');
+  if (!tab) return;
+  const host = tab.closest('.overlay, .route');
+  host.querySelectorAll('[data-tab]').forEach(t => t.classList.toggle('on', t === tab));
+  host.querySelectorAll('[data-pane]').forEach(p => p.classList.toggle('hide', p.dataset.pane !== tab.dataset.tab));
+});
+show('panel');
+</script>
+</body>
+</html>

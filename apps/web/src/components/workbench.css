@@ -130,7 +130,7 @@
 .work-gantt__unplanned-item > div .semi-button-content { overflow-wrap: anywhere; }
 .work-gantt__unplanned-item > .semi-button { flex-shrink: 0; }
 .work-detail-surface { display: flex; flex-direction: column; min-width: 0; min-height: 0; height: 100%; gap: 12px; }
-.work-detail-page { width: 100%; max-width: 960px; height: 100%; min-height: 0; margin-inline: auto; padding-block: 0; }
+.work-detail-page { width: 100%; max-width: 1440px; height: 100%; min-height: 0; margin-inline: auto; padding-block: 0; }
 .work-detail-tabs { display: flex; flex-direction: column; flex: 1; min-height: 0; }
 .work-detail-tabs > .semi-tabs-bar { flex: 0 0 auto; }
 .work-detail-tabs > .semi-tabs-content { flex: 1; min-height: 0; padding-top: 16px; padding-bottom: 0; }
@@ -228,3 +228,51 @@
 .work-detail-top__actions > .issue-watch-button.semi-button { flex: 0 1 auto; min-width: 0; }
 .work-detail-top__actions > .issue-watch-button .semi-button-content { min-width: 0; }
 .work-detail-top__actions > .issue-watch-button .semi-button-content-right { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/*
+ * One detail component, two layouts chosen by its own width (container query), not by where it is shown:
+ *  - narrow (side panel, phone): one column; the actions sit above the tabs on the overview only, facts in the overview.
+ *  - wide (the large overlay and the work item's own page): main column beside a side column of actions and facts,
+ *    each scrolling on its own down to the window's bottom, so discussion gets the full height.
+ */
+.work-detail-surface { container: work-detail / inline-size; }
+.work-detail-layout { display: flex; flex: 1; flex-direction: column; gap: 12px; min-width: 0; min-height: 0; }
+.work-detail-main { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; }
+.work-detail-side { display: flex; flex: none; flex-direction: column; gap: 12px; min-width: 0; order: -1; }
+.work-detail-side__facts { display: none; }
+.work-detail-layout:not(.is-tab-overview) .work-detail-side,
+.work-detail-layout.is-editing .work-detail-side,
+.work-detail-layout.is-scheduling .work-detail-side { display: none; }
+.work-detail-editing { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; padding-bottom: 16px; }
+.work-detail-editor__title { margin: 0 0 12px; font-size: 15px; font-weight: 600; }
+.work-detail-editing .work-detail-editor__actions { position: sticky; bottom: -16px; display: flex; gap: 8px; margin-top: 8px; padding: 12px 0; background: var(--semi-color-bg-1); border-top: 1px solid var(--semi-color-border); }
+
+@container work-detail (min-width: 880px) {
+  .work-detail-layout { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 0; }
+  .work-detail-main { padding-right: 20px; }
+  .work-detail-side,
+  .work-detail-layout:not(.is-tab-overview) .work-detail-side,
+  .work-detail-layout.is-editing .work-detail-side,
+  .work-detail-layout.is-scheduling .work-detail-side {
+    display: flex; order: 0; min-height: 0; overflow: auto; overscroll-behavior: contain;
+    padding: 4px 4px 16px 20px; border-left: 1px solid var(--semi-color-border);
+  }
+  .work-detail-side .work-detail-actions--primary { display: flex; flex-direction: column; align-items: stretch; gap: 8px; }
+  .work-detail-side .work-detail-actions--primary > .semi-button { justify-content: center; width: 100%; margin: 0; }
+  .work-detail-side .work-detail-more-actions > .work-detail-actions { flex-direction: column; align-items: stretch; }
+  .work-detail-side__facts { display: block; padding-top: 12px; border-top: 1px solid var(--semi-color-border); }
+  .work-detail-side__facts .work-detail-facts { grid-template-columns: 76px minmax(0, 1fr); gap: 8px 10px; padding: 0; border: 0; }
+  .work-detail-side__facts .work-detail-facts > div { display: contents; }
+  .work-detail-side__facts .work-detail-facts dt { font-size: 12px; line-height: 1.5; }
+  .work-detail-side__facts .work-detail-facts dd { margin: 0; font-size: 12.5px; }
+  .work-detail-facts-inline { display: none; }
+}
+
+/* Latest discussion under the description. */
+.work-detail-recent__list { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.work-detail-recent__list > li { padding: 8px 12px; border: 1px solid var(--semi-color-border); border-radius: var(--semi-border-radius-medium); }
+.work-detail-recent__list header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; margin-bottom: 2px; font-size: 12px; color: var(--semi-color-text-2); }
+.work-detail-recent__list header strong { color: var(--semi-color-text-0); font-size: 13px; }
+.work-detail-recent__list .markdown-view { font-size: 13px; }
+.work-detail-recent__list .markdown-view > :last-child { margin-bottom: 0; }
+.work-detail-recent__more.semi-button { justify-self: start; align-self: flex-start; padding-inline: 0; }

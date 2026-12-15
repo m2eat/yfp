@@ -9,6 +9,7 @@ import { useWorkContext, useWorkspace } from "@/components/workspace";
 import { useWorkspacePanel } from "@/components/workspace-panel";
 import { ItemStatusTag, WorkCard } from "@/components/work-view";
 import { MyDecisionItems, PersonalBucketList, type BucketFilter } from "@/components/personal-buckets";
+import { usePersonalBoardDrag, type PersonalBoardGroup } from "@/components/personal-board";
 import { personalWorkBucketsQuery, workApi } from "@/lib/work-api";
 import { formatDate, formatDateTime } from "@/lib/format";
 import "./workbench-page.css";
@@ -20,7 +21,7 @@ const focusLabels: Record<PersonalWorkFocus, string> = {
   all: "全部工作项", pending: "待我确认的安排", review: "待我审核", conflict: "安排有冲突", overdue: "承诺已逾期",
   handling: "待我处理", claimable: "等待认领",
 };
-const groups: Array<{ key: string; label: string; statuses: IssueStatus[]; tone: string }> = [
+const groups: PersonalBoardGroup[] = [
   { key: "waiting", label: "待开始", statuses: ["triage", "backlog", "planned"], tone: "waiting" },
   { key: "active", label: "进行中", statuses: ["active"], tone: "active" },
   { key: "review", label: "待审核", statuses: ["review"], tone: "review" },
@@ -161,6 +162,7 @@ export function WorkbenchPage() {
   const bucketCounts = buckets.data?.counts;
   const metricCount = (key: BucketFilter) => !bucketCounts ? undefined : key === "pending" ? bucketCounts.pendingConfirmation : bucketCounts[key];
   const openDetail = (id: string) => panel.openDetail(id);
+  const drag = usePersonalBoardDrag(groups);
 
   return <div className="personal-workspace">
     <header className="personal-workspace__heading">
@@ -192,12 +194,13 @@ export function WorkbenchPage() {
       <Select className="personal-mobile-group" aria-label="选择工作项状态分组" value={mobileGroup} onChange={value => setMobileGroup(String(value))} optionList={groups.map((group, index) => ({ value: group.key, label: `${group.label}${collections[index].total === undefined ? "" : ` · ${collections[index].total}`}` }))} />
       <div className="personal-board" role="region" aria-label="与我相关的工作看板">{groups.map((group, index) => {
         const collection = collections[index];
-        return <section className="personal-board__column" data-tone={group.tone} data-mobile-active={mobileGroup === group.key} key={group.key} aria-label={group.label}>
+        return <section className="personal-board__column" data-tone={group.tone} data-mobile-active={mobileGroup === group.key} key={group.key} aria-label={group.label} {...drag.columnProps(group)}>
           <header><h2><span aria-hidden="true" />{group.label}</h2><span className="personal-board__count">{collection.total === undefined ? "—" : collection.total}</span></header>
-          <div className="personal-board__cards">{collection.items.map(item => <WorkCard key={item.id} item={item} onOpenDetail={openDetail} context={<TaskContext item={item} projectName={projectNames.get(item.projectId) ?? "当前项目"} />} action={item.assigneeId === session.person.id && item.assignmentStatus === "pending_ack" ? <Button size="small" theme="borderless" onClick={() => openDetail(item.id)}>{item.workflow.preset === "simple" ? "确认分派" : "确认安排"}</Button> : item.status === "review" && (item.reviewerId === session.person.id || item.acceptorId === session.person.id) ? <Button size="small" theme="borderless" onClick={() => openDetail(item.id)}>去审核</Button> : undefined} />)}</div>
+          <div className="personal-board__cards">{collection.items.map(item => drag.card(item, menu => <WorkCard item={item} onOpenDetail={openDetail} context={<TaskContext item={item} projectName={projectNames.get(item.projectId) ?? "当前项目"} />} action={<span className="inline-flex items-center gap-1">{item.assigneeId === session.person.id && item.assignmentStatus === "pending_ack" ? <Button size="small" theme="borderless" onClick={() => openDetail(item.id)}>{item.workflow.preset === "simple" ? "确认分派" : "确认安排"}</Button> : item.status === "review" && (item.reviewerId === session.person.id || item.acceptorId === session.person.id) ? <Button size="small" theme="borderless" onClick={() => openDetail(item.id)}>去审核</Button> : null}{menu}</span>} />))}</div>
           <CollectionEnd collection={collection} empty={search || focus !== "all" ? "没有符合条件的工作项" : group.key === "finished" ? "完成的工作会留在这里" : "暂无工作项"} />
         </section>;
       })}</div>
+      {drag.dialogs}
     </> : <section className="personal-arrangements" aria-label="我的工作安排"><div className="personal-arrangements__heading"><h2>我的安排</h2>{arrangements.total !== undefined ? <span>{arrangements.total} 项</span> : null}</div>{arrangements.items.map(item => <ArrangementCard key={item.id} item={item} projectName={projectNames.get(item.projectId) ?? "当前项目"} onOpen={openDetail} />)}<CollectionEnd collection={arrangements} empty={search || focus !== "all" ? "没有符合条件的工作安排" : "目前没有分配给你的未结束工作项。收到安排后，可以在这里确认或反馈冲突。"} /></section>}
   </div>;
 }

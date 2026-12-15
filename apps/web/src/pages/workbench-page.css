@@ -119,3 +119,12 @@ button.personal-bucket-row__title:hover { color: var(--semi-color-primary); }
   .personal-bucket-row { flex-wrap: wrap; gap: 6px; padding: 10px 12px; }
   .personal-bucket-row__actions { margin-left: auto; }
 }
+
+/* Dragging a card between the personal board's columns. */
+.personal-board__card { flex-shrink: 0; cursor: grab; }
+.personal-board__card[data-dragging] { opacity: 0.5; }
+.personal-board__column { transition: background-color 0.12s, opacity 0.12s; }
+.personal-board__column[data-drop="allowed"] { outline: 2px dashed var(--semi-color-primary-light-active); outline-offset: -2px; }
+.personal-board__column[data-drop="allowed"][data-drop-over] { background: var(--semi-color-primary-light-default); }
+.personal-board__column[data-drop="blocked"] { opacity: 0.45; }
+.personal-board__column[data-drop="pending"] { opacity: 0.8; }

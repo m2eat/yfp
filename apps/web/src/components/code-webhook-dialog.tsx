@@ -69,7 +69,7 @@ export function CodeWebhookDialog({ connectionId, provider }: { connectionId: st
           </div>
           <div className="grid gap-2">
             <Typography.Text strong>最近投递</Typography.Text>
-            {view.deliveries.length === 0 ? <span className="text-sm text-muted-foreground">还没有收到投递。</span> : <Table
+            {view.deliveries.length === 0 ? <span className="text-sm text-muted-foreground">还没有收到投递。</span> : <Table scroll={{ x: 720 }}
               columns={[
                 { dataIndex: "receivedAt", render: (value: string) => formatDateTime(value), title: "时间", width: 150 },
                 { dataIndex: "event", render: (event: string, row: CodeWebhookView["deliveries"][number]) => `${event}${row.action ? ` · ${row.action}` : ""}${row.pullNumber ? ` #${row.pullNumber}` : ""}`, title: "事件" },

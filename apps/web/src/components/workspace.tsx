@@ -524,9 +524,9 @@ function WorkspaceContent() {
     </div>;
   }
   const projectRequired = ["/tasks", "/proposals", "/review"].includes(pathname);
-  if (!project && projectRequired) return <EmptyPanel title="请选择可访问的项目" description="当前链接的项目不可用或尚未获得成员资格。不会自动切换到另一个项目显示数据。" action={
+  if (!project && projectRequired) return <div className="page-layout page-layout--narrow"><EmptyPanel title="请选择可访问的项目" description="当前链接的项目不可用或尚未获得成员资格。不会自动切换到另一个项目显示数据。" action={
     <Link className="text-primary" to={session.isAdmin ? "/projects?create=1" : "/projects"}>{session.isAdmin ? "创建或维护项目" : "查看我的项目"}</Link>
-  } />;
+  } /></div>;
   return <>
     {project?.archived && projectRequired ? <div className="mb-4"><Banner type="info" closeIcon={null} title="项目已归档" description="历史工作项和记录仍可查看。需要继续协作时，请由有权人员在项目设置中恢复项目。" /></div> : null}
     <Outlet />

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import type { ReactNode } from "react";
 import { Link, Navigate, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { IconEditStroked, IconFolderOpenStroked, IconPlus, IconUserAdd } from "@douyinfe/semi-icons";
+import { IconEditStroked, IconFolderOpenStroked, IconPlus, IconSearch, IconUserAdd } from "@douyinfe/semi-icons";
 import { Banner, Button, Card, Form, Input, Modal, Pagination, Select, Table, Tabs, Tag, TextArea, Toast } from "@douyinfe/semi-ui";
 import type { ColumnProps } from "@douyinfe/semi-ui/lib/es/table/interface";
 import { duties, dutyLabels } from "@yfp/contracts";
@@ -637,6 +637,8 @@ function AddDirectoryMemberDialog({ project, members }: { project: ProjectRecord
   </>;
 }
 
+const MEMBERS_PER_PAGE = 20;
+
 function ProjectMembers({ project }: { project: ProjectRecordView }) {
   const { session } = useWorkspace();
   const scope = scopeFor(session.tenant.id, session.person.id);
@@ -645,6 +647,9 @@ function ProjectMembers({ project }: { project: ProjectRecordView }) {
     queryFn: () => api.projectMembers(project.id),
   });
   const canManage = !project.archived && (session.isAdmin || project.role === "manager");
+  const [memberQuery, setMemberQuery] = useState("");
+  const [memberRole, setMemberRole] = useState<"all" | ProjectMemberView["role"]>("all");
+  const [memberPage, setMemberPage] = useState(1);
   const columns = useMemo<ColumnProps<ProjectMemberView>[]>(() => [
     {
       dataIndex: "name",
@@ -691,6 +696,12 @@ function ProjectMembers({ project }: { project: ProjectRecordView }) {
     return <EmptyPanel action={canManage ? session.isAdmin ? <AddDirectoryMemberDialog project={project} members={[]} /> : <InviteMemberDialog project={project} /> : undefined} description="当前项目尚未显示任何成员。" title="没有项目成员" />;
   }
 
+  const needle = memberQuery.trim().toLowerCase();
+  const filteredMembers = membersQuery.data.filter(member => (memberRole === "all" || member.role === memberRole)
+    && (!needle || [member.name, member.jobTitle ?? "", member.responsibilities ?? "", ...member.skills].some(text => text.toLowerCase().includes(needle))));
+  const memberPageCount = Math.max(1, Math.ceil(filteredMembers.length / MEMBERS_PER_PAGE));
+  const pagedMembers = filteredMembers.slice((Math.min(memberPage, memberPageCount) - 1) * MEMBERS_PER_PAGE, Math.min(memberPage, memberPageCount) * MEMBERS_PER_PAGE);
+
   return (
     <section aria-labelledby="project-members-heading" className="project-manage-section project-members">
       <div className="project-manage-section__header">
@@ -704,9 +715,15 @@ function ProjectMembers({ project }: { project: ProjectRecordView }) {
           {canManage ? session.isAdmin ? <AddDirectoryMemberDialog project={project} members={membersQuery.data} /> : <InviteMemberDialog project={project} /> : null}
         </div>
       </div>
-      <div className="project-members__table"><Table columns={columns} dataSource={membersQuery.data} pagination={false} rowKey="id" scroll={{ x: "max(100%, 940px)", y: "var(--yfp-table-body-max-height)" }} /></div>
+      <div className="project-members__toolbar">
+        <Input aria-label="搜索项目成员" className="project-members__search" onChange={value => { setMemberQuery(value); setMemberPage(1); }} placeholder="搜索姓名、职位或技能" prefix={<IconSearch />} showClear value={memberQuery} />
+        <Select aria-label="成员角色" className="project-members__role" onChange={value => { setMemberRole(value as typeof memberRole); setMemberPage(1); }} optionList={[{ value: "all", label: "全部角色" }, { value: "manager", label: "项目管理员" }, { value: "member", label: "项目成员" }]} value={memberRole} />
+        <span className="project-members__count">{filteredMembers.length === membersQuery.data.length ? `共 ${membersQuery.data.length} 人` : `${filteredMembers.length} / ${membersQuery.data.length} 人`}</span>
+      </div>
+      {filteredMembers.length === 0 ? <p className="project-members__none">没有符合条件的成员。</p> : null}
+      <div className="project-members__table"><Table columns={columns} dataSource={pagedMembers} pagination={false} rowKey="id" scroll={{ x: "max(100%, 940px)", y: "var(--yfp-table-body-max-height)" }} /></div>
       <div className="project-members__mobile-list">
-        {membersQuery.data.map((member) => (
+        {pagedMembers.map((member) => (
           <article className="project-member-row" key={member.id}>
             <div className="project-member-row__header">
               <div>
@@ -729,6 +746,7 @@ function ProjectMembers({ project }: { project: ProjectRecordView }) {
           </article>
         ))}
       </div>
+      {filteredMembers.length > MEMBERS_PER_PAGE ? <Pagination className="project-members__pagination" currentPage={Math.min(memberPage, Math.ceil(filteredMembers.length / MEMBERS_PER_PAGE))} onPageChange={setMemberPage} pageSize={MEMBERS_PER_PAGE} showTotal total={filteredMembers.length} /> : null}
     </section>
   );
 }
@@ -1404,7 +1422,7 @@ export function ProjectManagePage() {
   const descendantScope = project.role === "manager"
     ? project.includeDescendants ? "当前项目及获授权子项目" : "仅当前项目"
     : "不适用";
-  return <div className="page-layout page-layout--narrow project-manage-page">
+  return <div className="page-layout project-manage-page">
     <PageHeader
       actions={<div className="flex flex-wrap gap-2">
         <Link className="project-page__action-link" to={`/projects/${encodeURIComponent(project.id)}`}>子项目</Link>

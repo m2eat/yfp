@@ -19,7 +19,7 @@ a.overview-summary__item:hover dd[data-alert] { color: var(--semi-color-danger);
 .overview-summary__action:hover { background: var(--semi-color-primary-light-hover); }
 
 .overview-card { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 12px; min-width: 0; padding: 14px 16px; border: 1px solid var(--semi-color-border); border-radius: 8px; background: var(--semi-color-bg-0); }
-.overview-card[data-tone="alert"] { border-left: 3px solid var(--semi-color-warning); }
+.overview-card[data-tone="alert"] { border-color: var(--semi-color-warning-light-active); }
 .overview-card__header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .overview-card__header h2 { margin: 0; color: var(--semi-color-text-0); font-size: 14px; font-weight: 600; }
 .overview-card__more { flex-shrink: 0; color: var(--semi-color-primary); font-size: 12px; text-decoration: none; }
@@ -69,9 +69,13 @@ span.overview-row__title:hover { color: var(--semi-color-text-0); }
 .overview-row__value[data-alert] { color: var(--semi-color-danger); }
 .overview-tags { display: flex; flex-wrap: wrap; gap: 6px; }
 
+.overview-list--divided { gap: 0; }
+.overview-list--divided > li { padding-block: 8px; border-top: 1px solid var(--semi-color-border); }
+.overview-list--divided > li:first-child { padding-top: 0; border-top: 0; }
+.overview-list--divided > li:last-child { padding-bottom: 0; }
 .overview-milestone { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; }
 .overview-milestone__head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
-.overview-milestone__head a { overflow: hidden; color: var(--semi-color-text-0); font-size: 13px; font-weight: 500; text-decoration: none; text-overflow: ellipsis; white-space: nowrap; }
+.overview-milestone__head a { flex: 1 1 auto; min-width: 0; overflow: hidden; color: var(--semi-color-text-0); font-size: 13px; font-weight: 500; text-decoration: none; text-overflow: ellipsis; white-space: nowrap; }
 .overview-milestone__head a:hover { color: var(--semi-color-primary); }
 .overview-milestone__meta { display: flex; justify-content: space-between; gap: 8px; color: var(--semi-color-text-2); font-size: 12px; }
 

@@ -320,9 +320,18 @@
   background: transparent;
 }
 
-.agent-work-context__row > div:not(.agent-work-context__row-main) {
+.agent-work-context__row > div:not(.agent-work-context__row-main):not(.agent-work-context__row-actions) {
   display: grid;
   gap: 4px;
+}
+
+/* Both actions share one row under the facts, the main one first. */
+.agent-work-context__row > .agent-work-context__row-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 4px 8px;
 }
 
 .agent-work-context__report-meta,

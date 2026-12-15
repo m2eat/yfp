@@ -1,8 +1,8 @@
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { IconCheckCircleStroked, IconExternalOpen, IconRefresh } from "@douyinfe/semi-icons";
-import { Button } from "@douyinfe/semi-ui";
+import { IconCheckCircleStroked, IconExternalOpen, IconRefresh, IconSearch } from "@douyinfe/semi-icons";
+import { Button, Input, Pagination } from "@douyinfe/semi-ui";
 import type { NotificationDeliveryStatus, NotificationView } from "@yfp/contracts";
 
 import { useWorkspace } from "@/components/workspace";
@@ -88,8 +88,20 @@ function NotificationCard({ notification }: { notification: NotificationView }) 
   );
 }
 
+const NOTIFICATIONS_PER_PAGE = 30;
+const dayFormat = new Intl.DateTimeFormat("zh-CN", { year: "numeric", month: "long", day: "numeric", weekday: "short" });
+function dayLabel(iso: string): string {
+  const day = new Date(iso);
+  const today = new Date();
+  const start = (value: Date) => new Date(value.getFullYear(), value.getMonth(), value.getDate()).getTime();
+  const diff = Math.round((start(today) - start(day)) / 86_400_000);
+  return diff === 0 ? "今天" : diff === 1 ? "昨天" : dayFormat.format(day);
+}
+
 export function NotificationsPage() {
   const [unreadOnly, setUnreadOnly] = useState(false);
+  const [query, setQuery] = useState("");
+  const [page, setPage] = useState(1);
   const notificationsQuery = useQuery({ queryKey: ["notifications"], queryFn: api.notifications });
 
   if (notificationsQuery.isPending) return <LoadingPanel rows={4} />;
@@ -97,15 +109,32 @@ export function NotificationsPage() {
 
   const notifications = [...notificationsQuery.data].sort((left, right) => right.createdAt.localeCompare(left.createdAt));
   const unreadCount = notifications.filter(notification => !notification.readAt).length;
-  const visible = unreadOnly ? notifications.filter(notification => !notification.readAt) : notifications;
+  const needle = query.trim().toLowerCase();
+  const visible = notifications.filter(notification => (!unreadOnly || !notification.readAt) && (!needle || notification.message.toLowerCase().includes(needle)));
+  const pageCount = Math.max(1, Math.ceil(visible.length / NOTIFICATIONS_PER_PAGE));
+  const currentPage = Math.min(page, pageCount);
+  const paged = visible.slice((currentPage - 1) * NOTIFICATIONS_PER_PAGE, currentPage * NOTIFICATIONS_PER_PAGE);
+  const days: { label: string; items: typeof paged }[] = [];
+  for (const notification of paged) {
+    const label = dayLabel(notification.createdAt);
+    const last = days.at(-1);
+    if (last?.label === label) last.items.push(notification); else days.push({ label, items: [notification] });
+  }
   return (
     <div className="page-layout page-layout--narrow notifications-page">
       <PageHeader description="查看协作动态、工作安排与报告提醒。" title="通知收件箱" actions={<Button icon={<IconRefresh />} loading={notificationsQuery.isFetching} theme="borderless" onClick={() => notificationsQuery.refetch()}>刷新</Button>} />
       <div className="notification-filters" role="group" aria-label="通知阅读状态">
-        <Button aria-pressed={!unreadOnly} theme="borderless" onClick={() => setUnreadOnly(false)}>全部 <span>{notifications.length}</span></Button>
-        <Button aria-pressed={unreadOnly} theme="borderless" onClick={() => setUnreadOnly(true)}>未读 <span>{unreadCount}</span></Button>
+        <Button aria-pressed={!unreadOnly} theme="borderless" onClick={() => { setUnreadOnly(false); setPage(1); }}>全部 <span>{notifications.length}</span></Button>
+        <Button aria-pressed={unreadOnly} theme="borderless" onClick={() => { setUnreadOnly(true); setPage(1); }}>未读 <span>{unreadCount}</span></Button>
+        <Input aria-label="搜索通知" className="notification-filters__search" onChange={value => { setQuery(value); setPage(1); }} placeholder="搜索通知内容" prefix={<IconSearch />} showClear value={query} />
       </div>
-      {visible.length === 0 ? <EmptyPanel description={unreadOnly && notifications.length > 0 ? "所有通知都已读，可切换到全部查看历史消息。" : "收到工作安排、协作提醒或报告动态后，会显示在这里。"} title={unreadOnly ? "没有未读通知" : "收件箱为空"} /> : <section className="notification-list" aria-label={unreadOnly ? "未读通知" : "全部通知"}>{visible.map(notification => <NotificationCard key={notification.id} notification={notification} />)}</section>}
+      {visible.length === 0 ? <EmptyPanel description={unreadOnly && notifications.length > 0 ? "所有通知都已读，可切换到全部查看历史消息。" : "收到工作安排、协作提醒或报告动态后，会显示在这里。"} title={needle ? "没有匹配的通知" : unreadOnly ? "没有未读通知" : "收件箱为空"} /> : <>
+        {days.map(day => <section className="notification-day" aria-label={day.label} key={day.label}>
+          <h2 className="notification-day__label">{day.label}</h2>
+          <div className="notification-list">{day.items.map(notification => <NotificationCard key={notification.id} notification={notification} />)}</div>
+        </section>)}
+        {visible.length > NOTIFICATIONS_PER_PAGE ? <Pagination className="notification-pagination" currentPage={currentPage} onPageChange={value => { setPage(value); document.querySelector("[data-workspace-main]")?.scrollTo({ top: 0 }); }} pageSize={NOTIFICATIONS_PER_PAGE} showTotal total={visible.length} /> : null}
+      </>}
     </div>
   );
 }

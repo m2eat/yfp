@@ -84,7 +84,7 @@ export function OutboundWebhookSettings() {
           </Popconfirm>
         </div>
         <div className="flex flex-wrap gap-1">{hook.eventTypes.map((type) => <Tag key={type} size="small">{type}</Tag>)}</div>
-        {hook.recent.length > 0 ? <Table
+        {hook.recent.length > 0 ? <Table scroll={{ x: 720 }}
           columns={[
             { dataIndex: "attemptedAt", render: (value: string) => formatDateTime(value), title: "时间", width: 160 },
             { dataIndex: "eventType", title: "事件" },

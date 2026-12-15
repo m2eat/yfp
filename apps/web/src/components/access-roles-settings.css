@@ -122,3 +122,4 @@
   margin: 0;
   color: var(--semi-color-text-2);
 }
+.access-holders__pagination { display: flex; justify-content: center; margin-top: 8px; }

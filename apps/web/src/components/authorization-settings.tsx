@@ -1,8 +1,9 @@
 import { resourceTypeLabel } from "@/lib/audit-labels";
-import { useMemo, useState } from "react";
+import { createContext, useContext, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Banner, Button, Form, Input, Modal, Table, Tag, Toast } from "@douyinfe/semi-ui";
+import { Banner, Button, Form, Input, Modal, Pagination, Radio, RadioGroup, Select, Table, Tag, Toast } from "@douyinfe/semi-ui";
+import { IconChevronRight, IconSearch } from "@douyinfe/semi-icons";
 import type { ColumnProps } from "@douyinfe/semi-ui/lib/es/table/interface";
 import type { AuthorizationCommand, AuthorizationGrantView, AuthorizationOverview } from "@yfp/contracts";
 
@@ -124,43 +125,182 @@ function GrantManagementLink({ grant }: { grant: AuthorizationGrantView }) {
     : <Link className="authorization-grant__link" to={grant.managementPath}>{label}</Link>;
 }
 
+type GrantGrouping = "resource" | "person" | "none";
+type GrantStatusFilter = "active" | "all" | AuthorizationGrantView["status"];
+type GrantGroup = { key: string; title: string; subtitle: string; grants: AuthorizationGrantView[]; manage: AuthorizationGrantView | null };
+
+const GROUPS_PER_PAGE = 10;
+const ROWS_PER_PAGE = 20;
+const ROWS_PER_GROUP = 8;
+const GROUPS_OPEN_BY_DEFAULT = 5;
+const statusFilterOptions = [
+  { value: "active", label: "当前与计划生效" },
+  { value: "all", label: "全部状态" },
+  ...Object.entries(grantStatus).map(([value, detail]) => ({ value, label: detail.label })),
+];
+const statusOrder: Record<AuthorizationGrantView["status"], number> = { current: 0, scheduled: 1, expired: 2, inactive: 3, historical: 4 };
+
+function matchesStatus(grant: AuthorizationGrantView, filter: GrantStatusFilter): boolean {
+  if (filter === "all") return true;
+  if (filter === "active") return grant.status === "current" || grant.status === "scheduled";
+  return grant.status === filter;
+}
+
+function groupGrants(grants: AuthorizationGrantView[], grouping: Exclude<GrantGrouping, "none">, roleName: (key: string) => string): GrantGroup[] {
+  const groups = new Map<string, GrantGroup>();
+  for (const grant of grants) {
+    const key = grouping === "resource" ? `${grant.resourceType}:${grant.resourceId}` : grant.personId;
+    let group = groups.get(key);
+    if (!group) {
+      group = grouping === "resource"
+        ? { key, title: grant.resourceName, subtitle: resourceTypeLabel(grant.resourceType), grants: [], manage: grant }
+        : { key, title: grant.personName, subtitle: "", grants: [], manage: null };
+      groups.set(key, group);
+    }
+    group.grants.push(grant);
+  }
+  const list = [...groups.values()];
+  for (const group of list) {
+    group.grants.sort((a, b) => statusOrder[a.status] - statusOrder[b.status] || a.personName.localeCompare(b.personName, "zh-CN") || a.resourceName.localeCompare(b.resourceName, "zh-CN"));
+    if (grouping === "person") group.subtitle = [...new Set(group.grants.map(grant => roleName(grant.roleKey)))].join("、");
+  }
+  // The organization comes first, then projects and other scopes by name.
+  return list.sort((a, b) => Number(b.key.startsWith("identity.organization")) - Number(a.key.startsWith("identity.organization")) || a.title.localeCompare(b.title, "zh-CN"));
+}
+
+function GrantRows({ grants, columns, pageSize }: { grants: AuthorizationGrantView[]; columns: ColumnProps<AuthorizationGrantView>[]; pageSize: number }) {
+  return <>
+    <div className="authorization-grants__table hidden md:block">
+      <Table columns={columns} dataSource={grants} pagination={grants.length > pageSize ? { pageSize, size: "small", showTotal: true } : false} rowKey="id" scroll={{ x: 760 }} size="small" />
+    </div>
+    <MobileGrantRows grants={grants} pageSize={pageSize} />
+  </>;
+}
+
+function MobileGrantRows({ grants, pageSize }: { grants: AuthorizationGrantView[]; pageSize: number }) {
+  const [page, setPage] = useState(1);
+  const visible = grants.slice((page - 1) * pageSize, page * pageSize);
+  return <div className="authorization-grants__mobile-list grid gap-2 md:hidden">
+    {visible.map(grant => <MobileGrant grant={grant} key={grant.id} />)}
+    {grants.length > pageSize ? <Pagination className="authorization-grants__pagination" currentPage={page} onPageChange={setPage} pageSize={pageSize} size="small" total={grants.length} /> : null}
+  </div>;
+}
+
+function MobileGrant({ grant }: { grant: AuthorizationGrantView }) {
+  const { roleName } = useGrantNames();
+  return <article className="authorization-grant">
+    <div className="authorization-grant__mobile-heading"><div><h4>{grant.personName}</h4><p>{roleName(grant.roleKey)} · {grant.resourceName}</p></div><GrantStatus status={grant.status} /></div>
+    <dl><div><dt>层级</dt><dd>{grant.includeDescendants ? "包含子项目" : "仅当前范围"}</dd></div><div><dt>有效至</dt><dd>{grant.validUntil ? formatDateTime(grant.validUntil) : "持续有效"}</dd></div>{grant.scopeVersion > 0 ? <div><dt>策略版本</dt><dd>{grant.scopeVersion}</dd></div> : null}</dl>
+    <GrantManagementLink grant={grant} />
+  </article>;
+}
+
+const GrantNamesContext = createContext<{ roleName: (key: string) => string }>({ roleName: key => key });
+function useGrantNames() { return useContext(GrantNamesContext); }
+
+/**
+ * Every real grant, grouped by the scope it covers (or by person), searchable and filtered to what is in force by
+ * default. Groups page ten at a time and collapse; a group with many grants pages within itself.
+ */
 function GrantList({ overview }: { overview: AuthorizationOverview }) {
   const roleNames = useMemo(() => new Map(overview.roles.map(role => [role.key, role.name])), [overview.roles]);
+  const names = useMemo(() => ({ roleName: (key: string) => roleNames.get(key) ?? key }), [roleNames]);
+  const [query, setQuery] = useState("");
+  const [grouping, setGrouping] = useState<GrantGrouping>("resource");
+  const [status, setStatus] = useState<GrantStatusFilter>("active");
+  const [resourceType, setResourceType] = useState<string>("all");
+  const [page, setPage] = useState(1);
+  // Groups the person opened or closed by hand; the rest follow the default (open only when there are few).
+  const [toggled, setToggled] = useState<ReadonlySet<string>>(new Set());
+  const resourceTypes = useMemo(() => [...new Set(overview.grants.map(grant => grant.resourceType))], [overview.grants]);
+
+  const filtered = useMemo(() => {
+    const needle = query.trim().toLowerCase();
+    return overview.grants.filter(grant => matchesStatus(grant, status)
+      && (resourceType === "all" || grant.resourceType === resourceType)
+      && (!needle || [grant.personName, grant.resourceName, names.roleName(grant.roleKey)].some(text => text.toLowerCase().includes(needle))));
+  }, [overview.grants, query, status, resourceType, names]);
+  const groups = useMemo(() => grouping === "none" ? [] : groupGrants(filtered, grouping, names.roleName), [filtered, grouping, names]);
+  const pageCount = Math.max(1, Math.ceil(groups.length / GROUPS_PER_PAGE));
+  const currentPage = Math.min(page, pageCount);
+  const visibleGroups = groups.slice((currentPage - 1) * GROUPS_PER_PAGE, currentPage * GROUPS_PER_PAGE);
+  const reset = () => setPage(1);
+
   const columns = useMemo<ColumnProps<AuthorizationGrantView>[]>(() => [
-    {
+    ...(grouping === "person" ? [] : [{
       dataIndex: "personName",
-      render: (name: string, grant) => <div className="authorization-grant__person"><strong>{name}</strong><span>{roleNames.get(grant.roleKey) ?? grant.roleKey}</span></div>,
+      render: (name: string, grant: AuthorizationGrantView) => <div className="authorization-grant__person"><strong>{name}</strong><span>{names.roleName(grant.roleKey)}</span></div>,
       title: "人员 / 角色",
-      width: 240,
-    },
-    {
+      width: 200,
+    }]),
+    ...(grouping === "resource" ? [{
+      dataIndex: "includeDescendants",
+      render: (value: boolean, grant: AuthorizationGrantView) => <span className="authorization-grant__scope-cell">{value ? <Tag color="blue" size="small" type="ghost">包含子项目</Tag> : "仅当前范围"}{grant.scopeVersion > 0 ? ` · 策略版本 ${grant.scopeVersion}` : ""}</span>,
+      title: "层级",
+      width: 160,
+    }] : [{
       dataIndex: "resourceName",
-      render: (name: string, grant) => <div className="authorization-grant__scope"><strong>{name}</strong><span>{resourceTypeLabel(grant.resourceType)}{grant.scopeVersion > 0 ? ` · 策略版本 ${grant.scopeVersion}` : ""}</span>{grant.includeDescendants ? <Tag color="blue" size="small" type="ghost">包含子项目</Tag> : <span>仅当前范围</span>}</div>,
+      render: (name: string, grant: AuthorizationGrantView) => <div className="authorization-grant__scope"><strong>{name}</strong><span>{grouping === "person" ? `${names.roleName(grant.roleKey)} · ` : ""}{resourceTypeLabel(grant.resourceType)}{grant.scopeVersion > 0 ? ` · 策略版本 ${grant.scopeVersion}` : ""}{grant.includeDescendants ? " · 包含子项目" : ""}</span></div>,
       title: "授权范围",
       width: 260,
-    },
+    }]),
     { dataIndex: "validUntil", render: (value: string | null) => value ? formatDateTime(value) : "持续有效", title: "有效至", width: 150 },
-    { dataIndex: "status", render: (status: AuthorizationGrantView["status"]) => <GrantStatus status={status} />, title: "状态", width: 105 },
-    { align: "right", fixed: "right", render: (_value: unknown, grant) => <GrantManagementLink grant={grant} />, title: "管理", width: 136 },
-  ], [roleNames]);
+    { dataIndex: "status", render: (value: AuthorizationGrantView["status"]) => <GrantStatus status={value} />, title: "状态", width: 110 },
+    ...(grouping === "resource" ? [] : [{ align: "right" as const, render: (_value: unknown, grant: AuthorizationGrantView) => <GrantManagementLink grant={grant} />, title: "管理", width: 120 }]),
+  ], [grouping, names]);
 
-  return <section aria-labelledby="authorization-grants-title" className="authorization-grants">
+  function toggle(key: string) {
+    setToggled(current => {
+      const next = new Set(current);
+      if (next.has(key)) next.delete(key); else next.add(key);
+      return next;
+    });
+  }
+
+  return <GrantNamesContext.Provider value={names}><section aria-labelledby="authorization-grants-title" className="authorization-grants">
     <header className="authorization-section__header">
       <div>
         <h3 id="authorization-grants-title">实际授权范围</h3>
-        <p>显示当前、计划生效、历史、已过期和因人员停用而失效的真实授权。包含子项目、有效期和报告策略版本均按实际范围显示。</p>
+        <p>默认只显示当前与计划生效的授权；历史、已过期和因人员停用而失效的授权可按状态筛选查看。</p>
       </div>
-      <Tag color="grey" type="light">{overview.grants.length} 条授权</Tag>
+      <Tag color="grey" type="light">{filtered.length === overview.grants.length ? `${overview.grants.length} 条授权` : `${filtered.length} / ${overview.grants.length} 条`}</Tag>
     </header>
     {overview.grants.length === 0 ? <div className="authorization-grants__empty"><strong>没有可管理的授权</strong><p>组织管理员可从上方授予组织管理员；项目成员和报告管理员请通过对应的真实管理入口维护。</p></div> : <>
-      <div className="authorization-grants__table hidden md:block"><Table columns={columns} dataSource={overview.grants} pagination={false} rowKey="id" scroll={{ x: 980, y: "var(--yfp-table-body-max-height)" }} /></div>
-      <div className="authorization-grants__mobile-list grid gap-3 md:hidden">{overview.grants.map(grant => <article className="authorization-grant" key={grant.id}>
-        <div className="authorization-grant__mobile-heading"><div><h4>{grant.personName}</h4><p>{roleNames.get(grant.roleKey) ?? grant.roleKey}</p></div><GrantStatus status={grant.status} /></div>
-        <dl><div><dt>范围</dt><dd>{grant.resourceName}</dd></div><div><dt>层级</dt><dd>{grant.includeDescendants ? "包含子项目" : "仅当前范围"}</dd></div><div><dt>有效至</dt><dd>{grant.validUntil ? formatDateTime(grant.validUntil) : "持续有效"}</dd></div>{grant.scopeVersion > 0 ? <div><dt>策略版本</dt><dd>{grant.scopeVersion}</dd></div> : null}</dl>
-        <GrantManagementLink grant={grant} />
-      </article>)}</div>
+      <div className="authorization-grants__toolbar">
+        <Input aria-label="搜索授权" className="authorization-grants__search" onChange={value => { setQuery(value); reset(); }} placeholder="搜索人员、项目或角色" prefix={<IconSearch />} showClear value={query} />
+        <Select aria-label="授权状态" className="authorization-grants__filter" onChange={value => { setStatus(value as GrantStatusFilter); reset(); }} optionList={statusFilterOptions} value={status} />
+        {resourceTypes.length > 1 ? <Select aria-label="范围类型" className="authorization-grants__filter" onChange={value => { setResourceType(String(value)); reset(); }} optionList={[{ value: "all", label: "全部范围类型" }, ...resourceTypes.map(type => ({ value: type, label: resourceTypeLabel(type) }))]} value={resourceType} /> : null}
+        <RadioGroup aria-label="分组方式" buttonSize="middle" className="authorization-grants__grouping" onChange={event => { setGrouping(event.target.value as GrantGrouping); reset(); setToggled(new Set()); }} type="button" value={grouping}>
+          <Radio value="resource">按范围</Radio>
+          <Radio value="person">按人员</Radio>
+          <Radio value="none">不分组</Radio>
+        </RadioGroup>
+      </div>
+      {filtered.length === 0 ? <div className="authorization-grants__empty"><strong>没有符合条件的授权</strong><p>换个关键词，或把状态改为「全部状态」。</p></div>
+        : grouping === "none" ? <GrantRows columns={columns} grants={[...filtered].sort((a, b) => statusOrder[a.status] - statusOrder[b.status] || a.personName.localeCompare(b.personName, "zh-CN"))} pageSize={ROWS_PER_PAGE} />
+        : <>
+          <div className="authorization-groups">
+            {visibleGroups.map(group => {
+              const open = (groups.length <= GROUPS_OPEN_BY_DEFAULT) !== toggled.has(group.key);
+              return <section className="authorization-group" key={group.key}>
+                <header className="authorization-group__header">
+                  <button aria-expanded={open} className="authorization-group__toggle" onClick={() => toggle(group.key)} type="button">
+                    <IconChevronRight className="authorization-group__chevron" size="small" />
+                    <strong>{group.title}</strong>
+                    {group.subtitle ? <span>{group.subtitle}</span> : null}
+                    {!open ? <span className="authorization-group__summary">{[...new Set(group.grants.map(grant => grouping === "resource" ? grant.personName : grant.resourceName))].slice(0, 4).join("、")}{group.grants.length > 4 ? " 等" : ""}</span> : null}
+                    <Tag color="grey" size="small" type="light">{group.grants.length}</Tag>
+                  </button>
+                  {group.manage ? <GrantManagementLink grant={group.manage} /> : null}
+                </header>
+                {open ? <GrantRows columns={columns} grants={group.grants} pageSize={ROWS_PER_GROUP} /> : null}
+              </section>;
+            })}
+          </div>
+          {groups.length > GROUPS_PER_PAGE ? <Pagination className="authorization-grants__pagination" currentPage={currentPage} onPageChange={setPage} pageSize={GROUPS_PER_PAGE} showTotal total={groups.length} /> : null}
+        </>}
     </>}
-  </section>;
+  </section></GrantNamesContext.Provider>;
 }
 
 export function AuthorizationSettings() {

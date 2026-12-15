@@ -52,7 +52,8 @@
 }
 .workspace-panel-heading { display: flex; align-items: center; gap: 8px; color: var(--semi-color-text-0); font-size: 14px; font-weight: 600; }
 .workspace-panel-navigation { display: flex; align-items: center; gap: 2px; margin-left: auto; font-size: 12px; font-weight: normal; }
-.workspace-panel-navigation a { color: var(--semi-color-link); padding: 4px; }
+.workspace-panel-navigation a { color: var(--semi-color-link); padding: 4px 6px; border-radius: 6px; line-height: 20px; }
+.workspace-panel-navigation a:hover { background: var(--semi-color-primary-light-default); }
 .workspace-panel-body { height: 100%; min-height: 0; outline: none; background: var(--semi-color-bg-1); }
 .workspace-panel-body > div { height: 100%; overflow: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
 .workspace-panel-body > div { padding: 20px; }
@@ -61,7 +62,11 @@
 .workspace-panel-notice { padding: 24px; color: var(--semi-color-text-2); }
 .workspace-panel { padding-bottom: env(safe-area-inset-bottom); }
 .workspace-panel .semi-sidesheet-inner { overflow: visible; border-left: 1px solid var(--semi-color-border); box-shadow: -4px 0 16px rgba(var(--semi-grey-9), .04); }
-.workspace-panel .semi-sidesheet-header { min-height: 56px; margin: 0; padding: 14px 20px; border-bottom: 1px solid var(--semi-color-border); }
+.workspace-panel .semi-sidesheet-header { display: flex; align-items: center; gap: 8px; min-height: 52px; margin: 0; padding: 10px 12px 10px 20px; border-bottom: 1px solid var(--semi-color-border); }
+.workspace-panel .semi-sidesheet-title { flex: 1 1 auto; min-width: 0; }
+/* Semi's close button carries its own top offset; centre it with the title row. */
+.workspace-panel .semi-sidesheet-header .semi-button { flex: none; align-self: center; margin: 0; }
+.workspace-panel-layout-toggle.semi-button { width: 28px; height: 28px; color: var(--semi-color-text-2); }
 .workspace-panel .semi-sidesheet-body { min-height: 0; }
 .workspace-panel-resize-grip { display: block; width: 12px; min-width: 12px; height: 100%; cursor: col-resize; touch-action: none; user-select: none; outline-offset: -2px; }
 .workspace-panel .semi-resizable-resizableHandler-left { z-index: 20; pointer-events: auto; }
@@ -69,11 +74,11 @@
 .workspace-panel-resize-grip:hover, .workspace-panel-resize-grip:focus-visible { background: var(--semi-color-primary-light-active); }
 .workspace-panel--docked .semi-sidesheet-inner { top: 0; }
 
-@media (min-width: 1280px) {
-  .workspace-shell--panel .workspace-main { margin-right: var(--workspace-panel-width); }
-  .workspace-shell--panel .workspace-contextbar { padding-right: calc(var(--workspace-panel-width) + 16px); gap: 12px; }
-  .workspace-shell--panel .workspace-scope__step:not(.workspace-scope__step--current) { display: none; }
-}
+/* Docked: the content makes room for the panel instead of sitting under it. */
+.workspace-shell--panel .workspace-main { margin-right: var(--workspace-panel-width); }
+.workspace-shell--panel .workspace-contextbar { padding-right: calc(var(--workspace-panel-width) + 16px); gap: 12px; }
+.workspace-shell--panel .workspace-scope__step:not(.workspace-scope__step--current) { display: none; }
+.workspace-panel:not(.workspace-panel--docked) .semi-sidesheet-inner { box-shadow: var(--semi-shadow-elevated); }
 
 @media (max-width: 1100px) {
   .workspace-topbar { gap: 12px; }
@@ -96,8 +101,6 @@
   .workspace-scope + .workspace-context-tabs { padding-left: 0; border-left: 0; }
   .workspace-panel .semi-sidesheet-header { padding: 12px 16px; }
   .workspace-panel-body > div { padding: 16px; }
-  .workspace-panel-heading { flex-wrap: wrap; gap: 4px; }
-  .workspace-panel-navigation { margin-left: 0; }
 }
 
 .workspace-panel-heading {
@@ -111,8 +114,8 @@
 }
 
 .workspace-panel-navigation {
-  flex-wrap: wrap;
-  gap: 2px 6px;
+  flex-wrap: nowrap;
+  gap: 4px;
 }
 
 .workspace-panel-navigation .semi-button,
@@ -125,10 +128,5 @@
     flex: 1 1 auto;
   }
 
-  .workspace-panel-navigation {
-    flex-basis: 100%;
-    width: 100%;
-    padding-top: 6px;
-    border-top: 1px solid var(--semi-color-border);
-  }
+  .workspace-panel-navigation { margin-left: auto; }
 }

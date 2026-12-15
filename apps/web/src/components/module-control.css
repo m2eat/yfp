@@ -449,3 +449,10 @@
     flex: 1 1 auto;
   }
 }
+
+.module-control-panel__readiness > summary { color: var(--semi-color-text-1); font-size: 13px; padding-block: 4px; }
+.module-control-panel__readiness[open] > summary { margin-bottom: 8px; }
+/* Contracts read as a two-column grid on wide screens instead of one tall column. */
+@media (min-width: 900px) {
+  .module-control-panel__readiness .module-control-panel__readiness-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+}

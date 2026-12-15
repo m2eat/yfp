@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { IconDelete, IconEditStroked, IconPlus } from "@douyinfe/semi-icons";
-import { Banner, Button, Checkbox, Form, Modal, Select, Tag, Toast, Tooltip } from "@douyinfe/semi-ui";
+import { IconDelete, IconEditStroked, IconPlus, IconSearch } from "@douyinfe/semi-icons";
+import { Banner, Button, Checkbox, Form, Input, Modal, Pagination, Select, Tag, Toast, Tooltip } from "@douyinfe/semi-ui";
 import { accessCapabilityLabels, type AccessCapability, type AccessRoleSource, type AccessRoleView, type AuthorizationRoleAction } from "@yfp/contracts";
 
 import { useWorkspace } from "@/components/workspace";
@@ -111,6 +111,8 @@ function CustomRoleDialog({ role }: { role?: AccessRoleView }) {
 }
 
 /** Who holds a role; members of custom roles can be added or removed here. */
+const HOLDERS_PER_PAGE = 20;
+
 function RoleHoldersDialog({ role }: { role: AccessRoleView }) {
   const { session } = useWorkspace();
   const queryClient = useQueryClient();
@@ -118,6 +120,8 @@ function RoleHoldersDialog({ role }: { role: AccessRoleView }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [candidate, setCandidate] = useState<string | null>(null);
+  const [holderQuery, setHolderQuery] = useState("");
+  const [holderPage, setHolderPage] = useState(1);
   const holdersKey = ["accessRoleHolders", role.key];
   const holders = useQuery({ queryKey: holdersKey, queryFn: () => api.accessRoleHolders(role.key), enabled: open });
   const people = useQuery({ queryKey: ["adminPeopleRoleSearch", query], queryFn: () => api.adminPeople(1, query), enabled: open && role.source === "custom" });
@@ -135,6 +139,10 @@ function RoleHoldersDialog({ role }: { role: AccessRoleView }) {
     onError: (error) => Toast.error(errorText(error, "移除失败")),
   });
   const holderIds = new Set((holders.data ?? []).map((holder) => holder.personId));
+  const holderNeedle = holderQuery.trim().toLowerCase();
+  const filteredHolders = (holders.data ?? []).filter(holder => !holderNeedle || holder.name.toLowerCase().includes(holderNeedle) || holder.scopes.join(" ").toLowerCase().includes(holderNeedle));
+  const holderCurrentPage = Math.min(holderPage, Math.max(1, Math.ceil(filteredHolders.length / HOLDERS_PER_PAGE)));
+  const pagedHolders = filteredHolders.slice((holderCurrentPage - 1) * HOLDERS_PER_PAGE, holderCurrentPage * HOLDERS_PER_PAGE);
   const how = role.source === "derived"
     ? "该角色随组织资料自动获得（飞书部门负责人、团队负责人），请在对应资料中调整。"
     : role.source === "grant"
@@ -157,13 +165,15 @@ function RoleHoldersDialog({ role }: { role: AccessRoleView }) {
           />
           <Button disabled={!candidate} loading={add.isPending} onClick={() => candidate && add.mutate(candidate)} theme="solid">添加</Button>
         </div> : null}
-        {holders.isPending ? <LoadingPanel rows={2} /> : (holders.data ?? []).length === 0 ? <p className="access-holders__empty">暂无持有人</p> : <ul className="access-holders__list">
-          {holders.data!.map((holder) => <li key={holder.personId}>
+        {(holders.data ?? []).length > HOLDERS_PER_PAGE ? <Input aria-label="搜索持有人" onChange={value => { setHolderQuery(value); setHolderPage(1); }} placeholder="搜索持有人或范围" prefix={<IconSearch />} showClear value={holderQuery} /> : null}
+        {holders.isPending ? <LoadingPanel rows={2} /> : (holders.data ?? []).length === 0 ? <p className="access-holders__empty">暂无持有人</p> : filteredHolders.length === 0 ? <p className="access-holders__empty">没有匹配的持有人</p> : <ul className="access-holders__list">
+          {pagedHolders.map((holder) => <li key={holder.personId}>
             <span className="access-holders__name">{holder.name}</span>
             <span className="access-holders__scopes">{holder.scopes.join("、")}</span>
             {role.source === "custom" ? <Button aria-label={`移除 ${holder.name}`} icon={<IconDelete />} loading={remove.isPending && remove.variables === holder.personId} onClick={() => remove.mutate(holder.personId)} size="small" theme="borderless" type="tertiary" /> : null}
           </li>)}
         </ul>}
+        {filteredHolders.length > HOLDERS_PER_PAGE ? <Pagination className="access-holders__pagination" currentPage={holderCurrentPage} onPageChange={setHolderPage} pageSize={HOLDERS_PER_PAGE} showTotal size="small" total={filteredHolders.length} /> : null}
       </div>
     </Modal>
   </>;

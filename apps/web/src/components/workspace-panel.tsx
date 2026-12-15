@@ -2,7 +2,8 @@ import { createContext, lazy, Suspense, useCallback, useContext, useEffect, useL
 import type { CSSProperties, ReactNode } from 'react';
 import { Link, useBlocker, useLocation, useNavigate } from 'react-router-dom';
 import type { BlockerFunction, Location } from 'react-router-dom';
-import { Modal, Resizable, SideSheet } from '@douyinfe/semi-ui';
+import { Button, Modal, Resizable, SideSheet, Tooltip } from '@douyinfe/semi-ui';
+import { IconExpand, IconSidebar } from '@douyinfe/semi-icons';
 import { useQuery } from '@tanstack/react-query';
 import type { SessionView } from '@yfp/contracts';
 import { useWorkspace } from '@/components/workspace';
@@ -52,6 +53,25 @@ function panelWidthFromResize(value: string | number | undefined): number | null
   return Number.isFinite(width) ? width : null;
 }
 
+
+/**
+ * Docked: the panel sits beside the content and the content narrows. Floating: the panel slides over the content
+ * behind a mask. "auto" docks on wide screens only; a person can pin either choice, and docking is never offered
+ * where the content would be squeezed below a usable width.
+ */
+type PanelLayoutPreference = 'auto' | 'docked' | 'floating';
+const PANEL_AUTO_DOCK_VIEWPORT = 1280;
+const PANEL_DOCK_MIN_VIEWPORT = PANEL_MIN_WIDTH + PANEL_MAIN_MIN_WIDTH + 32;
+const PANEL_LAYOUT_KEY = 'yfp.workspace-panel-layout.v1';
+function readPanelLayout(): PanelLayoutPreference {
+  try {
+    const stored = localStorage.getItem(PANEL_LAYOUT_KEY);
+    return stored === 'docked' || stored === 'floating' ? stored : 'auto';
+  } catch { return 'auto'; }
+}
+function savePanelLayout(value: PanelLayoutPreference): void {
+  try { localStorage.setItem(PANEL_LAYOUT_KEY, value); } catch { /* The choice holds for this visit. */ }
+}
 
 function panelWidthStorageKey(session: SessionView): string {
   return `yfp.workspace-panel-widths.v1:${session.tenant.id}:${session.person.id}`;
@@ -157,7 +177,15 @@ export function WorkspacePanelProvider({ children }: { children: ReactNode }) {
   const contentRef = useRef<HTMLDivElement | null>(null);
   const width = useViewportWidth();
   const phone = width < 768;
-  const modal = width < 1280;
+  const [layoutPreference, setLayoutPreference] = useState<PanelLayoutPreference>(readPanelLayout);
+  const canDock = width >= PANEL_DOCK_MIN_VIEWPORT;
+  const docked = canDock && (layoutPreference === 'docked' || (layoutPreference === 'auto' && width >= PANEL_AUTO_DOCK_VIEWPORT));
+  const modal = !docked;
+  const toggleLayout = useCallback(() => {
+    const next: PanelLayoutPreference = docked ? 'floating' : 'docked';
+    setLayoutPreference(next);
+    savePanelLayout(next);
+  }, [docked]);
   const [panelWidths, setPanelWidths] = useState<PanelWidths>(() => readPanelWidths(session));
   const panelWidthsRef = useRef(panelWidths);
   const panelKind: ResizablePanelKind = mode === 'closed' ? 'detail' : mode;
@@ -348,9 +376,12 @@ export function WorkspacePanelProvider({ children }: { children: ReactNode }) {
     <SideSheet
       title={<div className="workspace-panel-heading">
         <span>{mode === 'create' ? (createMode === 'intake' ? '提交需求请求' : '新建工作项') : '工作项详情'}</span>
-        {mode === 'detail' && detailId ? <div className="workspace-panel-navigation">
-          <Link to={{ pathname: `/tasks/${encodeURIComponent(detailId)}`, search: detailPageParams.toString(), hash: location.hash }} state={{ workspaceDetailOrigin: detailPageOrigin }}>进入详情页</Link>
-        </div> : null}
+        <div className="workspace-panel-navigation">
+          {mode === 'detail' && detailId ? <Link to={{ pathname: `/tasks/${encodeURIComponent(detailId)}`, search: detailPageParams.toString(), hash: location.hash }} state={{ workspaceDetailOrigin: detailPageOrigin }}>进入详情页</Link> : null}
+          {canDock ? <Tooltip content={docked ? '改为悬浮：侧栏浮在内容上方，不挤压列表' : '固定在右侧：侧栏与内容并排显示'} position="bottomRight">
+            <Button aria-label={docked ? '侧栏改为悬浮' : '侧栏固定在右侧'} aria-pressed={docked} className="workspace-panel-layout-toggle" icon={docked ? <IconSidebar /> : <IconExpand />} onClick={toggleLayout} size="small" theme="borderless" type="tertiary" />
+          </Tooltip> : null}
+        </div>
       </div>}
       visible={visible} placement="right" width={phone ? '100%' : panelWidth}
       mask={modal} disableScroll={modal} closeOnEsc keepDOM onCancel={closePanel}

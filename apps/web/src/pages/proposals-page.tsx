@@ -7,9 +7,10 @@ import {
   IconClose,
   IconFile,
   IconPlus,
+  IconSearch,
   IconTickCircle,
 } from "@douyinfe/semi-icons";
-import { Banner, Button, Card, Divider, Input, Modal, Select, Tag, TextArea, Toast } from "@douyinfe/semi-ui";
+import { Banner, Button, Card, Divider, Input, Modal, Pagination, Radio, RadioGroup, Select, Tag, TextArea, Toast } from "@douyinfe/semi-ui";
 import type { ApproveInput, ProposalInput, ProposalView, ProjectView } from "@yfp/contracts";
 
 import { api } from "@/lib/api";
@@ -377,8 +378,18 @@ function ProposalCard({ proposal, project }: { proposal: ProposalView; project: 
   );
 }
 
+const PROPOSALS_PER_PAGE = 10;
+function proposalSearchText(proposal: ProposalView): string {
+  return `${proposal.content.issueTitle} ${proposal.content.personName}`.toLowerCase();
+}
+
+/** Proposals open on the ones awaiting approval; history is a status away, searchable and paged. */
 export function ProposalsPage() {
   const { project, projectId } = useWorkspace();
+  // Null follows the default: pending ones when any wait for approval, otherwise everything.
+  const [chosenStatus, setStatus] = useState<"all" | ProposalView["status"] | null>(null);
+  const [query, setQuery] = useState("");
+  const [page, setPage] = useState(1);
   const proposalsQuery = useQuery({
     queryKey: ["proposals", projectId],
     queryFn: () => api.proposals(projectId as string),
@@ -396,6 +407,15 @@ export function ProposalsPage() {
   }
 
   const proposals = [...proposalsQuery.data].sort((left, right) => right.createdAt.localeCompare(left.createdAt));
+  const status = chosenStatus ?? (proposals.some(proposal => proposal.status === "pending") ? "pending" : "all");
+  const needle = query.trim().toLowerCase();
+  const filtered = proposals.filter(proposal => (status === "all" || proposal.status === status)
+    && (!needle || proposalSearchText(proposal).includes(needle)));
+  const pageCount = Math.max(1, Math.ceil(filtered.length / PROPOSALS_PER_PAGE));
+  const currentPage = Math.min(page, pageCount);
+  const visible = filtered.slice((currentPage - 1) * PROPOSALS_PER_PAGE, currentPage * PROPOSALS_PER_PAGE);
+  const counts = { all: proposals.length, pending: 0, applied: 0, rejected: 0 };
+  for (const proposal of proposals) counts[proposal.status] += 1;
 
   return (
     <div className="page-layout proposals-page">
@@ -404,7 +424,19 @@ export function ProposalsPage() {
         <Link to={projectHref("/review", projectId)}>工作项验收</Link>
         <span aria-current="page">分配提案</span>
       </nav>
-      {proposals.length === 0 ? <EmptyPanel action={!project.archived ? <ManualProposalDialog project={project} /> : undefined} description="没有待审批或历史提案。只有固定为严格安排的工作项可先补齐估算和验收标准，再选择成员和容量周；简洁协作不创建容量提案。" title="还没有提案" /> : <div className="proposals-page__list">{proposals.map((proposal) => <ProposalCard key={proposal.id} project={project} proposal={proposal} />)}</div>}
+      {proposals.length === 0 ? <EmptyPanel action={!project.archived ? <ManualProposalDialog project={project} /> : undefined} description="没有待审批或历史提案。只有固定为严格安排的工作项可先补齐估算和验收标准，再选择成员和容量周；简洁协作不创建容量提案。" title="还没有提案" /> : <>
+        <div className="proposals-page__toolbar">
+          <RadioGroup aria-label="提案状态" onChange={event => { setStatus(event.target.value as typeof status); setPage(1); }} type="button" value={status}>
+            <Radio value="pending">待审批 {counts.pending}</Radio>
+            <Radio value="applied">已应用 {counts.applied}</Radio>
+            <Radio value="rejected">已拒绝 {counts.rejected}</Radio>
+            <Radio value="all">全部 {counts.all}</Radio>
+          </RadioGroup>
+          <Input aria-label="搜索提案" className="proposals-page__search" onChange={value => { setQuery(value); setPage(1); }} placeholder="搜索工作项或成员" prefix={<IconSearch />} showClear value={query} />
+        </div>
+        {visible.length === 0 ? <p className="proposals-page__none">没有符合条件的提案。</p> : <div className="proposals-page__list">{visible.map((proposal) => <ProposalCard key={proposal.id} project={project} proposal={proposal} />)}</div>}
+        {filtered.length > PROPOSALS_PER_PAGE ? <Pagination className="proposals-page__pagination" currentPage={currentPage} onPageChange={setPage} pageSize={PROPOSALS_PER_PAGE} showTotal total={filtered.length} /> : null}
+      </>}
     </div>
   );
 }

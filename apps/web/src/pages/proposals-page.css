@@ -220,3 +220,14 @@
   .proposals-page__audit > div { grid-template-columns: 1fr; }
   .proposals-page__form-actions .semi-button { flex: 1; }
 }
+
+.proposals-page__toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; }
+.proposals-page__search.semi-input-wrapper { flex: 0 1 260px; }
+.proposals-page__none { margin: 0; color: var(--semi-color-text-2); font-size: 13px; }
+.proposals-page__pagination { display: flex; justify-content: flex-end; }
+@media (max-width: 767px) {
+  .proposals-page__toolbar .semi-radioGroup { display: flex; width: 100%; overflow-x: auto; scrollbar-width: none; }
+  .proposals-page__toolbar .semi-radio { flex: none; }
+  .proposals-page__search.semi-input-wrapper { flex-basis: 100%; }
+  .proposals-page__pagination { justify-content: center; }
+}

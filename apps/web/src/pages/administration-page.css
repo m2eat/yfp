@@ -1116,3 +1116,54 @@
 .audit-entry__note { color: var(--semi-color-text-1); font-size: 12px; line-height: 18px; overflow-wrap: anywhere; }
 .audit-entry__note.is-warning { color: var(--semi-color-warning); }
 .audit-entry > code { color: var(--semi-color-text-3); font-family: var(--semi-font-family-code, ui-monospace, SFMono-Regular, Menlo, monospace); font-size: 11px; line-height: 16px; }
+
+/* Grants: a filter row over collapsible groups, one group per scope (or person). */
+.authorization-grants__toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.authorization-grants__search.semi-input-wrapper { flex: 1 1 240px; min-width: 0; }
+.authorization-grants__filter.semi-select { flex: 0 1 168px; width: 168px; }
+.authorization-grants__grouping { flex: none; }
+.authorization-groups { display: grid; gap: 10px; }
+.authorization-group { min-width: 0; overflow: hidden; border: 1px solid var(--semi-color-border); border-radius: 8px; background: var(--semi-color-bg-1); }
+.authorization-group__header { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 44px; padding: 0 16px 0 8px; background: var(--yfp-color-sidebar, var(--semi-color-fill-0)); }
+.authorization-group__toggle { display: flex; flex: 1 1 auto; align-items: center; gap: 8px; min-width: 0; height: 44px; padding: 0 8px; border: 0; background: none; color: var(--semi-color-text-0); font: inherit; text-align: left; cursor: pointer; }
+.authorization-group__toggle strong { overflow: hidden; font-size: 14px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.authorization-group__toggle > span { overflow: hidden; color: var(--semi-color-text-2); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.authorization-group__toggle .semi-tag { flex: none; }
+.authorization-group__chevron { flex: none; color: var(--semi-color-text-2); transition: transform .15s ease; }
+.authorization-group__toggle[aria-expanded="true"] .authorization-group__chevron { transform: rotate(90deg); }
+.authorization-group__header > .authorization-grant__link, .authorization-group__header > .authorization-grant__unavailable { flex: none; font-size: 13px; }
+.authorization-group .semi-table-thead > .semi-table-row > .semi-table-row-head { background: transparent; }
+.authorization-group .authorization-grants__table .semi-table-pagination-outer { padding-inline: 16px; }
+.authorization-group .authorization-grants__mobile-list { padding: 8px; }
+.authorization-grant__scope-cell { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; color: var(--semi-color-text-2); font-size: 13px; }
+.authorization-grants__pagination { display: flex; justify-content: flex-end; }
+@media (max-width: 767px) {
+  .authorization-grants__filter.semi-select { flex: 1 1 calc(50% - 4px); width: auto; }
+  .authorization-grants__grouping { width: 100%; }
+  .authorization-grants__grouping .semi-radio { flex: 1; justify-content: center; }
+  .authorization-group__header { flex-wrap: wrap; gap: 0 12px; padding: 4px 12px 8px 4px; }
+  .authorization-group__toggle { height: auto; min-height: 40px; flex-wrap: wrap; row-gap: 2px; }
+  .authorization-group__toggle strong { white-space: normal; overflow-wrap: anywhere; }
+  .authorization-group__toggle > .authorization-group__summary { flex-basis: 100%; padding-left: 24px; }
+  .authorization-group__header > .authorization-grant__link { padding-left: 32px; }
+  .authorization-grants__pagination { justify-content: center; }
+}
+.authorization-group__toggle > .authorization-group__summary { flex: 1 1 auto; min-width: 0; color: var(--semi-color-text-3); }
+
+/* Phones: an admin surface spans the screen instead of nesting a bordered card inside the page gutter. */
+@media (max-width: 767px) {
+  .administration-surface { margin-inline: -16px; border-inline: 0; border-radius: 0; }
+  .administration-surface__header { padding: 14px 16px; }
+  .authorization-settings > .access-roles { padding: 16px; }
+}
+
+/* Audit: phones read each entry as a card led by what was done; batches of older entries load on request. */
+.audit-cards { display: grid; margin: 0; padding: 0; list-style: none; }
+.audit-cards > li { display: grid; gap: 4px; padding: 12px 16px; border-bottom: 1px solid var(--semi-color-border); font-size: 13px; }
+.audit-cards__meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin: 0; color: var(--semi-color-text-2); font-size: 12px; }
+.audit-more { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin: 0; padding: 12px 20px; color: var(--semi-color-text-2); font-size: 12px; }
+@media (max-width: 767px) {
+  .audit-filters { padding: 12px 16px; }
+  .audit-filters > * { flex: 1 1 100%; width: 100% !important; }
+  .audit-more { padding: 12px 16px; }
+}

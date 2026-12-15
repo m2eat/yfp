@@ -127,7 +127,7 @@ export function ExternalAgentSettings({ csrfToken }: { csrfToken: string }) {
       <h3 className="external-agent__list-title">已授权的客户端与令牌</h3>
       {tokens.isPending ? <LoadingPanel rows={2} />
         : tokens.isError ? <ErrorPanel error={tokens.error} onRetry={() => void tokens.refetch()} title="无法加载令牌" />
-          : <Table
+          : <Table scroll={{ x: 720 }}
             columns={[
               { dataIndex: "name", title: "名称", render: (_: unknown, token: AccessTokenView) => <span>{token.name} <code className="external-agent__prefix">{token.prefix}…</code></span> },
               { dataIndex: "kind", title: "来源", width: 110, render: (_: unknown, token: AccessTokenView) => token.kind === "oauth" ? "浏览器授权" : "个人令牌" },

@@ -125,7 +125,7 @@ function InstanceWebhookDialog({ instance }: { instance: CodePlatformInstanceVie
         <div className="grid gap-2">
           <Typography.Text strong>最近投递</Typography.Text>
           {deliveries.isError ? <span className="text-sm text-muted-foreground">无法读取投递记录。</span>
-            : (deliveries.data ?? []).length === 0 ? <span className="text-sm text-muted-foreground">{deliveries.isPending ? "读取中…" : "还没有收到投递。"}</span> : <Table
+            : (deliveries.data ?? []).length === 0 ? <span className="text-sm text-muted-foreground">{deliveries.isPending ? "读取中…" : "还没有收到投递。"}</span> : <Table scroll={{ x: 720 }}
               columns={[
                 { dataIndex: "receivedAt", render: (value: string) => formatDateTime(value), title: "时间", width: 150 },
                 { dataIndex: "event", render: (event: string, row: CodeWebhookDeliveryView) => `${event}${row.action ? ` · ${row.action}` : ""}${row.pullNumber ? ` #${row.pullNumber}` : ""}`, title: "事件" },
@@ -198,7 +198,7 @@ function RepositoryAssignmentDialog({ instance, settings }: { instance: CodePlat
         </form>
         {repositories.isError ? <Banner bordered description={errorMessage(repositories.error, "读取仓库列表失败")} fullMode={false} type="danger" /> : null}
         {repositories.data && !repositories.data.complete ? <Banner bordered closeIcon={null} description="仓库较多，只显示了前几页，请用名称筛选。" fullMode={false} type="warning" /> : null}
-        <Table
+        <Table scroll={{ x: 720 }}
           columns={[
             {
               dataIndex: "name", title: "仓库",

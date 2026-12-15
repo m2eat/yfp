@@ -146,11 +146,19 @@
 .work-detail-top__meta { color: var(--semi-color-text-2); font-size: 12px; white-space: nowrap; }
 .work-detail-top__spacer { flex: 1 1 0; }
 .work-detail-top__nav { display: inline-flex; }
+/* Navigation and item actions stay together on one row; on narrow screens that row sits under the facts, nav last. */
+.work-detail-top__actions { display: inline-flex; flex-wrap: nowrap; align-items: center; gap: 2px; min-width: 0; }
+@media (max-width: 620px) {
+  .work-detail-top__spacer { display: none; }
+  .work-detail-top__actions { flex: 1 1 100%; }
+  .work-detail-top__actions > .work-detail-top__nav { order: 1; margin-left: auto; }
+}
 .work-detail-top__title { margin: 2px 0 0; font-size: 21px; line-height: 1.45; font-weight: 600; overflow-wrap: anywhere; }
 .work-detail-top__title-edit { all: unset; cursor: text; border-radius: 4px; }
 .work-detail-top__title-edit:hover, .work-detail-top__title-edit:focus-visible { background: var(--semi-color-fill-0); outline: none; }
-.work-detail-top__title-edit .semi-icon { margin-left: 6px; color: var(--semi-color-text-3); font-size: 14px; opacity: 0; }
-.work-detail-top__title-edit:hover .semi-icon, .work-detail-top__title-edit:focus-visible .semi-icon { opacity: 1; }
+/* The pencil takes no room until wanted: an invisible one would wrap onto a line of its own under a long title. */
+.work-detail-top__title-edit .semi-icon { display: none; margin-left: 6px; color: var(--semi-color-text-3); font-size: 14px; }
+.work-detail-top__title-edit:hover .semi-icon, .work-detail-top__title-edit:focus-visible .semi-icon { display: inline-block; }
 .work-detail-top__title-input { font-size: 18px; font-weight: 600; }
 .issue-activity { display: grid; gap: 20px; }
 .issue-activity h3 { margin: 0 0 8px; font-size: 13px; font-weight: 600; }
@@ -215,3 +223,8 @@
 .work-batch-outcome__list li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; }
 .work-batch-outcome__title { font-weight: 500; }
 .work-batch-outcome__reason { color: var(--semi-color-text-2); }
+/* The watch button names why one watches; on a narrow row it shortens instead of pushing the other actions off. */
+.work-detail-top__actions > .semi-button { flex: none; }
+.work-detail-top__actions > .issue-watch-button.semi-button { flex: 0 1 auto; min-width: 0; }
+.work-detail-top__actions > .issue-watch-button .semi-button-content { min-width: 0; }
+.work-detail-top__actions > .issue-watch-button .semi-button-content-right { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

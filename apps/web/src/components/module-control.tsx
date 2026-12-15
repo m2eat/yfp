@@ -159,13 +159,17 @@ function JobDiagnostics({ data }: { data: ModuleJobControlView }) {
         <div><h3 id="module-job-readiness-title">兼容 Worker 就绪情况</h3><p>只有已注册当前合约持久路由队列的 Worker 才被视为就绪；没有兼容 Worker 的作业会保留，不会被当作已执行。</p></div>
         <Tag color={data.readiness.length > 0 && readyWorkers === data.readiness.length ? "green" : "orange"} type="light">{readyWorkers}/{data.readiness.length} 个已就绪</Tag>
       </div>
-      {data.readiness.length === 0 ? <div className="module-control-panel__empty"><strong>当前部署没有注册作业合约</strong><p>这里只显示当前部署的已注册作业合约。</p></div> : <ul className="module-control-panel__readiness-list">
-        {data.readiness.map((readiness) => <li key={readiness.queueName}>
+      {data.readiness.length === 0 ? <div className="module-control-panel__empty"><strong>当前部署没有注册作业合约</strong><p>这里只显示当前部署的已注册作业合约。</p></div> : <details className="module-control-panel__readiness" open={data.readiness.length - readyWorkers > 0 && data.readiness.length - readyWorkers <= 6}>
+        {/* Not-ready contracts first; a long list stays folded behind its count, so a down Worker is one line, not sixteen. */}
+        <summary>{readyWorkers === data.readiness.length ? `全部 ${data.readiness.length} 个作业合约已就绪` : `${data.readiness.length - readyWorkers} 个作业合约没有兼容 Worker`}，查看明细</summary>
+        <ul className="module-control-panel__readiness-list">
+        {[...data.readiness].sort((a, b) => Number(a.ready) - Number(b.ready)).map((readiness) => <li key={readiness.queueName}>
           <span>{readiness.owner} / {readiness.key} · 合约 v{readiness.contractVersion}</span>
           <Tag color={readiness.ready ? "green" : "orange"} size="small" type="light">{readiness.ready ? "Worker 已就绪" : "没有兼容 Worker"}</Tag>
           <details><summary>队列与合约指纹</summary><code>{readiness.queueName}</code><Fingerprint value={readiness.contractHash} /></details>
         </li>)}
-      </ul>}
+        </ul>
+      </details>}
     </section>
 
     <section className="module-control-panel__section" aria-labelledby="module-jobs-title">

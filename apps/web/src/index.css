@@ -206,3 +206,32 @@ fieldset:disabled .semi-button:active {
 }
 fieldset:disabled .semi-button.semi-button-borderless { background-color: transparent; }
 fieldset:disabled .semi-button .semi-icon { color: var(--semi-color-disabled-text); }
+
+/*
+ * Phones: one row per control group that slides sideways instead of stacking into many rows, no reserved scrollbar
+ * gutter (touch scrollbars overlay), and the primary action first in a header.
+ */
+@media (max-width: 767px) {
+  .workspace-main, .workspace-panel-body > div { scrollbar-gutter: auto; }
+  .page-header__actions {
+    flex-wrap: nowrap; width: calc(100% + 32px); max-width: none; margin-inline: -16px; padding: 2px 16px;
+    overflow-x: auto; scrollbar-width: none; overscroll-behavior-x: contain;
+  }
+  .page-header__actions::-webkit-scrollbar { display: none; }
+  .page-header__actions > * { flex: none; }
+  .page-header__actions > .semi-button-primary:not(.semi-button-outline):not(.semi-button-borderless):not(.semi-button-light) { order: -1; }
+  .workspace-shell .semi-tabs-bar-top, .workspace-panel .semi-tabs-bar-top { display: flex; flex-wrap: nowrap; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
+  .workspace-shell .semi-tabs-bar-top::-webkit-scrollbar, .workspace-panel .semi-tabs-bar-top::-webkit-scrollbar { display: none; }
+  .workspace-shell .semi-tabs-bar-top .semi-tabs-tab, .workspace-panel .semi-tabs-bar-top .semi-tabs-tab { flex: none; }
+  .workspace-shell .view-bar__tabs, .workspace-shell .work-filters__quick { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+  .workspace-shell .view-bar__tabs::-webkit-scrollbar, .workspace-shell .work-filters__quick::-webkit-scrollbar { display: none; }
+  .workspace-shell .view-bar__tabs > *, .workspace-shell .work-filters__quick > * { flex: none; }
+  /* Tables that must keep their columns scroll inside their own box rather than widening the page. */
+  .semi-table-wrapper { max-width: 100%; }
+}
+
+/* Long unbroken tokens (env var names, URLs, IDs) wrap instead of widening a notice past its card. */
+.semi-banner, .semi-banner-content, .semi-banner-content-body { min-width: 0; max-width: 100%; }
+.semi-banner-content { flex: 1 1 auto; }
+.semi-banner-description, .semi-banner-title { overflow-wrap: anywhere; }
+.semi-banner-description code { white-space: normal; overflow-wrap: anywhere; }

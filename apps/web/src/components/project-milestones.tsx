@@ -197,6 +197,8 @@ function layoutRoadmap(milestones: MilestoneView[], position: (date: string) => 
 /** Horizontal roadmap: one diamond per due date on a date axis with month ticks and a today line. */
 function MilestoneRoadmap({ milestones, today }: { milestones: MilestoneView[]; today: string }) {
   const canvasRef = useRef<HTMLDivElement>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const scrolledToToday = useRef(false);
   const [measuredWidth, setMeasuredWidth] = useState(0);
   const shown = milestones.filter(milestone => milestone.status !== "cancelled");
   const hasShown = shown.length > 0;
@@ -208,12 +210,22 @@ function MilestoneRoadmap({ milestones, today }: { milestones: MilestoneView[]; 
     observer.observe(canvas);
     return () => observer.disconnect();
   }, [hasShown]);
+  // When the axis is wider than the view, open it at today rather than at the far-left padding.
+  useLayoutEffect(() => {
+    const scroller = scrollRef.current;
+    const marker = scroller?.querySelector<HTMLElement>(".milestone-roadmap__today");
+    if (!scroller || !marker || scrolledToToday.current || scroller.scrollWidth <= scroller.clientWidth) return;
+    scrolledToToday.current = true;
+    scroller.scrollLeft = Math.max(0, marker.offsetLeft - 48);
+  });
   if (!hasShown) return null;
   const dates = [today, ...shown.map(milestone => milestone.dueDate)].sort();
   const start = addDays(dates[0]!, -10);
   const end = addDays(dates[dates.length - 1]!, 10);
   const span = Math.max(1, daysBetween(start, end));
-  const minWidth = Math.max(640, span * 8);
+  // Phones get a narrower floor so more of the axis fits before scrolling.
+  const narrow = typeof window !== "undefined" && window.innerWidth < 768;
+  const minWidth = Math.max(narrow ? 420 : 640, span * (narrow ? 6 : 8));
   const width = Math.max(minWidth, measuredWidth);
   const ratio = (date: string) => daysBetween(start, date) / span;
   const position = (date: string) => `${ratio(date) * 100}%`;
@@ -230,7 +242,7 @@ function MilestoneRoadmap({ milestones, today }: { milestones: MilestoneView[]; 
     <header><h3>路线图</h3><div className="milestone-roadmap__legend" aria-hidden="true">
       {(["on_track", "at_risk", "overdue", "done"] as const).map(tone => <span key={tone}><i className={`milestone-diamond milestone-diamond--${tone}`} />{toneLabels[tone]}</span>)}
     </div></header>
-    <div className="milestone-roadmap__scroll" tabIndex={0} aria-label="可横向滚动查看完整时间轴">
+    <div className="milestone-roadmap__scroll" ref={scrollRef} tabIndex={0} aria-label="可横向滚动查看完整时间轴">
       <div className="milestone-roadmap__canvas" ref={canvasRef} style={{ minWidth, height: layout.height }}>
         {months.map(month => <span className="milestone-roadmap__month" key={month.key} style={{ left: position(month.at) }}>{month.label}</span>)}
         <div className="milestone-roadmap__axis" style={{ top: layout.axisTop - 1 }} />

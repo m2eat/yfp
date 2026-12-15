@@ -120,11 +120,15 @@ function Summary({ view, analysisHref }: { view: ProjectOverviewView; analysisHr
   </div>;
 }
 
+/** The card stays the height of its neighbours; the full list lives on the milestones tab. */
+const OVERVIEW_MILESTONE_LIMIT = 5;
+
 function MilestonesCard({ view }: { view: ProjectOverviewView }) {
-  const items = view.milestones.items;
-  return <Card title="近期里程碑" tone={items.some(item => item.deviation) ? "alert" : undefined}
+  const all = view.milestones.items;
+  const items = all.slice(0, OVERVIEW_MILESTONE_LIMIT);
+  return <Card title="近期里程碑" tone={all.some(item => item.deviation) ? "alert" : undefined}
     extra={<Link className="overview-card__more" to={`/projects/${encodeURIComponent(view.projectId)}/milestones`}>全部里程碑</Link>}>
-    {items.length === 0 ? <p className="overview-card__empty">未来 30 天没有到期的里程碑。</p> : <ul className="overview-list">
+    {items.length === 0 ? <p className="overview-card__empty">未来 30 天没有到期的里程碑。</p> : <ul className="overview-list overview-list--divided">
       {items.map(item => {
         const percent = item.totalIssues === 0 ? 0 : Math.round(item.doneIssues / item.totalIssues * 100);
         return <li className="overview-milestone" key={item.id}>
@@ -141,6 +145,7 @@ function MilestonesCard({ view }: { view: ProjectOverviewView }) {
         </li>;
       })}
     </ul>}
+    {all.length > items.length ? <p className="overview-card__foot"><Link to={`/projects/${encodeURIComponent(view.projectId)}/milestones`}>还有 {all.length - items.length} 个里程碑，查看全部</Link></p> : null}
   </Card>;
 }
 

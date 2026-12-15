@@ -584,6 +584,7 @@ function WorkBoard({ projectId, filters, summary, canSchedule, onOpenDetail, onS
   const queuedRef = useRef<Array<{ status: ProjectWorkflowStatusView; page: number; generation: number; projectId: string; filters: WorkFilters }>>([]);
   const [columns, setColumns] = useState<BoardColumns>({});
   const [mobileStatus, setMobileStatus] = useState<string | null>(null);
+  const mobileChosen = useRef(false);
   const pumpRef = useRef<() => void>(() => undefined);
   const [dragging, setDragging] = useState<{ item: WorkItem; options: IssueTransitionsView | null } | null>(null);
   const draggingOptions = useRef<Promise<IssueTransitionsView> | null>(null);
@@ -640,6 +641,14 @@ function WorkBoard({ projectId, filters, summary, canSchedule, onOpenDetail, onS
     pump();
     // `signature` covers the columns, filters and refreshes; refetch only when one of them changes.
   }, [pump, signature]);
+  // A phone shows one column at a time: until the person picks one, open the first column that has work in it.
+  useEffect(() => {
+    if (mobileChosen.current || !summary) return;
+    const current = mobileStatus ? summary.byStatusId[mobileStatus] : undefined;
+    if (current) return;
+    const firstWithWork = statuses.find(status => (summary.byStatusId[status.id] ?? 0) > 0);
+    if (firstWithWork && firstWithWork.id !== mobileStatus) setMobileStatus(firstWithWork.id);
+  }, [summary, statuses, mobileStatus]);
 
   useEffect(() => onLoadedItems(statuses.flatMap(status => columns[status.id]?.items ?? [])), [columns, onLoadedItems, statuses]);
 
@@ -746,7 +755,7 @@ function WorkBoard({ projectId, filters, summary, canSchedule, onOpenDetail, onS
   const stageOf = (status: ProjectWorkflowStatusView) => stageName(workflow.data, status.stage) ?? workStatusMeta[status.stage].label;
   const countOf = (status: ProjectWorkflowStatusView) => summary?.byStatusId[status.id] ?? columns[status.id]?.total ?? null;
   return <div className="flex flex-col gap-3">
-    <Select className="workbench-mobile-group" aria-label="看板状态分组" onChange={value => setMobileStatus(String(value))}
+    <Select className="workbench-mobile-group" aria-label="看板状态分组" onChange={value => { mobileChosen.current = true; setMobileStatus(String(value)); }}
       optionList={statuses.map(status => ({ value: status.id, label: `${stageOf(status)} · ${status.name} · ${countOf(status) ?? "—"}` }))} value={mobileStatus ?? undefined} />
     {swimlane ? <LaneBoard columns={columns} countOf={countOf} dragging={Boolean(dragging)} dropTarget={dropTarget} laneOf={laneOf} onDragLeave={key => setDropTarget(current => current === key ? null : current)}
       onDragOver={key => setDropTarget(key)} onDrop={dropInLane} renderCard={renderCard} requestPage={requestPage} stageOf={stageOf} statuses={statuses} swimlane={swimlane} /> : null}

@@ -28,3 +28,13 @@
   .notification-item { flex-wrap: wrap; padding: 12px; }
   .notification-item__actions { width: 100%; justify-content: flex-end; opacity: 1; }
 }
+
+.notification-filters__search.semi-input-wrapper { flex: 0 1 240px; margin-left: auto; }
+.notification-day { display: grid; gap: 8px; }
+.notification-day__label { margin: 0; color: var(--semi-color-text-2); font-size: 12px; font-weight: 600; line-height: 20px; }
+.notification-pagination { display: flex; justify-content: center; }
+@media (max-width: 767px) {
+  .notification-filters__search.semi-input-wrapper { flex-basis: 100%; margin-left: 0; }
+}
+.notification-filters { flex-wrap: wrap; align-items: center; row-gap: 0; }
+.notification-filters__search.semi-input-wrapper { margin-bottom: 8px; }

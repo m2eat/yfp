@@ -240,7 +240,7 @@ function UsageSection() {
     <header className="authorization-section__header"><div><h3 id="agent-usage-title">本月用量</h3><p>按租户时区自然月统计；费用来自模型价格估算，后台任务只计费用不计次数。</p></div></header>
     {usage.isPending ? <LoadingPanel rows={2} /> : usage.isError ? <ErrorPanel error={usage.error} onRetry={() => usage.refetch()} title="无法加载用量" /> : usage.data.length === 0
       ? <p className="agent-policy__muted">本月还没有人使用 Agent。</p>
-      : <Table columns={columns} dataSource={usage.data} pagination={false} rowKey="personId" size="small" />}
+      : <Table scroll={{ x: 720 }} columns={columns} dataSource={usage.data} pagination={false} rowKey="personId" size="small" />}
   </section>;
 }
 
@@ -291,14 +291,14 @@ export function AgentPolicySettings() {
     <OrganizationSwitch />
     <section className="agent-policy__section" aria-labelledby="agent-policy-roles-title">
       <header className="authorization-section__header"><div><h3 id="agent-policy-roles-title">角色策略</h3><p>角色来自「访问授权」中的角色目录；自定义角色未设置策略时不影响 Agent。</p></div></header>
-      <Table columns={roleColumns} dataSource={roles} pagination={false} rowKey="subjectKey" />
+      <Table scroll={{ x: 720 }} columns={roleColumns} dataSource={roles} pagination={false} rowKey="subjectKey" />
     </section>
     <section className="agent-policy__section" aria-labelledby="agent-policy-persons-title">
       <header className="authorization-section__header">
         <div><h3 id="agent-policy-persons-title">个人例外</h3><p>为个别人员单独开通、关闭或调整配额。</p></div>
         <AddPersonOverride existing={new Set(persons.map((policy) => policy.subjectKey))} />
       </header>
-      {persons.length === 0 ? <p className="agent-policy__muted">暂无个人例外。</p> : <Table columns={personColumns} dataSource={persons} pagination={false} rowKey="subjectKey" />}
+      {persons.length === 0 ? <p className="agent-policy__muted">暂无个人例外。</p> : <Table scroll={{ x: 720 }} columns={personColumns} dataSource={persons} pagination={false} rowKey="subjectKey" />}
     </section>
     <EffectivePreview />
     <UsageSection />

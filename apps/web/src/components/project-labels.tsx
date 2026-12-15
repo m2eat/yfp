@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { IconEditStroked, IconPlus } from "@douyinfe/semi-icons";
-import { Banner, Button, Form, Modal, Select, Switch, Tag, Toast } from "@douyinfe/semi-ui";
+import { IconEditStroked, IconPlus, IconSearch } from "@douyinfe/semi-icons";
+import { Banner, Button, Form, Input, Modal, Select, Switch, Tag, Toast } from "@douyinfe/semi-ui";
 import { projectStatusColors, type ProjectLabelLibraryView, type ProjectLabelView, type ProjectRecordView, type ProjectStatusColor } from "@yfp/contracts";
 
 import { useWorkspace } from "@/components/workspace";
@@ -77,10 +77,13 @@ function MergeDialog({ projectId, label, targets, onClose }: { projectId: string
   </Modal>;
 }
 
+const LABEL_SEARCH_THRESHOLD = 12;
+
 /** The project's label library: names, colors and descriptions, and whether new names may be typed on work items. */
 export function ProjectLabelsPanel({ project }: { project: ProjectRecordView }) {
   const library = useQuery({ queryKey: ["labelLibrary", project.id], queryFn: () => workApi.labelLibrary(project.id) });
   const [dialog, setDialog] = useState<Dialog | null>(null);
+  const [labelQuery, setLabelQuery] = useState("");
   const settings = useLibraryChange<boolean>(project.id, (freeLabels, csrf) => workApi.updateLabelSettings(project.id, { freeLabels }, csrf), "已更新标签规则");
   const archive = useLibraryChange<ProjectLabelView>(project.id, (label, csrf) => label.archived
     ? workApi.restoreLabel(project.id, label.id, { version: label.rowVersion }, csrf)
@@ -93,6 +96,11 @@ export function ProjectLabelsPanel({ project }: { project: ProjectRecordView }) 
     .sort((left, right) => (left.group ?? "\uffff").localeCompare(right.group ?? "\uffff") || left.name.localeCompare(right.name));
   const groups = [...new Set(active.map(label => label.group).filter((group): group is string => group !== null))];
   const archived = view.labels.filter(label => label.archived);
+  const labelNeedle = labelQuery.trim().toLowerCase();
+  const labelGroups = [...active
+    .filter(label => !labelNeedle || [label.name, label.group ?? "", label.description].some(text => text.toLowerCase().includes(labelNeedle)))
+    .reduce((groups, label) => groups.set(label.group, [...(groups.get(label.group) ?? []), label]), new Map<string | null, typeof active>())]
+    .sort(([a], [b]) => a === null ? 1 : b === null ? -1 : a.localeCompare(b, "zh-CN"));
   const close = () => setDialog(null);
   const failure = settings.error ?? archive.error;
   return <section aria-labelledby="project-labels-heading" className="project-manage-section">
@@ -108,10 +116,14 @@ export function ProjectLabelsPanel({ project }: { project: ProjectRecordView }) 
       <span className="text-sm">允许在工作项上随手新增标签</span>
       <span className="text-xs text-muted-foreground">{view.freeLabels ? "输入的新名称会自动加入标签库。" : "只能选择标签库中启用的标签。"}</span>
     </div>
-    {active.length === 0 ? <p className="text-sm text-muted-foreground">还没有标签。</p> : <ol className="project-workflow__statuses">
-      {active.map(label => <li key={label.id}>
+    {active.length > LABEL_SEARCH_THRESHOLD ? <Input aria-label="搜索标签" className="project-labels__search" onChange={setLabelQuery} placeholder="搜索标签名、组或说明" prefix={<IconSearch />} showClear value={labelQuery} /> : null}
+    {active.length === 0 ? <p className="text-sm text-muted-foreground">还没有标签。</p> : labelGroups.length === 0 ? <p className="text-sm text-muted-foreground">没有匹配的标签。</p> : <div className="project-labels__groups">
+      {/* Labels sit under their group, since a group's labels are mutually exclusive on one work item. */}
+      {labelGroups.map(([group, labels]) => <section className="project-labels__group" key={group ?? ""}>
+        <h3>{group ?? "未分组"}<span>{labels.length}</span>{group ? <small>同组互斥</small> : null}</h3>
+        <ol className="project-workflow__statuses">
+      {labels.map(label => <li key={label.id}>
         <Tag color={label.color} size="small" type="light">{label.name}</Tag>
-        {label.group ? <span className="text-xs text-muted-foreground">组：{label.group}</span> : null}
         <span className="project-workflow__description">{label.description}</span>
         <span className="text-xs text-muted-foreground">{label.issueCount} 项</span>
         {view.canEdit ? <span className="project-workflow__status-actions">
@@ -120,7 +132,9 @@ export function ProjectLabelsPanel({ project }: { project: ProjectRecordView }) 
           <Button loading={archive.isPending && archive.variables?.id === label.id} onClick={() => archive.mutate(label)} size="small" theme="borderless" type="danger">停用</Button>
         </span> : null}
       </li>)}
-    </ol>}
+        </ol>
+      </section>)}
+    </div>}
     {archived.length > 0 ? <div className="project-workflow__archived">
       <span className="text-xs text-muted-foreground">已停用：</span>
       {archived.map(label => <span className="project-workflow__archived-item" key={label.id}>

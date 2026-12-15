@@ -1,5 +1,7 @@
-import type { ReactNode } from "react";
-import { Tooltip } from "@douyinfe/semi-ui";
+import { useState } from "react";
+import type { CSSProperties, ReactNode } from "react";
+import { Button, Tooltip } from "@douyinfe/semi-ui";
+import { IconChevronDown, IconChevronUp } from "@douyinfe/semi-icons";
 import type { IssueDeliverableStageCount, IssueStageTimelineView, IssueStageVisitView, IssueTimelineHandler, IssueTimelinePlanSource, IssueTimelineTone, IssueTimelineView } from "@yfp/contracts";
 
 import "./issue-stage-bar.css";
@@ -57,49 +59,73 @@ function actualText(stage: IssueStageTimelineView): string | null {
   return `${moment(first.enteredAt)} → ${last.leftAt ? moment(last.leftAt) : "至今"}`;
 }
 
+const EXPANDED_KEY = "yfp.issue-stage-bar.expanded";
+function readExpanded(): boolean {
+  try { return localStorage.getItem(EXPANDED_KEY) === "1"; } catch { return false; }
+}
+function saveExpanded(value: boolean): void {
+  try { localStorage.setItem(EXPANDED_KEY, value ? "1" : "0"); } catch { /* The toggle still works for this view. */ }
+}
+
+/** Every line a stage is read for, in display order. */
+function stageLines(stage: IssueStageTimelineView, timeline: IssueTimelineView, delivered: IssueDeliverableStageCount | undefined): string[] {
+  const handler = handlerText(stage.handler);
+  const plan = planText(stage);
+  const actual = actualText(stage);
+  return [
+    handler,
+    plan,
+    actual ? `实际 ${actual}` : null,
+    stage.totalSeconds !== null && stage.state !== "current" ? `停留 ${formatStay(stage.totalSeconds)}` : null,
+    stage.state === "current" ? `已停留 ${formatStay(timeline.current.seconds)}` : null,
+    stage.state === "skipped" ? "未经过" : null,
+    delivered ? `交付物 ${delivered.satisfied}/${delivered.total}` : null,
+  ].filter((line): line is string => Boolean(line));
+}
+
 /**
- * The seven stages side by side: who handles each, plan against actual entry and exit, and a color for how each reads
- * against its plan. Narrow screens scroll it sideways. `gate` shows under the current stage; `deliverables` adds how
- * many of a stage's deliverables are met, on stages that have any.
+ * The seven stages as a compact stepper that always fits its container: one mark and name per stage, the full facts of a
+ * stage on hover, and the current stage's facts in one line under the track. "阶段详情" opens the full grid (who
+ * handles each stage, plan against actual, stays) and the colour legend; the choice is remembered per browser.
+ * `gate` shows next to the current stage's facts; `deliverables` adds how many of a stage's deliverables are met.
  */
 export function IssueStageBar({ timeline, gate, deliverables }: { timeline: IssueTimelineView; gate?: ReactNode; deliverables?: IssueDeliverableStageCount[] }) {
-  return <section aria-label="阶段进度" className="issue-stage-bar">
-    <ol className="issue-stage-bar__track">
+  const [expanded, setExpanded] = useState(readExpanded);
+  const toggle = () => setExpanded(value => { saveExpanded(!value); return !value; });
+  const current = timeline.stages.find(stage => stage.state === "current");
+  const currentLines = current ? stageLines(current, timeline, deliverables?.find(count => count.stage === current.stage)) : [];
+  return <section aria-label="阶段进度" className={`issue-stage-bar${expanded ? " issue-stage-bar--expanded" : ""}`}>
+    <ol className="issue-stage-bar__track" style={{ "--stage-count": timeline.stages.length } as CSSProperties}>
       {timeline.stages.map(stage => {
-        const handler = handlerText(stage.handler);
-        const plan = planText(stage);
-        const actual = actualText(stage);
         const delivered = deliverables?.find(count => count.stage === stage.stage);
-        const detail = stage.visits.length > 0 ? <div className="issue-stage-bar__tip">
-          <strong>{stage.label}</strong>
-          <ul>{stage.visits.map((visit, index) => <li key={index}>第 {index + 1} 次：{visitText(visit)}{visit.statuses.length > 1 ? ` · ${visit.statuses.map(status => status.name).join(" → ")}` : ""}</li>)}</ul>
+        const lines = stageLines(stage, timeline, delivered);
+        const tip = <div className="issue-stage-bar__tip">
+          <strong>{stage.label} · {toneLabels[stage.tone]}</strong>
+          {lines.length ? <p>{lines.join(" · ")}</p> : null}
+          {stage.visits.length > 0 ? <ul>{stage.visits.map((visit, index) => <li key={index}>第 {index + 1} 次：{visitText(visit)}{visit.statuses.length > 1 ? ` · ${visit.statuses.map(status => status.name).join(" → ")}` : ""}</li>)}</ul> : null}
           {stage.overdue ? <p>超期：{stage.state === "current" ? "已超过计划仍在此阶段" : stage.stage === "done" ? "完成晚于计划" : "离开晚于计划"}</p> : null}
-        </div> : null;
-        const body = <div className="issue-stage-bar__body">
+        </div>;
+        const body = <div className="issue-stage-bar__body" tabIndex={expanded ? undefined : 0}>
+          <span aria-label={toneLabels[stage.tone]} className="issue-stage-bar__mark" role="img" />
           <div className="issue-stage-bar__name">
             <span>{stage.label}</span>
-            {stage.visits.length > 1 ? <span className="issue-stage-bar__count">进入 {stage.visits.length} 次</span> : null}
+            {stage.visits.length > 1 ? <span className="issue-stage-bar__count">×{stage.visits.length}</span> : null}
           </div>
-          {handler ? <div className="issue-stage-bar__line">{handler}</div> : null}
-          {plan ? <div className="issue-stage-bar__line">{plan}</div> : null}
-          {actual ? <div className="issue-stage-bar__line">实际 {actual}</div> : null}
-          {stage.totalSeconds !== null && stage.state !== "current" ? <div className="issue-stage-bar__line">停留 {formatStay(stage.totalSeconds)}</div> : null}
-          {stage.state === "current" ? <div className="issue-stage-bar__line">已停留 {formatStay(timeline.current.seconds)}</div> : null}
-          {stage.state === "skipped" ? <div className="issue-stage-bar__line">未经过</div> : null}
-          {delivered ? <div className="issue-stage-bar__line" data-met={delivered.requiredSatisfied === delivered.required || undefined}
-            title={delivered.required ? `必填 ${delivered.requiredSatisfied}/${delivered.required} 已满足` : undefined}>交付物 {delivered.satisfied}/{delivered.total}</div> : null}
+          {expanded ? lines.map((line, index) => <div className="issue-stage-bar__line" key={index}>{line}</div>) : null}
         </div>;
-        return <li aria-current={stage.state === "current" ? "step" : undefined} className="issue-stage-bar__stage" data-state={stage.state} data-tone={stage.tone} key={stage.stage}
-          title={detail ? undefined : `${stage.label}：${toneLabels[stage.tone]}`}>
-          <span aria-label={toneLabels[stage.tone]} className="issue-stage-bar__mark" role="img" />
-          {detail ? <Tooltip content={detail} position="bottom">{body}</Tooltip> : body}
-          {stage.state === "current" && gate ? <div className="issue-stage-bar__gate">{gate}</div> : null}
+        return <li aria-current={stage.state === "current" ? "step" : undefined} className="issue-stage-bar__stage" data-state={stage.state} data-tone={stage.tone} key={stage.stage}>
+          <Tooltip content={tip} position="bottom">{body}</Tooltip>
         </li>;
       })}
     </ol>
-    <p className="issue-stage-bar__legend">
+    <div className="issue-stage-bar__summary">
+      {current ? <p className="issue-stage-bar__current"><strong>{current.label}</strong>{currentLines.length ? ` · ${currentLines.join(" · ")}` : null}</p> : <p className="issue-stage-bar__current" />}
+      {gate ? <div className="issue-stage-bar__gate">{gate}</div> : null}
+      <Button aria-expanded={expanded} className="issue-stage-bar__toggle" icon={expanded ? <IconChevronUp /> : <IconChevronDown />} iconPosition="right" onClick={toggle} size="small" theme="borderless" type="tertiary">阶段详情</Button>
+    </div>
+    {expanded ? <p className="issue-stage-bar__legend">
       {(["on_time", "overdue", "current", "not_started", "muted"] as const).map(tone => <span data-tone={tone} key={tone}><i />{toneLabels[tone]}</span>)}
       <span className="issue-stage-bar__note">超期：离开晚于计划，或仍在该阶段且已过计划。{timeline.historyComplete ? "" : " 部分记录早于状态历史，计为未知。"}</span>
-    </p>
+    </p> : null}
   </section>;
 }

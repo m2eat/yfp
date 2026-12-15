@@ -52,7 +52,7 @@ export function IssueImportDialog({ csrfToken, disabled, projectId }: { csrfToke
           {preview.invalid > 0
             ? <Banner bordered closeIcon={null} description={`${preview.invalid} 行有误，请修改文件后重新选择。`} fullMode={false} type="danger" />
             : <Banner bordered closeIcon={null} description={`共 ${preview.valid} 行，校验通过。${preview.ignoredColumns.length ? `已忽略列：${preview.ignoredColumns.join("、")}。` : ""}`} fullMode={false} type="success" />}
-          <Table
+          <Table scroll={{ x: 720 }}
             columns={[
               { dataIndex: "line", title: "行", width: 56 },
               { dataIndex: "title", title: "标题" },

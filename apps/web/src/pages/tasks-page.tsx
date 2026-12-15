@@ -2,8 +2,9 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { FormApi } from "@douyinfe/semi-ui/lib/es/form/interface";
+import type { RenderMultipleSelectedItemFn } from "@douyinfe/semi-ui/lib/es/select";
 import { Banner, Button, Card, Dropdown, Form, Input, Modal, TabPane, Tabs, Tag, Toast, useFormState } from "@douyinfe/semi-ui";
-import { IconAlertCircle, IconArrowLeft, IconCalendarClock, IconChevronDown, IconChevronLeft, IconChevronRight, IconCopy, IconEditStroked, IconLink, IconMore, IconPlus, IconTickCircle } from "@douyinfe/semi-icons";
+import { IconAlertCircle, IconArrowLeft, IconCalendarClock, IconChevronDown, IconChevronLeft, IconChevronRight, IconComment, IconCopy, IconEditStroked, IconLink, IconMore, IconPlus, IconTickCircle } from "@douyinfe/semi-icons";
 import { issueCancelReasonLabels, workScenarioDefaults, type IssueRole, type IssueSeverity, type IssueTimelineView, type IssueTransitionOption, type IssueTransitionsView, type MilestoneView, type ProjectModuleView, type WorkScenario } from "@yfp/contracts";
 
 import { MarkdownView, type MarkdownViewSource } from "@/components/markdown-view";
@@ -202,8 +203,15 @@ function IssueFields({ projectId, currentPriority, currentKind, people, scenario
       {moduleOptions.length > 1 ? <Form.Select disabled={disabled} extraText={includePeople ? "未指定评审人时使用模块的默认评审人。" : undefined} field="moduleId" label="模块" optionList={moduleOptions} /> : null}
       {milestoneOptions.length > 1 ? <Form.Select disabled={disabled} field="milestoneId" label="里程碑" optionList={milestoneOptions} /> : null}
     </div>
-    <Form.Select allowCreate={freeLabels} disabled={disabled} extraText={`${freeLabels ? "可选择标签库中的标签或输入新标签（会加入标签库）" : "只能选择项目标签库中的标签"}，最多 10 个；同一标签组只能选一个。`} field="labels" filter={(input: string, option: { value?: unknown }) => String(option.value ?? "").toLowerCase().includes(input.toLowerCase())} label="标签" max={10} multiple
+    {/* Semi keeps a controlled allowCreate select's first option list, so it remounts once the library arrives. */}
+    <Form.Select allowCreate={freeLabels} disabled={disabled} key={library.data ? `library:${library.data.labels.length}` : "loading"} extraText={`${freeLabels ? "可选择标签库中的标签或输入新标签（会加入标签库）" : "只能选择项目标签库中的标签"}，最多 10 个；同一标签组只能选一个。`} field="labels" filter={(input: string, option: { value?: unknown }) => String(option.value ?? "").toLowerCase().includes(input.toLowerCase())} label="标签" max={10} multiple
       optionList={library.data ? library.data.labels.filter(label => !label.archived).map(label => ({ value: label.name, label: <Tag color={label.color} size="small" type="light">{label.group ? `${label.group} · ${label.name}` : label.name}</Tag> })) : labels.map(label => ({ label, value: label }))}
+      // Options draw their own coloured tag; the chosen value is that one closable tag, not a tag wrapped in Semi's tag.
+      renderSelectedItem={((option: Record<string, unknown>, props: Parameters<RenderMultipleSelectedItemFn>[1]) => {
+        const name = String(option.value ?? "");
+        const entry = library.data?.labels.find(label => label.name === name);
+        return { isRenderInTag: false, content: <Tag className="work-label-choice" closable color={entry?.color ?? "grey"} onClose={(content, event) => { event.stopPropagation(); props.onClose(content, event); }} size="small" type="light">{entry?.group ? `${entry.group} · ${name}` : name}</Tag> };
+      }) as RenderMultipleSelectedItemFn}
       placeholder="添加标签" style={{ width: "100%" }} />
     <MarkdownEditorField disabled={disabled} field="body" label="描述" maxLength={12000} placeholder="补充背景、目标或需要解决的问题" rows={4} />
     {visible.has("acceptance") ? <MarkdownEditorField disabled={disabled} field="acceptance" label="验收标准" maxLength={6000} placeholder="列出可验证的交付结果" rows={3} /> : null}
@@ -795,6 +803,7 @@ function DetailHeader({ item, timeline, canEdit, canMove, canManage, fromList, o
       {stay !== undefined ? <span className="work-detail-top__meta" title="在当前阶段停留的时长">已停留 {stay === null ? "未知" : formatStay(stay)}</span> : null}
       <span className="work-detail-top__meta" title={formatDateTime(item.updatedAt)}>更新于 {formatDateTime(item.updatedAt)}</span>
       <span className="work-detail-top__spacer" />
+      <span className="work-detail-top__actions">
       {index >= 0 ? <span className="work-detail-top__nav">
         <Button aria-label="上一条" disabled={!previous} icon={<IconChevronLeft />} onClick={() => previous && panel.openDetail(previous.id)} size="small" theme="borderless" title="上一条" />
         <Button aria-label="下一条" disabled={!next} icon={<IconChevronRight />} onClick={() => next && panel.openDetail(next.id)} size="small" theme="borderless" title="下一条" />
@@ -810,6 +819,7 @@ function DetailHeader({ item, timeline, canEdit, canMove, canManage, fromList, o
         {/* Terminating asks for the reason in its own form, which is the confirmation. */}
         {cancels.map(option => <Dropdown.Item key={option.statusId} onClick={() => moves.perform(item, option)} type="danger">{optionLabel(option, simple)}</Dropdown.Item>)}
       </Dropdown.Menu>}><Button aria-label="更多" disabled={moves.saving} icon={<IconMore />} size="small" theme="borderless" title="更多" /></Dropdown> : null}
+      </span>
     </div>
     {moves.reasonDialog}
     {dialog === "freeze" ? <FreezeDialog item={item} onClose={() => setDialog(null)} onSaved={onSaved} /> : null}
@@ -932,7 +942,7 @@ export function TaskDetailSurface({ taskId, initialIntent, embedded = false }: {
     {canManage && simpleWorkflow && membersReady && (item.status === "backlog" || item.status === "planned") && item.assignmentStatus !== "accepted" ? <SimpleAssignmentActions item={item} onSaved={saved} people={members.data} /> : null}
     {canManage && item.status === "cancelled" && !item.frozen ? <RestoreCancelledButton item={item} onSaved={saved} primary /> : null}
     {canManage && !simpleWorkflow && membersReady && (item.status === "backlog" || item.assignmentStatus === "conflict") ? <Button icon={<IconCalendarClock />} onClick={() => { setScheduleVisited(true); setScheduleOpen(true); }} theme="solid">安排执行</Button> : null}
-    <Button theme="borderless" onClick={panel.openAgent}>让助手帮忙</Button>
+    <Button icon={<IconComment />} onClick={panel.openAgent} theme="light" type="tertiary">让助手帮忙</Button>
     {!isArchivedDetail && (canManage || canBlock || canReturn || item.handlerId === session.person.id) ? <details className="work-detail-more-actions"><summary>更多操作</summary><div className="work-detail-actions work-detail-actions--more">
       {canManage && membersReady ? <DetailEditor item={item} onSaved={saved} people={people} scenario={itemScenario} /> : null}
       {canManage && detailProject ? <WorkflowMigrationActions item={item} onSaved={saved} scenario={detailProject.scenario} /> : null}

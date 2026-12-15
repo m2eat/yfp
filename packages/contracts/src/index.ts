@@ -384,6 +384,7 @@ export const notificationKindLabels = {
   issue_watch_comment: '我关注的工作项有新评论',
   issue_nudge: '同事催办我处理的工作项',
   issue_collaborator_added: '我被加为协作人的工作项',
+  issue_moved: '我关注的工作项被移到其他项目',
 } as const;
 const hhmm = z.string().regex(/^([01][0-9]|2[0-3]):[0-5][0-9]$/, '时间格式为 HH:MM');
 export const notificationPreferencesInputSchema = z.object({

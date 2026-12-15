@@ -172,6 +172,14 @@ export const copyIssueToolInputSchema = z.object({
   title: z.string().trim().min(1).max(200).optional().describe('副本标题；不填则为原标题加“（副本）”'),
   includeChildren: z.boolean().optional().describe('同时复制未取消的子项，保持层级'),
 }).strict();
+export const moveIssueToolInputSchema = z.object({
+  issueId: idSchema,
+  targetProjectId: idSchema.describe('目标项目（来自 work_list_projects 等）；须是用户能建单的另一个项目'),
+  kind: issueKindSchema.optional().describe('同时改成的类型，例如把需求或缺陷转成任务；目标项目停用了原类型时必填'),
+  statusId: idSchema.optional().describe('移入后的状态（目标项目移入阶段中的状态）；不填则用同名状态，没有同名就用该阶段第一个'),
+  moduleId: idSchema.nullable().optional().describe('目标项目的模块；不填则清空'),
+  milestoneId: idSchema.nullable().optional().describe('目标项目的里程碑；不填则清空'),
+}).strict();
 export const watchIssueToolInputSchema = z.object({
   issueId: idSchema,
   watching: z.boolean().describe('true 关注，false 取消关注'),

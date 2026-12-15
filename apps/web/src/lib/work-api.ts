@@ -1,4 +1,8 @@
 import type {
+  IssueMoveInput,
+  IssueMoveOptions,
+  IssueMovePreview,
+  IssueMoveResult,
   IssueCopyInput,
   IssueCopyResult,
   IssueFreezeInput,
@@ -332,6 +336,8 @@ export const workApi = {
   reopenIssue: (issueId: string, input: ReopenInput, csrfToken: string) => request<WorkItem>(`/issues/${issueId}/reopen`, { method: "POST", csrfToken, body: input }),
   freezeIssue: (issueId: string, input: IssueFreezeInput, csrfToken: string) => request<WorkItem>(`/issues/${issueId}/freeze`, { method: "POST", csrfToken, body: input }),
   unfreezeIssue: (issueId: string, input: IssueUnfreezeInput, csrfToken: string) => request<WorkItem>(`/issues/${issueId}/unfreeze`, { method: "POST", csrfToken, body: input }),
+  previewIssueMove: (issueId: string, input: IssueMoveOptions, csrfToken: string) => request<IssueMovePreview>(`/issues/${issueId}/move/preview`, { method: "POST", csrfToken, body: input }),
+  moveIssue: (issueId: string, input: IssueMoveInput, csrfToken: string) => request<IssueMoveResult & { issue: WorkItem }>(`/issues/${issueId}/move`, { method: "POST", csrfToken, body: input }),
   copyIssue: (issueId: string, input: IssueCopyInput, csrfToken: string) => request<IssueCopyResult & { issue: WorkItem }>(`/issues/${issueId}/copy`, { method: "POST", csrfToken, body: input }),
   issueWatch: (issueId: string) => request<IssueWatchView>(`/issues/${issueId}/watch`),
   setIssueWatch: (issueId: string, watching: boolean, csrfToken: string) => request<IssueWatchView>(`/issues/${issueId}/watch`, { method: "PUT", csrfToken, body: { watching } }),

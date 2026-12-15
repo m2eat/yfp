@@ -20,11 +20,15 @@ import {
   deliverableSlotUpdateInputSchema,
   deliverableKindLabels,
   issueStageLabels,
+  issueKindLabels,
   type ProjectDeliverableSlotView,
   type ProjectWorkflowView,
   ISSUE_BATCH_AGENT_LIMIT,
   issueCancelReasonLabels,
   issueCopyInputSchema,
+  issueMoveInputSchema,
+  type IssueMovePreview,
+  type IssueMoveResult,
   issueFreezeInputSchema,
   issueNudgeInputSchema,
   issueUnfreezeInputSchema,
@@ -56,6 +60,7 @@ import {
   commentIssueToolInputSchema,
   CONTRACT_VERSION,
   copyIssueToolInputSchema,
+  moveIssueToolInputSchema,
   createIssueToolInputSchema,
   freezeIssueToolInputSchema,
   issueAnswer,
@@ -102,6 +107,7 @@ export const setDependenciesCommandInput = z.object({ issueId: id, dependencies:
 export const freezeIssueCommandInput = z.object({ issueId: id, freeze: issueFreezeInputSchema }).strict();
 export const unfreezeIssueCommandInput = z.object({ issueId: id, unfreeze: issueUnfreezeInputSchema }).strict();
 export const copyIssueCommandInput = z.object({ issueId: id, copy: issueCopyInputSchema }).strict();
+export const moveIssueCommandInput = z.object({ issueId: id, move: issueMoveInputSchema }).strict();
 export const watchIssueCommandInput = z.object({ issueId: id }).strict();
 export const nudgeHandlerCommandInput = z.object({ issueId: id, nudge: issueNudgeInputSchema }).strict();
 export const reopenIssueCommandInput = z.object({ issueId: id, reopen: reopenInputSchema }).strict();
@@ -143,6 +149,21 @@ const slotSnapshotSchema = z.object({
   required: z.boolean(), description: z.string(), issueKinds: z.array(z.enum(['feature', 'task', 'bug'])).nullable(), position: z.number().int(),
   archived: z.boolean(), rowVersion: z.number().int().positive(),
 });
+
+/** What a move will do, in one line for the confirmation. */
+function moveSummary(preview: IssueMovePreview): string {
+  const root = preview.items[0]!;
+  const others = preview.items.length - 1;
+  const parts = [`把 ${root.key}「${root.title}」${others ? `连同 ${others} 个子项` : ''}从「${preview.source.name}」移到「${preview.target.name}」，进入「${root.toStatusName}」`];
+  if (preview.kind.next !== preview.kind.current) parts.push(`类型改为${issueKindLabels[preview.kind.next]}`);
+  if (preview.detachFrom) parts.push(`脱离父项 ${preview.detachFrom.key}`);
+  const labels = preview.dropped.labels.reduce((sum, entry) => sum + entry.labels.length, 0);
+  if (labels) parts.push(`去掉 ${labels} 个目标项目没有的标签`);
+  if (preview.dropped.modules.length || preview.dropped.milestones.length) parts.push('清空模块或里程碑');
+  if (preview.removedPeople.length) parts.push(`${preview.removedPeople.length} 处人员从角色上移除`);
+  if (preview.losingAccess.length) parts.push(`${preview.losingAccess.map(person => person.name).join('、')} 将看不到它`);
+  return parts.join('；');
+}
 
 function staleUndo(error: unknown): never {
   if (error instanceof DomainError && error.code === 'ISSUE_VERSION_CONFLICT') {
@@ -452,6 +473,53 @@ export function createWorkCommands(runtime: Runtime, work: WorkService, collabor
       await work.transitionIssue(actor, issueId, {
         version: rowVersion, status: 'cancelled', cascadeChildren: current.children.total > 0, cancellation: { reason: 'other', note: '撤销复制' },
       }, undefined, 'ui', { undoCreate: true }).catch(staleUndo);
+    },
+  };
+
+  // Confirmed first when the Agent asks. Not undone as such: moving it back gives it its old number there again.
+  const moveIssue: CommandDefinition<z.output<typeof moveIssueCommandInput>, IssueMoveResult & { issue: IssueView }> = {
+    name: 'work.move_issue_to_project',
+    owner: 'work',
+    risk: 'direct',
+    irreversible: '移动不支持撤销；可以把它移回原项目，原编号会恢复',
+    input: moveIssueCommandInput,
+    tool: {
+      name: 'work_move_issue_to_project',
+      action: 'move_issue_to_project',
+      scopes: [PROJECT_SCOPE],
+      description: '为当前项目中的一个工作项准备“移动到另一个项目”的待确认操作（仅项目管理员；用户须能在目标项目建单），需用户确认后生效。连同全部子项一起移动，保留讨论、附件和历史，换成目标项目的新编号，旧编号仍能找到它；原有父项时会脱离父项；移回原项目时恢复原编号。目标项目的项目管理员移入的保持阶段，其他人移入的进入目标项目的待分诊。目前只能移动待分诊、待规划或已取消、未分派、没有安排和代码关联的工作项；不满足时返回 ISSUE_MOVE_BLOCKED 并列出全部原因。标签不在目标标签库的会去掉，模块和里程碑会清空（可用 moduleId/milestoneId 选目标项目的），不能在目标项目担任角色的人会从角色上移除。可同时改类型（kind），例如把需求、缺陷转成任务。',
+      input: moveIssueToolInputSchema,
+      available: (actor, scope) => projectAvailable(work, actor, scope, true),
+      async bind(call, parsed: z.infer<typeof moveIssueToolInputSchema>) {
+        await bindProjectWrite(work, call, true, [parsed.issueId]);
+        const { issueId, ...options } = parsed;
+        const preview = await work.previewIssueMove(call.actor, issueId, options);
+        if (preview.blockers.length > 0) {
+          throw new DomainError(409, 'ISSUE_MOVE_BLOCKED', `不能移动：${preview.blockers.map(blocker => `${blocker.key} ${blocker.message}`).join('；')}`.slice(0, 1000), { blockers: preview.blockers });
+        }
+        return {
+          input: { issueId, move: { ...options, version: preview.version, previewHash: preview.previewHash } },
+          finish: async ({ issue: _issue, ...result }, activity) => ({ ...result, activity }),
+        };
+      },
+    },
+    agentConfirm: {
+      async preview(actor, input) {
+        const { version: _version, previewHash: _hash, ...options } = input.move;
+        return { subject: issueRef(input.issueId), summary: moveSummary(await work.previewIssueMove(actor, input.issueId, options)) };
+      },
+    },
+    async execute(actor, input, via) {
+      const { result, issue } = await work.moveIssue(actor, input.issueId, input.move, via.kind === 'ui' ? 'ui' : via.kind);
+      const others = result.movedCount - 1;
+      return {
+        result: { ...result, issue }, subject: issueRef(issue.id),
+        summary: `把 ${result.previousKey}「${issue.title}」从「${result.source.name}」移到「${result.target.name}」，新编号 ${result.key}${others ? `，连同 ${others} 个子项` : ''}`,
+        changes: [
+          { label: '项目', before: result.source.name, after: result.target.name },
+          { label: '编号', before: result.previousKey, after: result.key },
+        ],
+      };
     },
   };
 
@@ -969,7 +1037,7 @@ export function createWorkCommands(runtime: Runtime, work: WorkService, collabor
     },
   };
 
-  return [createDeliverableSlot, updateDeliverableSlot, reorderDeliverableSlots, deleteDeliverableSlot, createIssue, updateIssue, transitionIssue, reopenIssue, freezeIssue, unfreezeIssue, copyIssue, watchCommand('work.watch_issue', true),
+  return [createDeliverableSlot, updateDeliverableSlot, reorderDeliverableSlots, deleteDeliverableSlot, createIssue, updateIssue, transitionIssue, reopenIssue, freezeIssue, unfreezeIssue, copyIssue, moveIssue, watchCommand('work.watch_issue', true),
     watchCommand('work.unwatch_issue', false), nudgeHandler, setParent, splitIssue, moveIssueStatus, claimIssue, sendBackIssue, reorderIssue, publishComment, assignSimpleIssue, batchUpdateIssues, setDependencies, messagePeople];
 }
 

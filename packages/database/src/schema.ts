@@ -531,6 +531,24 @@ export const issueNudges = pgTable('issue_nudges', {
   check('issue_nudge_message', sql`char_length(${t.message}) <= 200`),
   index('issue_nudges_sender_idx').on(t.tenantId, t.issueId, t.senderId, t.createdAt),
 ]);
+/**
+ * Where a work item was moved from. A project never gives a number out twice, so the project and number it left keep
+ * finding it (`BUG-12` after it became `PAY-3`), even after either project is re-keyed.
+ */
+export const issueMoves = pgTable('issue_moves', {
+  id: uuid().defaultRandom().primaryKey(), tenantId: uuid('tenant_id').notNull(), issueId: uuid('issue_id').notNull(),
+  fromProjectId: uuid('from_project_id').notNull(), fromNumber: integer('from_number').notNull(),
+  toProjectId: uuid('to_project_id').notNull(), toNumber: integer('to_number').notNull(),
+  movedBy: uuid('moved_by').notNull(), movedAt: timestamp('moved_at', { withTimezone: true, mode: 'string' }).notNull().defaultNow(),
+}, t => [
+  unique('issue_moves_from_unique').on(t.tenantId, t.fromProjectId, t.fromNumber),
+  foreignKey({ columns: [t.tenantId, t.issueId], foreignColumns: [issues.tenantId, issues.id] }).onDelete('cascade'),
+  foreignKey({ columns: [t.tenantId, t.fromProjectId], foreignColumns: [projects.tenantId, projects.id] }),
+  foreignKey({ columns: [t.tenantId, t.toProjectId], foreignColumns: [projects.tenantId, projects.id] }),
+  foreignKey({ columns: [t.tenantId, t.movedBy], foreignColumns: [people.tenantId, people.id] }),
+  check('issue_move_projects', sql`${t.fromProjectId} <> ${t.toProjectId}`),
+  index('issue_moves_issue_idx').on(t.tenantId, t.issueId),
+]);
 export const issueFeatureHistories = pgTable('issue_feature_histories', {
   id: uuid().defaultRandom().primaryKey(), tenantId: uuid('tenant_id').notNull(), issueId: uuid('issue_id').notNull(),
   version: integer().notNull(), title: text().notNull(), body: text().notNull(), acceptance: text().notNull(),

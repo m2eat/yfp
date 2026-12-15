@@ -4525,6 +4525,80 @@ exports[`Agent tool catalogue > keeps every tool name, risk, action, description
     ],
   },
   {
+    "action": "move_issue_to_project",
+    "contractVersion": 1,
+    "description": "为当前项目中的一个工作项准备“移动到另一个项目”的待确认操作（仅项目管理员；用户须能在目标项目建单），需用户确认后生效。连同全部子项一起移动，保留讨论、附件和历史，换成目标项目的新编号，旧编号仍能找到它；原有父项时会脱离父项；移回原项目时恢复原编号。目标项目的项目管理员移入的保持阶段，其他人移入的进入目标项目的待分诊。目前只能移动待分诊、待规划或已取消、未分派、没有安排和代码关联的工作项；不满足时返回 ISSUE_MOVE_BLOCKED 并列出全部原因。标签不在目标标签库的会去掉，模块和里程碑会清空（可用 moduleId/milestoneId 选目标项目的），不能在目标项目担任角色的人会从角色上移除。可同时改类型（kind），例如把需求、缺陷转成任务。",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "issueId": {
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+          "type": "string",
+        },
+        "kind": {
+          "description": "同时改成的类型，例如把需求或缺陷转成任务；目标项目停用了原类型时必填",
+          "enum": [
+            "feature",
+            "task",
+            "bug",
+          ],
+          "type": "string",
+        },
+        "milestoneId": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+              "type": "string",
+            },
+            {
+              "type": "null",
+            },
+          ],
+          "description": "目标项目的里程碑；不填则清空",
+        },
+        "moduleId": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+              "type": "string",
+            },
+            {
+              "type": "null",
+            },
+          ],
+          "description": "目标项目的模块；不填则清空",
+        },
+        "statusId": {
+          "description": "移入后的状态（目标项目移入阶段中的状态）；不填则用同名状态，没有同名就用该阶段第一个",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+          "type": "string",
+        },
+        "targetProjectId": {
+          "description": "目标项目（来自 work_list_projects 等）；须是用户能建单的另一个项目",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+          "type": "string",
+        },
+      },
+      "required": [
+        "issueId",
+        "targetProjectId",
+      ],
+      "type": "object",
+    },
+    "name": "work_move_issue_to_project",
+    "owner": "work",
+    "risk": "confirm",
+    "scopes": [
+      "work.project",
+    ],
+  },
+  {
     "action": "nudge_handler",
     "contractVersion": 1,
     "description": "以用户本人名义催办工作项的当前处理人（没有处理人时为负责人），通过站内和飞书通知，附上一句话。同一人对同一工作项 24 小时内只能催一次（ISSUE_NUDGE_TOO_SOON）。消息发出后不能撤回：请先替用户起草 message（简短、礼貌、说清需要什么），给用户看过并同意后再调用。",
@@ -5074,8 +5148,8 @@ exports[`Agent tool catalogue > keeps every tool name, risk, action, description
               "default": null,
             },
             "rationale": {
+              "default": "",
               "maxLength": 4000,
-              "minLength": 1,
               "type": "string",
             },
             "weekStart": {
@@ -5151,8 +5225,8 @@ exports[`Agent tool catalogue > keeps every tool name, risk, action, description
               "type": "string",
             },
             "rationale": {
+              "default": "",
               "maxLength": 4000,
-              "minLength": 1,
               "type": "string",
             },
             "weekStart": {
@@ -6363,6 +6437,7 @@ exports[`Agent tool catalogue > offers each typical person the same tools in eac
       "work_list_views": true,
       "work_message_people": true,
       "work_move_issue_status": true,
+      "work_move_issue_to_project": true,
       "work_nudge_handler": true,
       "work_read_attachment": true,
       "work_read_code_link": true,
@@ -6423,6 +6498,7 @@ exports[`Agent tool catalogue > offers each typical person the same tools in eac
       "work_list_views",
       "work_message_people",
       "work_move_issue_status",
+      "work_move_issue_to_project",
       "work_nudge_handler",
       "work_read_attachment",
       "work_read_code_link",
@@ -6485,6 +6561,7 @@ exports[`Agent tool catalogue > offers each typical person the same tools in eac
       "work_list_views": true,
       "work_message_people": true,
       "work_move_issue_status": true,
+      "work_move_issue_to_project": true,
       "work_nudge_handler": true,
       "work_read_attachment": true,
       "work_read_code_link": true,
@@ -6545,6 +6622,7 @@ exports[`Agent tool catalogue > offers each typical person the same tools in eac
       "work_list_views",
       "work_message_people",
       "work_move_issue_status",
+      "work_move_issue_to_project",
       "work_nudge_handler",
       "work_read_attachment",
       "work_read_code_link",
@@ -6607,6 +6685,7 @@ exports[`Agent tool catalogue > offers each typical person the same tools in eac
       "work_list_views": true,
       "work_message_people": true,
       "work_move_issue_status": true,
+      "work_move_issue_to_project": false,
       "work_nudge_handler": true,
       "work_read_attachment": true,
       "work_read_code_link": true,

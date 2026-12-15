@@ -53,6 +53,7 @@ const toolLabels: Record<string, string> = {
   work_freeze_issue: '准备冻结工作项',
   work_unfreeze_issue: '解冻工作项',
   work_copy_issue: '复制工作项',
+  work_move_issue_to_project: '移动工作项到其他项目',
   work_watch_issue: '关注工作项',
   work_nudge_handler: '催办处理人',
   work_move_issue_status: '移动工作项状态',

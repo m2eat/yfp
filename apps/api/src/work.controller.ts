@@ -83,6 +83,8 @@ import {
   proposalInputSchema,
   reopenInputSchema,
   issueCopyInputSchema,
+  issueMoveInputSchema,
+  issueMoveOptionsSchema,
   issueFreezeInputSchema,
   issueNudgeInputSchema,
   issueUnfreezeInputSchema,
@@ -1062,6 +1064,19 @@ export class WorkController {
   @Post('issues/:issueId/copy')
   copyIssue(@Req() request: Request, @Param('issueId') issueId: unknown, @Body() body: unknown) {
     return this.uiCommand(request, 'work.copy_issue', { issueId: idSchema.parse(issueId), copy: issueCopyInputSchema.parse(body ?? {}) });
+  }
+
+  /** What moving the work item to another project would do; changes nothing. */
+  @Post('issues/:issueId/move/preview')
+  @HttpCode(200)
+  previewIssueMove(@Req() request: Request, @Param('issueId') issueId: unknown, @Body() body: unknown) {
+    return this.work.previewIssueMove(this.auth.requireActor(request), idSchema.parse(issueId), issueMoveOptionsSchema.parse(body ?? {}));
+  }
+
+  @Post('issues/:issueId/move')
+  @HttpCode(200)
+  moveIssue(@Req() request: Request, @Param('issueId') issueId: unknown, @Body() body: unknown) {
+    return this.uiCommand(request, 'work.move_issue_to_project', { issueId: idSchema.parse(issueId), move: issueMoveInputSchema.parse(body) });
   }
 
   @Get('issues/:issueId/watch')

@@ -1,9 +1,12 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Banner, Button, Form, Modal, Toast } from "@douyinfe/semi-ui";
+import { Banner, Button, Form, Modal, Select, Spin, Toast } from "@douyinfe/semi-ui";
 import { IconAlarm, IconBell, IconBellStroked } from "@douyinfe/semi-icons";
 
-import { issueWatchRoleLabels, type IssueWatchView } from "@yfp/contracts";
+import {
+  issueKindLabels, issueRoleLabels, issueStageLabels, issueWatchRoleLabels,
+  type IssueKind, type IssueMoveOptions, type IssueMovePreview, type IssueStatus, type IssueWatchView,
+} from "@yfp/contracts";
 
 import { useWorkspace } from "@/components/workspace";
 import { useWorkspacePanel } from "@/components/workspace-panel";
@@ -159,5 +162,112 @@ export function CopyDialog({ item, onClose }: { item: WorkItem; onClose: () => v
         <Button htmlType="submit" loading={copy.isPending} theme="solid">复制</Button>
       </div>
     </Form>
+  </Modal>;
+}
+
+type MoveChoices = Omit<IssueMoveOptions, "targetProjectId">;
+
+/** What the move changes beyond the project, one line each; empty when nothing is lost or changed. */
+function moveChanges(preview: IssueMovePreview): string[] {
+  const lines: string[] = [];
+  if (preview.detachFrom) lines.push(`将脱离父项 ${preview.detachFrom.key}「${preview.detachFrom.title}」（父项和子项必须在同一项目）`);
+  for (const entry of preview.dropped.labels) lines.push(`${entry.key} 去掉目标项目没有的标签：${entry.labels.join("、")}`);
+  for (const entry of preview.dropped.modules) lines.push(`${entry.key} 清空模块「${entry.name}」`);
+  for (const entry of preview.dropped.milestones) lines.push(`${entry.key} 清空里程碑「${entry.name}」`);
+  for (const entry of preview.removedPeople) {
+    const role = entry.role === "collaborator" ? "协作人" : issueRoleLabels[entry.role];
+    lines.push(`${entry.key} 的${role}「${entry.name}」将被移除：${entry.reason}`);
+  }
+  if (preview.losingAccess.length) lines.push(`${preview.losingAccess.map(person => person.name).join("、")} 不是目标项目成员，移动后将看不到它`);
+  return lines;
+}
+
+/**
+ * Move the work item, with every item under it, to another project: pick the project, check what changes (the new key,
+ * where it lands, labels, people and parent it loses, who stops seeing it), adjust the type, status, module and
+ * milestone, and move. Anything that stops the move is listed at once.
+ */
+export function MoveDialog({ item, onClose, onMoved }: { item: WorkItem; onClose: () => void; onMoved: (next: WorkItem) => void }) {
+  const { session, workContext } = useWorkspace();
+  const queryClient = useQueryClient();
+  const [targetProjectId, setTargetProjectId] = useState<string | undefined>();
+  const [choices, setChoices] = useState<MoveChoices>({});
+  const targets = (workContext?.projects ?? []).filter(project => project.id !== item.projectId && !project.archived)
+    .sort((left, right) => left.name.localeCompare(right.name, "zh-CN"));
+  const options: IssueMoveOptions | null = targetProjectId ? { targetProjectId, ...choices } : null;
+  const preview = useQuery({
+    queryKey: ["issue-move-preview", item.id, item.rowVersion, options],
+    queryFn: () => workApi.previewIssueMove(item.id, options!, session.csrfToken),
+    enabled: options !== null, retry: false, placeholderData: previous => previous,
+  });
+  const move = useMutation({
+    mutationFn: (checked: IssueMovePreview) => workApi.moveIssue(item.id, { ...options!, version: checked.version, previewHash: checked.previewHash }, session.csrfToken),
+  });
+  const checked = preview.data && options && preview.data.target.id === options.targetProjectId ? preview.data : undefined;
+  const root = checked?.items[0];
+  const changes = checked ? moveChanges(checked) : [];
+  const stageText = (stage: string) => issueStageLabels[stage as IssueStatus] ?? stage;
+  const submit = () => {
+    if (!checked || checked.blockers.length) return;
+    move.mutate(checked, {
+      onSuccess: result => {
+        invalidateWorkData(queryClient, item.projectId, item.id);
+        invalidateWorkData(queryClient, result.target.id, item.id);
+        void queryClient.invalidateQueries({ queryKey: ["issue-parent-candidates"] });
+        onMoved(result.issue);
+        onClose();
+        Toast.success(`已移到「${result.target.name}」，新编号 ${result.key}${result.movedCount > 1 ? `，连同 ${result.movedCount - 1} 个子项` : ""}`);
+      },
+      onError: error => {
+        Toast.error(errorText(error, "移动没有成功，请稍后重试"));
+        void preview.refetch();
+      },
+    });
+  };
+  return <Modal bodyStyle={modalBodyStyle} centered closable={!move.isPending} footer={null} maskClosable={!move.isPending} onCancel={onClose}
+    title={`移动「${item.title}」到其他项目`} visible width="min(560px, calc(100vw - 32px))">
+    <div className="flex flex-col gap-3">
+      <p className="text-sm text-muted-foreground">连同全部子项一起移动，讨论、附件和历史都会保留；换成目标项目的新编号，旧编号仍能搜到它，移回原项目时恢复原编号。目前只能移动待分诊、待规划或已取消、尚未分派和安排的工作项。</p>
+      <label className="flex flex-col gap-1 text-sm">目标项目
+        <Select aria-label="目标项目" emptyContent="没有可移入的项目" filter onChange={value => { setTargetProjectId(value as string); setChoices({}); }}
+          optionList={targets.map(project => ({ value: project.id, label: `${project.name}（${project.key}）` }))} placeholder="选择要移入的项目" value={targetProjectId} />
+      </label>
+      {options && preview.isError ? <Banner bordered closeIcon={null} description={errorText(preview.error, "无法核对这次移动")} fullMode={false} title="无法移动到这个项目" type="danger" /> : null}
+      {options && !checked && preview.isFetching ? <Spin /> : null}
+      {checked && root ? <>
+        {checked.blockers.length ? <Banner bordered closeIcon={null} fullMode={false} title="暂时不能移动" type="danger" description={<ul className="m-0 pl-4">
+          {checked.blockers.map(blocker => <li key={`${blocker.issueId}:${blocker.code}`}>{blocker.key}「{blocker.title}」：{blocker.message}</li>)}
+        </ul>} /> : null}
+        <dl className="work-plan-dates">
+          <div><dt>新编号</dt><dd>{checked.expectedKey}{checked.items.length > 1 ? `，连同 ${checked.items.length - 1} 个子项` : ""}</dd></div>
+          <div><dt>移入后</dt><dd>{stageText(root.toStage)} · {root.toStatusName || "无可用状态"}{!checked.target.manager && root.toStage === "triage" ? `，由「${checked.target.name}」的项目管理员接收` : ""}</dd></div>
+        </dl>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <label className="flex flex-col gap-1 text-sm">类型
+            <Select aria-label="类型" onChange={value => setChoices(current => ({ ...current, kind: value as IssueKind }))}
+              optionList={checked.kind.enabled.map(kind => ({ value: kind, label: issueKindLabels[kind] }))} value={checked.kind.next} />
+          </label>
+          <label className="flex flex-col gap-1 text-sm">状态
+            <Select aria-label="状态" onChange={value => setChoices(current => ({ ...current, statusId: value as string }))}
+              optionList={checked.statusOptions.filter(status => status.stage === root.toStage).map(status => ({ value: status.id, label: status.name }))} value={root.toStatusId || undefined} />
+          </label>
+          <label className="flex flex-col gap-1 text-sm">模块
+            <Select aria-label="模块" emptyContent="目标项目没有启用的模块" onChange={value => setChoices(current => ({ ...current, moduleId: (value as string | undefined) ?? null }))} onClear={() => setChoices(current => ({ ...current, moduleId: null }))}
+              optionList={checked.modules.map(module => ({ value: module.id, label: module.name }))} placeholder="不设置" showClear value={choices.moduleId ?? undefined} />
+          </label>
+          <label className="flex flex-col gap-1 text-sm">里程碑
+            <Select aria-label="里程碑" emptyContent="目标项目没有未结束的里程碑" onChange={value => setChoices(current => ({ ...current, milestoneId: (value as string | undefined) ?? null }))} onClear={() => setChoices(current => ({ ...current, milestoneId: null }))}
+              optionList={checked.milestones.map(milestone => ({ value: milestone.id, label: milestone.name }))} placeholder="不设置" showClear value={choices.milestoneId ?? undefined} />
+          </label>
+        </div>
+        {changes.length ? <Banner bordered closeIcon={null} fullMode={false} title="移动时会发生这些变化" type="warning" description={<ul className="m-0 pl-4">
+          {changes.map(line => <li key={line}>{line}</li>)}
+        </ul>} /> : null}
+      </> : null}
+      <div className="flex justify-end gap-2">
+        <Button disabled={move.isPending} onClick={onClose} theme="borderless">取消</Button>
+        <Button disabled={!checked || checked.blockers.length > 0 || preview.isFetching} loading={move.isPending} onClick={submit} theme="solid">移动</Button>
+      </div>
+    </div>
   </Modal>;
 }

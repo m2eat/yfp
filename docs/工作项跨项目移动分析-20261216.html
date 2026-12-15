@@ -1,0 +1,366 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>工作项跨项目移动</title>
+<style>
+:root {
+  --bg: #f7f7f5; --panel: #ffffff; --text: #1d1d1b; --muted: #6b6b66; --line: #e3e2dd;
+  --accent: #2f5fd0; --accent-soft: #e8eefc;
+  --ok: #1f7a4d; --ok-soft: #e3f3ea; --warn: #9a6400; --warn-soft: #fbf0d9;
+  --bad: #b3261e; --bad-soft: #fbe5e3; --info-soft: #eef0f3;
+  --mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #161615; --panel: #1f1f1d; --text: #ecebe6; --muted: #9b9a94; --line: #34332f;
+    --accent: #8aa9f5; --accent-soft: #1f2a44;
+    --ok: #6fcf9b; --ok-soft: #173326; --warn: #e6b452; --warn-soft: #3a2e14;
+    --bad: #f08a80; --bad-soft: #3d1c19; --info-soft: #26272a;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #161615; --panel: #1f1f1d; --text: #ecebe6; --muted: #9b9a94; --line: #34332f;
+  --accent: #8aa9f5; --accent-soft: #1f2a44;
+  --ok: #6fcf9b; --ok-soft: #173326; --warn: #e6b452; --warn-soft: #3a2e14;
+  --bad: #f08a80; --bad-soft: #3d1c19; --info-soft: #26272a;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text);
+  font: 15px/1.7 -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif; }
+main { max-width: 1080px; margin: 0 auto; padding: 32px 16px 80px; }
+h1 { font-size: 28px; margin: 0 0 4px; }
+h2 { font-size: 21px; margin: 48px 0 12px; padding-top: 12px; border-top: 1px solid var(--line); }
+h3 { font-size: 16px; margin: 24px 0 8px; }
+p, li { margin: 6px 0; }
+.sub { color: var(--muted); margin: 0 0 20px; }
+code { font-family: var(--mono); font-size: 12.5px; background: var(--info-soft); padding: 1px 5px; border-radius: 4px; word-break: break-all; }
+pre { font-family: var(--mono); font-size: 12.5px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; overflow-x: auto; line-height: 1.55; }
+a { color: var(--accent); }
+nav.toc { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px 16px; }
+nav.toc ol { margin: 0; padding-left: 20px; columns: 2; column-gap: 32px; }
+nav.toc a { text-decoration: none; }
+@media (max-width: 640px) { nav.toc ol { columns: 1; } }
+.callout { background: var(--accent-soft); border-left: 4px solid var(--accent); border-radius: 6px; padding: 12px 16px; margin: 16px 0; }
+.callout.warn { background: var(--warn-soft); border-color: var(--warn); }
+.callout.ok { background: var(--ok-soft); border-color: var(--ok); }
+.table-wrap { overflow-x: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; margin: 12px 0; }
+table { border-collapse: collapse; width: 100%; font-size: 13.5px; }
+th, td { text-align: left; vertical-align: top; padding: 8px 10px; border-bottom: 1px solid var(--line); }
+th { background: var(--info-soft); font-weight: 600; white-space: nowrap; }
+tr:last-child td { border-bottom: 0; }
+.tag { display: inline-block; font-size: 12px; padding: 0 7px; border-radius: 10px; white-space: nowrap; }
+.t-ok { background: var(--ok-soft); color: var(--ok); }
+.t-warn { background: var(--warn-soft); color: var(--warn); }
+.t-bad { background: var(--bad-soft); color: var(--bad); }
+.t-info { background: var(--info-soft); color: var(--muted); }
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; margin: 12px 0; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }
+.card h4 { margin: 0 0 6px; font-size: 15px; }
+.flow { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 12px 0; }
+.flow .step { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; font-size: 13.5px; }
+.flow .arrow { color: var(--muted); }
+.q { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px; margin: 10px 0; }
+.q b { color: var(--accent); }
+small, .muted { color: var(--muted); }
+</style>
+</head>
+<body>
+<main>
+<h1>工作项跨项目移动：调研与设计分析</h1>
+<p class="sub">2026-12-16 · 依据：7 款主流工具的官方文档 + 本仓库 schema / 触发器 / 服务代码全量盘点 · 状态：待决策，未动代码</p>
+
+<nav class="toc"><ol>
+<li><a href="#tldr">结论速览</a></li>
+<li><a href="#scenario">目标场景</a></li>
+<li><a href="#market">别人怎么做</a></li>
+<li><a href="#lessons">从业界得到的教训</a></li>
+<li><a href="#codebase">本系统的约束（代码盘点）</a></li>
+<li><a href="#design">推荐设计</a></li>
+<li><a href="#mapping">逐项映射规则</a></li>
+<li><a href="#identity">编号与旧引用</a></li>
+<li><a href="#impl">实现要点</a></li>
+<li><a href="#phases">分期</a></li>
+<li><a href="#alts">放弃的方案</a></li>
+<li><a href="#decisions">需要你拍板的问题</a></li>
+<li><a href="#sources">资料来源</a></li>
+</ol></nav>
+
+<h2 id="tldr">1. 结论速览</h2>
+<div class="callout ok"><strong>可行，而且应该做。</strong>推荐“原地移动”：工作项 id 不变，换成目标项目的新编号，旧编号永久可解析。评论、附件、讨论、历史都挂在 id 上，会自动跟着走，详情链接 <code>/tasks/:id</code> 也不会断。</div>
+<ul>
+<li><b>第一期只移“还没进入安排”的工作项</b>，也就是待分诊、待规划、已取消，并且没有承诺、没有代码关联、未冻结。你说的“池项目讨论 → 转成修复/实现 → 移到项目组”这条链路正好都在这个范围里。代价最高的两块是承诺/容量迁移和 PR 证据迁移，这样第一期都不用碰。</li>
+<li><b>移动就是对目标项目的一次“建单”。</b>目标项目的项目管理员可以直接放进待规划，其他人移进来一律进入目标项目的待分诊，由对方接收。这和 Linear 的 Triage 做法一致，也和本系统现有的建单规则一致，不需要发明新规则。</li>
+<li><b>整棵子树一起移。</b>数据库强制父子同项目，这个不变量不放开。单独移一个子项，就要先确认“脱离父项”。</li>
+<li><b>编号：</b>新建一张 <code>issue_moves</code> 表，记录“原项目 + 原序号 → 工作项”。旧编号的搜索、跳转、提交引用都靠它解析，项目改前缀以后照样能解析。这是 Jira 用 <code>moved_issue_key</code> 实现重定向的思路，但我们只允许领域命令写这张表，避开 Jira 那种“非原生移动就断链”的坑。</li>
+<li><b>提交前列出“会丢失/会改变什么”</b>：标签、模块、里程碑、不在目标项目的人、状态映射。用户确认后，这次移动作为一条可撤销的命令执行。撤销会还原原编号，因为原序号永不复用。</li>
+<li>转换类型（需求/缺陷 → 任务）本来就能改，可以在移动对话框里一起改。Azure DevOps 也是这么做的。</li>
+</ul>
+
+<h2 id="scenario">2. 目标场景</h2>
+<div class="flow">
+<span class="step">需求池 / 缺陷池项目</span><span class="arrow">→</span>
+<span class="step">相关人讨论、补充说明与验收标准</span><span class="arrow">→</span>
+<span class="step">确定要做：类型改为任务（实现/修复）</span><span class="arrow">→</span>
+<span class="step">移动到具体项目组</span><span class="arrow">→</span>
+<span class="step">项目组完成分诊 → 安排 → 执行</span>
+</div>
+<p>这个场景有三个特点，设计要照顾到：</p>
+<ul>
+<li>移动发生在<b>安排之前</b>：没有负责人承诺，没有工时分配，也没有 PR。</li>
+<li>发起人通常是<b>池项目的管理者</b>，往往不是目标项目组的管理员，所以要有“投递给对方，由对方接收”的语义。</li>
+<li>讨论记录是交接材料的主体，<b>必须原样跟走</b>，不能留在旧单里。这一点直接排除了“复制后关闭原单”的做法。</li>
+</ul>
+<p>后续还可能有一种场景：项目组之间转交进行中的工作，比如“发现是另一个组的 bug”。这种情况已经有负责人、承诺和代码关联，复杂度高很多，放到第二期。</p>
+
+<h2 id="market">3. 别人怎么做</h2>
+<div class="table-wrap"><table>
+<tr><th>维度</th><th>Jira Cloud</th><th>Linear</th><th>GitHub</th><th>GitLab</th><th>Azure DevOps</th><th>YouTrack</th><th>Plane</th></tr>
+<tr><td>本质</td><td>原地改项目</td><td>原地改团队</td><td>转移仓库</td><td><b>复制一份并关闭原单</b></td><td>原地改项目</td><td>改 Project 字段</td><td>原地转移</td></tr>
+<tr><td>编号</td><td>新 key</td><td>新 ID</td><td>新编号</td><td>新 issue</td><td><b>ID 不变</b>（全局 ID）</td><td>新 ID</td><td>新 ID</td></tr>
+<tr><td>旧链接 / 旧编号</td><td>重定向（历史 key 表）</td><td>重定向，旧 ID 可搜</td><td>重定向</td><td>原单作为关闭记录保留，附件直链 404</td><td>—</td><td>重定向</td><td>未说明</td></tr>
+<tr><td>字段映射</td><td>向导：类型、状态、必填字段</td><td>自动就近映射，悄悄丢 label/project</td><td>label 按名称、milestone 按名称加日期匹配</td><td>同名才保留</td><td>可同时改类型，状态重置为初始值</td><td>同名同值保留，否则删，移回也找不回</td><td><b>完整映射向导</b>，可映射或忽略</td></tr>
+<tr><td>子项</td><td>子任务随父项；Epic 下的子项要单独移</td><td>未说明</td><td>未说明</td><td>未说明</td><td>留在原处，保留跨项目父子链接</td><td>未说明</td><td>留在原处，保留链接，可一并选上</td></tr>
+<tr><td>不在目标的人</td><td>不校验，原样保留（长期 bug）</td><td>—</td><td>保留，并显示“已转到你无权访问的仓库”</td><td>—</td><td>—</td><td>自己可能失去编辑权</td><td>移除</td></tr>
+<tr><td>权限</td><td>源 Move + 目标 Create</td><td>团队成员</td><td>两边都要 moderate</td><td>Planner 及以上</td><td><b>专门的“移出项目”权限</b>，Contributor 默认没有</td><td>—</td><td>源批量编辑 + 目标创建</td></tr>
+<tr><td>限制</td><td>批量上限 1000</td><td>不跨 workspace</td><td>只能是未关闭的；同一 owner</td><td>有限速；task/test 不能移</td><td>同一组织；测试类不能移</td><td>Helpdesk 项目不能互移</td><td>intake 中不能移；上限 1000</td></tr>
+</table></div>
+<p class="muted">其他：飞书项目没有找到原生移动，用的是“跨空间关联 + 同步创建”。Asana、ClickUp 用多归属，即一个任务挂在多个项目下。详见<a href="#sources">资料来源</a>。</p>
+
+<h2 id="lessons">4. 从业界得到的教训</h2>
+<div class="cards">
+<div class="card"><h4>① 原地移动胜过复制</h4>GitLab 采用复制加关闭，结果附件直链 404，内部备注暴露给目标项目的成员。其余各家都是原地改归属。</div>
+<div class="card"><h4>② 旧编号必须永久可解析</h4>各家都有“历史编号 → 当前”的表。Jira 的教训是：第三方 app 或自动化做的“移动”不写这张表，重定向就断了。所以写这张表必须是领域命令的职责。</div>
+<div class="card"><h4>③ 映射要显式，丢失要预告</h4>Linear 的自动映射体验顺，但会悄悄丢 label；YouTrack 删掉的字段值移回去也找不回来。Plane 和 Jira 的向导模式更可靠。</div>
+<div class="card"><h4>④ 子项策略必须单一、说清楚</h4>Jira 的“子任务跟着走、Epic 下的子项不跟”是社区里抱怨最多的点之一。</div>
+<div class="card"><h4>⑤ 在目标项目重新校验人</h4>Jira 保留了没有权限的经办人，这个 bug 拖了很多年。Plane 直接移除。正确做法是列出来，让用户选。</div>
+<div class="card"><h4>⑥ 两边各有权限</h4>源项目要能“移出”，目标项目要能“建单”。Azure 把“移出”单独做成一项权限，说明这是有风险的操作。</div>
+<div class="card"><h4>⑦ 外部引用要兼容</h4>提交信息、分支名、PR 标题里的旧编号不会改。Linear 也承认内联引用的显示文字不会更新。</div>
+<div class="card"><h4>⑧ 要能撤销或无损移回</h4>Linear 的撤销只恢复一部分，YouTrack 移回去会丢数据。最好做到一键撤销时，编号和字段都还原。</div>
+</div>
+
+<h2 id="codebase">5. 本系统的约束（代码盘点）</h2>
+<h3>5.1 数据库会直接拒绝“只改 project_id”</h3>
+<div class="table-wrap"><table>
+<tr><th>约束</th><th>位置</th><th>含义</th></tr>
+<tr><td><code>(tenant, project_id, team_id) → projects</code></td><td><code>packages/database/src/schema.ts:461</code></td><td><code>team_id</code> 必须同时改成目标项目的 team</td></tr>
+<tr><td><code>issues_status_fk</code></td><td><code>schema.ts:452</code></td><td><code>status_id</code> 必须换成目标项目里同阶段的状态，所以必须做状态映射</td></tr>
+<tr><td><code>issues_parent_fk</code>，同一项目，NO ACTION</td><td><code>schema.ts:445</code>，迁移 0094</td><td>整棵子树必须在<b>同一条语句</b>里一起改，否则要先断开父子关系</td></tr>
+<tr><td><code>issues_project_number_unique</code></td><td><code>schema.ts:459</code></td><td>原序号带过去会撞号，需要重新分配</td></tr>
+<tr><td>编号触发器 <code>assign_issue_number</code></td><td>迁移 0051:39-49，仅 <code>BEFORE INSERT</code></td><td>UPDATE 时不会自动分配新号，要把这段逻辑抽成可复用的函数</td></tr>
+<tr><td>排序触发器 <code>assign_issue_rank</code></td><td>迁移 0072，仅 INSERT</td><td>要显式放到目标项目的最前面</td></tr>
+<tr><td>树守卫，按项目加 advisory 锁</td><td>迁移 0094:43；<code>lockIssueTree</code> 在 <code>work.ts:2596</code></td><td>源项目和目标项目的树锁都要拿，而且按固定顺序拿，防止死锁</td></tr>
+<tr><td>处理人触发器</td><td>迁移 0075</td><td>status_id 一变，当前处理人就会按目标状态的处理角色重算</td></tr>
+<tr><td><code>module_id</code> / <code>milestone_id</code> 的外键只有 (tenant, id)</td><td><code>schema.ts:457-458</code></td><td><b>数据库不拦</b>，会静默留下跨项目引用，必须在应用层清空或映射</td></tr>
+</table></div>
+
+<h3>5.2 会自动跟着走的（挂在 issue id 上）</h3>
+<p>评论、讨论（<code>threads.resource</code> 不含项目）、附件、关注、催办、依赖（本来就允许跨项目）、状态历史、计划基线条目、审计、通知链接（<code>/tasks/${id}</code>）。读权限每次请求都按 <code>issue.projectId</code> 重新解析，没有缓存（<code>work.ts:1925</code>），所以移动后马上生效。</p>
+
+<h3>5.3 会变成“陈旧”的</h3>
+<div class="table-wrap"><table>
+<tr><th>对象</th><th>移动后的表现</th><th>处理</th></tr>
+<tr><td>旧编号 <code>SRC-12</code></td><td>搜索和项目前缀别名都解析不到，因为 <code>project_key_aliases</code> 只到项目一级（<code>work.ts:1913</code>）</td><td>新增 <code>issue_moves</code>，见第 8 节</td></tr>
+<tr><td>PR / 提交关联</td><td>按“连接所属项目 + 编号”匹配（<code>code-webhooks.ts:446</code>）；<code>code_pull_links.connection_id</code> 不可修改；刷新时项目不一致就报 <code>CODE_CONNECTION_CHANGED</code>（<code>code-review.ts:827</code>）</td><td>第一期：有代码关联就不允许移动</td></tr>
+<tr><td>承诺、分配、待批提案</td><td>提案批准时会校验项目（<code>work.ts:~4250</code>），会安全失效</td><td>第一期：有活跃承诺就不允许移动</td></tr>
+<tr><td>状态历史里的旧 status_id</td><td>时间线用目标项目的流程去查名字，查不到（<code>work.ts:3777</code>）</td><td>时间线改成按 status_id 联表 <code>project_statuses</code> 取名字，不再依赖当前项目的流程</td></tr>
+<tr><td>固定工作项视图</td><td>下次保存时报 <code>VIEW_FIXED_ISSUE_OUTSIDE_SOURCE</code>（<code>views.ts:231</code>）</td><td>保存时自动剔除已移出的工作项并提示，不再报错</td></tr>
+<tr><td>排队中的自动化事件</td><td>处理时按 issue 的当前项目匹配规则（<code>automations.ts:467</code>），会套上目标项目的规则</td><td>事件里带上发生时的 projectId，处理时不一致就跳过</td></tr>
+<tr><td>Agent 会话范围、管理待办</td><td>报 <code>assistant_scope_mismatch</code> / <code>DECISION_SOURCE_UNAVAILABLE</code></td><td>属于安全失败，可以接受，界面上给出明确提示即可</td></tr>
+<tr><td>分诊输入 <code>work_intakes</code></td><td>仍然指向原项目</td><td>保留，作为来源记录</td></tr>
+<tr><td>已发出的通知文本</td><td>文本里写死了旧编号</td><td>可以接受，旧编号点开仍会跳到当前工作项</td></tr>
+</table></div>
+
+<h3>5.4 领域规则（CONTEXT.md / ADR）里的相关条款</h3>
+<ul>
+<li>子项：“父子在同一项目内，最多三层”。<b>保持不变</b>，所以整棵子树一起移。</li>
+<li>冻结：除评论、关注、催办、复制外，其他修改一律拒绝。移动自然也要拒绝，子树里只要有冻结项就拒绝。</li>
+<li>工作项适用流程：“调整方案不自动改写既有工作项”。现有的 <code>migrateIssueWorkflow</code>（<code>work.ts:1991</code>）只在“未开始、未分派、无安排历史”时才允许重新采用流程，和第一期的范围<b>完全吻合</b>。</li>
+<li>建单：成员建的单进入待分诊；项目管理员可以直接放进待规划。移动沿用这条规则。</li>
+<li>处理人范围、协作人：都必须是目标项目的成员，并且符合目标项目的资格要求。</li>
+<li>标签库不跨项目共享（ADR 0004）。</li>
+<li>文档里<b>目前没有任何关于移动的规则</b>，需要补一个“移动”词条，并写一条 ADR。</li>
+</ul>
+
+<h2 id="design">6. 推荐设计</h2>
+<h3>6.1 一句话定义（建议写进 CONTEXT.md）</h3>
+<div class="callout"><b>移动</b>：把一个工作项连同它的全部子项改归另一个项目。它保留身份、讨论、附件与历史，取得目标项目的新编号，旧编号仍然能找到它。对目标项目来说，这相当于一次建单：目标项目的项目管理员可以直接放进待规划，其他人移进来的进入待分诊。移动不改变负责人与承诺。已有安排或代码证据的工作项暂时不能移动。<br><small>Avoid：复制后关闭原单、移动即分派、跨项目父子</small></div>
+
+<h3>6.2 前置条件（第一期）</h3>
+<div class="table-wrap"><table>
+<tr><th>条件</th><th>原因</th></tr>
+<tr><td>工作项及其所有子孙都处在 <b>待分诊 / 待规划 / 已取消</b> 阶段；“已完成”可以作为备选，见第 12 节</td><td>避开承诺、容量、门禁和交付物迁移；同时满足 <code>migrateIssueWorkflow</code> 的前提</td></tr>
+<tr><td>没有活跃承诺、分配、待批提案</td><td>这些绑定了原项目的容量和审批</td></tr>
+<tr><td>没有 PR 关联、提交引用</td><td>代码关联绑定原项目的连接，而且连接不可修改</td></tr>
+<tr><td>子树里没有冻结项</td><td>领域规则</td></tr>
+<tr><td>源项目和目标项目都未归档，并且同属一个企业</td><td>现有写入规则</td></tr>
+<tr><td>目标项目不是源项目，不是同一个项目</td><td>避免无意义操作</td></tr>
+</table></div>
+<p>不满足的条件<b>一次全部列出来</b>，每条都附上相关工作项和下一步操作。这与现有“阻塞原因（流转）”的做法一致。</p>
+
+<h3>6.3 权限</h3>
+<ul>
+<li><b>源项目</b>：需要项目管理员。移动会让源项目成员失去读取权，相当于“移出”，这和 Azure 单独设一项权限的思路相同。<span class="tag t-warn">待定</span> 是否允许工作项创建人在待分诊阶段自己移走？见第 12 节。</li>
+<li><b>目标项目</b>：能在目标项目建单的人，也就是有效成员。是不是目标项目的项目管理员，决定移进去之后落在哪个阶段（6.4）。</li>
+<li>Agent：以命令 <code>work.move_issue_to_project</code> 暴露，风险级别为 <code>confirm</code>。会话范围必须同时覆盖两个项目，或者按“写入目标仍须满足目标自身授权”分别校验。</li>
+</ul>
+
+<h3>6.4 移进来落在哪个阶段</h3>
+<div class="table-wrap"><table>
+<tr><th>原阶段</th><th>操作者是目标项目的项目管理员</th><th>其他人</th></tr>
+<tr><td>待分诊</td><td>待分诊（可选：直接完成分诊，进入待规划）</td><td>待分诊</td></tr>
+<tr><td>待规划</td><td>待规划</td><td>待分诊</td></tr>
+<tr><td>已取消</td><td>已取消，保留终止原因</td><td>已取消</td></tr>
+</table></div>
+<p>如果目标项目不经过待分诊，就按现有建单规则进入待规划。状态的默认规则是“目标阶段的第一个启用状态”，对话框里可以改成同阶段的其他状态。</p>
+
+<h3>6.5 交互（一个对话框，三步）</h3>
+<ol>
+<li><b>选目标项目</b>：只列出可以建单、且未归档的项目。按项目树分组，常用的放在前面。</li>
+<li><b>核对变化</b>：服务端先做一次“预检”，不写库，返回以下内容：
+  <ul><li>新编号预览（<code>BUG-37 → PAY-128</code>），以及随行的子项数量；</li>
+  <li>状态映射，可以改；</li>
+  <li>类型：可以顺手把需求/缺陷改成任务；目标项目停用了该类型时<b>必须改</b>；</li>
+  <li><b>会丢失</b>：不在目标标签库的标签、模块、里程碑；</li>
+  <li><b>人员</b>：不是目标成员、或者不符合目标处理人范围的角色人员和协作人。默认“从这些角色上移除”，也可以返回去先把人加进项目；</li>
+  <li><b>可见性</b>：“以下 N 位关注者将无法再看到它”。</li></ul></li>
+<li><b>确认</b>：执行，然后给出“撤销”入口，以及跳转到新位置的链接。</li>
+</ol>
+<p>预检结果带一个 <code>previewHash</code>。确认时服务端会重新计算，结果不一致就要求重新核对。这和现有排期提案的 <code>contentHash</code> 机制一样，防止核对完之后数据被别人改了。</p>
+
+<h2 id="mapping">7. 逐项映射规则</h2>
+<div class="table-wrap"><table>
+<tr><th>字段</th><th>规则</th><th>处理</th></tr>
+<tr><td>id、标题、说明、验收、估算、优先级、严重程度、目标日期</td><td>原样保留（优先级是固定的五档，只有显示名不同）</td><td><span class="tag t-ok">保留</span></td></tr>
+<tr><td>评论、讨论、附件、关注、依赖、状态历史</td><td>挂在 id 上，自动跟着走</td><td><span class="tag t-ok">保留</span></td></tr>
+<tr><td>project_id / team_id</td><td>目标项目</td><td><span class="tag t-info">改写</span></td></tr>
+<tr><td>number / key</td><td>目标项目分配新号；原号写入 <code>issue_moves</code></td><td><span class="tag t-info">改写</span></td></tr>
+<tr><td>status / status_id</td><td>见 6.4，同一阶段内映射</td><td><span class="tag t-info">映射</span></td></tr>
+<tr><td>kind 类型</td><td>保留；目标项目停用了这个类型就必须选新类型；可以主动改</td><td><span class="tag t-info">映射</span></td></tr>
+<tr><td>labels 标签</td><td>与目标标签库同名（不区分大小写）且未归档的保留；目标项目允许自由标签时全部保留（沿用 copyIssue 的 <code>usableLabel</code>）；其余丢弃，并列在预检里</td><td><span class="tag t-warn">部分丢弃</span></td></tr>
+<tr><td>module 模块</td><td>默认清空，可以在对话框里选目标项目的模块</td><td><span class="tag t-warn">清空/重选</span></td></tr>
+<tr><td>milestone 里程碑</td><td>同上</td><td><span class="tag t-warn">清空/重选</span></td></tr>
+<tr><td>角色人员（创建人以外）、协作人</td><td>是目标成员且符合处理人范围的保留，其余移除。第一期一般还没有负责人</td><td><span class="tag t-warn">按资格</span></td></tr>
+<tr><td>创建人</td><td>历史事实，保留，不做校验</td><td><span class="tag t-ok">保留</span></td></tr>
+<tr><td>workflow（流程方案和版本）</td><td>按目标项目当前方案重新确定。第一期满足 migrateIssueWorkflow 的前提</td><td><span class="tag t-info">重取</span></td></tr>
+<tr><td>rank 排序</td><td>放到目标项目最前面（min − 1024）</td><td><span class="tag t-info">改写</span></td></tr>
+<tr><td>parent</td><td>随行的子项保留父子关系。根工作项原本有父项时，脱离父项（需确认）</td><td><span class="tag t-warn">见 6.6</span></td></tr>
+<tr><td>blocked_reason 等说明性文本</td><td>保留</td><td><span class="tag t-ok">保留</span></td></tr>
+</table></div>
+<h3 id="tree">6.6 子树规则</h3>
+<ul>
+<li>移动 X，就移动 X 和它的<b>全部子孙</b>（最多三层），包括已取消的子项。它们是一个整体，部分留下会造成跨项目父子，数据库不允许。</li>
+<li>X 本身有父项 P，并且 P 留在原项目：X 脱离 P。脱离会记一条 <code>issue.parent_set</code> 历史，P 的“已结束/总数”随之变化。对话框里要明确提示“将脱离父项 P”。</li>
+<li>子树里任意一项不满足前置条件，整体都拒绝，并列出是哪一项。</li>
+<li>不支持跨项目父子。Azure 和 Plane 支持，但那会破坏“父子同项目”的不变量，进度汇总、门禁“子项全部结束”、权限可见性都会变复杂，收益不大。</li>
+</ul>
+
+<h2 id="identity">8. 编号与旧引用</h2>
+<p>新表记录“从哪个项目的哪个序号移走”。<b>不记 key 文本，记项目 id 加序号</b>，这样两边项目改前缀以后照样能解析：</p>
+<pre>issue_moves(
+  id, tenant_id, issue_id,
+  from_project_id, from_number,      -- 唯一：(tenant, from_project_id, from_number)
+  to_project_id,   to_number,
+  moved_by, moved_at, command_id
+)</pre>
+<p>解析旧编号 <code>SRC-12</code> 的步骤：</p>
+<ol>
+<li>用前缀找到项目：先查当前前缀，再查 <code>project_key_aliases</code>。</li>
+<li>在这个项目里找 number = 12 的工作项，找到就是它。</li>
+<li>找不到就查 <code>issue_moves</code>（项目, 12），拿到 issue_id，指向它的当前位置。移动多次也只需一次查询，因为直接存的是 issue_id。</li>
+</ol>
+<p>为什么不会误指：原项目的 <code>next_issue_number</code> 只增不减，原序号永远不会再分配给别的工作项。</p>
+<p>需要接入解析的地方有三处：</p>
+<ul>
+<li>工作项搜索（<code>work.ts:1913</code>）；</li>
+<li>按编号打开、跳转，以及 Agent 工具接收编号作为参数的地方；</li>
+<li><b>代码引用匹配</b> <code>issuesForKeys</code>（<code>code-webhooks.ts:446</code>）。这一处要谨慎：旧仓库里写着旧编号的新提交，解析到的工作项已经属于另一个项目了。第一期<b>不接</b>，因为第一期移动的都是没有代码的工作项。第二期的规则是：目标项目也连接了同一个仓库时才建立关联，否则记为“编号已移走，未关联”，在仓库视图里提示。</li>
+</ul>
+<p>这张表还可以给时间线用：“2026-12-16 张三 将此项从 缺陷池（BUG-37）移至 支付组（PAY-128）”。</p>
+
+<h2 id="impl">9. 实现要点</h2>
+<h3>9.1 一次移动的事务顺序</h3>
+<pre>1. 按 id 排序获取源、目标两个项目的 issue_tree advisory 锁（固定顺序，防死锁）
+2. lockIssue 锁住子树所有行；requireWritableProject(源, manager) / 目标的建单资格
+3. 重新计算预检，previewHash 不一致 → 409 MOVE_PREVIEW_STALE
+4. UPDATE projects SET next_issue_number += n（目标）RETURNING → 分配 n 个新号
+5. 单条 UPDATE issues ... FROM (VALUES ...) 一次性改写整棵子树：
+     project_id, team_id, number, key, status_id, status, rank, labels,
+     module_id, milestone_id, 各角色, collaborator_ids, workflow, kind, parent_id(根)
+   —— 只有一条语句，issues_parent_fk 在语句末尾检查时才能通过
+6. INSERT issue_moves（每一项一行）；recordStatusChange（附注“移入 PAY”）
+7. 审计 issue.project_moved；计划变更；领域事件 work.issue_moved（带 from/to）
+8. 通知：关注者（仍有权限的）+ 目标项目待分诊的处理人；requestManagementScan(源, 目标)</pre>
+<p>建议把编号分配抽成 SQL 函数 <code>allocate_issue_numbers(tenant, project, n)</code>，插入触发器和移动共用。</p>
+
+<h3>9.2 撤销</h3>
+<p>撤销数据存原项目、原序号、原状态、原父项、原标签、模块、里程碑、原角色、原 rowVersion。撤销时把原序号<b>写回去</b>：唯一约束允许，因为原号一直空着。这样撤销后编号 <code>BUG-37</code> 完全复原，目标项目里的号作废，同样记进 <code>issue_moves</code>。如果移动之后工作项被改过（rowVersion 不一致），就沿用 <code>staleUndo</code> 拒绝撤销，引导用户“再移回去”。</p>
+
+<h3>9.3 命名</h3>
+<ul>
+<li>命令叫 <code>work.move_issue_to_project</code>，审计叫 <code>issue.project_moved</code>，事件叫 <code>work.issue_moved</code>。</li>
+<li>已经存在 <code>work.move_issue_status</code>（<code>work-commands.ts:567</code>），名字里必须带上 <code>project</code>，否则自动化按事件类型前缀匹配时会误触发。</li>
+<li>界面用词：“移动到项目…”。不叫“转移”，避免和处理角色之间的“移交”混淆。</li>
+</ul>
+
+<h3>9.4 需要顺带修的地方</h3>
+<ul>
+<li>时间线和流动指标里的状态名，改成按 status_id 取，不依赖当前项目的流程。</li>
+<li>固定视图保存时，剔除已移出的工作项，不再报错。</li>
+<li>自动化事件带上发生时的 projectId，处理时项目不一致就跳过。</li>
+<li>前端：移动成功后调用 <code>invalidateWorkData</code>，并让源和目标两个项目的 <code>proposals</code>、<code>issue-parent-candidates</code> 查询失效。详情页的面包屑、成员、流程都跟随新的 projectId。</li>
+<li>详情页在“刚从你无权访问的项目移入/移出”时，给出明确提示，不要直接显示 403。参考 GitHub 的横幅。</li>
+</ul>
+
+<h3>9.5 测试重点</h3>
+<ul>
+<li>集成测试：三层子树整体移动；只移子项时脱离父项；目标项目没有对应阶段的状态；目标项目停用了某个类型；标签库或自由标签的各种组合；非成员角色被移除；冻结项被拒；有承诺或有 PR 时被拒；previewHash 过期。</li>
+<li>并发：两个人同时把同一棵树移到不同项目；移动的同时有人在目标项目调整父子关系（用锁顺序保证不会死锁）。</li>
+<li>编号：旧编号可以搜到；两边项目都改过前缀后仍可解析；多次移动；撤销后编号复原。</li>
+<li>权限：源项目成员在移动后失去读权限；目标项目非管理员移进来的落在待分诊。</li>
+<li>Agent：命令要求确认；会话范围不覆盖目标项目时被拒。</li>
+</ul>
+
+<h2 id="phases">10. 分期</h2>
+<div class="table-wrap"><table>
+<tr><th>期</th><th>范围</th><th>主要工作量</th></tr>
+<tr><td><b>一期</b></td><td>单个工作项（含子树）移动；仅限未安排、无代码关联的；预检对话框；撤销；旧编号解析（搜索和跳转）；Agent 命令；CONTEXT 词条和 ADR</td><td>迁移（<code>issue_moves</code> 和编号函数）、领域命令、预检接口、对话框、时间线和视图修补、集成测试。<b>覆盖池项目流转的全部需求</b></td></tr>
+<tr><td>二期</td><td>批量移动（表格里多选，一份共同的映射，逐项事务，单次上限例如 100）；目标项目“移入”作为自动化触发条件</td><td>批量预检要合并展示；部分失败时逐项汇报</td></tr>
+<tr><td>三期</td><td>移动进行中的工作：已有负责人和承诺的，负责人是目标成员时承诺跟着走，否则先撤销承诺；处理代码关联（按仓库是否同时连接到目标项目，重新关联；编号匹配接入 <code>issue_moves</code>）</td><td>承诺和容量的语义、PR 证据的迁移，这两块最重，需要单独设计</td></tr>
+</table></div>
+
+<h2 id="alts">11. 放弃的方案</h2>
+<div class="table-wrap"><table>
+<tr><th>方案</th><th>谁在用</th><th>为什么不选</th></tr>
+<tr><td>复制到目标项目，原单以“被替代”终止，两单互相关联</td><td>GitLab；Jira 服务台转研发时“创建关联工作项”</td><td>讨论被分成两半，而讨论正是交接材料；两份记录长期并存，统计和搜索都会重复。不过它实现成本最低，可以作为临时过渡：现在就能用“复制 + 关联 + 终止”拼出来</td></tr>
+<tr><td>跨空间关联加字段同步</td><td>飞书项目</td><td>两个对象需要长期同步，规则复杂，和“工作项是唯一事实”的定位冲突</td></tr>
+<tr><td>多归属：一个工作项同时挂在多个项目下</td><td>Asana、ClickUp</td><td>阶段、门禁、权限、处理人范围都以“一个项目”为前提；ClickUp 用户自己也抱怨多归属时状态没法分别设置</td></tr>
+<tr><td>池不建成项目，而是用项目树加跨项目视图</td><td>—</td><td>工作项在哪个项目，就决定谁能看、谁来分诊。仅靠视图，无法实现“讨论完交给另一组”</td></tr>
+<tr><td>允许跨项目父子（子项留在原处）</td><td>Azure、Plane</td><td>会破坏“父子同项目”的不变量，进度汇总、子项门禁、可见性都要重做</td></tr>
+</table></div>
+
+<h2 id="decisions">12. 需要你拍板的问题</h2>
+<div class="q"><b>Q1 源项目谁能移出？</b> 推荐：源项目的项目管理员。备选：再加上“创建人可以移走自己建的、还在待分诊的单”，用于建错项目时自行纠正。</div>
+<div class="q"><b>Q2 已完成的工作项能不能移？</b> 推荐：一期不能。已完成的工作项可能带有承诺历史和交付证据，而且移动已完成的单通常只是“归档整理”的需求。已取消的可以移。</div>
+<div class="q"><b>Q3 不是目标项目管理员的人移进来，是否一律进待分诊？</b> 推荐：是，符合建单规则，也让目标组有接收的环节。备选：池项目管理员移出时直接进待规划，代价是目标组被动接单。</div>
+<div class="q"><b>Q4 人员不在目标项目时，默认怎么处理？</b> 推荐：默认从角色和协作人中移除，并在对话框里列出。备选：阻止移动，要求先把人加进目标项目。</div>
+<div class="q"><b>Q5 一期就做批量吗？</b> 推荐：一期只做单个工作项（含子树），二期做批量。如果池项目每周要分发几十条，可以把批量提前。</div>
+<div class="q"><b>Q6 移动时是否允许顺手改类型？</b> 推荐：允许。“转成修复/实现”和移动在业务上往往是同一个动作。</div>
+
+<h2 id="sources">13. 资料来源</h2>
+<ul>
+<li>Jira：<a href="https://confluence.atlassian.com/jirasoftwarecloud/moving-an-issue-1442910571.html">Moving an issue</a> · <a href="https://support.atlassian.com/jira-software-cloud/docs/edit-multiple-issues-at-the-same-time/">Bulk edit / move</a> · <a href="https://support.atlassian.com/jira/kb/moved-issues-no-longer-redirect-from-previous-issue-key-or-url-in-jira/">旧 key 重定向失效 KB</a> · <a href="https://jira.atlassian.com/browse/CLOUD-11826">CLOUD-11826</a> · <a href="https://jira.atlassian.com/browse/JRACLOUD-39112">JRACLOUD-39112（经办人不校验）</a> · <a href="https://jira.atlassian.com/browse/JRACLOUD-76867">JRACLOUD-76867（字段被清空）</a></li>
+<li>Linear：<a href="https://linear.app/docs/creating-issues">Editing issues（Move to team）</a> · <a href="https://linear.app/docs/triage">Triage</a> · <a href="https://linear.app/docs/github">GitHub 集成</a></li>
+<li>GitHub：<a href="https://docs.github.com/en/issues/tracking-your-work-with-issues/administering-issues/transferring-an-issue-to-another-repository">Transferring an issue</a></li>
+<li>GitLab：<a href="https://docs.gitlab.com/user/project/issues/managing_issues/">Managing issues（Move）</a> · <a href="https://docs.gitlab.com/api/issues/">Issues API</a></li>
+<li>Azure DevOps：<a href="https://learn.microsoft.com/en-us/azure/devops/boards/backlogs/move-change-type">Move work items, change type</a></li>
+<li>YouTrack：<a href="https://www.jetbrains.com/help/youtrack/cloud/update-field-values.html">Update Field Values（移动项目）</a></li>
+<li>Plane：<a href="https://docs.plane.so/core-concepts/issues/bulk-ops">Bulk operations（Transfer）</a></li>
+<li>飞书项目：<a href="https://www.feishu.cn/content/11yshlaj">跨空间关联指南</a></li>
+<li>Asana：<a href="https://help.asana.com/s/article/multi-home-tasks-to-avoid-information-silos">Multi-homing</a> · ClickUp：<a href="https://help.clickup.com/hc/en-us/articles/6309958824727-Tasks-in-Multiple-Lists">Tasks in Multiple Lists</a></li>
+</ul>
+<p class="muted">没有找到一手资料的点：Linear 和 GitHub 的子 issue 在移动时怎么处理；Jira Smart Commit 在移动后的表现；飞书项目是否有原生的移动功能。这些不影响本文的推荐。</p>
+</main>
+</body>
+</html>

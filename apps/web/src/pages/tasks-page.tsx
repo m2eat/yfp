@@ -55,7 +55,7 @@ import { IssueActivityLog } from "@/components/issue-activity";
 import { formatStay, IssueStageBar } from "@/components/issue-stage-bar";
 import { IssueDeliverables } from "@/components/issue-deliverables";
 import { TransitionBlockersDialog } from "@/components/transition-blockers";
-import { CopyDialog, FreezeDialog, FrozenBanner, NudgeButton, WatchButton } from "@/components/issue-lifecycle";
+import { CopyDialog, FreezeDialog, FrozenBanner, MoveDialog, NudgeButton, WatchButton } from "@/components/issue-lifecycle";
 
 
 type IssueFormValues = {
@@ -791,7 +791,7 @@ async function copyText(text: string, done: string) {
 /**
  * The header of a work item: number, status, how long it has stayed in its stage, last update, watching, nudging the
  * handler, copy link or number, previous and next in the list it was opened from, and a "···" menu for rare steps:
- * terminating, freezing and copying.
+ * terminating, freezing, copying and moving to another project.
  */
 function DetailHeader({ item, timeline, canEdit, canMove, canManage, fromList, onSaved, children }: {
   item: WorkItem; timeline: IssueTimelineView | undefined; canEdit: boolean; canMove: boolean;
@@ -810,7 +810,7 @@ function DetailHeader({ item, timeline, canEdit, canMove, canManage, fromList, o
   const next = index >= 0 ? panel.loadedItems[index + 1] : undefined;
   const frozen = Boolean(item.frozen);
   const cancels = canMove && !frozen ? nextSteps(item, transitions.data).options.filter(option => option.action === "cancel" && option.available) : [];
-  const [dialog, setDialog] = useState<"freeze" | "copy" | null>(null);
+  const [dialog, setDialog] = useState<"freeze" | "copy" | "move" | null>(null);
   const canFreeze = canManage && canMove && !frozen;
   const stay = timeline?.issueId === item.id && timeline.current.stage === item.status ? timeline.current.seconds : undefined;
   return <header className="work-detail-top">
@@ -831,6 +831,7 @@ function DetailHeader({ item, timeline, canEdit, canMove, canManage, fromList, o
       <Button aria-label="复制编号" icon={<IconCopy />} onClick={() => void copyText(item.key, `已复制编号 ${item.key}`)} size="small" theme="borderless" title="复制编号" />
       {canMove ? <Dropdown clickToHide position="bottomRight" trigger="click" render={<Dropdown.Menu>
         <Dropdown.Item onClick={() => setDialog("copy")}>复制工作项</Dropdown.Item>
+        {canManage ? <Dropdown.Item onClick={() => setDialog("move")}>移动到其他项目…</Dropdown.Item> : null}
         {canFreeze ? <Dropdown.Item onClick={() => setDialog("freeze")}>冻结</Dropdown.Item> : null}
         {cancels.length ? <Dropdown.Divider /> : null}
         {/* Terminating asks for the reason in its own form, which is the confirmation. */}
@@ -841,6 +842,7 @@ function DetailHeader({ item, timeline, canEdit, canMove, canManage, fromList, o
     {moves.reasonDialog}
     {dialog === "freeze" ? <FreezeDialog item={item} onClose={() => setDialog(null)} onSaved={onSaved} /> : null}
     {dialog === "copy" ? <CopyDialog item={item} onClose={() => setDialog(null)} /> : null}
+    {dialog === "move" ? <MoveDialog item={item} onClose={() => setDialog(null)} onMoved={onSaved} /> : null}
     <FrozenBanner canManage={canManage && canMove} item={item} onSaved={onSaved} />
     {item.parent ? <p className="work-detail-surface__parent">父项：<Button onClick={() => panel.openDetail(item.parent!.id)} size="small" theme="borderless"><IssueKey value={item.parent.key} />{item.parent.title}</Button></p> : null}
     <InlineTitle canEdit={canEdit} item={item} onSaved={onSaved} />

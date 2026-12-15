@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { issueKindSchema, type IssueKind } from './issue-kinds.js';
+import type { AppointedIssueRole } from './issue-roles.js';
 
 /** Why work was terminated (entered the cancelled stage). `other` needs a few words of explanation. */
 export const issueCancelReasons = ['duplicate', 'wont_do', 'cannot_reproduce', 'superseded', 'other'] as const;
@@ -31,6 +33,65 @@ export const issueCopyInputSchema = z.object({
 }).strict();
 export type IssueCopyInput = z.input<typeof issueCopyInputSchema>;
 export type IssueCopyResult = { sourceId: string; issueId: string; key: string; title: string; childCount: number };
+
+/**
+ * Moving a work item, with every item under it, to another project of the organization. The choices: the status it lands
+ * on (default: the same-named status of the stage it lands in, else that stage's first), a new type for the item itself
+ * (needed where the target has switched its type off), and the target's module and milestone for it.
+ */
+export const issueMoveOptionsSchema = z.object({
+  targetProjectId: z.uuid(),
+  statusId: z.uuid().optional(),
+  kind: issueKindSchema.optional(),
+  moduleId: z.uuid().nullable().default(null),
+  milestoneId: z.uuid().nullable().default(null),
+}).strict();
+export type IssueMoveOptions = z.input<typeof issueMoveOptionsSchema>;
+/** A move as previewed: the item's version and the preview's hash, so nothing checked has changed since. */
+export const issueMoveInputSchema = issueMoveOptionsSchema.extend({
+  version: z.number().int().positive(),
+  previewHash: z.string().regex(/^[a-f0-9]{64}$/),
+}).strict();
+export type IssueMoveInput = z.input<typeof issueMoveInputSchema>;
+/** Why one of the items cannot be moved now, and what to do about it. */
+export type IssueMoveBlocker = { issueId: string; key: string; title: string; code: string; message: string };
+/** A person taken off a role or the collaborators of a moved item: they may not hold it in the target. */
+export type IssueMoveRemoval = { issueId: string; key: string; personId: string; name: string; role: AppointedIssueRole | 'collaborator'; reason: string };
+export type IssueMoveItemView = {
+  issueId: string; key: string; title: string; depth: number;
+  fromStage: string; fromStatusName: string; toStage: string; toStatusId: string; toStatusName: string;
+};
+export type IssueMovePreview = {
+  issueId: string; version: number;
+  source: { id: string; name: string; key: string };
+  target: { id: string; name: string; key: string; manager: boolean };
+  /** Everything that stops the move, all at once; the move is possible when empty. */
+  blockers: IssueMoveBlocker[];
+  /** The item itself first, then the items under it, level by level. */
+  items: IssueMoveItemView[];
+  /** The key the item is expected to get; the actual number is given out when it moves. */
+  expectedKey: string;
+  /** The parent the item leaves behind: parents and children stay in one project. */
+  detachFrom: { id: string; key: string; title: string } | null;
+  kind: { current: IssueKind; next: IssueKind; enabled: IssueKind[] };
+  /** The target's statuses the items may land on, for choosing the item's own. */
+  statusOptions: Array<{ id: string; name: string; stage: string }>;
+  modules: Array<{ id: string; name: string }>;
+  milestones: Array<{ id: string; name: string }>;
+  dropped: {
+    labels: Array<{ issueId: string; key: string; labels: string[] }>;
+    modules: Array<{ issueId: string; key: string; name: string }>;
+    milestones: Array<{ issueId: string; key: string; name: string }>;
+  };
+  removedPeople: IssueMoveRemoval[];
+  /** Watchers who may read the work now but not in the target. */
+  losingAccess: Array<{ personId: string; name: string }>;
+  previewHash: string;
+};
+export type IssueMoveResult = {
+  issueId: string; key: string; previousKey: string; movedCount: number;
+  source: { id: string; name: string }; target: { id: string; name: string };
+};
 
 /** The roles on a work item whose holder watches it without asking, in the order they are shown. */
 export const issueWatchRoles = ['creator', 'assignee', 'reviewer', 'tester', 'acceptor', 'releaser', 'handler', 'collaborator'] as const;

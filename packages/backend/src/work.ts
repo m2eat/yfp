@@ -246,6 +246,13 @@ import {
   type ProjectRoleUpdateInput,
   issueCancelReasonLabels,
   issueCopyInputSchema,
+  issueMoveInputSchema,
+  issueMoveOptionsSchema,
+  stableJson,
+  type IssueMoveInput,
+  type IssueMoveOptions,
+  type IssueMovePreview,
+  type IssueMoveResult,
   issueFreezeInputSchema,
   issueNudgeInputSchema,
   issueUnfreezeInputSchema,
@@ -274,6 +281,9 @@ import {
   issueStatusChanges,
   issueNudges,
   issueWatchers,
+  issueMoves,
+  codeCommitRefs,
+  codePullLinks,
   issueFeatureHistories,
   issueFeatureHistoryLinks,
   issues,
@@ -304,6 +314,7 @@ import {
   type Runtime,
 } from '@yfp/database';
 import { and, asc, desc, eq, ilike, inArray, lt, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
+import type { z } from 'zod';
 import { DomainError } from './errors.js';
 import { recordDomainEvent } from './domain-events.js';
 import { advanceAuthorizationVersion } from './grants.js';
@@ -372,6 +383,15 @@ type Executor = Runtime['db'] | Transaction;
 type ProjectRecord = typeof projects.$inferSelect;
 type IssueRecord = typeof issues.$inferSelect;
 type ProjectStatusRecord = typeof projectStatuses.$inferSelect;
+
+/** One item as a move writes it: number, stage and status, labels, module, milestone, type, people, workflow. */
+type IssueRewrite = Pick<IssueRecord, 'id' | 'number' | 'status' | 'statusId' | 'rank' | 'labels' | 'moduleId' | 'milestoneId' | 'kind' | 'severity'
+  | 'reviewerId' | 'testerId' | 'acceptorId' | 'releaserId' | 'collaboratorIds' | 'workflow'>;
+type MovePlanRow = {
+  issue: IssueRecord; depth: number; toStage: IssueStatus; toStatusId: string; toStatusName: string;
+  labels: string[]; addedLabels: string[]; moduleId: string | null; milestoneId: string | null; kind: IssueKind;
+  roles: Pick<IssueRecord, 'reviewerId' | 'testerId' | 'acceptorId' | 'releaserId'>; collaboratorIds: string[];
+};
 type NotificationReader = {
   enqueueEvent(tx: Transaction, input: NotificationEventInput): Promise<void>;
   listNotifications(actor: Actor): Promise<NotificationView[]>;
@@ -1910,7 +1930,10 @@ export class WorkService {
     );
   }
 
-  /** Title, body or key (`PAY-12`, also under earlier project prefixes). */
+  /**
+   * Title, body or key (`PAY-12`, also under earlier project prefixes), and the keys a moved item had in the projects it
+   * left, under those projects' prefixes now and before.
+   */
   private issueSearch(search: string) {
     const pattern = `%${this.escapeLike(search)}%`;
     return or(
@@ -1919,6 +1942,11 @@ export class WorkService {
       ilike(issues.key, pattern),
       sql`exists (select 1 from project_key_aliases alias where alias.tenant_id = ${issues.tenantId}
         and alias.project_id = ${issues.projectId} and (alias.key || '-' || ${issues.number}) ilike ${pattern})`,
+      sql`exists (select 1 from issue_moves moved where moved.tenant_id = ${issues.tenantId} and moved.issue_id = ${issues.id} and (
+        exists (select 1 from projects left_project where left_project.tenant_id = moved.tenant_id and left_project.id = moved.from_project_id
+          and (left_project.key || '-' || moved.from_number) ilike ${pattern})
+        or exists (select 1 from project_key_aliases alias where alias.tenant_id = moved.tenant_id and alias.project_id = moved.from_project_id
+          and (alias.key || '-' || moved.from_number) ilike ${pattern})))`,
     );
   }
 
@@ -2901,6 +2929,329 @@ export class WorkService {
     return copied;
   }
 
+  /**
+   * What moving the issue, with every item under it, to another project would do and what stops it; changes nothing.
+   * Who may ask is who may move: a manager of the issue's project who may create work in the target.
+   */
+  async previewIssueMove(actor: Actor, issueId: string, options: IssueMoveOptions): Promise<IssueMovePreview> {
+    const parsed = issueMoveOptionsSchema.parse(options);
+    return tenantTransaction(this.runtime, actor, 'work', 'work.preview_issue_move', async tx => (await this.planIssueMove(tx, actor, issueId, parsed)).preview);
+  }
+
+  /**
+   * Moves the issue and every item under it to another project, as previewed: they keep who they are, their discussion,
+   * attachments and history, take the target's numbers (or, coming back to a project they left, their numbers there), and
+   * their old numbers keep finding them. For the target it is
+   * like creating work there: a manager of it keeps the stage, anyone else's lands in triage. Only work not yet arranged
+   * moves for now (triage, backlog or cancelled; no assignee, arrangement or linked code).
+   */
+  async moveIssue(actor: Actor, issueId: string, input: IssueMoveInput, via: StatusChangeVia = 'ui'): Promise<{ result: IssueMoveResult; issue: IssueView }> {
+    const parsed = issueMoveInputSchema.parse(input);
+    const moved = await tenantTransaction(this.runtime, actor, 'work', 'work.move_issue_to_project', async tx => {
+      const [located] = await tx.select({ projectId: issues.projectId }).from(issues).where(and(eq(issues.tenantId, actor.tenantId), eq(issues.id, issueId)));
+      if (!located) throw new DomainError(404, 'ISSUE_NOT_FOUND', '工作项不存在');
+      // Both projects' tree locks, in one order, before any row lock (see lockIssueTree).
+      for (const projectId of [...new Set([located.projectId, parsed.targetProjectId])].sort()) await this.lockIssueTree(tx, actor.tenantId, projectId);
+      const root = await this.lockIssue(tx, actor.tenantId, issueId, { frozen: 'allow' });
+      if (root.projectId !== located.projectId || root.rowVersion !== parsed.version) {
+        throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '工作项已被其他操作更新，请刷新后重试');
+      }
+      await this.issueSubtree(tx, actor.tenantId, root, true);
+      const plan = await this.planIssueMove(tx, actor, issueId, parsed);
+      if (plan.preview.blockers.length > 0) {
+        throw new DomainError(409, 'ISSUE_MOVE_BLOCKED', `不能移动：${plan.preview.blockers.map(blocker => `${blocker.key} ${blocker.message}`).join('；')}`.slice(0, 1000), {
+          blockers: plan.preview.blockers,
+        });
+      }
+      if (plan.preview.previewHash !== parsed.previewHash) {
+        throw new DomainError(409, 'ISSUE_MOVE_PREVIEW_STALE', '核对之后工作项或目标项目有了变化，请重新核对后再移动');
+      }
+      const n = plan.rows.length;
+      // An item coming back to a project it left takes its number there again; the others get the next numbers.
+      const fresh = plan.rows.filter(row => !plan.returning.has(row.issue.id)).length;
+      const [allocated] = fresh === 0 ? [{ next: plan.target.nextIssueNumber }] : await tx.update(projects)
+        .set({ nextIssueNumber: sql`${projects.nextIssueNumber} + ${fresh}` })
+        .where(and(eq(projects.tenantId, actor.tenantId), eq(projects.id, plan.target.id)))
+        .returning({ next: projects.nextIssueNumber });
+      let next = allocated!.next - fresh;
+      const numbers = new Map(plan.rows.map(row => [row.issue.id, plan.returning.get(row.issue.id) ?? next++]));
+      if (plan.returning.size > 0) {
+        await tx.delete(issueMoves).where(and(eq(issueMoves.tenantId, actor.tenantId), eq(issueMoves.fromProjectId, plan.target.id),
+          inArray(issueMoves.issueId, [...plan.returning.keys()])));
+      }
+      const [ranked] = await tx.select({ min: sql<number | null>`min(${issues.rank})` }).from(issues)
+        .where(and(eq(issues.tenantId, actor.tenantId), eq(issues.projectId, plan.target.id)));
+      const top = Number(ranked?.min ?? 0);
+      for (const label of [...new Set(plan.rows.flatMap(row => row.addedLabels))]) {
+        await tx.insert(projectLabels).values({ tenantId: actor.tenantId, projectId: plan.target.id, name: label }).onConflictDoNothing();
+      }
+      const updated = await this.rewriteIssues(tx, actor, plan.target, plan.rows.map((row, index) => ({
+        id: row.issue.id, number: numbers.get(row.issue.id)!, status: row.toStage, statusId: row.toStatusId, rank: top - 1024 * (n - index),
+        labels: row.labels, moduleId: row.moduleId, milestoneId: row.milestoneId, kind: row.kind, severity: severityFor(row.kind, undefined, row.issue.severity),
+        reviewerId: row.roles.reviewerId, testerId: row.roles.testerId, acceptorId: row.roles.acceptorId, releaserId: row.roles.releaserId,
+        collaboratorIds: row.collaboratorIds, workflow: plan.workflow,
+      })), root.parentId ? root.id : null);
+      const byId = new Map(updated.map(issue => [issue.id, issue]));
+      await tx.insert(issueMoves).values(plan.rows.map(({ issue }) => ({
+        tenantId: actor.tenantId, issueId: issue.id, fromProjectId: plan.source.id, fromNumber: issue.number,
+        toProjectId: plan.target.id, toNumber: byId.get(issue.id)!.number, movedBy: actor.personId,
+      })));
+      for (const { issue } of plan.rows) {
+        const after = byId.get(issue.id)!;
+        const note = `从「${plan.source.name}」移入「${plan.target.name}」（原编号 ${issue.key}）`.slice(0, 500);
+        await this.recordMoveStatusChange(tx, actor, issue, after, note, via);
+        await this.audit(tx, actor, 'issue.project_moved', issue.id, {
+          from: plan.source.id, to: plan.target.id, fromKey: issue.key, toKey: after.key, rootId: root.id,
+          ...(issue.id === root.id ? {
+            detachedFrom: root.parentId, droppedLabels: plan.preview.dropped.labels, removedPeople: plan.preview.removedPeople.map(({ issueId, personId, role }) => ({ issueId, personId, role })),
+          } : {}),
+        });
+      }
+      const after = byId.get(root.id)!;
+      await this.notifyWatchers(tx, actor, after, {
+        kind: 'issue_moved', eventKey: `issue:${root.id}:moved:${after.rowVersion}`, skip: [],
+        message: `你关注的 ${root.key} ${root.title} 已从「${plan.source.name}」移到「${plan.target.name}」，新编号 ${after.key}`.slice(0, 2000),
+      });
+      const result: IssueMoveResult = {
+        issueId: root.id, key: after.key, previousKey: root.key, movedCount: n,
+        source: { id: plan.source.id, name: plan.source.name }, target: { id: plan.target.id, name: plan.target.name },
+      };
+      return { result, issue: (await this.toIssueViews(actor, [after], await this.authorizedProjectIds(actor), tx))[0]! };
+    });
+    await this.requestManagementScan(actor, moved.result.source.id, `issue:${issueId}:moved-out:${moved.issue.rowVersion}`);
+    await this.requestManagementScan(actor, moved.result.target.id, `issue:${issueId}:moved-in:${moved.issue.rowVersion}`);
+    return moved;
+  }
+
+  /** The issue and every item under it (three levels at most): the item first, then level by level in number order. */
+  private async issueSubtree(tx: Transaction, tenantId: string, root: IssueRecord, lock = false): Promise<Array<{ issue: IssueRecord; depth: number }>> {
+    const tree = [{ issue: root, depth: 0 }];
+    let level = [root.id];
+    for (let depth = 1; depth <= 3 && level.length > 0; depth += 1) {
+      const query = tx.select().from(issues).where(and(eq(issues.tenantId, tenantId), inArray(issues.parentId, level))).orderBy(asc(issues.number));
+      const children = lock ? await query.for('update') : await query;
+      tree.push(...children.map(issue => ({ issue, depth })));
+      level = children.map(child => child.id);
+    }
+    return tree;
+  }
+
+  /**
+   * Everything a move would change, worked out from the facts as they are: where each item lands, which labels, people,
+   * module and milestone it keeps, and every reason it cannot move yet. The hash covers what the person checks.
+   */
+  private async planIssueMove(tx: Transaction, actor: Actor, issueId: string, options: z.output<typeof issueMoveOptionsSchema>) {
+    const tenantId = actor.tenantId;
+    const [root] = await tx.select().from(issues).where(and(eq(issues.tenantId, tenantId), eq(issues.id, issueId)));
+    if (!root) throw new DomainError(404, 'ISSUE_NOT_FOUND', '工作项不存在');
+    if (options.targetProjectId === root.projectId) throw new DomainError(409, 'ISSUE_MOVE_SAME_PROJECT', '工作项已经在这个项目中');
+    const { project: source } = await this.requireWritableProject(actor, root.projectId, true, tx);
+    const targetAuthorization = await this.requireWritableProject(actor, options.targetProjectId, false, tx);
+    const target = targetAuthorization.project;
+    const targetManager = targetAuthorization.membership.role === 'manager';
+    const tree = await this.issueSubtree(tx, tenantId, root);
+    const ids = tree.map(entry => entry.issue.id);
+    const idList = sql`(${sql.join(ids.map(id => sql`${id}::uuid`), sql`, `)})`;
+    const idTexts = sql`(${sql.join(ids.map(id => sql`${id}`), sql`, `)})`;
+    const [statusRows, stageRows, kindRows, labelRows, moduleRows, milestoneRows, fromStatuses, arrangedRows, codeRows] = await Promise.all([
+      tx.select().from(projectStatuses).where(and(eq(projectStatuses.tenantId, tenantId), eq(projectStatuses.projectId, target.id))).orderBy(asc(projectStatuses.position)),
+      tx.select().from(projectStageSettings).where(and(eq(projectStageSettings.tenantId, tenantId), eq(projectStageSettings.projectId, target.id))),
+      tx.select().from(projectKindSettings).where(and(eq(projectKindSettings.tenantId, tenantId), eq(projectKindSettings.projectId, target.id))),
+      tx.select().from(projectLabels).where(and(eq(projectLabels.tenantId, tenantId), eq(projectLabels.projectId, target.id))),
+      tx.select({ id: projectModules.id, name: projectModules.name }).from(projectModules)
+        .where(and(eq(projectModules.tenantId, tenantId), eq(projectModules.projectId, target.id), eq(projectModules.archived, false))).orderBy(asc(projectModules.name)),
+      tx.select({ id: milestones.id, name: milestones.name }).from(milestones)
+        .where(and(eq(milestones.tenantId, tenantId), eq(milestones.projectId, target.id), eq(milestones.status, 'open'))).orderBy(asc(milestones.dueDate)),
+      tx.select({ id: projectStatuses.id, name: projectStatuses.name }).from(projectStatuses)
+        .where(and(eq(projectStatuses.tenantId, tenantId), inArray(projectStatuses.id, tree.map(entry => entry.issue.statusId)))),
+      tx.execute<{ issue_id: string }>(sql`
+        select issue_id from ${allocations} where tenant_id = ${tenantId} and issue_id in ${idList}
+        union select issue_id from ${issueCommitments} where tenant_id = ${tenantId} and issue_id in ${idList} and state in ('pending_ack','committed','conflicted')
+        union select (content->>'issueId')::uuid from ${proposals} where tenant_id = ${tenantId} and status = 'pending' and content->>'issueId' in ${idTexts}
+      `),
+      tx.execute<{ issue_id: string }>(sql`
+        select issue_id from ${codePullLinks} where tenant_id = ${tenantId} and issue_id in ${idList}
+        union select issue_id from ${codeCommitRefs} where tenant_id = ${tenantId} and issue_id in ${idList}
+      `),
+    ]);
+    const returning = new Map((await tx.select({ issueId: issueMoves.issueId, number: issueMoves.fromNumber }).from(issueMoves)
+      .where(and(eq(issueMoves.tenantId, tenantId), eq(issueMoves.fromProjectId, target.id), inArray(issueMoves.issueId, ids))))
+      .map(row => [row.issueId, row.number]));
+    const arranged = new Set(arrangedRows.rows.map(row => row.issue_id));
+    const coded = new Set(codeRows.rows.map(row => row.issue_id));
+    const workflow: IssueWorkflow = { preset: target.scenario.preset, contractVersion: 1, scenarioVersion: target.scenario.version };
+    const triage = (workWorkflowDefinitions[workflow.preset].statuses as readonly IssueStatus[]).includes('triage')
+      && (stageRows.find(row => row.stage === 'triage')?.enabled ?? true);
+    const stageLabel = (stage: IssueStatus) => stageRows.find(row => row.stage === stage)?.label ?? issueStageLabels[stage];
+    // As creating work there: a manager of the target keeps the stage, anyone else's waits in triage.
+    const landing = (issue: IssueRecord): IssueStatus => issue.status === 'cancelled' ? 'cancelled'
+      : triage && (!targetManager || issue.status === 'triage') ? 'triage' : 'backlog';
+    const active = statusRows.filter(status => !status.archived);
+    let chosen: ProjectStatusRecord | undefined;
+    if (options.statusId) {
+      chosen = active.find(status => status.id === options.statusId);
+      if (!chosen) throw new DomainError(404, 'STATUS_NOT_FOUND', '目标项目中没有这个可用的状态');
+      if (chosen.stage !== landing(root)) throw new DomainError(409, 'ISSUE_MOVE_STATUS_STAGE', `移入后处在「${stageLabel(landing(root))}」，只能选择该阶段的状态`);
+    }
+    const fromName = (issue: IssueRecord) => fromStatuses.find(status => status.id === issue.statusId)?.name ?? '';
+    const statusFor = (issue: IssueRecord, stage: IssueStatus) => chosen?.stage === stage ? chosen
+      : active.find(status => status.stage === stage && status.name.toLowerCase() === fromName(issue).toLowerCase())
+        ?? active.find(status => status.stage === stage);
+    const enabledKinds = issueKinds.filter(kind => kindRows.find(row => row.kind === kind)?.enabled ?? true);
+    const kindLabel = (kind: IssueKind) => kindRows.find(row => row.kind === kind)?.label ?? issueKindLabels[kind];
+    if (options.kind && !enabledKinds.includes(options.kind)) throw new DomainError(409, 'KIND_DISABLED', `类型「${kindLabel(options.kind)}」在目标项目中已停用`);
+    if (options.moduleId && !moduleRows.some(module => module.id === options.moduleId)) throw new DomainError(404, 'MODULE_NOT_FOUND', '目标项目中没有这个启用的模块');
+    if (options.milestoneId && !milestoneRows.some(milestone => milestone.id === options.milestoneId)) throw new DomainError(404, 'MILESTONE_NOT_FOUND', '目标项目中没有这个未结束的里程碑');
+
+    const blockers: IssueMovePreview['blockers'] = [];
+    const block = (issue: IssueRecord, code: string, message: string) => blockers.push({ issueId: issue.id, key: issue.key, title: issue.title, code, message });
+    let detachFrom: IssueMovePreview['detachFrom'] = null;
+    if (root.parentId) {
+      const [parent] = await tx.select().from(issues).where(and(eq(issues.tenantId, tenantId), eq(issues.id, root.parentId)));
+      if (parent) {
+        detachFrom = { id: parent.id, key: parent.key, title: parent.title };
+        if (parent.frozenAt) block(root, 'ISSUE_MOVE_PARENT_FROZEN', `父项 ${parent.key} 已冻结，不能从它下面移走`);
+      }
+    }
+    const eligibleCollaborators = new Set((await tx.select({ id: people.id }).from(people)
+      .innerJoin(memberships, and(eq(memberships.tenantId, people.tenantId), eq(memberships.personId, people.id), eq(memberships.projectId, target.id)))
+      .innerJoin(roleGrants, workProjectGrantPredicate(tenantId, memberships.projectId, memberships.personId, true))
+      .where(and(eq(people.tenantId, tenantId), eq(people.active, true)))).map(row => row.id));
+    const removals: Array<Omit<IssueMovePreview['removedPeople'][number], 'name'>> = [];
+    const dropped: IssueMovePreview['dropped'] = { labels: [], modules: [], milestones: [] };
+    const [sourceModules, sourceMilestones] = await Promise.all([
+      tx.select({ id: projectModules.id, name: projectModules.name }).from(projectModules).where(and(eq(projectModules.tenantId, tenantId), eq(projectModules.projectId, source.id))),
+      tx.select({ id: milestones.id, name: milestones.name }).from(milestones).where(and(eq(milestones.tenantId, tenantId), eq(milestones.projectId, source.id))),
+    ]);
+    const rows: MovePlanRow[] = [];
+    for (const { issue, depth } of tree) {
+      const isRoot = issue.id === root.id;
+      if (!(['triage', 'backlog', 'cancelled'] as IssueStatus[]).includes(issue.status)) {
+        block(issue, 'ISSUE_MOVE_STAGE', `处在「${issueStageLabels[issue.status]}」；目前只能移动待分诊、待规划或已取消的工作项`);
+      }
+      if (issue.frozenAt) block(issue, 'ISSUE_FROZEN', '已冻结，解冻后才能移动');
+      if (issue.assigneeId && issue.status !== 'cancelled') block(issue, 'ISSUE_MOVE_ASSIGNED', '已分派负责人；目前只能移动未分派的工作项，可先撤回分派');
+      if (issue.assigneeId && issue.status === 'cancelled') {
+        const check = await this.roleEligibility(tx, tenantId, target.id, issue.assigneeId, 'executor', 'appoint', true);
+        if (!check.ok) block(issue, 'ISSUE_MOVE_ASSIGNEE_INELIGIBLE', `负责人在目标项目中不能担任负责人：${roleRefusalText(check.reason, '负责人')}`);
+      }
+      if (arranged.has(issue.id)) block(issue, 'ISSUE_MOVE_ARRANGED', '有容量安排、承诺或待审批的安排提案；目前只能移动尚未安排的工作项');
+      if (coded.has(issue.id)) block(issue, 'ISSUE_MOVE_CODE_LINKED', '已关联代码（PR 或提交）；目前只能移动没有代码关联的工作项');
+      const kind = isRoot ? options.kind ?? issue.kind : issue.kind;
+      if (!enabledKinds.includes(kind)) block(issue, 'ISSUE_MOVE_KIND_DISABLED', `类型「${kindLabel(kind)}」在目标项目中已停用，${isRoot ? '请为它选择新类型' : '请先修改它的类型'}`);
+      const toStage = landing(issue);
+      const status = statusFor(issue, toStage);
+      if (!status) block(issue, 'ISSUE_MOVE_NO_STATUS', `目标项目的「${stageLabel(toStage)}」没有可用的状态`);
+
+      const kept: string[] = [], lost: string[] = [], added: string[] = [], groups = new Set<string>();
+      for (const label of issue.labels) {
+        const row = labelRows.find(entry => entry.name.toLowerCase() === label.toLowerCase());
+        if (row?.archived) lost.push(label);
+        else if (row) {
+          if (row.groupName && groups.has(row.groupName)) { lost.push(label); continue; }
+          if (row.groupName) groups.add(row.groupName);
+          if (!kept.includes(row.name)) kept.push(row.name);
+        } else if (target.freeLabels) { if (!kept.includes(label)) { kept.push(label); added.push(label); } } else lost.push(label);
+      }
+      if (lost.length) dropped.labels.push({ issueId: issue.id, key: issue.key, labels: lost });
+      const moduleId = isRoot ? options.moduleId : null;
+      const milestoneId = isRoot ? options.milestoneId : null;
+      if (issue.moduleId && !moduleId) dropped.modules.push({ issueId: issue.id, key: issue.key, name: sourceModules.find(module => module.id === issue.moduleId)?.name ?? '' });
+      if (issue.milestoneId && !milestoneId) dropped.milestones.push({ issueId: issue.id, key: issue.key, name: sourceMilestones.find(milestone => milestone.id === issue.milestoneId)?.name ?? '' });
+
+      const roles = { reviewerId: issue.reviewerId, testerId: issue.testerId, acceptorId: issue.acceptorId, releaserId: issue.releaserId };
+      for (const role of appointedIssueRoles) {
+        const personId = roles[`${role}Id`];
+        if (!personId) continue;
+        const check = await this.roleEligibility(tx, tenantId, target.id, personId, role, 'appoint', true);
+        if (check.ok) continue;
+        roles[`${role}Id`] = null;
+        removals.push({ issueId: issue.id, key: issue.key, personId, role, reason: roleRefusalText(check.reason, await this.roleLabel(tx, tenantId, target.id, role)) });
+      }
+      const collaboratorIds = issue.collaboratorIds.filter(personId => eligibleCollaborators.has(personId));
+      for (const personId of issue.collaboratorIds.filter(id => !eligibleCollaborators.has(id))) {
+        removals.push({ issueId: issue.id, key: issue.key, personId, role: 'collaborator', reason: '不是目标项目在职且可写的成员' });
+      }
+      rows.push({ issue, depth, toStage, toStatusId: status?.id ?? '', toStatusName: status?.name ?? '', labels: kept, addedLabels: added, moduleId, milestoneId, kind, roles, collaboratorIds });
+    }
+
+    const watcherIds = [...new Set((await Promise.all(tree.map(({ issue }) => this.issueWatcherIds(tx, issue)))).flat())];
+    const [sourceReaders, targetReaders] = await Promise.all([
+      this.issueReaders(tx, tenantId, source.id, watcherIds), this.issueReaders(tx, tenantId, target.id, watcherIds),
+    ]);
+    const losingIds = sourceReaders.filter(id => !targetReaders.includes(id));
+    const nameIds = [...new Set([...removals.map(removal => removal.personId), ...losingIds])];
+    const names = new Map(nameIds.length ? (await tx.select({ id: people.id, name: people.name }).from(people)
+      .where(and(eq(people.tenantId, tenantId), inArray(people.id, nameIds)))).map(row => [row.id, row.name]) : []);
+    const landingStages = new Set(rows.map(row => row.toStage));
+    const previewHash = createHash('sha256').update(stableJson({
+      target: target.id, scenarioVersion: target.scenario.version, manager: targetManager,
+      detach: root.parentId,
+      blockers: blockers.map(blocker => [blocker.issueId, blocker.code]),
+      rows: rows.map(row => ({
+        id: row.issue.id, version: row.issue.rowVersion, stage: row.toStage, status: row.toStatusId, labels: row.labels,
+        module: row.moduleId, milestone: row.milestoneId, kind: row.kind, roles: row.roles, collaborators: row.collaboratorIds,
+      })),
+    })).digest('hex');
+    const preview: IssueMovePreview = {
+      issueId: root.id, version: root.rowVersion,
+      source: { id: source.id, name: source.name, key: source.key },
+      target: { id: target.id, name: target.name, key: target.key, manager: targetManager },
+      blockers,
+      items: rows.map(row => ({
+        issueId: row.issue.id, key: row.issue.key, title: row.issue.title, depth: row.depth,
+        fromStage: row.issue.status, fromStatusName: fromName(row.issue), toStage: row.toStage, toStatusId: row.toStatusId, toStatusName: row.toStatusName,
+      })),
+      expectedKey: `${target.key}-${returning.get(root.id) ?? target.nextIssueNumber}`,
+      detachFrom,
+      kind: { current: root.kind, next: rows[0]!.kind, enabled: enabledKinds },
+      statusOptions: active.filter(status => landingStages.has(status.stage)).map(status => ({ id: status.id, name: status.name, stage: status.stage })),
+      modules: moduleRows, milestones: milestoneRows,
+      dropped,
+      removedPeople: removals.map(removal => ({ ...removal, name: names.get(removal.personId) ?? '' })),
+      losingAccess: losingIds.map(personId => ({ personId, name: names.get(personId) ?? '' })),
+      previewHash,
+    };
+    return { preview, rows, source, target, workflow, returning };
+  }
+
+  /**
+   * Writes the items into `project` in one statement, so parents and children change project together (the parent key
+   * is checked at the end of the statement). `detachId` names an item taken from under its parent first.
+   */
+  private async rewriteIssues(tx: Transaction, actor: Actor, project: ProjectRecord, values: IssueRewrite[], detachId: string | null): Promise<IssueRecord[]> {
+    if (detachId) await tx.update(issues).set({ parentId: null }).where(and(eq(issues.tenantId, actor.tenantId), eq(issues.id, detachId)));
+    const rows = values.map(value => ({
+      id: value.id, number: value.number, key: `${project.key}-${value.number}`, status: value.status, status_id: value.statusId, rank: value.rank,
+      labels: value.labels, module_id: value.moduleId, milestone_id: value.milestoneId, kind: value.kind, severity: value.severity,
+      reviewer_id: value.reviewerId, tester_id: value.testerId, acceptor_id: value.acceptorId, releaser_id: value.releaserId,
+      collaborator_ids: value.collaboratorIds, workflow: value.workflow,
+    }));
+    await tx.execute(sql`
+      update issues as i set project_id = ${project.id}, team_id = ${project.teamId}, number = v.number, key = v.key,
+        status = v.status, status_id = v.status_id, rank = v.rank, labels = v.labels, module_id = v.module_id, milestone_id = v.milestone_id,
+        kind = v.kind, severity = v.severity, reviewer_id = v.reviewer_id, tester_id = v.tester_id, acceptor_id = v.acceptor_id,
+        releaser_id = v.releaser_id, collaborator_ids = v.collaborator_ids, workflow = v.workflow,
+        row_version = i.row_version + 1, updated_at = now()
+      from jsonb_to_recordset(${JSON.stringify(rows)}::jsonb) as v(
+        id uuid, number integer, key text, status text, status_id uuid, rank double precision, labels text[], module_id uuid,
+        milestone_id uuid, kind text, severity text, reviewer_id uuid, tester_id uuid, acceptor_id uuid, releaser_id uuid,
+        collaborator_ids uuid[], workflow jsonb
+      )
+      where i.tenant_id = ${actor.tenantId} and i.id = v.id
+    `).catch(error => { throw hierarchyError(error) ?? error; });
+    return tx.select().from(issues).where(and(eq(issues.tenantId, actor.tenantId), inArray(issues.id, values.map(value => value.id))));
+  }
+
+  /** A move's line in the status history: from the old project's status to the new one's, with where it came from. */
+  private async recordMoveStatusChange(tx: Transaction, actor: Actor, before: IssueRecord, after: IssueRecord, note: string, via: StatusChangeVia): Promise<void> {
+    await tx.insert(issueStatusChanges).values({
+      tenantId: after.tenantId, issueId: after.id, fromStatusId: before.statusId, toStatusId: after.statusId,
+      fromStage: before.status, toStage: after.status, actorId: actor.personId, via, runId: null, note,
+      fields: null, sentBack: false, fromHandlerId: before.handlerId, toHandlerId: after.handlerId, cancelReason: null,
+    });
+  }
+
   /** Whether the actor watches the issue, and how many people do; whoever may read the issue may ask. */
   async getIssueWatch(actor: Actor, issueId: string): Promise<IssueWatchView> {
     await this.getIssue(actor, issueId);
@@ -3784,6 +4135,11 @@ export class WorkService {
       this.workflowView(db, actor.tenantId, issue.projectId, false),
       db.select({ timezone: tenants.timezone }).from(tenants).where(eq(tenants.id, actor.tenantId)).then(rows => rows[0]),
     ]);
+    const known = new Set(workflow.statuses.map(status => status.id));
+    const foreign = [...new Set(changes.flatMap(change => [change.fromStatusId, change.toStatusId]))]
+      .filter((id): id is string => Boolean(id) && !known.has(id!));
+    const elsewhere = foreign.length ? await db.select().from(projectStatuses)
+      .where(and(eq(projectStatuses.tenantId, actor.tenantId), inArray(projectStatuses.id, foreign))) : [];
     const roleHolders = {
       creator: issue.ownerId, assignee: issue.assigneeId, reviewer: issue.reviewerId, tester: issue.testerId,
       acceptor: issue.acceptorId, releaser: issue.releaserId,
@@ -3801,9 +4157,13 @@ export class WorkService {
         fromStatusId: change.fromStatusId, toStatusId: change.toStatusId, fromStage: change.fromStage, toStage: change.toStage,
         fromHandlerId: change.fromHandlerId, toHandlerId: change.toHandlerId, sentBack: change.sentBack, at: change.createdAt,
       })),
-      statuses: workflow.statuses.map(status => ({
-        id: status.id, name: status.name, stage: status.stage, handlerRole: status.handlerRole, position: status.position, archived: status.archived,
-      })),
+      statuses: [
+        ...workflow.statuses.map(status => ({
+          id: status.id, name: status.name, stage: status.stage, handlerRole: status.handlerRole, position: status.position, archived: status.archived,
+        })),
+        // Statuses of projects the item was moved out of, so its stays there keep their names.
+        ...elsewhere.map(status => ({ id: status.id, name: status.name, stage: status.stage, handlerRole: status.handlerRole, position: status.position, archived: true })),
+      ],
       stages: workflow.stages.map(stage => ({ stage: stage.stage, label: stage.label, enabled: stage.enabled })),
       roleLabels: Object.fromEntries(workflow.roles.map(role => [role.role, role.label])),
       personNames: new Map(named.map(person => [person.id, person.name])),
@@ -3823,8 +4183,13 @@ export class WorkService {
         eq(commandActivities.tenantId, actor.tenantId), eq(commandActivities.status, 'executed'),
         sql`${commandActivities.subject}->>'type' = 'issue'`, sql`${commandActivities.subject}->>'id' = ${issueId}`,
       )).orderBy(desc(sql`coalesce(${commandActivities.decidedAt}, ${commandActivities.createdAt})`), desc(commandActivities.id)).limit(200),
+      // The project's statuses, and those of projects the item was moved out of.
       db.select({ id: projectStatuses.id, name: projectStatuses.name }).from(projectStatuses)
-        .where(and(eq(projectStatuses.tenantId, actor.tenantId), eq(projectStatuses.projectId, issue.projectId))),
+        .where(and(eq(projectStatuses.tenantId, actor.tenantId), or(
+          eq(projectStatuses.projectId, issue.projectId),
+          sql`${projectStatuses.id} in (select from_status_id from issue_status_changes where tenant_id = ${actor.tenantId} and issue_id = ${issueId}
+            union select to_status_id from issue_status_changes where tenant_id = ${actor.tenantId} and issue_id = ${issueId})`,
+        ))),
     ]);
     const personIds = [...new Set([
       ...changes.flatMap(change => [change.actorId, change.fromHandlerId, change.toHandlerId]), ...commands.map(command => command.actorId),

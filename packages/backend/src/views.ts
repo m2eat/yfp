@@ -101,14 +101,21 @@ export class ViewService {
     if (parsed.fixedIssueIds && current.kind !== 'fixed') throw new DomainError(409, 'VIEW_NOT_FIXED', '只有固定视图可以列出工作项');
     const source = parsed.source ?? current.source;
     if (current.scope === 'personal' && parsed.source) await this.assertSourceReadable(actor, parsed.source);
-    if (current.kind === 'fixed' && (parsed.fixedIssueIds || parsed.source)) await this.assertFixedIssues(actor, source, parsed.fixedIssueIds ?? current.fixedIssueIds);
+    let fixedIssueIds = parsed.fixedIssueIds;
+    if (current.kind === 'fixed' && (parsed.fixedIssueIds || parsed.source)) {
+      // Items the view already listed that have since moved to another project drop out; newly listed ones must fit.
+      const wanted = parsed.fixedIssueIds ?? current.fixedIssueIds;
+      const outside = await this.fixedIssuesOutside(actor, source, wanted.filter(id => current.fixedIssueIds.includes(id)));
+      if (outside.length > 0) fixedIssueIds = wanted.filter(id => !outside.includes(id));
+      await this.assertFixedIssues(actor, source, fixedIssueIds ?? wanted);
+    }
     const changes = {
       ...(parsed.name !== undefined ? { name: parsed.name } : {}),
       ...(parsed.description !== undefined ? { description: parsed.description } : {}),
       ...(parsed.source ? { source: parsed.source } : {}),
       ...(parsed.query ? { query: parsed.query } : {}),
       ...(parsed.display ? { display: parsed.display } : {}),
-      ...(parsed.fixedIssueIds ? { fixedIssueIds: parsed.fixedIssueIds } : {}),
+      ...(fixedIssueIds ? { fixedIssueIds } : {}),
     };
     const previous = Object.fromEntries(Object.keys(changes).map(key => [key, current[key as keyof SavedViewRecord]])) as Partial<SavedViewRecord>;
     await this.write(actor, viewId, parsed.version, 'views.update', changes);
@@ -226,6 +233,15 @@ export class ViewService {
   private async assertSourceReadable(actor: Actor, source: ViewSource): Promise<void> {
     const visible = new Set((await this.work.listProjects(actor)).map(project => project.id));
     if (source.projectIds.some(id => !visible.has(id))) throw new DomainError(403, 'VIEW_SOURCE_DENIED', '视图只能包含你当前可以查看的项目');
+  }
+
+  /** Those of the items that exist but no longer belong to the view's projects (moved elsewhere since). */
+  private async fixedIssuesOutside(actor: Actor, source: ViewSource, issueIds: string[]): Promise<string[]> {
+    if (issueIds.length === 0) return [];
+    const allowed = new Set(await this.work.expandProjectIds(actor, source.projectIds, source.includeChildren));
+    const rows = await moduleReadDatabase(this.runtime).select({ id: issues.id, projectId: issues.projectId }).from(issues)
+      .where(and(eq(issues.tenantId, actor.tenantId), inArray(issues.id, issueIds)));
+    return rows.filter(row => !allowed.has(row.projectId)).map(row => row.id);
   }
 
   private async assertFixedIssues(actor: Actor, source: ViewSource, issueIds: string[]): Promise<void> {

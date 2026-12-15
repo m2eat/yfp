@@ -43,7 +43,7 @@ import {
   tenants,
   type Runtime,
 } from '@yfp/database';
-import { and, asc, count, desc, eq, gt, inArray, isNull, lt, or, sql } from 'drizzle-orm';
+import { and, asc, count, desc, eq, gt, inArray, isNull, lt, ne, or, sql } from 'drizzle-orm';
 import { ResourceOwnerRegistry, type ResourceView } from './resource-owners.js';
 import {
   attachmentPolicy,
@@ -420,6 +420,9 @@ export class CollaborationService {
     const input = attachmentCreateInputSchema.parse(rawInput);
     const policy = attachmentPolicy();
     const name = requireAllowedAttachmentName(input.name);
+    if (input.purpose === 'content' && !contentImageName(name)) {
+      throw new DomainError(400, 'ATTACHMENT_TYPE_REJECTED', '正文里只能插入 PNG、JPG、GIF 或 WebP 图片');
+    }
     if (input.size > policy.maxAttachmentBytes) throw new DomainError(400, 'ATTACHMENT_TOO_LARGE', `单个附件不能超过 ${policy.maxAttachmentBytes} 字节`);
     return tenantTransaction(this.runtime, actor, 'collaboration', 'thread.attachment.create', async tx => {
       await this.resourceOwners.thread(actor, resource, true, tx);
@@ -429,6 +432,9 @@ export class CollaborationService {
         eq(threadAttachments.threadId, thread.id),
         eq(threadAttachments.uploadedBy, actor.personId),
         isNull(threadAttachments.publishedCommentId),
+        eq(threadAttachments.purpose, input.purpose),
+        // Content images wait for nothing once ready; only those still uploading count toward the limit.
+        ...(input.purpose === 'content' ? [ne(threadAttachments.state, 'ready')] : []),
       ));
       if (unsubmitted.length >= policy.maxAttachmentsPerComment) {
         throw new DomainError(409, 'ATTACHMENT_SESSION_LIMIT', '请先移除未发布的附件后再继续上传');
@@ -439,6 +445,7 @@ export class CollaborationService {
         tenantId: actor.tenantId,
         threadId: thread.id,
         uploadedBy: actor.personId,
+        purpose: input.purpose,
         originalName: name,
         declaredMimeType: input.mimeType,
         byteSize: input.size,
@@ -497,6 +504,9 @@ export class CollaborationService {
           if (attachment.uploadedBy !== actor.personId || attachment.state !== 'scanning') {
             throw new DomainError(409, 'ATTACHMENT_UPLOAD_STATE_INVALID', '附件上传状态已变化');
           }
+          if (attachment.purpose === 'content' && !result.detectedMimeType.startsWith('image/')) {
+            throw new DomainError(415, 'ATTACHMENT_TYPE_REJECTED', '正文里只能插入图片');
+          }
           const [ready] = await tx.update(threadAttachments).set({
             state: 'ready',
             detectedMimeType: result.detectedMimeType,
@@ -541,6 +551,9 @@ export class CollaborationService {
       this.requireThreadResource(thread, resource);
       if (attachment.uploadedBy !== actor.personId) throw new DomainError(403, 'ATTACHMENT_DELETE_DENIED', '只能移除自己未发布的附件');
       if (attachment.publishedCommentId) throw new DomainError(409, 'ATTACHMENT_PUBLISHED', '已发布附件不能从草稿中移除');
+      if (attachment.purpose === 'content' && attachment.state === 'ready') {
+        throw new DomainError(409, 'ATTACHMENT_PUBLISHED', '正文图片已可查看，不能再移除');
+      }
       await tx.delete(threadAttachments).where(and(
         eq(threadAttachments.tenantId, actor.tenantId),
         eq(threadAttachments.id, attachmentId),
@@ -559,7 +572,7 @@ export class CollaborationService {
   async attachmentDownload(actor: Actor, attachmentId: string, preview: boolean): Promise<AttachmentDownload> {
     const current = await this.attachmentForActor(actor, attachmentId);
     const attachment = current.attachment;
-    if (attachment.state !== 'ready' || !attachment.publishedCommentId || !current.comment || current.comment.threadId !== attachment.threadId || current.comment.deletedAt) {
+    if (!attachmentAvailable(attachment, current.comment)) {
       throw new DomainError(404, 'ATTACHMENT_NOT_AVAILABLE', '附件当前不可下载');
     }
     const mimeType = attachment.detectedMimeType;
@@ -804,6 +817,7 @@ export class CollaborationService {
         eq(threadAttachments.tenantId, execution.tenantId),
         isNull(threadAttachments.publishedCommentId),
         lt(threadAttachments.createdAt, expiredAt),
+        keptContentImageExcluded(),
       )),
     );
     let expired = 0;
@@ -818,7 +832,7 @@ export class CollaborationService {
             eq(threadAttachments.tenantId, execution.tenantId),
             eq(threadAttachments.id, candidate.id),
           )).for('update');
-          if (!locked || locked.publishedCommentId || locked.createdAt >= expiredAt) return null;
+          if (!locked || locked.publishedCommentId || locked.createdAt >= expiredAt || (locked.purpose === 'content' && locked.state === 'ready')) return null;
           const [deleted] = await tx.delete(threadAttachments).where(and(
             eq(threadAttachments.tenantId, execution.tenantId),
             eq(threadAttachments.id, candidate.id),
@@ -1105,6 +1119,8 @@ export class CollaborationService {
     const total = attachments.reduce((sum, attachment) => sum + attachment.byteSize, 0);
     if (total > policy.maxTotalAttachmentBytes) throw new DomainError(400, 'ATTACHMENT_TOTAL_TOO_LARGE', '评论附件总大小超过限制');
     for (const attachment of attachments) {
+      // A description's image may be quoted in a comment; it stays the description's and is never bound to the comment.
+      if (attachment.purpose === 'content' && attachment.state === 'ready') continue;
       const alreadyBound = editingCommentId !== null && attachment.publishedCommentId === editingCommentId;
       const readyToBind = attachment.publishedCommentId === null && attachment.uploadedBy === actor.personId && attachment.state === 'ready';
       if (!alreadyBound && !readyToBind) throw new DomainError(409, 'ATTACHMENT_NOT_READY', '评论只能引用本次上传且已完成安全检查的附件');
@@ -1117,7 +1133,11 @@ export class CollaborationService {
     if (documentReferences.length !== documentReferenceIds.size) throw new DomainError(400, 'DOCUMENT_REFERENCE_SCOPE_INVALID', '评论引用了不属于此讨论的文档');
     const recipients = await this.resourceOwners.recipients(actor, thread.resource, [...mentionIds], tx);
     if (recipients.length !== mentionIds.size) throw new DomainError(400, 'MENTION_TARGET_INVALID', '只能提及当前资源中的在职成员');
-    return { attachments, documentReferences, mentions: new Map(recipients.map(person => [person.id, person.name])) };
+    return {
+      attachments: attachments.filter(attachment => attachment.purpose === 'comment'),
+      documentReferences,
+      mentions: new Map(recipients.map(person => [person.id, person.name])),
+    };
   }
 
   private withMentionLabels(content: MarkdownContent, names: Map<string, string>): MarkdownContent {
@@ -1384,16 +1404,10 @@ export class CollaborationService {
     const query = db.select({ attachment: threadAttachments, thread: threads, comment: threadComments })
       .from(threadAttachments)
       .innerJoin(threads, and(eq(threads.tenantId, threadAttachments.tenantId), eq(threads.id, threadAttachments.threadId)))
-      .innerJoin(threadComments, and(eq(threadComments.tenantId, threadAttachments.tenantId), eq(threadComments.id, threadAttachments.publishedCommentId)))
+      .leftJoin(threadComments, and(eq(threadComments.tenantId, threadAttachments.tenantId), eq(threadComments.id, threadAttachments.publishedCommentId)))
       .where(and(eq(threadAttachments.tenantId, actor.tenantId), eq(threadAttachments.id, resource.id)));
-    const [row] = tx ? await query.for('update') : await query;
-    if (
-      !row
-      || row.attachment.state !== 'ready'
-      || !row.attachment.publishedCommentId
-      || row.comment.threadId !== row.attachment.threadId
-      || row.comment.deletedAt
-    ) {
+    const [row] = tx ? await query.for('update', { of: threadAttachments }) : await query;
+    if (!row || !attachmentAvailable(row.attachment, row.comment)) {
       throw new DomainError(404, 'ATTACHMENT_NOT_AVAILABLE', '附件当前不可访问');
     }
     await this.resourceOwners.thread(actor, row.thread.resource, false, tx);
@@ -1402,6 +1416,7 @@ export class CollaborationService {
       version: 1,
       label: row.attachment.originalName,
       href: `/api/v1/attachments/${encodeURIComponent(row.attachment.id)}/download`,
+      previewable: attachmentView(row.attachment).previewable,
     };
   }
 
@@ -1512,6 +1527,28 @@ export class CollaborationService {
       details,
     });
   }
+}
+
+const contentImageExtensions = ['.png', '.jpg', '.jpeg', '.gif', '.webp'];
+
+function contentImageName(name: string): boolean {
+  const lower = name.toLowerCase();
+  return contentImageExtensions.some(extension => lower.endsWith(extension));
+}
+
+/** Comment attachments are readable while their comment stands; content images as soon as they are ready. */
+function attachmentAvailable(
+  attachment: { state: string; purpose: string; threadId: string; publishedCommentId: string | null },
+  comment: { threadId: string; deletedAt: string | null } | null,
+): boolean {
+  if (attachment.state !== 'ready') return false;
+  if (attachment.purpose === 'content') return true;
+  return Boolean(attachment.publishedCommentId && comment && comment.threadId === attachment.threadId && !comment.deletedAt);
+}
+
+/** Ready content images belong to the resource's text and never expire as unpublished uploads. */
+function keptContentImageExcluded() {
+  return sql`not (${threadAttachments.purpose} = 'content' and ${threadAttachments.state} = 'ready')`;
 }
 
 function contentDigest(content: MarkdownContent): string {

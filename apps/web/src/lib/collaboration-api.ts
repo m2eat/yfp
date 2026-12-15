@@ -19,7 +19,7 @@ import type {
 import { ApiClientError, endpoint, request } from '@/lib/api';
 
 export type ThreadTarget = ResourceRef;
-export type ResourcePreviewView = { resource: ResourceRef; version: number; label: string; href: string | null };
+export type ResourcePreviewView = { resource: ResourceRef; version: number; label: string; href: string | null; previewable?: 'image' | 'pdf' | null };
 
 function threadPath(target: ThreadTarget): string {
   return `/collaboration/resources/${encodeURIComponent(target.owner)}/${encodeURIComponent(target.type)}/${target.contractVersion}/${encodeURIComponent(target.id)}`;

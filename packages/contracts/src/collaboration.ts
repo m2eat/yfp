@@ -27,6 +27,8 @@ export const attachmentCreateInputSchema = z.object({
   name: z.string().trim().min(1).max(255),
   size: z.number().int().positive(),
   mimeType: z.string().trim().max(200).nullable().default(null),
+  /** `content` uploads an image for the resource's own Markdown (a description) instead of the next comment. */
+  purpose: z.enum(['comment', 'content']).default('comment'),
 }).strict();
 export const documentReferenceCreateInputSchema = z.object({ url: httpUrl }).strict();
 export const documentReferencePreviewQuerySchema = z.object({ url: httpUrl }).strict();
@@ -46,7 +48,7 @@ export type CreateThreadCommentInput = z.infer<typeof createThreadCommentInputSc
 export type UpdateThreadCommentInput = z.infer<typeof updateThreadCommentInputSchema>;
 export type DeleteThreadCommentInput = z.infer<typeof deleteThreadCommentInputSchema>;
 export type ThreadSubscriptionInput = z.infer<typeof threadSubscriptionInputSchema>;
-export type AttachmentCreateInput = z.infer<typeof attachmentCreateInputSchema>;
+export type AttachmentCreateInput = z.input<typeof attachmentCreateInputSchema>;
 export type DocumentReferenceCreateInput = z.infer<typeof documentReferenceCreateInputSchema>;
 export type DocumentReferencePreviewQuery = z.infer<typeof documentReferencePreviewQuerySchema>;
 export type DocumentReferenceStatus = z.infer<typeof documentReferenceStatusSchema>;
@@ -68,6 +70,7 @@ export type AttachmentConfigurationView = {
 };
 
 export type ThreadAttachmentState = 'pending' | 'scanning' | 'ready' | 'rejected' | 'failed';
+export type ThreadAttachmentPurpose = 'comment' | 'content';
 export type ThreadAttachmentView = {
   id: string;
   name: string;

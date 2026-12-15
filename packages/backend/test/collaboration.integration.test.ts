@@ -341,6 +341,47 @@ describe('协作讨论权限、修订和上传绑定', () => {
     expect((await readAll(download.body)).equals(bytes)).toBe(true);
   });
 
+  it('正文图片无需评论即可由资源读者查看，不计入评论草稿也不会过期', async () => {
+    const f = await fixture();
+    const service = new CollaborationService(runtime, resourceOwners, cleanAttachmentAdapters());
+    const resource = workIssueResource(f.issueId);
+    await expect(service.startAttachment(f.manager, resource, { name: 'notes.log', size: 8, mimeType: 'text/plain', purpose: 'content' }))
+      .rejects.toMatchObject({ code: 'ATTACHMENT_TYPE_REJECTED' });
+    const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(32)]);
+    const image = await service.startAttachment(f.manager, resource, { name: 'screen.png', size: png.length, mimeType: 'image/png', purpose: 'content' });
+    const ready = await service.uploadAttachment(f.manager, image.attachment.id, Readable.from([png]));
+    expect(ready.attachment).toMatchObject({ state: 'ready', previewable: 'image' });
+
+    const preview = await service.attachmentDownload(f.member, image.attachment.id, true);
+    expect((await readAll(preview.body)).equals(png)).toBe(true);
+    await expect(service.readAttachmentResource(f.member, { owner: 'collaboration', type: 'attachment', contractVersion: 1, id: image.attachment.id }))
+      .resolves.toMatchObject({ label: 'screen.png', previewable: 'image' });
+    await expect(service.discardAttachment(f.manager, image.attachment.id)).rejects.toMatchObject({ code: 'ATTACHMENT_PUBLISHED' });
+
+    // Quoting the image in a comment neither binds it to the comment nor counts it as a comment upload.
+    const comment = await service.publishComment(f.manager, resource, {
+      idempotencyKey: randomUUID(), parentId: null, content: content(`见图 [截图](attachment:${image.attachment.id})`),
+    });
+    const [row] = await runtime.db.select().from(threadAttachments).where(eq(threadAttachments.id, image.attachment.id));
+    expect(row).toMatchObject({ purpose: 'content', publishedCommentId: null });
+    await service.deleteComment(f.manager, comment.id, { expectedRevision: comment.revision });
+    await expect(service.attachmentDownload(f.member, image.attachment.id, true)).resolves.toMatchObject({ contentType: 'image/png' });
+
+    const before = new Date().toISOString();
+    await runtime.db.update(threadAttachments).set({ createdAt: new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString() })
+      .where(eq(threadAttachments.id, image.attachment.id));
+    await enqueueJobForTest(runtime, { tenantId: f.tenantId, system: 'collaboration-attachment-expiry' }, {
+      key: 'collaboration-attachment-cleanup',
+      authority: { tenantId: f.tenantId, system: 'collaboration-attachment-expiry' },
+      source: { owner: 'collaboration', key: `attachment-cleanup:${before}` },
+      payload: { before },
+      dedupeKey: `collaboration-attachment-cleanup:${f.tenantId}:${before}`,
+      purpose: 'cleanup',
+    });
+    await runModuleJobForTest(runtime, 'collaboration-attachment-cleanup', { before }, async () => { await service.expireUnpublishedAttachments(); });
+    await expect(service.attachmentDownload(f.member, image.attachment.id, true)).resolves.toMatchObject({ contentType: 'image/png' });
+  });
+
   it('preserves a committed ready attachment when the later management enqueue fails', async () => {
     const f = await fixture(), adapters = cleanAttachmentAdapters();
     const service = new CollaborationService(runtime, createResourceOwners({

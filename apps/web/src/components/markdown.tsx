@@ -1,6 +1,7 @@
 import type { ComponentType } from "react";
 import { MarkdownRender } from "@douyinfe/semi-ui";
-import ReactMarkdown, { type Components } from "react-markdown";
+import ReactMarkdown, { defaultUrlTransform, type Components } from "react-markdown";
+import { parseMarkdownResourceUrl } from "@yfp/contracts";
 import remarkGfm from "remark-gfm";
 
 export type MarkdownComponents = Components;
@@ -26,8 +27,17 @@ const semiComponents: Components = Object.fromEntries(Object.entries(MarkdownRen
  * Markdown with GitHub tables, task lists and strikethrough, styled like Semi's MarkdownRender. Semi's renderer compiles
  * the text to JavaScript and evaluates it, which the production Content-Security-Policy forbids; this one never runs code.
  */
-export function Markdown({ text, components, className }: { text: string; components?: Components; className?: string }) {
+/** Keeps this system's `resource:` references for the link and image renderers; any other scheme gets react-markdown's filter. */
+function keepResourceUrls(url: string): string {
+  return parseMarkdownResourceUrl(url) ? url : defaultUrlTransform(url);
+}
+
+export function Markdown({ text, components, className, resourceUrls = false }: {
+  text: string; components?: Components; className?: string;
+  /** Pass `resource:` destinations through to the link and image renderers, which must then resolve them. */
+  resourceUrls?: boolean;
+}) {
   return <div className={className ? `semi-markdown-render ${className}` : "semi-markdown-render"}>
-    <ReactMarkdown components={{ ...semiComponents, ...components }} remarkPlugins={[remarkGfm, htmlAsText]}>{text}</ReactMarkdown>
+    <ReactMarkdown components={{ ...semiComponents, ...components }} remarkPlugins={[remarkGfm, htmlAsText]} urlTransform={resourceUrls ? keepResourceUrls : defaultUrlTransform}>{text}</ReactMarkdown>
   </div>;
 }

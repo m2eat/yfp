@@ -11,20 +11,20 @@ import './code-link-cards.css';
 /** What resolving a link needs from the surrounding assistant: the session's CSRF token and the project in scope, if any. */
 export const CodeLinkContext = createContext<{ csrfToken: string; projectId: string | null } | null>(null);
 
-const platformNames: Record<CodePlatformId, string> = { github: 'GitHub', gitlab: 'GitLab', gitea: 'Gitea' };
-const pullStates = {
+export const platformNames: Record<CodePlatformId, string> = { github: 'GitHub', gitlab: 'GitLab', gitea: 'Gitea' };
+export const pullStates = {
   open: { label: '打开', tone: 'is-open' },
   merged: { label: '已合并', tone: 'is-merged' },
   closed: { label: '已关闭', tone: 'is-closed' },
 } as const;
 
-function PlatformIcon({ provider }: { provider: CodePlatformId }) {
+export function PlatformIcon({ provider }: { provider: CodePlatformId }) {
   if (provider === 'github') return <IconGithubLogo />;
   if (provider === 'gitlab') return <IconGitlabLogo />;
   return <IconGit />;
 }
 
-function KindIcon({ preview }: { preview: CodeLinkPreview }) {
+export function KindIcon({ preview }: { preview: CodeLinkPreview }) {
   if (preview.kind === 'pull') return <IconGit />;
   if (preview.kind === 'commit') return <IconCode />;
   if (preview.kind === 'issue') return <IconIssueStroked />;
@@ -36,7 +36,7 @@ function pullWord(provider: CodePlatformId) {
   return provider === 'gitlab' ? '合并请求' : '拉取请求';
 }
 
-function cardTitle(preview: CodeLinkPreview): string {
+export function cardTitle(preview: CodeLinkPreview): string {
   if (preview.kind === 'pull') return preview.pull?.title || `${pullWord(preview.provider)} ${preview.provider === 'gitlab' ? '!' : '#'}${preview.number}`;
   if (preview.kind === 'commit') return preview.commit?.summary || `提交 ${preview.ref?.slice(0, 10)}`;
   if (preview.kind === 'issue') return `Issue #${preview.number}`;

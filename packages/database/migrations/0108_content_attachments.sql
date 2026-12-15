@@ -1,0 +1,2 @@
+ALTER TABLE "thread_attachments" ADD COLUMN "purpose" text DEFAULT 'comment' NOT NULL;--> statement-breakpoint
+ALTER TABLE "thread_attachments" ADD CONSTRAINT "thread_attachments_purpose" CHECK ("thread_attachments"."purpose" in ('comment','content'));

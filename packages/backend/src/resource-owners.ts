@@ -2,7 +2,11 @@ import { resourceRefSchema, sameResource, type Actor, type ResourceRef } from '@
 import type { ModuleTransaction } from './tenant-transaction.js';
 import { DomainError } from './errors.js';
 
-export type ResourceView = { resource: ResourceRef; version: number; label: string; href: string | null };
+export type ResourceView = {
+  resource: ResourceRef; version: number; label: string; href: string | null;
+  /** Set for attachments the browser can show inline. */
+  previewable?: 'image' | 'pdf' | null;
+};
 export type ThreadResourceAccess = { resource: ResourceRef; version: number; canManage: boolean };
 export type ThreadResourceOwner = {
   authorize(actor: Actor, resource: ResourceRef, write: boolean, tx?: ModuleTransaction): Promise<ThreadResourceAccess>;

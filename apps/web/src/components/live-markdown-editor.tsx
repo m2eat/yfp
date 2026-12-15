@@ -8,7 +8,7 @@ import { TableKit } from '@tiptap/extension-table';
 import { TaskItem, TaskList } from '@tiptap/extension-list';
 import { Placeholder } from '@tiptap/extensions';
 import { markdownResourceLink, markdownResourceUrl, parseMarkdownResourceUrl, sameResource, type ResourceRef } from '@yfp/contracts';
-import { MarkdownResourceReference } from '@/components/markdown-view';
+import { MarkdownImageContent, MarkdownResourceReference } from '@/components/markdown-view';
 import '@/components/live-markdown-editor.css';
 
 
@@ -22,6 +22,8 @@ export type LiveMarkdownEditorHandle = {
   removeResource: (resource: ResourceRef) => void;
   format: (format: Format) => void;
   setLink: (url: string) => boolean;
+  /** Inserts an image at the cursor: an attachment (`resource:` address) or an HTTPS address. */
+  insertImage: (src: string, alt: string) => boolean;
 };
 type Props = {
   ref: Ref<LiveMarkdownEditorHandle>;
@@ -52,7 +54,7 @@ function ResourceView({ node }: NodeViewProps) {
     id: node.attrs.id,
   };
   return <NodeViewWrapper as="span" className="live-markdown__resource" contentEditable={false}>
-    <MarkdownResourceReference resource={resource} />
+    <MarkdownResourceReference label={String(node.attrs.label ?? '')} resource={resource} />
   </NodeViewWrapper>;
 }
 
@@ -106,6 +108,12 @@ const LiteralHtml = Node.create({
   renderMarkdown: node => node.attrs!.raw,
 });
 
+function ImageView({ node }: NodeViewProps) {
+  return <NodeViewWrapper as="span" className="live-markdown__image" contentEditable={false}>
+    <MarkdownImageContent alt={String(node.attrs.alt ?? '')} interactive={false} src={String(node.attrs.src ?? '')} />
+  </NodeViewWrapper>;
+}
+
 const SafeImage = Node.create({
   name: 'image',
   group: 'inline',
@@ -113,7 +121,8 @@ const SafeImage = Node.create({
   atom: true,
   addAttributes: () => ({ src: { default: '' }, alt: { default: '' }, title: { default: null } }),
   parseHTML: () => [],
-  renderHTML: ({ node }) => ['span', { class: 'live-markdown__blocked-image' }, `外部图片未加载：${node.attrs.alt || node.attrs.src}`],
+  renderHTML: ({ node }) => ['span', { class: 'live-markdown__blocked-image' }, `图片：${node.attrs.alt || node.attrs.src}`],
+  addNodeView: () => ReactNodeViewRenderer(ImageView),
   parseMarkdown: token => ({ type: 'image', attrs: { src: token.href, alt: token.text, title: token.title ?? null } }),
   renderMarkdown: node => `![${String(node.attrs!.alt).replace(/[\\[\]]/g, '\\$&')}](<${String(node.attrs!.src).replace(/>/g, '%3E')}>${node.attrs!.title ? ` "${String(node.attrs!.title).replace(/[\\"]/g, '\\$&')}"` : ''})`,
 });
@@ -252,6 +261,11 @@ export function LiveMarkdownEditor(props: Props) {
         case 'blockquote': chain.toggleBlockquote().run(); break;
         case 'codeBlock': chain.toggleCodeBlock().run(); break;
       }
+    },
+    insertImage: (src, alt) => {
+      if (!editor?.isEditable || !(parseMarkdownResourceUrl(src) || /^https:\/\//i.test(src))) return false;
+      editor.chain().focus().insertContent([{ type: 'image', attrs: { src, alt, title: null } }, { type: 'text', text: ' ' }]).run();
+      return true;
     },
     setLink: url => {
       if (!editor?.isEditable || !safeLink(url)) return false;

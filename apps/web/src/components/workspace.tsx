@@ -57,6 +57,11 @@ export function workspaceLandingFor(session: SessionView): string {
 
 
 
+/** The workspace when rendered inside one; components that also show outside it (previews, dialogs) use this. */
+export function useOptionalWorkspace(): WorkspaceValue | null {
+  return useContext(WorkspaceContext);
+}
+
 export function useWorkspace(): WorkspaceValue {
   const value = useContext(WorkspaceContext);
   if (!value) throw new Error("工作区上下文不可用");

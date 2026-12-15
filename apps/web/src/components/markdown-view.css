@@ -44,22 +44,94 @@
 
 .markdown-view__unsafe-link { color: var(--semi-color-text-2); text-decoration: line-through; }
 .markdown-view__unresolved-resource { display: inline-flex; max-width: 100%; padding: 0 4px; border-radius: 4px; color: var(--semi-color-text-2); background: var(--semi-color-fill-0); overflow-wrap: anywhere; }
+.markdown-view a.markdown-view__blocked-image,
 .markdown-view__blocked-image { display: inline-flex; max-width: 100%; padding: 5px 8px; border: 1px dashed var(--semi-color-border); border-radius: var(--semi-border-radius-small); color: var(--semi-color-text-2); font-size: 12px; }
 
-.markdown-view__document-reference {
-  display: inline-grid;
+.markdown-view__embed { margin-bottom: 12px; }
+.markdown-view__embed > .code-link-card { width: 480px; }
+
+/* Images: attachments of this system and HTTPS images, scaled to the column. */
+.markdown-view a.markdown-view__image-link,
+.markdown-view__image-link { display: inline-block; max-width: 100%; vertical-align: top; line-height: 0; }
+.markdown-view__image {
+  display: inline-block;
   max-width: 100%;
-  gap: 2px;
-  margin: 2px 0;
-  padding: 8px 10px;
+  max-height: 480px;
   border: 1px solid var(--semi-color-border);
   border-radius: var(--semi-border-radius-medium);
   background: var(--semi-color-fill-0);
+  object-fit: contain;
+  vertical-align: top;
+}
+.markdown-view__image-link:hover .markdown-view__image { border-color: var(--semi-color-primary-light-active); }
+
+/* Feishu documents. Inline in a sentence; a full-width card when the link stands on its own line. */
+.markdown-view a.markdown-view__document-card,
+.markdown-view__document-card {
+  display: inline-flex;
+  max-width: 100%;
+  align-items: center;
+  gap: 8px;
+  margin: 2px 0;
+  padding: 6px 10px;
+  border: 1px solid var(--semi-color-border);
+  border-left: 3px solid var(--semi-color-primary);
+  border-radius: var(--semi-border-radius-medium);
+  background: var(--semi-color-bg-1);
+  color: var(--semi-color-text-0);
+  line-height: 1.5;
+  text-decoration: none;
   vertical-align: middle;
 }
+.markdown-view__document-card:hover { background: var(--semi-color-fill-0); }
+.markdown-view a.markdown-view__document-card.is-block,
+.markdown-view__document-card.is-block { display: flex; width: 480px; padding: 10px 12px; }
+.markdown-view__document-icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--semi-border-radius-small);
+  background: var(--semi-color-primary-light-default);
+  color: var(--semi-color-primary);
+}
+.markdown-view__document-text { display: grid; min-width: 0; }
+.markdown-view__document-title { overflow: hidden; color: var(--semi-color-primary); font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.markdown-view__document-text > small { overflow: hidden; color: var(--semi-color-text-2); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
 
-.markdown-view__document-reference > a { color: var(--semi-color-primary); font-weight: 600; }
-.markdown-view__document-reference > small { color: var(--semi-color-text-2); font-size: 12px; line-height: 1.5; }
-.markdown-view__document-reference > small[data-warning] { color: var(--semi-color-warning); }
-.markdown-view__document-reference > small > a { color: inherit; text-decoration: underline; }
+/* A code platform link inside a sentence. */
+.markdown-view a.markdown-view__code-chip,
+.markdown-view__code-chip {
+  display: inline-flex;
+  max-width: 100%;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px 0 2px;
+  border: 1px solid var(--semi-color-border);
+  border-radius: 999px;
+  background: var(--semi-color-bg-1);
+  color: var(--semi-color-text-0);
+  font-size: 13px;
+  line-height: 22px;
+  text-decoration: none;
+  vertical-align: middle;
+}
+.markdown-view__code-chip:hover { border-color: var(--semi-color-primary-light-active); background: var(--semi-color-fill-0); }
+.markdown-view__code-chip .markdown-view__code-chip-icon { width: 20px; height: 20px; border-radius: 999px; font-size: 13px; }
+.markdown-view__code-chip-repo { flex: none; color: var(--semi-color-text-2); }
+.markdown-view__code-chip-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.markdown-view__code-chip .code-link-card__state { flex: none; font-size: 12px; }
 
+/* An @mention of a person. */
+.markdown-view__mention {
+  display: inline-block;
+  padding: 0 6px;
+  border-radius: 4px;
+  background: var(--semi-color-primary-light-default);
+  color: var(--semi-color-primary);
+  font-weight: 500;
+  line-height: 1.6;
+  white-space: nowrap;
+}
+.markdown-view__mention.is-unavailable { background: var(--semi-color-fill-0); color: var(--semi-color-text-2); text-decoration: line-through; }

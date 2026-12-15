@@ -1,6 +1,6 @@
 import { sql } from 'drizzle-orm';
 import { bigint, boolean, check, foreignKey, index, integer, jsonb, pgTable, primaryKey, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
-import type { MarkdownContent, ResourceRef, ThreadAttachmentState } from '@yfp/contracts';
+import type { MarkdownContent, ResourceRef, ThreadAttachmentPurpose, ThreadAttachmentState } from '@yfp/contracts';
 import { people, tenants } from './schema.js';
 
 export const threads = pgTable('threads', {
@@ -74,6 +74,11 @@ export const threadAttachments = pgTable('thread_attachments', {
   threadId: uuid('thread_id').notNull(),
   uploadedBy: uuid('uploaded_by').notNull(),
   publishedCommentId: uuid('published_comment_id'),
+  /**
+   * `comment`: published with a comment. `content`: an image shown in the resource's own Markdown (a work item's
+   * description), readable once ready by whoever may read the resource; it never waits for a comment.
+   */
+  purpose: text().$type<ThreadAttachmentPurpose>().notNull().default('comment'),
   originalName: text('original_name').notNull(),
   declaredMimeType: text('declared_mime_type'),
   detectedMimeType: text('detected_mime_type'),
@@ -91,6 +96,7 @@ export const threadAttachments = pgTable('thread_attachments', {
   foreignKey({ columns: [table.tenantId, table.uploadedBy], foreignColumns: [people.tenantId, people.id] }),
   foreignKey({ columns: [table.tenantId, table.publishedCommentId], foreignColumns: [threadComments.tenantId, threadComments.id] }),
   check('thread_attachments_state', sql`${table.state} in ('pending','scanning','ready','rejected','failed')`),
+  check('thread_attachments_purpose', sql`${table.purpose} in ('comment','content')`),
   check('thread_attachments_size', sql`${table.byteSize} > 0`),
   index('thread_attachments_thread_idx').on(table.tenantId, table.threadId, table.state),
 ]);

@@ -46,3 +46,6 @@
 .live-markdown__resource { display: inline-block; max-width: 100%; vertical-align: middle; white-space: normal; }
 .live-markdown__resource.ProseMirror-selectednode { outline: 1px solid var(--semi-color-primary); border-radius: 4px; }
 .live-markdown__blocked-image { color: var(--semi-color-text-2); }
+.live-markdown__image { display: inline-block; max-width: 100%; vertical-align: top; line-height: 0; white-space: normal; }
+.live-markdown__image .markdown-view__image { max-height: 320px; }
+.live-markdown__image.ProseMirror-selectednode .markdown-view__image { outline: 2px solid var(--semi-color-primary); outline-offset: 1px; }

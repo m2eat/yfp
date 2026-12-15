@@ -224,21 +224,39 @@ export class FeishuCapabilityService {
           const existing = await this.priorMessage(actor, parsed.requestId, config, tx);
           if (existing) return { existing };
 
+          const recipientId = parsed.recipientPersonId ?? actor.personId;
+          const toSelf = recipientId === actor.personId;
+          // Only the admin console may address someone else; other owners (reports) keep the self-only contract.
+          if (!toSelf && source) throw new DomainError(403, 'FEISHU_TEST_RECIPIENT_FORBIDDEN', '此入口只能给本人发送测试消息');
+          const [recipient] = await tx.select({ id: people.id, name: people.name }).from(people).where(and(
+            eq(people.tenantId, actor.tenantId), eq(people.id, recipientId), eq(people.active, true),
+          ));
+          if (!recipient) throw new DomainError(404, 'FEISHU_TEST_RECIPIENT_NOT_FOUND', '收件人不存在或已停用');
           const [identity] = await tx.select({ openId: externalIdentities.openId }).from(externalIdentities).where(and(
             eq(externalIdentities.tenantId, actor.tenantId),
-            eq(externalIdentities.personId, actor.personId),
+            eq(externalIdentities.personId, recipient.id),
             eq(externalIdentities.appId, config.appId),
             eq(externalIdentities.providerTenantKey, config.tenantKey),
           )).for('share');
-          if (!identity) throw new DomainError(409, 'FEISHU_IDENTITY_REQUIRED', '当前管理员没有与此飞书应用绑定的身份，不能指定其他人代收测试消息');
+          if (!identity) {
+            throw new DomainError(409, 'FEISHU_IDENTITY_REQUIRED', toSelf
+              ? '当前管理员没有与此飞书应用绑定的身份，请先用飞书登录一次或同步通讯录'
+              : `「${recipient.name}」没有与此飞书应用绑定的身份（未用飞书登录过，也未经通讯录同步），无法发送`);
+          }
+          let text = selfMessageText;
+          if (!toSelf) {
+            const [sender] = await tx.select({ name: people.name }).from(people).where(and(eq(people.tenantId, actor.tenantId), eq(people.id, actor.personId)));
+            text = `YFP 飞书接入测试：这是组织管理员「${sender?.name ?? '管理员'}」在管理页确认发送给你的测试消息，无需回复。`;
+          }
+          if (parsed.note) text = `${text}\n备注：${parsed.note}`;
 
           const [audit] = await tx.insert(auditEvents).values({
             id: parsed.requestId,
             tenantId: actor.tenantId,
             actorId: actor.personId,
-            entityId: actor.personId,
+            entityId: recipient.id,
             action: selfMessageAction,
-            details: this.selfMessageAuditDetails(config.appId, config.tenantKey, parsed.requestId, identity.openId, null, pending),
+            details: { ...this.selfMessageAuditDetails(config.appId, config.tenantKey, parsed.requestId, identity.openId, null, pending), recipientPersonId: recipient.id, recipientName: recipient.name, text },
           }).onConflictDoNothing().returning({ id: auditEvents.id });
           if (!audit) {
             const prior = await this.priorMessage(actor, parsed.requestId, config, tx);
@@ -254,18 +272,18 @@ export class FeishuCapabilityService {
               receiveIdType: 'open_id',
               receiveId: identity.openId,
               msgType: 'text',
-              content: { text: selfMessageText },
+              content: { text },
               uuid: parsed.requestId,
             },
             idempotencyKey: parsed.requestId,
           });
           const [bound] = await tx.update(auditEvents).set({
-            details: this.selfMessageAuditDetails(config.appId, config.tenantKey, parsed.requestId, identity.openId, authorized.operation.id, pending),
+            details: { ...this.selfMessageAuditDetails(config.appId, config.tenantKey, parsed.requestId, identity.openId, authorized.operation.id, pending), recipientPersonId: recipient.id, recipientName: recipient.name, text },
           }).where(and(
             eq(auditEvents.id, parsed.requestId),
             eq(auditEvents.tenantId, actor.tenantId),
             eq(auditEvents.actorId, actor.personId),
-            eq(auditEvents.entityId, actor.personId),
+            eq(auditEvents.entityId, recipient.id),
             eq(auditEvents.action, selfMessageAction),
             sql`${auditEvents.details}->>'appId' = ${config.appId}`,
             sql`${auditEvents.details}->>'tenantKey' = ${config.tenantKey}`,
@@ -304,7 +322,7 @@ export class FeishuCapabilityService {
       return { status: 'accepted', externalId: messageId, ...(sent.probe.code === undefined ? {} : { code: sent.probe.code }) };
     }
     if (sent.probe.code !== undefined && sent.probe.code !== 0 && sent.probe.code !== 230049 && (sent.probe.httpStatus ?? 500) < 500) {
-      return { status: 'rejected', reason: sent.probe.message, code: sent.probe.code };
+      return { status: 'rejected', reason: messageRejectionReason(sent.probe.code, sent.body.msg, sent.probe.message), code: sent.probe.code };
     }
     return {
       status: 'unknown_external',
@@ -340,7 +358,6 @@ export class FeishuCapabilityService {
       eq(auditEvents.id, operation.sourceId),
       eq(auditEvents.tenantId, operation.tenantId),
       eq(auditEvents.actorId, operation.actorId),
-      eq(auditEvents.entityId, operation.actorId),
       eq(auditEvents.action, selfMessageAction),
     )).for('update');
     if (
@@ -357,14 +374,17 @@ export class FeishuCapabilityService {
     const currentResult = feishuSelfMessageResultSchema.safeParse(audit.details.result);
     if (currentResult.success && sameSelfMessageResult(currentResult.data, result)) return;
     await tx.update(auditEvents).set({
-      details: this.selfMessageAuditDetails(
-        operation.providerAppId,
-        operation.providerTenantKey,
-        operation.sourceId,
-        request.receiveId,
-        operation.id,
-        result,
-      ),
+      details: {
+        ...audit.details,
+        ...this.selfMessageAuditDetails(
+          operation.providerAppId,
+          operation.providerTenantKey,
+          operation.sourceId,
+          request.receiveId,
+          operation.id,
+          result,
+        ),
+      },
     }).where(and(
       eq(auditEvents.id, operation.sourceId),
       eq(auditEvents.tenantId, operation.tenantId),
@@ -377,7 +397,7 @@ export class FeishuCapabilityService {
       return {
         status: 'accepted',
         checkedAt,
-        message: '飞书已接受给你本人的测试消息。请在飞书核对；这不证明送达、已读或群消息可用。',
+        message: '飞书已接受这条测试消息。请让收件人在飞书核对；这不证明送达、已读或群消息可用。',
         messageId: operation.externalId,
         code: operation.responseCode,
       };
@@ -422,7 +442,6 @@ export class FeishuCapabilityService {
       eq(auditEvents.id, requestId),
       eq(auditEvents.tenantId, actor.tenantId),
       eq(auditEvents.actorId, actor.personId),
-      eq(auditEvents.entityId, actor.personId),
       eq(auditEvents.action, selfMessageAction),
     ));
     if (!event || event.details.appId !== config.appId || (event.details.tenantKey !== undefined && event.details.tenantKey !== config.tenantKey)) return null;
@@ -506,6 +525,22 @@ export class FeishuCapabilityService {
     if (!person) throw new DomainError(403, 'ADMIN_REQUIRED', '飞书接入检测需要当前组织管理员权限');
     return person.tenantKey;
   }
+}
+
+const messageRejectionHints: Record<number, string> = {
+  230013: '收件人不在应用的可用范围内：到飞书开发者后台「版本管理与发布」把此人（或其部门）加入可用范围并发布新版本。',
+  230006: '应用未开启机器人能力：到飞书开发者后台「添加应用能力」开启机器人并发布。',
+  99991672: '应用未开通发送消息权限：申请 im:message:send_as_bot 并发布新版本。',
+  99992361: '收件人的 open_id 不属于当前应用（可能是其他应用登录时绑定的身份）：让收件人用本应用重新登录，或重新同步通讯录。',
+  99991663: '租户访问令牌无效：核对 FEISHU_APP_ID / FEISHU_APP_SECRET。',
+  99991661: '缺少访问令牌：核对应用凭据配置。',
+};
+
+/** A rejected send reads as what to fix first, then the provider's own words for the record. */
+function messageRejectionReason(code: number, providerMessage: unknown, fallback: string): string {
+  const hint = messageRejectionHints[code];
+  const detail = typeof providerMessage === 'string' && providerMessage.trim() ? `飞书返回 code ${code}：${providerMessage.trim()}` : `飞书返回 code ${code}`;
+  return hint ? `${hint}（${detail}）` : `${fallback}（${detail}）`;
 }
 
 function object(value: unknown): Record<string, unknown> {

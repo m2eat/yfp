@@ -653,20 +653,23 @@
 }
 
 .administration-feishu__probe-fields,
+.administration-feishu__send-fields,
 .administration-feishu__probe-summary {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 16px;
 }
 
-.administration-feishu__probe-fields > div {
+.administration-feishu__probe-fields > div,
+.administration-feishu__send-fields > div {
   display: flex;
   min-width: 0;
   flex-direction: column;
   gap: 6px;
 }
 
-.administration-feishu__probe-fields label {
+.administration-feishu__probe-fields label,
+.administration-feishu__send-fields label {
   color: var(--semi-color-text-1);
   font-size: 13px;
   font-weight: 500;
@@ -785,6 +788,36 @@
   line-height: 20px;
 }
 
+.administration-feishu__send-history {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.administration-feishu__send-history li {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--semi-color-border);
+  border-radius: 6px;
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.administration-feishu__send-history li > div {
+  min-width: 0;
+}
+
+.administration-feishu__send-history p {
+  margin: 2px 0 0;
+  color: var(--semi-color-text-1);
+  overflow-wrap: anywhere;
+}
+
 .administration-feishu__send-body blockquote {
   margin: 0;
   padding: 12px;
@@ -819,6 +852,7 @@
   .administration-feishu__access-grid,
   .administration-feishu__evidence,
   .administration-feishu__probe-fields,
+  .administration-feishu__send-fields,
   .administration-feishu__probe-summary,
   .administration-feishu__capability-grid {
     grid-template-columns: 1fr;

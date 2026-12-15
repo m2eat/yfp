@@ -489,6 +489,42 @@ describe('ReportNotificationService', () => {
     });
   });
 
+  it('lets an organization admin send a test message to another bound person, and explains a rejection', async () => {
+    const f = await fixture();
+    const { service, protocol } = await selfMessageFixture(f);
+    const memberOpenId = `ou_${f.member.personId.replaceAll('-', '')}`;
+    await runtime.db.insert(externalIdentities).values({
+      id: randomUUID(), tenantId: f.tenantId, personId: f.member.personId,
+      providerTenantKey: f.tenantId, appId: process.env.FEISHU_APP_ID!, openId: memberOpenId,
+    });
+
+    protocol.plan('POST', '/open-apis/im/v1/messages', { body: { code: 0, data: { message_id: 'msg-to-member' } } });
+    const requestId = randomUUID();
+    await expect(service.sendSelfMessage(f.administrator, { requestId, confirmed: true, recipientPersonId: f.member.personId, note: '排查提醒' }))
+      .resolves.toMatchObject({ status: 'accepted', messageId: 'msg-to-member' });
+    const posted = protocol.requests.filter(request => request.method === 'POST' && request.path === '/open-apis/im/v1/messages');
+    expect(posted).toHaveLength(1);
+    const body = JSON.parse(posted[0]!.body.toString()) as { receive_id: string; content: string };
+    expect(body.receive_id).toBe(memberOpenId);
+    expect(JSON.parse(body.content).text).toContain('组织管理员「组织管理员」');
+    expect(JSON.parse(body.content).text).toContain('备注：排查提醒');
+    const [audit] = await runtime.db.select().from(auditEvents).where(eq(auditEvents.id, requestId));
+    expect(audit).toMatchObject({ actorId: f.administrator.personId, entityId: f.member.personId, details: { recipientPersonId: f.member.personId, result: { status: 'accepted' } } });
+    await expect(service.sendSelfMessage(f.administrator, { requestId, confirmed: true, recipientPersonId: f.member.personId }))
+      .resolves.toMatchObject({ status: 'accepted', messageId: 'msg-to-member' });
+
+    protocol.plan('POST', '/open-apis/im/v1/messages', { status: 400, body: { code: 230013, msg: 'Bot has NO availability to this user.' } });
+    const rejected = await service.sendSelfMessage(f.administrator, { requestId: randomUUID(), confirmed: true, recipientPersonId: f.member.personId });
+    expect(rejected).toMatchObject({ status: 'rejected', code: 230013 });
+    expect(rejected.message).toContain('可用范围');
+    expect(rejected.message).toContain('Bot has NO availability');
+
+    await expect(service.sendSelfMessage(f.administrator, { requestId: randomUUID(), confirmed: true, recipientPersonId: f.manager.personId }))
+      .rejects.toMatchObject({ code: 'FEISHU_IDENTITY_REQUIRED' });
+    await expect(service.sendSelfMessage(f.member, { requestId: randomUUID(), confirmed: true, recipientPersonId: f.administrator.personId }))
+      .rejects.toMatchObject({ status: 403 });
+  });
+
   it('retains an ambiguous provider response without replaying the self-message', async () => {
     const f = await fixture();
     const { service, protocol } = await selfMessageFixture(f);

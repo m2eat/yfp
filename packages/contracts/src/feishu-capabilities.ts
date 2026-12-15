@@ -8,6 +8,10 @@ export const feishuCapabilityCheckInputSchema = z.object({
 export const feishuSelfMessageInputSchema = z.object({
   requestId: z.uuid(),
   confirmed: z.literal(true),
+  /** Organization admins may address any active person bound to the app; omitted means the admin themself. */
+  recipientPersonId: z.uuid().optional(),
+  /** Optional short note appended under the fixed test text, so the recipient can tell which test this was. */
+  note: z.string().trim().max(200).optional(),
 }).strict();
 export const feishuSelfMessageResultSchema = z.object({
   status: z.enum(['accepted', 'rejected', 'unknown']),

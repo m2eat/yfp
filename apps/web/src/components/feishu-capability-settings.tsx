@@ -1,11 +1,12 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { Banner, Button, Checkbox, Input, Modal, Tag, Toast } from "@douyinfe/semi-ui";
-import type { FeishuCapabilityCatalog, FeishuCapabilityId, FeishuCapabilityReport, FeishuProbe } from "@yfp/contracts";
+import { Banner, Button, Checkbox, Input, Modal, Select, Tag, Toast } from "@douyinfe/semi-ui";
+import type { FeishuCapabilityCatalog, FeishuCapabilityId, FeishuCapabilityReport, FeishuProbe, FeishuSelfMessageResult } from "@yfp/contracts";
 
 import { ErrorPanel, LoadingPanel } from "@/components/states";
 import { useWorkspace } from "@/components/workspace";
+import { api } from "@/lib/api";
 import { formatDateTime } from "@/lib/format";
 import { integrationApi } from "@/lib/integrations-api";
 import "@/components/feishu-capability-settings.css";
@@ -78,7 +79,15 @@ export function FeishuCapabilitySettings() {
   const [jsonOpen, setJsonOpen] = useState(false);
   const [folderToken, setFolderToken] = useState("");
   const [confirmOpen, setConfirmOpen] = useState(false);
-  const [requestId] = useState(() => crypto.randomUUID());
+  const [recipientQuery, setRecipientQuery] = useState("");
+  const [recipient, setRecipient] = useState<{ id: string; name: string } | null>(null);
+  const [note, setNote] = useState("");
+  // One request id per intended send: an unknown outcome keeps it so a retry can never post twice.
+  const [requestId, setRequestId] = useState(() => crypto.randomUUID());
+  const [sendHistory, setSendHistory] = useState<Array<{ requestId: string; recipientName: string; result: FeishuSelfMessageResult }>>([]);
+  const recipients = useQuery({
+    queryKey: ["feishu-test-recipients", recipientQuery], queryFn: () => api.adminPeople(1, recipientQuery), enabled: session.isAdmin,
+  });
   const catalogQuery = useQuery({
     queryKey: ["feishu-capabilities", session.tenant.id], queryFn: integrationApi.feishuCapabilities, enabled: session.isAdmin,
   });
@@ -89,11 +98,31 @@ export function FeishuCapabilitySettings() {
     }),
     retry: false,
   });
+  const target = recipient ?? { id: session.person.id, name: session.person.name };
+  const toSelf = target.id === session.person.id;
   const send = useMutation({
-    mutationFn: () => integrationApi.sendFeishuSelfMessage(session.csrfToken, { requestId, confirmed: true }),
-    onSuccess: () => setConfirmOpen(false),
+    mutationFn: () => integrationApi.sendFeishuSelfMessage(session.csrfToken, {
+      requestId, confirmed: true,
+      ...(toSelf ? {} : { recipientPersonId: target.id }),
+      ...(note.trim() ? { note: note.trim() } : {}),
+    }),
+    onSuccess: (result) => {
+      setConfirmOpen(false);
+      setSendHistory(current => [{ requestId, recipientName: target.name, result }, ...current.filter(item => item.requestId !== requestId)].slice(0, 10));
+      if (result.status === "accepted") Toast.success(`飞书已接受发给「${target.name}」的测试消息`);
+      else if (result.status === "rejected") Toast.error(`发给「${target.name}」的测试消息被飞书拒绝`);
+      else Toast.warning("外部结果未知，请先到飞书核对");
+      if (result.status !== "unknown") setRequestId(crypto.randomUUID());
+    },
+    onError: () => setConfirmOpen(false),
     retry: false,
   });
+  const pendingUnknown = sendHistory[0]?.requestId === requestId && sendHistory[0].result.status === "unknown";
+  function changeRecipient(next: { id: string; name: string } | null) {
+    setRecipient(next);
+    setRequestId(crypto.randomUUID());
+    send.reset();
+  }
 
   if (!session.isAdmin) return null;
   if (catalogQuery.isPending) return <LoadingPanel rows={4} />;
@@ -252,18 +281,49 @@ export function FeishuCapabilitySettings() {
     <section aria-labelledby="feishu-self-message-title" className="administration-feishu__section administration-feishu__section--send">
       <header className="administration-feishu__section-header">
         <div>
-          <span className="administration-feishu__step">实际发送（可选）</span>
-          <h2 id="feishu-self-message-title">单独确认发送测试消息</h2>
-          <p>仅支持发送给当前管理员本人；此操作会调用飞书，不是模拟。</p>
+          <span className="administration-feishu__step">实际发送</span>
+          <h2 id="feishu-self-message-title">发送测试消息</h2>
+          <p>以应用机器人身份给指定人员发一条固定文本，用来确认飞书消息能真正发出；此操作会调用飞书，不是模拟。</p>
         </div>
       </header>
       <div className="administration-feishu__send-body">
-        <p>仅发送给当前管理员「{session.person.name}」绑定的飞书身份，不允许输入他人或群 ID。群通知与附件转发请到具体工作项预览并确认。</p>
-        <blockquote>{catalog.selfMessageText}</blockquote>
-        <div><Button disabled={!catalog.configured || send.isPending || Boolean(send.data)} onClick={() => setConfirmOpen(true)}>给我发送测试消息…</Button></div>
-        {send.isError ? <Banner fullMode={false} type="warning" title="未取得发送结果" description={`${send.error.message}。重试会复用同一请求标识；若外部结果未知，先到飞书核对，不要刷新后重复发送。`} /> : null}
-        {send.data ? <Banner fullMode={false} type={send.data.status === "accepted" ? "success" : "warning"} title={send.data.status === "accepted" ? "飞书已接受" : send.data.status === "rejected" ? "发送被拒绝" : "外部结果未知"}
-          description={`${send.data.message}${send.data.messageId ? ` 消息 ID：${send.data.messageId}` : ""} 本次结果已固定；发布权限后再次测试需重新打开页面，未知结果务必先核对。`} /> : null}
+        <div className="administration-feishu__send-fields">
+          <div>
+            <label htmlFor="feishu-test-recipient">收件人</label>
+            <Select id="feishu-test-recipient" aria-label="测试消息收件人" filter remote onSearch={setRecipientQuery} showClear
+              placeholder={`默认发给我（${session.person.name}）`}
+              value={recipient?.id}
+              onChange={(value) => {
+                const person = recipients.data?.items.find(item => item.id === value);
+                changeRecipient(person ? { id: person.id, name: person.name } : null);
+              }}
+              optionList={(recipients.data?.items ?? []).map(person => ({
+                value: person.id,
+                disabled: !person.active || !person.openId,
+                label: `${person.name}${person.id === session.person.id ? "（我）" : ""}${!person.active ? "（已停用）" : !person.openId ? "（未绑定飞书）" : ""}`,
+              }))}
+              style={{ width: "100%" }} />
+          </div>
+          <div>
+            <label htmlFor="feishu-test-note">备注（可选）</label>
+            <Input id="feishu-test-note" aria-label="测试消息备注" maxLength={200} value={note} onChange={(value) => { setNote(value); if (!pendingUnknown) setRequestId(crypto.randomUUID()); }} placeholder="例如：排查 12 月 15 日提醒未收到" />
+          </div>
+        </div>
+        <blockquote>{toSelf ? catalog.selfMessageText : `YFP 飞书接入测试：这是组织管理员「${session.person.name}」在管理页确认发送给你的测试消息，无需回复。`}{note.trim() ? <><br />备注：{note.trim()}</> : null}</blockquote>
+        <div><Button disabled={!catalog.configured || send.isPending} onClick={() => setConfirmOpen(true)}>{pendingUnknown ? "重试同一条（不会重复发送）…" : `发送给「${target.name}」…`}</Button></div>
+        {!catalog.configured ? <p className="administration-feishu__hint">飞书应用凭据未配置，无法发送。</p> : null}
+        {send.isError ? <Banner fullMode={false} type="danger" title="未发送" description={send.error.message} /> : null}
+        {sendHistory.length ? <ul className="administration-feishu__send-history" aria-label="本次打开页面后的发送结果">
+          {sendHistory.map(item => <li key={item.requestId}>
+            <Tag color={item.result.status === "accepted" ? "green" : item.result.status === "rejected" ? "red" : "orange"} type="light">
+              {item.result.status === "accepted" ? "飞书已接受" : item.result.status === "rejected" ? "发送失败" : "结果未知"}
+            </Tag>
+            <div>
+              <strong>{item.recipientName}</strong> · <span className="text-muted-foreground">{formatDateTime(item.result.checkedAt)}</span>
+              <p>{item.result.message}{item.result.messageId ? ` 消息 ID：${item.result.messageId}` : ""}</p>
+            </div>
+          </li>)}
+        </ul> : null}
         <Banner bordered fullMode={false} type="warning" title="回调与接收事件需要单独验收"
           description={catalog.callbackTransport === "long_connection"
             ? `事件经 Worker 的长连接接收，无需公网地址。${catalog.callbackConfigured ? "应用凭据已配置" : "应用凭据尚未配置完整"}，不代表连接已建立、事件已订阅或卡片回调成功。到飞书后台把事件与回调的订阅方式设为长连接，添加 card.action.trigger 等事件，并用真实测试卡片验证；本页不监听全企业消息。`
@@ -274,8 +334,8 @@ export function FeishuCapabilitySettings() {
       <header className="administration-feishu__section-header"><div><h2>通讯录同步</h2><p>完整同步与人员状态维护集中在人员目录，检测通过不会自动同步。</p></div><Link to="/admin?tab=people">打开人员目录与同步</Link></header>
     </section>
 
-    <Modal title="确认向自己的飞书发送一条消息" visible={confirmOpen} onCancel={() => { if (!send.isPending) setConfirmOpen(false); }} onOk={() => send.mutate()} confirmLoading={send.isPending} okText="确认发送给我" cancelText="取消" width="min(520px, calc(100vw - 32px))">
-      <div className="flex flex-col gap-3 text-sm"><p>收件人：{session.person.name}（当前管理员本人）</p><p>{catalog.selfMessageText}</p><p className="text-muted-foreground">这是实际发送，不是模拟。确认与结果会记录审计；相同请求不会重复发送。</p></div>
+    <Modal title="确认发送飞书测试消息" visible={confirmOpen} onCancel={() => { if (!send.isPending) setConfirmOpen(false); }} onOk={() => send.mutate()} confirmLoading={send.isPending} okText="确认发送" cancelText="取消" width="min(520px, calc(100vw - 32px))">
+      <div className="flex flex-col gap-3 text-sm"><p>收件人：{target.name}{toSelf ? "（我）" : ""}</p><p className="text-muted-foreground">这是实际发送，不是模拟。收件人会在飞书收到机器人消息；发送与结果会记录审计，同一请求不会重复发送。</p></div>
     </Modal>
   </div>;
 }

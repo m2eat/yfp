@@ -296,9 +296,9 @@ async function fixture(): Promise<Fixture> {
   tenantIds.add(tenantId);
   await runtime.db.insert(tenants).values({ id: tenantId, name: 'D04 核心测试', feishuTenantKey: `d04_${tenantId}` });
   await runtime.db.insert(teams).values({ id: teamId, tenantId, name: '研发' });
-  await runtime.db.insert(projects).values({ id: projectId, tenantId, teamId, name: '代码评审项目' });
+  await runtime.db.insert(projects).values({ id: projectId, tenantId, teamId, name: '代码评审项目', handlerScope: 'duty' });
   await runtime.db.insert(people).values([
-    { id: manager.personId, tenantId, name: '项目负责人' },
+    { id: manager.personId, tenantId, name: '项目管理员' },
     { id: reviewer.personId, tenantId, name: '技术审核人' },
     { id: acceptor.personId, tenantId, name: '指定验收人' },
     { id: readerWithoutDuty.personId, tenantId, name: '仓库读者' },
@@ -446,7 +446,7 @@ describe('Code Review Work seam through the real code-platform HTTP adapter', ()
     // The options judge the evidence read last, so read the merge before comparing them with completion.
     await work.refreshCodeReview(f.acceptor, issue.id, { version: issue.rowVersion });
     const completeOption = async (actor: typeof f.acceptor) => (await work.listTransitions(actor, issue.id)).options.find(option => option.stage === 'done')!;
-    expect(await completeOption(f.acceptor)).toMatchObject({ action: 'complete', available: false, reason: '技术审核人已不再是当前指定、具备职责且有仓库读取权限的审核人（依据最近一次读取的代码证据）' });
+    expect(await completeOption(f.acceptor)).toMatchObject({ action: 'complete', available: false, reason: '技术审核人已不再是当前指定、能担任该角色且有仓库读取权限的审核人（依据最近一次读取的代码证据）' });
     await expect(work.transitionIssue(f.acceptor, issue.id, { version: issue.rowVersion, status: 'done' }))
       .rejects.toMatchObject({ code: 'TRANSITION_BLOCKED', details: { blockers: [expect.objectContaining({ code: 'CODE_TECHNICAL_REVIEWER_REVOKED' })] } });
     await runtime.db.update(memberships).set({ duties: ['reviewer'] }).where(and(

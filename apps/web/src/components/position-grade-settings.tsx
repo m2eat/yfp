@@ -68,7 +68,7 @@ function PositionDialog({ position }: { position?: PositionView }) {
       : <Button icon={<IconPlus />} onClick={() => { setFormError(null); setOpen(true); }} theme="solid">添加岗位</Button>}
     <Modal bodyStyle={modalBodyStyle} centered closable={!save.isPending} footer={null} maskClosable={!save.isPending} onCancel={() => { if (!save.isPending) setOpen(false); }} title={position ? `编辑岗位 ${position.name}` : "添加岗位"} visible={open} width={dialogWidth}>
       <div className="administration-dialog">
-        <p className="administration-dialog__intro">岗位用于派单匹配：加入项目时按默认职责预填，Agent 推荐执行人时参考岗位与技能。</p>
+        <p className="administration-dialog__intro">岗位用于派单匹配：加入项目时按默认可担任的角色预填，Agent 推荐执行人时参考岗位与技能。</p>
         <Form<PositionValues>
           autoScrollToError
           className="administration-dialog__form"
@@ -88,7 +88,7 @@ function PositionDialog({ position }: { position?: PositionView }) {
             <Form.Input field="name" label="岗位名称" maxLength={60} placeholder="如：前端工程师" rules={[{ message: "请输入岗位名称。", required: true }]} />
             <Form.InputNumber field="sortOrder" label="排序" max={10000} min={0} />
           </div>
-          <Form.CheckboxGroup direction="horizontal" field="defaultDuties" label="默认职责" options={dutyOptions} />
+          <Form.CheckboxGroup direction="horizontal" field="defaultDuties" label="默认可担任" options={dutyOptions} />
           <Form.Input extraText="用逗号分隔，如：React，TypeScript。" field="skills" label="典型技能" maxLength={2400} />
           <Form.TextArea field="description" label="说明" maxLength={500} rows={3} />
           {position ? <Form.Switch extraText="停用后不能再选给新的人员，已设置的人员保留。" field="archived" label="停用" /> : null}
@@ -137,7 +137,7 @@ function PositionPresetDialog({ existing }: { existing: PositionView[] }) {
     <Button onClick={openDialog} theme="outline">从预设添加</Button>
     <Modal bodyStyle={modalBodyStyle} centered closable={!save.isPending} footer={null} maskClosable={!save.isPending} onCancel={() => { if (!save.isPending) setOpen(false); }} title="从预设添加岗位" visible={open} width={dialogWidth}>
       <div className="administration-dialog">
-        <p className="administration-dialog__intro">常见的软件研发岗位，已带默认职责与典型技能，添加后仍可逐个编辑或停用。已存在的同名岗位不会重复添加。</p>
+        <p className="administration-dialog__intro">常见的软件研发岗位，已带默认可担任的角色与典型技能，添加后仍可逐个编辑或停用。已存在的同名岗位不会重复添加。</p>
         {available.length === 0 ? <div className="administration-surface__empty"><strong>预设岗位都已添加</strong></div> : <>
           <div className="flex items-center justify-between text-sm">
             <span className="text-muted-foreground">已选 {selected.length} / {available.length}</span>
@@ -236,7 +236,7 @@ function PositionsSection() {
     {
       dataIndex: "defaultDuties",
       render: (duties: Duty[]) => duties.length > 0 ? <div className="flex flex-wrap gap-1">{duties.map((duty) => <Tag key={duty} size="small">{dutyLabels[duty]}</Tag>)}</div> : <span className="text-sm text-muted-foreground">无</span>,
-      title: "默认职责",
+      title: "默认可担任",
       width: 180,
     },
     {
@@ -267,7 +267,7 @@ function PositionsSection() {
       <div className="administration-teams__mobile-list grid gap-3 md:hidden">
         {items.map((position) => <article className="administration-teams__mobile-item" key={position.id}>
           <strong>{position.name} <ArchivedTag archived={position.archived} /></strong>
-          <span className="text-xs text-muted-foreground">{position.memberCount} 人 · {position.defaultDuties.map((duty) => dutyLabels[duty]).join("、") || "无默认职责"}</span>
+          <span className="text-xs text-muted-foreground">{position.memberCount} 人 · {position.defaultDuties.map((duty) => dutyLabels[duty]).join("、") || "无默认可担任角色"}</span>
           <PositionDialog position={position} />
         </article>)}
       </div>

@@ -5,7 +5,7 @@ import type { TenantModuleAvailabilityView } from './tenant-modules.js';
 import type { IssueWorkflow, WorkScenario } from './work-scenarios.js';
 import { issuePrioritySchema, type IssuePriority } from './priorities.js';
 import { handoffInputSchema, type ProjectStatusColor, type TransitionBlocker } from './project-statuses.js';
-import { dutySchema, type Duty, type IssueRole } from './issue-roles.js';
+import { dutySchema, type Duty, type HandlerScope, type IssueRole } from './issue-roles.js';
 import { issueKindSchema, issueSeveritySchema, type IssueKind, type IssueSeverity } from './issue-kinds.js';
 import { issueCancellationSchema, type IssueCancelReason, type IssueFrozenView } from './issue-lifecycle.js';
 export const idSchema = z.uuid();
@@ -265,7 +265,7 @@ export const membershipInputSchema = z.object({
   responsibleModules: text(1000).optional(), acceptingWork: z.boolean().optional(), validUntil: dateTimeSchema.nullable().optional(),
   /** Why the sole organization admin grants themselves project access; required then, recorded in the audit. */
   selfGrantReason: text(300).optional(),
-}).strict().refine(input => input.role === 'manager' || input.includeDescendants !== true, '只有项目负责人可以获得子项目管理范围');
+}).strict().refine(input => input.role === 'manager' || input.includeDescendants !== true, '只有项目管理员可以获得子项目管理范围');
 export const adminPersonCreateInputSchema = personInputSchema.extend({ isAdmin: z.boolean() }).strict();
 export const adminPersonUpdateInputSchema = z.object({
   version: z.number().int().positive(), name: text(100).min(1), jobTitle: text(100),
@@ -433,6 +433,8 @@ export type ProjectProfileView = {
   /** Work-item prefix, e.g. `PAY` for `PAY-12`. */
   key: string;
   status: ProjectStatus; leadId: string | null; leadName: string | null; startDate: string | null; endDate: string | null; goal: string;
+  /** Who may hold the project's work-item roles; see `HandlerScope`. */
+  handlerScope: HandlerScope;
 };
 export type ProjectView = ProjectProfileView & {
   id: string; teamId: string; parentId: string | null; name: string; description: string; archived: boolean; rowVersion: number;
@@ -522,8 +524,11 @@ export type ProjectCandidateView = {
     validUntil: string | null;
   };
   capacity: CapacityView;
+  /** Whether to suggest the person for the duty asked about; only `reasons` decide it. A manager may still name someone paused. */
   eligible: boolean;
   reasons: ProjectCandidateIneligibilityReason[];
+  /** Worth saying but not in the way: in an open project, not holding the duty asked about. */
+  hints: ProjectCandidateIneligibilityReason[];
   profile: { positionName: string | null; gradeName: string | null; gradeRank: number | null; openAssigned: number };
   /** How well the person fits; higher is better. Candidates come eligible first, then by score. */
   fit: { score: number; reasons: string[] };

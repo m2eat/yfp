@@ -2,13 +2,14 @@ import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { IconDelete, IconEditStroked, IconPlus, IconSearch } from "@douyinfe/semi-icons";
 import { Banner, Button, Checkbox, Form, Input, Modal, Pagination, Select, Tag, Toast, Tooltip } from "@douyinfe/semi-ui";
-import { accessCapabilityLabels, type AccessCapability, type AccessRoleSource, type AccessRoleView, type AuthorizationRoleAction } from "@yfp/contracts";
+import { accessCapabilityLabels, type AccessCapability, type AccessRoleSource, type AccessRoleView, type AgentPolicyView, type AuthorizationRoleAction } from "@yfp/contracts";
 
 import { useWorkspace } from "@/components/workspace";
 import { ErrorPanel, LoadingPanel } from "@/components/states";
 import { ApiClientError, api } from "@/lib/api";
 import { resourceTypeLabel } from "@/lib/audit-labels";
 import { focusFirstInvalidField, modalBodyStyle } from "@/lib/form";
+import { PolicyDialog, PolicySummary, ResetButton } from "@/components/agent-policy-settings";
 import "@/components/access-roles-settings.css";
 
 const capabilities = Object.keys(accessCapabilityLabels) as AccessCapability[];
@@ -179,17 +180,30 @@ function RoleHoldersDialog({ role }: { role: AccessRoleView }) {
   </>;
 }
 
+/** The role's Agent preset, editable in place; roles without a policy entry (custom ones before setup) show none. */
+function RoleAgentCell({ policy }: { policy: AgentPolicyView | undefined }) {
+  if (!policy) return <span className="text-xs text-muted-foreground">—</span>;
+  return <>
+    <PolicySummary compact policy={policy} />
+    <PolicyDialog initial={policy} subjectKey={policy.subjectKey} subjectType="role" title={policy.subjectName}
+      trigger={(open) => <Button aria-label={`编辑 ${policy.subjectName} 的 Agent 策略`} icon={<IconEditStroked />} onClick={open} size="small" theme="borderless" type="tertiary" />} version={policy.version} />
+    <ResetButton policy={policy} />
+  </>;
+}
+
 /** Role catalog: who gets each role and which cross-cutting capabilities it switches on. */
 export function AccessRolesSettings() {
   const key = useRoleKeys();
   const roles = useQuery({ queryKey: key, queryFn: api.accessRoles });
+  const policies = useQuery({ queryKey: ["agentPolicies"], queryFn: api.agentPolicies });
+  const policyByRole = new Map((policies.data ?? []).filter((policy) => policy.subjectType === "role").map((policy) => [policy.subjectKey, policy]));
   if (roles.isPending) return <LoadingPanel rows={4} />;
   if (roles.isError) return <ErrorPanel error={roles.error} onRetry={() => roles.refetch()} title="无法加载角色" />;
   return <section aria-labelledby="access-roles-title" className="access-roles">
     <header className="authorization-section__header">
       <div>
         <h3 id="access-roles-title">角色与能力</h3>
-        <p>角色决定跨模块能力（如查看全员资料、创建自动化）；项目、工作项与报告内容仍按下方授权范围生效。勾选后立即保存。</p>
+        <p>一个角色的全部设置都在这一行：获得方式与资源范围、Agent 档位、跨模块能力（如查看全员资料、创建自动化）。项目、工作项与报告内容仍按下方授权范围生效。能力勾选后立即保存。</p>
       </div>
       <CustomRoleDialog />
     </header>
@@ -197,6 +211,7 @@ export function AccessRolesSettings() {
       <div className="access-roles__row access-roles__row--head" role="row">
         <span role="columnheader">角色</span>
         <span role="columnheader">持有人</span>
+        <span role="columnheader">Agent</span>
         {capabilities.map((capability) => <Tooltip content={accessCapabilityLabels[capability].description} key={capability}><span className="access-roles__capability" role="columnheader">{accessCapabilityLabels[capability].name}</span></Tooltip>)}
         <span role="columnheader" />
       </div>
@@ -212,6 +227,7 @@ export function AccessRolesSettings() {
           {role.grant ? <small className="access-roles__grant">{grantText(role.grant)}</small> : null}
         </span>
         <span role="cell"><RoleHoldersDialog role={role} /></span>
+        <span className="access-roles__agent" role="cell"><RoleAgentCell policy={policyByRole.get(role.key)} /></span>
         {capabilities.map((capability) => <span className="access-roles__check" key={capability} role="cell"><CapabilityCell capability={capability} role={role} /></span>)}
         <span role="cell">{role.source === "custom" ? <CustomRoleDialog role={role} /> : null}</span>
       </div>)}

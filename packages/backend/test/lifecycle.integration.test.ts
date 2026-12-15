@@ -50,7 +50,7 @@ async function fixture() {
   fixtureTenants.add(tenantId);
   await runtime.db.insert(tenants).values({ id: tenantId, name: '生命周期测试', feishuTenantKey: `lifecycle_${tenantId}`, timezone: 'Asia/Shanghai' });
   await runtime.db.insert(teams).values({ id: teamId, tenantId, name: '生命周期团队' });
-  await runtime.db.insert(people).values([{ id: manager.personId, tenantId, name: '项目负责人' }, { id: member.personId, tenantId, name: '执行成员' }]);
+  await runtime.db.insert(people).values([{ id: manager.personId, tenantId, name: '项目管理员' }, { id: member.personId, tenantId, name: '执行成员' }]);
   await runtime.db.insert(projects).values({ id: projectId, tenantId, teamId, name: '生命周期项目' });
   await runtime.db.insert(memberships).values([
     { tenantId, projectId, personId: manager.personId, duties: ['executor', 'reviewer', 'acceptor'] },
@@ -142,7 +142,7 @@ describe('freezing', () => {
       issueId: issue.id, freeze: { version: issue.rowVersion, reason: '等待客户确认' },
     }, ui);
     expect(activity.summary).toBe('冻结工作项「冻结对象」：等待客户确认');
-    expect(frozen.frozen).toMatchObject({ reason: '等待客户确认', byId: f.manager.personId, byName: '项目负责人' });
+    expect(frozen.frozen).toMatchObject({ reason: '等待客户确认', byId: f.manager.personId, byName: '项目管理员' });
     const v = frozen.rowVersion;
 
     const refused = { code: 'ISSUE_FROZEN' };
@@ -366,7 +366,7 @@ describe('nudging', () => {
     expect(result).toMatchObject({ recipientId: f.member.personId, recipientName: '执行成员' });
     expect(activity).toMatchObject({ summary: '催办 执行成员 处理「催办对象」：今天能给个进展吗', undoable: false });
     const [notice] = await noticesFor(f.member, 'issue_nudge');
-    expect(notice?.message).toBe(`项目负责人 催你处理 ${issue.key} 催办对象：今天能给个进展吗`);
+    expect(notice?.message).toBe(`项目管理员 催你处理 ${issue.key} 催办对象：今天能给个进展吗`);
 
     await expect(commands().execute(f.manager, 'work.nudge_handler', { issueId: issue.id, nudge: {} }, ui))
       .rejects.toMatchObject({ code: 'ISSUE_NUDGE_TOO_SOON', details: { nextAllowedAt: result.nextAllowedAt } });

@@ -750,6 +750,13 @@
       "when": 1797275054851,
       "tag": "0106_issue_collaborators",
       "breakpoints": true
+    },
+    {
+      "idx": 107,
+      "version": "7",
+      "when": 1797323694724,
+      "tag": "0107_handler_scope",
+      "breakpoints": true
     }
   ]
 }

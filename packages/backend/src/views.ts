@@ -139,7 +139,7 @@ export class ViewService {
   async restore(actor: Actor, record: SavedViewRecord): Promise<SavedViewView> {
     if (record.tenantId !== actor.tenantId) throw new DomainError(404, 'VIEW_NOT_FOUND', '视图不存在');
     const manager = record.projectId ? (await this.work.requireWritableProject(actor, record.projectId)).membership.role === 'manager' : false;
-    if (!this.canEditRow(actor, record, manager)) throw new DomainError(403, 'VIEW_EDIT_DENIED', '只有创建人或项目负责人可以修改该视图');
+    if (!this.canEditRow(actor, record, manager)) throw new DomainError(403, 'VIEW_EDIT_DENIED', '只有创建人或项目管理员可以修改该视图');
     await tenantTransaction(this.runtime, actor, 'work', 'views.restore', async tx => {
       await tx.insert(savedViews).values({ ...record, rowVersion: record.rowVersion + 1, updatedAt: new Date().toISOString() });
     });
@@ -265,7 +265,7 @@ export class ViewService {
     if (presetViewKey(viewId)) throw new DomainError(409, 'VIEW_PRESET_READONLY', '预置视图不能修改或删除，可以另存为新视图');
     const row = await this.readable(actor, viewId);
     const manager = row.projectId ? (await this.work.requireWritableProject(actor, row.projectId)).membership.role === 'manager' : false;
-    if (!this.canEditRow(actor, row, manager)) throw new DomainError(403, 'VIEW_EDIT_DENIED', '只有创建人或项目负责人可以修改该视图');
+    if (!this.canEditRow(actor, row, manager)) throw new DomainError(403, 'VIEW_EDIT_DENIED', '只有创建人或项目管理员可以修改该视图');
     return row;
   }
 

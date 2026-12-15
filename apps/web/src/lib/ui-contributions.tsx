@@ -167,7 +167,7 @@ const adminSettings = [
   { id: "teams", owner: "identity", order: 20, title: "团队", description: "维护项目归属与报告使用的团队。", group: "organization", href: "/admin?tab=teams", render: () => <OrganizationTeamSettings /> },
   { id: "positions", owner: "identity", order: 25, title: "岗位与职级", description: "维护岗位与职级目录，用于派单匹配与 Agent 推理。", group: "organization", href: "/admin?tab=positions", render: () => <PositionGradeSettings /> },
   { id: "roles", owner: "identity", order: 30, title: "访问授权", description: "查看谁能在什么范围内执行哪些操作。", group: "organization", href: "/admin?tab=roles", render: () => <AuthorizationSettings /> },
-  { id: "agent-policies", owner: "agent", order: 40, title: "Agent 策略", description: "按角色开通或关闭 Agent，设置范围、操作级别、模型与配额。", group: "organization", href: "/admin?tab=agent-policies", render: () => <AgentPolicySettings /> },
+  { id: "agent-policies", owner: "agent", order: 40, title: "Agent 策略", description: "全组织开关、全员默认档位、个人例外与用量；各角色的档位在“访问授权”中设置。", group: "organization", href: "/admin?tab=agent-policies", render: () => <AgentPolicySettings /> },
   { id: "feishu", owner: "feishu", order: 50, title: "飞书连接", description: "查看连接状态，按需配置通讯录、消息与文档权限。", group: "applications", href: "/admin?tab=feishu", render: () => <FeishuCapabilitySettings /> },
   { id: "code-platforms", owner: "work", order: 55, title: "代码平台", description: "登记 Git 实例与组织令牌，统一配置 Webhook，查看各项目的仓库连接。", group: "applications", href: "/admin?tab=code-platforms", render: () => <CodePlatformSettings /> },
   { id: "outbound-webhooks", owner: "notifications", order: 65, title: "出站 Webhook", description: "把工作项、报告与代码事件推送给外部系统。", group: "applications", href: "/admin?tab=outbound-webhooks", render: () => <OutboundWebhookSettings /> },

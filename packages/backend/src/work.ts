@@ -216,6 +216,13 @@ import {
   projectLabelCreateInputSchema,
   projectLabelMergeInputSchema,
   projectLabelSettingsInputSchema,
+  projectHandlerScopeInputSchema,
+  memberDutiesAddInputSchema,
+  duties,
+  type ProjectHandlerScopeInput,
+  type ProjectHandlerScopeView,
+  type HandlerScopeGapView,
+  type MemberDutiesAddInput,
   projectLabelUpdateInputSchema,
   projectLabelVersionInputSchema,
   type ProjectLabelCreateInput,
@@ -296,7 +303,7 @@ import {
   commandActivities,
   type Runtime,
 } from '@yfp/database';
-import { and, asc, desc, eq, ilike, inArray, lt, or, sql, type SQL } from 'drizzle-orm';
+import { and, asc, desc, eq, ilike, inArray, lt, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import { DomainError } from './errors.js';
 import { recordDomainEvent } from './domain-events.js';
 import { advanceAuthorizationVersion } from './grants.js';
@@ -540,7 +547,7 @@ function candidateFit(input: {
 export function projectProfile(project: typeof projects.$inferSelect): ProjectProfileView {
   return {
     key: project.key, status: project.status, leadId: project.leadId, leadName: null,
-    startDate: project.startDate, endDate: project.endDate, goal: project.goal,
+    startDate: project.startDate, endDate: project.endDate, goal: project.goal, handlerScope: project.handlerScope,
   };
 }
 
@@ -641,6 +648,34 @@ function subtreeOf(rows: Array<{ id: string; parentId: string | null }>): (rootI
     for (let index = 0; index < result.length; index += 1) result.push(...children.get(result[index]!) ?? []);
     return result;
   };
+}
+
+/** Whether some active member of the project taking work, with a membership in force, holds the duty of `role`. */
+function dutyHolderExists(tenantId: SQLWrapper, projectId: SQLWrapper, role: SQLWrapper) {
+  return sql<boolean>`exists (
+    select 1 from memberships h
+    inner join people hp on hp.tenant_id = h.tenant_id and hp.id = h.person_id and hp.active
+    inner join role_grants hg on hg.tenant_id = h.tenant_id and hg.person_id = h.person_id
+      and hg.resource_type = ${workProjectResourceType} and hg.resource_id = h.project_id and hg.scope_version = ${workProjectScopeVersion}
+      and hg.role_key in (${workProjectManagerRoleKey}, ${workProjectMemberRoleKey})
+      and (hg.valid_until is null or hg.valid_until > now())
+    where h.tenant_id = ${tenantId} and h.project_id = ${projectId} and h.accepting_work and ${role} = any(h.duties)
+  )`;
+}
+
+/** Why someone may not hold a role on a project's work; see `WorkService.roleEligibility`. */
+type RoleRefusal = 'person_missing' | 'person_inactive' | 'not_member' | 'duty_not_held' | 'not_accepting_work';
+/** What a role is being filled for: naming the person, their own claim, a default handler rule applying or being saved. */
+type RolePurpose = 'appoint' | 'claim' | 'default' | 'rule';
+
+function roleRefusalText(reason: RoleRefusal, label: string): string {
+  switch (reason) {
+    case 'person_missing': return '人员不存在';
+    case 'person_inactive': return '已离职或停用';
+    case 'not_member': return '不是本项目的有效成员';
+    case 'duty_not_held': return `本项目按可担任角色限定处理人，此人未设为可担任「${label}」`;
+    case 'not_accepting_work': return '已暂停接单，只有项目管理员可以指定';
+  }
 }
 
 export class WorkService {
@@ -779,7 +814,7 @@ export class WorkService {
       const membership = row ? toEffectiveProjectMembership(row.grant, row.businessMembership) : null;
       if (membership && (!inherited || (membership.role === 'manager' && membership.includeDescendants))) {
         if (manager && membership.role !== 'manager') {
-          throw new DomainError(403, 'MANAGER_ROLE_REQUIRED', '该操作需要项目负责人权限');
+          throw new DomainError(403, 'MANAGER_ROLE_REQUIRED', '该操作需要项目管理员权限');
         }
         return {
           project,
@@ -1231,12 +1266,16 @@ export class WorkService {
     const gradeById = new Map(gradeRows.map(row => [row.id, row]));
     const loadByPerson = new Map(loadRows.map(row => [row.personId, Number(row.total)]));
 
+    const [scope] = await db.select({ handlerScope: projects.handlerScope }).from(projects)
+      .where(and(eq(projects.tenantId, actor.tenantId), eq(projects.id, projectId)));
+    const openScope = scope?.handlerScope === 'open';
     const candidates = rows.map(({ person, membership, grant }): ProjectCandidateView => {
       const reasons: ProjectCandidateView['reasons'] = [];
       if (!person.active) reasons.push('person_inactive');
       if (!isCurrentWorkGrant(grant, now)) reasons.push('membership_expired');
+      const hints: ProjectCandidateView['hints'] = [];
       if (!membership.acceptingWork) reasons.push('not_accepting_work');
-      if (parsed.duty && !membership.duties.includes(parsed.duty)) reasons.push('duty_not_assigned');
+      if (parsed.duty && !membership.duties.includes(parsed.duty)) (openScope ? hints : reasons).push('duty_not_assigned');
       const capacity = capacityByPerson.get(person.id)!;
       const position = person.positionId ? positionById.get(person.positionId) : undefined;
       const grade = person.gradeId ? gradeById.get(person.gradeId) : undefined;
@@ -1257,6 +1296,7 @@ export class WorkService {
         capacity,
         eligible: reasons.length === 0,
         reasons,
+        hints,
       };
     });
     return candidates.sort((left, right) => Number(right.eligible) - Number(left.eligible) || right.fit.score - left.fit.score);
@@ -1783,16 +1823,25 @@ export class WorkService {
     );
   }
 
-  /** Open work waiting for a claim in a role whose duty the person holds, in a project where they accept work. */
+  /**
+   * Open work waiting for a claim that the person, a current member taking work in its project, is offered: in a role
+   * whose duty they hold, or, in an open project where no member taking work holds that duty, in any role.
+   */
   private claimablePredicate(actor: Actor) {
     return sql<boolean>`${issues.status} not in ('done', 'cancelled') and ${issues.handlerId} is null
       and ${issues.handlerRole} in ('reviewer', 'tester', 'acceptor', 'releaser')
       and exists (
         select 1 from ${memberships}
+        inner join ${roleGrants} on ${currentMembershipGrant(issues.tenantId)}
         where ${memberships.tenantId} = ${issues.tenantId} and ${memberships.projectId} = ${issues.projectId}
-          and ${memberships.personId} = ${actor.personId} and ${memberships.acceptingWork} and ${issues.handlerRole} = any(${memberships.duties})
+          and ${memberships.personId} = ${actor.personId} and ${memberships.acceptingWork}
+          and (${issues.handlerRole} = any(${memberships.duties}) or (
+            exists (select 1 from projects p where p.tenant_id = ${issues.tenantId} and p.id = ${issues.projectId} and p.handler_scope = 'open')
+            and not ${dutyHolderExists(issues.tenantId, issues.projectId, issues.handlerRole)}
+          ))
       )`;
   }
+
 
   private issuePredicate(actor: Actor, projectIds: string[], input: IssueScopeInput) {
     const schedulePredicate = input.schedule === 'scheduled'
@@ -1975,7 +2024,7 @@ export class WorkService {
       if (issue.workflow.preset !== 'simple') throw new DomainError(409, 'STRICT_ASSIGNMENT_REQUIRED', '严格安排必须通过容量提案及批准，不能直接分派');
       if (issue.status !== 'backlog' && issue.status !== 'planned') throw new DomainError(409, 'ISSUE_NOT_ASSIGNABLE', '仅待安排或尚未开始的简洁协作事项可以分派');
       await this.requireNoArrangementHistory(tx, actor.tenantId, issue.id);
-      await this.eligibleMember(tx, actor.tenantId, issue.projectId, parsed.personId, 'executor');
+      await this.requireRoleHolder(tx, actor.tenantId, issue.projectId, parsed.personId, 'executor', 'appoint', true);
       const [updated] = await tx.update(issues).set({
         status: 'planned', assigneeId: parsed.personId, assignmentStatus: 'pending_ack',
         responseNote: null, rowVersion: sql`${issues.rowVersion} + 1`, updatedAt: new Date().toISOString(),
@@ -2136,6 +2185,83 @@ export class WorkService {
     });
   }
 
+  /** The project's handler scope and who holds a role on its open work without the matching duty. Managers only. */
+  async getHandlerScope(actor: Actor, projectId: string): Promise<ProjectHandlerScopeView> {
+    return tenantTransaction(this.runtime, actor, 'work', 'work.get_handler_scope', async tx => {
+      const { project } = await this.requireWritableProject(actor, projectId, true, tx);
+      return { handlerScope: project.handlerScope, gaps: await this.handlerScopeGaps(tx, actor.tenantId, projectId) };
+    });
+  }
+
+  /**
+   * Sets who may hold the project's work-item roles. Work already in someone's hands stays there; switching to `duty`
+   * can give the current role holders the duties they lack in the same step.
+   */
+  async updateHandlerScope(actor: Actor, projectId: string, input: ProjectHandlerScopeInput): Promise<ProjectHandlerScopeView> {
+    const parsed = projectHandlerScopeInputSchema.parse(input);
+    return tenantTransaction(this.runtime, actor, 'work', 'work.update_handler_scope', async tx => {
+      const { project } = await this.requireWritableProject(actor, projectId, true, tx);
+      const granted: HandlerScopeGapView[] = parsed.handlerScope === 'duty' && parsed.grantMissingDuties
+        ? await this.handlerScopeGaps(tx, actor.tenantId, projectId) : [];
+      for (const gap of granted) await this.addDuties(tx, actor.tenantId, projectId, gap.personId, gap.duties);
+      if (project.handlerScope !== parsed.handlerScope) {
+        await tx.update(projects).set({ handlerScope: parsed.handlerScope }).where(and(eq(projects.tenantId, actor.tenantId), eq(projects.id, projectId)));
+      }
+      await this.audit(tx, actor, 'project.handler_scope_updated', projectId, {
+        from: project.handlerScope, to: parsed.handlerScope, grantedDuties: granted.map(gap => ({ personId: gap.personId, duties: gap.duties })),
+      });
+      return { handlerScope: parsed.handlerScope, gaps: await this.handlerScopeGaps(tx, actor.tenantId, projectId) };
+    });
+  }
+
+  /** Lets a member take more roles in the project, so a refused appointment can be made right away. Managers only. */
+  async addMemberDuties(actor: Actor, projectId: string, input: MemberDutiesAddInput): Promise<Duty[]> {
+    const parsed = memberDutiesAddInputSchema.parse(input);
+    return tenantTransaction(this.runtime, actor, 'work', 'work.add_member_duties', async tx => {
+      await this.requireWritableProject(actor, projectId, true, tx);
+      const duties = await this.addDuties(tx, actor.tenantId, projectId, parsed.personId, parsed.duties);
+      if (!duties) throw new DomainError(404, 'MEMBER_NOT_FOUND', '此人不是本项目的有效成员');
+      await this.audit(tx, actor, 'project.member_duties_added', parsed.personId, { projectId, duties: parsed.duties });
+      return duties;
+    });
+  }
+
+  /** Adds duties to a current membership; null when the person has none in force. */
+  private async addDuties(tx: Transaction, tenantId: string, projectId: string, personId: string, add: readonly Duty[]): Promise<Duty[] | null> {
+    const [row] = await tx.select({ duties: memberships.duties }).from(memberships)
+      .innerJoin(roleGrants, currentMembershipGrant(tenantId))
+      .where(and(eq(memberships.tenantId, tenantId), eq(memberships.projectId, projectId), eq(memberships.personId, personId)))
+      .for('update', { of: memberships });
+    if (!row) return null;
+    const next = duties.filter(duty => row.duties.includes(duty) || add.includes(duty));
+    if (next.length === row.duties.length) return row.duties;
+    await tx.update(memberships).set({ duties: next, rowVersion: sql`${memberships.rowVersion} + 1` })
+      .where(and(eq(memberships.tenantId, tenantId), eq(memberships.projectId, projectId), eq(memberships.personId, personId)));
+    return next;
+  }
+
+  /** Current members holding a role on the project's open work without its duty (the assignee needs `executor`). */
+  private async handlerScopeGaps(db: Executor, tenantId: string, projectId: string): Promise<HandlerScopeGapView[]> {
+    const open = await db.select({
+      assigneeId: issues.assigneeId, reviewerId: issues.reviewerId, testerId: issues.testerId, acceptorId: issues.acceptorId, releaserId: issues.releaserId,
+    }).from(issues).where(and(eq(issues.tenantId, tenantId), eq(issues.projectId, projectId), sql`${issues.status} not in ('done', 'cancelled')`));
+    const needed = new Map<string, Set<Duty>>();
+    const need = (personId: string | null, duty: Duty) => { if (personId) needed.set(personId, (needed.get(personId) ?? new Set()).add(duty)); };
+    for (const issue of open) {
+      need(issue.assigneeId, 'executor');
+      for (const role of appointedIssueRoles) need(issue[`${role}Id`], role);
+    }
+    if (needed.size === 0) return [];
+    const members = await db.select({ personId: memberships.personId, duties: memberships.duties, name: people.name }).from(memberships)
+      .innerJoin(people, and(eq(people.tenantId, memberships.tenantId), eq(people.id, memberships.personId), eq(people.active, true)))
+      .innerJoin(roleGrants, currentMembershipGrant(tenantId))
+      .where(and(eq(memberships.tenantId, tenantId), eq(memberships.projectId, projectId), inArray(memberships.personId, [...needed.keys()])));
+    return members.flatMap(member => {
+      const missing = duties.filter(duty => needed.get(member.personId)!.has(duty) && !member.duties.includes(duty));
+      return missing.length > 0 ? [{ personId: member.personId, name: member.name, duties: missing }] : [];
+    }).sort((left, right) => left.name.localeCompare(right.name));
+  }
+
   /** Milestones of a project by due date, with progress and risk; any project member may read them. */
   async listMilestones(actor: Actor, projectId: string): Promise<MilestoneView[]> {
     await this.requireProject(actor, projectId);
@@ -2278,7 +2404,7 @@ export class WorkService {
         .where(and(eq(memberships.tenantId, tenantId), eq(memberships.projectId, projectId), eq(memberships.personId, ownerId)));
       if (!member) throw new DomainError(400, 'MODULE_PERSON_NOT_MEMBER', '模块负责人必须是项目的在职成员');
     }
-    if (reviewerId) await this.eligibleMember(tx, tenantId, projectId, reviewerId, 'reviewer');
+    if (reviewerId) await this.requireRoleHolder(tx, tenantId, projectId, reviewerId, 'reviewer', 'appoint', true);
   }
 
   async createIssue(actor: Actor, projectId: string, input: IssueInput): Promise<IssueView> {
@@ -2289,17 +2415,17 @@ export class WorkService {
       const manager = authorization.membership.role === 'manager';
       const stage = await this.creationStage(tx, actor.tenantId, projectId, workflow, parsed.stage, manager);
       if (!manager && appointedIssueRoles.some(role => parsed[`${role}Id`] !== null && parsed[`${role}Id`] !== actor.personId)) {
-        throw new DomainError(403, 'ISSUE_CREATE_ASSIGNMENT_RESTRICTED', '项目成员新建工作项时，评审、测试、验收、发布等角色只能填自己或留空；由谁来做由项目负责人安排');
+        throw new DomainError(403, 'ISSUE_CREATE_ASSIGNMENT_RESTRICTED', '项目成员新建工作项时，评审、测试、验收、发布等角色只能填自己或留空；由谁来做由项目管理员安排');
       }
       if (!manager && parsed.collaboratorIds.some(personId => personId !== actor.personId)) {
-        throw new DomainError(403, 'ISSUE_CREATE_ASSIGNMENT_RESTRICTED', '项目成员新建工作项时，协作人只能填自己或留空；请谁协作由项目负责人安排');
+        throw new DomainError(403, 'ISSUE_CREATE_ASSIGNMENT_RESTRICTED', '项目成员新建工作项时，协作人只能填自己或留空；请谁协作由项目管理员安排');
       }
       await this.assertCollaboratorsEligible(tx, actor.tenantId, projectId, parsed.collaboratorIds, []);
       await this.assertPriorityEnabled(tx, actor.tenantId, projectId, parsed.priority);
       await this.assertKindEnabled(tx, actor.tenantId, projectId, parsed.kind);
       const module = parsed.moduleId ? await this.requireActiveModule(tx, actor.tenantId, projectId, parsed.moduleId) : null;
       const reviewerId = parsed.reviewerId ?? module?.reviewerId ?? null;
-      await this.assertIssueRolesEligible(tx, actor.tenantId, projectId, { ...parsed, reviewerId });
+      await this.assertIssueRolesEligible(tx, actor.tenantId, projectId, { ...parsed, reviewerId }, manager);
       if (parsed.milestoneId) await this.requireOpenMilestone(tx, actor.tenantId, projectId, parsed.milestoneId);
       if (parsed.parentId) {
         await this.lockIssueTree(tx, actor.tenantId, projectId);
@@ -2375,7 +2501,8 @@ export class WorkService {
 
   /** Whether the changed values are allowed now, as `updateIssue` checks them before writing. */
   private async assertIssueValuesAllowed(tx: Transaction, actor: Actor, issue: IssueRecord, parsed: IssueUpdateInput): Promise<void> {
-    await this.assertIssueRolesEligible(tx, actor.tenantId, issue.projectId, parsed);
+    // Only project managers update work items (both callers require it).
+    await this.assertIssueRolesEligible(tx, actor.tenantId, issue.projectId, parsed, true);
     if (parsed.collaboratorIds) await this.assertCollaboratorsEligible(tx, actor.tenantId, issue.projectId, parsed.collaboratorIds, issue.collaboratorIds);
     if (parsed.priority && parsed.priority !== issue.priority) await this.assertPriorityEnabled(tx, actor.tenantId, issue.projectId, parsed.priority);
     if (parsed.kind && parsed.kind !== issue.kind) await this.assertKindEnabled(tx, actor.tenantId, issue.projectId, parsed.kind);
@@ -2534,7 +2661,7 @@ export class WorkService {
         throw new DomainError(409, 'RULE_TARGET_INVALID', '状态规则只能推进到进行中或待验收');
       } else if (parsed.status === 'backlog') {
         if (issue.status !== 'triage') throw new DomainError(409, 'INVALID_ISSUE_TRANSITION', '只有待分诊的工作项可以转入待规划');
-        if (!manager) throw new DomainError(403, 'MANAGER_ROLE_REQUIRED', '仅项目负责人可以完成分诊');
+        if (!manager) throw new DomainError(403, 'MANAGER_ROLE_REQUIRED', '仅项目管理员可以完成分诊');
       } else if (parsed.status === 'done') {
         if (simple) {
           const executor = issue.assigneeId === actor.personId && issue.assignmentStatus === 'accepted';
@@ -2542,17 +2669,17 @@ export class WorkService {
             throw new DomainError(403, 'ISSUE_ASSIGNEE_COMPLETION_REQUIRED', '只有已确认的当前负责人或当前处理人可以完成进行中的协作事项');
           }
         } else if (issue.status !== 'review') {
-          throw new DomainError(403, 'ISSUE_ACCEPTANCE_REQUIRED', '仅指定验收人或项目负责人可以完成审核中的工作项');
+          throw new DomainError(403, 'ISSUE_ACCEPTANCE_REQUIRED', '仅指定验收人或项目管理员可以完成审核中的工作项');
         }
       } else {
         // Undoing a creation takes back the creator's own item while nothing else has touched it.
         const undoingOwnCreation = options.undoCreate === true && issue.ownerId === actor.personId && !issue.assigneeId
           && (issue.status === 'triage' || issue.status === 'backlog');
         if ((!manager && !undoingOwnCreation) || issue.status === 'done' || issue.status === 'cancelled') {
-          throw new DomainError(403, 'MANAGER_ROLE_REQUIRED', '仅项目负责人可以取消未结束的工作项');
+          throw new DomainError(403, 'MANAGER_ROLE_REQUIRED', '仅项目管理员可以取消未结束的工作项');
         }
       }
-      const plan = await this.planHandoff(tx, actor, issue, target, parsed.handoff, null, via);
+      const plan = await this.planHandoff(tx, actor, issue, target, parsed.handoff, null, via, manager);
       const check = await this.checkTransition(tx, actor, issue, { status: target, manager, input: { handoff: parsed.handoff, note: null, via } });
       if (!check.allowed) throw transitionBlockedError(check.blockers);
       if (parsed.status === 'done' && !simple) {
@@ -2617,7 +2744,7 @@ export class WorkService {
       if (issue.rowVersion !== parsed.version) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '工作项已被其他操作更新，请刷新后重试');
       if (issue.status === 'done' || issue.status === 'cancelled') throw new DomainError(409, 'ISSUE_CLOSED', '已结束的工作项不能更新阻塞状态');
       if (authorization.membership.role !== 'manager' && issue.assigneeId !== actor.personId) {
-        throw new DomainError(403, 'ISSUE_UPDATE_DENIED', '仅负责人或项目负责人可以更新阻塞状态');
+        throw new DomainError(403, 'ISSUE_UPDATE_DENIED', '仅负责人或项目管理员可以更新阻塞状态');
       }
       const [updated] = await tx.update(issues).set({
         blockedReason: parsed.reason, rowVersion: sql`${issues.rowVersion} + 1`, updatedAt: new Date().toISOString(),
@@ -2648,13 +2775,13 @@ export class WorkService {
       if (issue.status !== 'review') throw new DomainError(409, 'INVALID_ISSUE_TRANSITION', '仅审核中的工作项可以退回');
       if (issue.rowVersion !== parsed.version) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '工作项已被其他操作更新，请刷新后重试');
       if (authorization.membership.role !== 'manager' && issue.reviewerId !== actor.personId && issue.acceptorId !== actor.personId) {
-        throw new DomainError(403, 'REVIEWER_REQUIRED', '仅指定审核/验收人或项目负责人可以退回工作项');
+        throw new DomainError(403, 'REVIEWER_REQUIRED', '仅指定审核/验收人或项目管理员可以退回工作项');
       }
       if (parsed.statusId && (await this.requireActiveStatus(tx, actor.tenantId, issue.projectId, parsed.statusId)).stage !== 'active') {
         throw new DomainError(409, 'STATUS_STAGE_MISMATCH', '退回只能进入进行中阶段的状态');
       }
       const target = await this.targetStatus(tx, actor.tenantId, issue.projectId, 'active', parsed.statusId);
-      const plan = await this.planHandoff(tx, actor, issue, target, parsed.handoff, parsed.reason, 'ui');
+      const plan = await this.planHandoff(tx, actor, issue, target, parsed.handoff, parsed.reason, 'ui', authorization.membership.role === 'manager');
       const check = await this.checkTransition(tx, actor, issue, {
         status: target, manager: authorization.membership.role === 'manager', input: { handoff: parsed.handoff, note: parsed.reason, via: 'ui' },
       });
@@ -2930,16 +3057,16 @@ export class WorkService {
     const closed = issue.status === 'done' || issue.status === 'cancelled';
     const verdict = (stage: IssueStatus): { action: IssueTransitionAction | null; reason: string | null } => {
       if (stage === issue.status) {
-        return { action: 'move', reason: closed ? manager ? null : '仅项目负责人可以修改已结束工作项的结论' : manager || drivesIssue(issue, actor.personId) ? null : '仅当前处理人或项目负责人可以移动状态' };
+        return { action: 'move', reason: closed ? manager ? null : '仅项目管理员可以修改已结束工作项的结论' : manager || drivesIssue(issue, actor.personId) ? null : '仅当前处理人或项目管理员可以移动状态' };
       }
       if (closed) {
-        if (stage === 'backlog') return { action: 'reopen', reason: manager ? null : '仅项目负责人可以重新打开' };
+        if (stage === 'backlog') return { action: 'reopen', reason: manager ? null : '仅项目管理员可以重新打开' };
         return { action: null, reason: '已结束的工作项需先重新打开' };
       }
-      if (stage === 'cancelled') return { action: 'cancel', reason: manager ? null : '仅项目负责人可以取消未结束的工作项' };
-      if (stage === 'backlog' && issue.status === 'triage') return { action: 'triage', reason: manager ? null : '仅项目负责人可以完成分诊' };
+      if (stage === 'cancelled') return { action: 'cancel', reason: manager ? null : '仅项目管理员可以取消未结束的工作项' };
+      if (stage === 'backlog' && issue.status === 'triage') return { action: 'triage', reason: manager ? null : '仅项目管理员可以完成分诊' };
       if (stage === 'active' && issue.status === 'review') {
-        return { action: 'return', reason: manager || issue.reviewerId === actor.personId || issue.acceptorId === actor.personId ? null : '仅指定审核/验收人或项目负责人可以退回工作项' };
+        return { action: 'return', reason: manager || issue.reviewerId === actor.personId || issue.acceptorId === actor.personId ? null : '仅指定审核/验收人或项目管理员可以退回工作项' };
       }
       if (stage === 'active' && issue.status === 'planned') return { action: 'start', reason: executor ? null : '只有已确认负责人可以开始已计划的工作项' };
       if (stage === 'review' && issue.status === 'active') {
@@ -3343,9 +3470,7 @@ export class WorkService {
     const role = appointedRole(status.handlerRole);
     if (!role) throw new DomainError(409, 'HANDLER_RULE_ROLE', `「${status.name}」的处理人不是评审、测试、验收或发布角色，不需要默认处理人`);
     if (rule.moduleId) await this.requireActiveModule(tx, tenantId, projectId, rule.moduleId);
-    if (!await this.holdsDuty(tx, tenantId, projectId, rule.personId, role)) {
-      throw new DomainError(409, 'ASSIGNEE_NOT_ELIGIBLE', `该人员没有${await this.roleLabel(tx, tenantId, projectId, role)}职责，或已不在项目中接单`);
-    }
+    await this.requireRoleHolder(tx, tenantId, projectId, rule.personId, role, 'rule', true);
   }
 
   private async lockHandlerRule(tx: Transaction, tenantId: string, projectId: string, ruleId: string, version: number) {
@@ -3744,11 +3869,11 @@ export class WorkService {
       const closed = issue.status === 'done' || issue.status === 'cancelled';
       // Undoing takes back the actor's own move, which may have handed the work to someone else.
       if (authorization.membership.role !== 'manager' && (closed || !(options.undo || options.rule !== undefined || drivesIssue(issue, actor.personId)))) {
-        throw new DomainError(403, 'STATUS_MOVE_DENIED', closed ? '仅项目负责人可以修改已结束工作项的结论' : '仅当前处理人或项目负责人可以移动状态');
+        throw new DomainError(403, 'STATUS_MOVE_DENIED', closed ? '仅项目管理员可以修改已结束工作项的结论' : '仅当前处理人或项目管理员可以移动状态');
       }
       // Undoing puts work back where it was; that status's entry requirements were met when it first got there.
       const via: StatusChangeVia = options.undo ? 'system' : options.via ?? (run ? 'agent' : 'ui');
-      const plan = await this.planHandoff(tx, actor, issue, target, parsed.handoff, parsed.note ?? null, via);
+      const plan = await this.planHandoff(tx, actor, issue, target, parsed.handoff, parsed.note ?? null, via, authorization.membership.role === 'manager');
       const check = await this.checkTransition(tx, actor, issue, {
         status: target, manager: authorization.membership.role === 'manager', input: { handoff: parsed.handoff, note: parsed.note ?? null, via },
       });
@@ -3900,15 +4025,16 @@ export class WorkService {
 
   private sendBackDenied(issue: IssueRecord, actor: Actor, manager: boolean): string | null {
     const reviewing = issue.status === 'review' && (issue.reviewerId === actor.personId || issue.acceptorId === actor.personId);
-    return manager || drivesIssue(issue, actor.personId) || reviewing ? null : '仅当前处理人或项目负责人可以打回';
+    return manager || drivesIssue(issue, actor.personId) || reviewing ? null : '仅当前处理人或项目管理员可以打回';
   }
 
   private async assertClaimant(tx: Transaction, actor: Actor, projectId: string, role: AppointedIssueRole): Promise<void> {
-    try {
-      await this.eligibleMember(tx, actor.tenantId, projectId, actor.personId, role);
-    } catch (error) {
-      if (!(error instanceof DomainError)) throw error;
-      throw new DomainError(403, 'CLAIM_NOT_ELIGIBLE', `只有有${await this.roleLabel(tx, actor.tenantId, projectId, role)}职责、可接单的项目成员可以认领`);
+    const check = await this.roleEligibility(tx, actor.tenantId, projectId, actor.personId, role, 'claim', false);
+    if (!check.ok) {
+      const label = await this.roleLabel(tx, actor.tenantId, projectId, role);
+      throw new DomainError(403, 'CLAIM_NOT_ELIGIBLE', check.reason === 'duty_not_held'
+        ? `本项目只有设为可担任「${label}」的成员可以认领`
+        : `你不能认领：${roleRefusalText(check.reason, label)}`);
     }
   }
 
@@ -4011,7 +4137,7 @@ export class WorkService {
         sql`${proposals.content}->>'issueId' = ${issue.id}`,
       ));
       if (pending) throw new DomainError(409, 'ISSUE_REPLAN_PENDING', '工作项已有待处理的安排变更提案');
-      const assignee = await this.eligibleMember(tx, actor.tenantId, projectId, parsed.personId, 'executor');
+      const assignee = await this.requireRoleHolder(tx, actor.tenantId, projectId, parsed.personId, 'executor', 'appoint', true);
       // Capacity informs the approver; it never blocks. Without a current record the person's weekly hours stand in.
       const [capacity] = await tx.select().from(capacityWindows).where(and(
         eq(capacityWindows.tenantId, actor.tenantId), eq(capacityWindows.personId, parsed.personId), eq(capacityWindows.weekStart, parsed.weekStart),
@@ -4124,7 +4250,7 @@ export class WorkService {
       if (issue.projectId !== proposal.projectId || issue.rowVersion !== proposal.content.issueVersion || issue.status === 'done' || issue.status === 'cancelled') {
         throw new DomainError(409, 'ISSUE_CHANGED', '工作项已变更，请重新生成安排提案');
       }
-      const assignee = await this.eligibleMember(tx, actor.tenantId, proposal.projectId, proposal.content.personId, 'executor');
+      const assignee = await this.requireRoleHolder(tx, actor.tenantId, proposal.projectId, proposal.content.personId, 'executor', 'appoint', true);
       const [previousAllocation] = await tx.select().from(allocations).where(and(
         eq(allocations.tenantId, actor.tenantId), eq(allocations.issueId, issue.id),
       )).for('update');
@@ -4376,7 +4502,7 @@ export class WorkService {
       const { project } = await this.requireWritableProject(actor, intake.projectId, true, tx);
       const workflow = this.captureIssueWorkflow(project, parsed.issue.scenarioVersion);
       if (intake.status !== 'open' || intake.rowVersion !== parsed.version) throw new DomainError(409, 'INTAKE_CHANGED', '分诊输入已被处理，请刷新后重试');
-      await this.assertIssueRolesEligible(tx, actor.tenantId, intake.projectId, parsed.issue);
+      await this.assertIssueRolesEligible(tx, actor.tenantId, intake.projectId, parsed.issue, true);
       await this.assertPriorityEnabled(tx, actor.tenantId, intake.projectId, parsed.issue.priority);
       await this.assertKindEnabled(tx, actor.tenantId, intake.projectId, parsed.issue.kind);
       const [issue] = await tx.insert(issues).values({
@@ -4620,76 +4746,72 @@ export class WorkService {
 
 
   /**
-   * Each appointed role must go to a writable project member holding the duty of the same name. Every refused role is
-   * reported at once, each with the person and why, so the form can be fixed in one pass.
+   * Each appointed role must go to someone who may hold it (`roleEligibility`). Every refused role is reported at once,
+   * each with the person and why, so the form can be fixed in one pass.
    */
   private async assertIssueRolesEligible(
-    tx: Transaction, tenantId: string, projectId: string, roles: Partial<Record<`${AppointedIssueRole}Id`, string | null>>,
+    tx: Transaction, tenantId: string, projectId: string, roles: Partial<Record<`${AppointedIssueRole}Id`, string | null>>, manager: boolean,
   ): Promise<void> {
-    const refused: Array<{ role: AppointedIssueRole; personId: string }> = [];
+    const refused: Array<{ role: AppointedIssueRole; personId: string; reason: RoleRefusal }> = [];
     for (const role of appointedIssueRoles) {
       const personId = roles[`${role}Id`];
-      if (personId && !await this.holdsDuty(tx, tenantId, projectId, personId, role)) refused.push({ role, personId });
+      if (!personId) continue;
+      const check = await this.roleEligibility(tx, tenantId, projectId, personId, role, 'appoint', manager);
+      if (!check.ok) refused.push({ role, personId, reason: check.reason });
     }
-    if (refused.length > 0) {
-      const ids = [...new Set(refused.map(entry => entry.personId))];
-      // A membership whose grant has lapsed counts as no membership.
-      const rows = await tx.select({
-        id: people.id, name: people.name, active: people.active, grantId: roleGrants.id,
-        duties: memberships.duties, acceptingWork: memberships.acceptingWork,
-      })
-        .from(people)
-        .leftJoin(memberships, and(eq(memberships.tenantId, people.tenantId), eq(memberships.personId, people.id), eq(memberships.projectId, projectId)))
-        .leftJoin(roleGrants, currentMembershipGrant(tenantId))
-        .where(and(eq(people.tenantId, tenantId), inArray(people.id, ids)));
-      const byId = new Map<string, (typeof rows)[number]>();
-      for (const row of rows) if (!byId.has(row.id) || row.grantId) byId.set(row.id, row.grantId ? row : { ...row, duties: null, acceptingWork: null });
-      const reasons: string[] = [];
-      for (const { role, personId } of refused) {
-        const label = await this.roleLabel(tx, tenantId, projectId, role);
-        const person = byId.get(personId);
-        const why = !person ? '人员不存在'
-          : !person.active ? '已离职或停用'
-          : !person.duties ? '不是本项目成员'
-          : !person.duties.includes(role) ? `没有「${label}」职责`
-          : !person.acceptingWork ? '已暂停接单'
-          : '在本项目没有可写权限';
-        reasons.push(`${person?.name ?? '该人员'}不能担任${label}：${why}`);
-      }
-      throw new DomainError(409, 'ASSIGNEE_NOT_ELIGIBLE', `${reasons.join('；')}。`, { refused });
+    if (refused.length === 0) return;
+    const ids = [...new Set(refused.map(entry => entry.personId))];
+    const names = new Map((await tx.select({ id: people.id, name: people.name }).from(people)
+      .where(and(eq(people.tenantId, tenantId), inArray(people.id, ids)))).map(row => [row.id, row.name]));
+    const reasons: string[] = [];
+    for (const { role, personId, reason } of refused) {
+      const label = await this.roleLabel(tx, tenantId, projectId, role);
+      reasons.push(`${names.get(personId) ?? '该人员'}不能担任${label}：${roleRefusalText(reason, label)}`);
     }
-    for (const role of appointedIssueRoles) {
-      const personId = roles[`${role}Id`];
-      if (personId) await this.eligibleMember(tx, tenantId, projectId, personId, role);
-    }
+    throw new DomainError(409, 'ASSIGNEE_NOT_ELIGIBLE', `${reasons.join('；')}。`, { refused });
   }
 
-  private async eligibleMember(
-    tx: Transaction,
-    tenantId: string,
-    projectId: string,
-    personId: string,
-    duty: Exclude<Duty, 'backup'>,
-  ): Promise<typeof people.$inferSelect> {
-    const [row] = await tx.select({ person: people, membership: memberships }).from(people)
-      .innerJoin(memberships, and(eq(memberships.tenantId, people.tenantId), eq(memberships.personId, people.id)))
-      .innerJoin(roleGrants, workProjectGrantPredicate(
-        tenantId,
-        memberships.projectId,
-        memberships.personId,
-        true,
-      ))
-      .where(and(
-        eq(people.tenantId, tenantId),
-        eq(people.id, personId),
-        eq(people.active, true),
-        eq(memberships.projectId, projectId),
-        eq(memberships.acceptingWork, true),
-        sql`${duty} = any(${memberships.duties})`,
-      )).for('update');
-    if (!row) throw new DomainError(409, 'ASSIGNEE_NOT_ELIGIBLE', '人员不具备当前项目有效职责或接单资格');
-    return row.person;
+  /**
+   * Whether the person may hold `role` on the project's work, for `purpose`:
+   * - always: an active person whose membership of the project is in force;
+   * - in a `duty` project: holding the role's duty (`executor` for the assignee);
+   * - taking work: a person who paused it is skipped by default handler rules (`default`), may still claim (`claim`),
+   *   may have a rule saved for them (`rule`), and may be named only by a project manager (`appoint`).
+   * The membership row is locked so a concurrent change to it waits for this decision.
+   */
+  private async roleEligibility(
+    tx: Executor, tenantId: string, projectId: string, personId: string, role: Duty, purpose: RolePurpose, manager: boolean,
+  ): Promise<{ ok: true; person: typeof people.$inferSelect } | { ok: false; reason: RoleRefusal }> {
+    const [project] = await tx.select({ handlerScope: projects.handlerScope }).from(projects)
+      .where(and(eq(projects.tenantId, tenantId), eq(projects.id, projectId)));
+    const query = tx.select({ person: people, membership: memberships }).from(people)
+      .innerJoin(memberships, and(eq(memberships.tenantId, people.tenantId), eq(memberships.personId, people.id), eq(memberships.projectId, projectId)))
+      .innerJoin(roleGrants, currentMembershipGrant(tenantId))
+      .where(and(eq(people.tenantId, tenantId), eq(people.id, personId), eq(people.active, true)))
+      .limit(1);
+    const [row] = purpose === 'default' ? await query : await query.for('update', { of: memberships });
+    if (!row) {
+      const [person] = await tx.select({ active: people.active }).from(people).where(and(eq(people.tenantId, tenantId), eq(people.id, personId)));
+      return { ok: false, reason: !person ? 'person_missing' : !person.active ? 'person_inactive' : 'not_member' };
+    }
+    if (project?.handlerScope !== 'open' && !row.membership.duties.includes(role)) return { ok: false, reason: 'duty_not_held' };
+    if (!row.membership.acceptingWork && (purpose === 'default' || (purpose === 'appoint' && !manager))) return { ok: false, reason: 'not_accepting_work' };
+    return { ok: true, person: row.person };
   }
+
+  /** `roleEligibility`, refusing with the reason in words. */
+  private async requireRoleHolder(
+    tx: Transaction, tenantId: string, projectId: string, personId: string, role: Duty, purpose: RolePurpose, manager: boolean,
+  ): Promise<typeof people.$inferSelect> {
+    const check = await this.roleEligibility(tx, tenantId, projectId, personId, role, purpose, manager);
+    if (check.ok) return check.person;
+    const label = role === 'executor' ? '负责人' : await this.roleLabel(tx, tenantId, projectId, role);
+    const [person] = await tx.select({ name: people.name }).from(people).where(and(eq(people.tenantId, tenantId), eq(people.id, personId)));
+    throw new DomainError(409, 'ASSIGNEE_NOT_ELIGIBLE', `${person?.name ?? '该人员'}不能担任${label}：${roleRefusalText(check.reason, label)}。`, {
+      refused: [{ role, personId, reason: check.reason }],
+    });
+  }
+
 
 
   /**
@@ -4717,7 +4839,7 @@ export class WorkService {
             resolution: '在“代码评审”中关联或刷新实际证据并完成指定评审，再由指定验收人验收',
           });
         } else if (!code.required && issue.acceptorId !== actor.personId && !target.manager) {
-          blockers.push({ code: 'ISSUE_ACCEPTANCE_REQUIRED', message: '仅指定验收人或项目负责人可以完成审核中的工作项', resolution: '由指定验收人或项目负责人验收' });
+          blockers.push({ code: 'ISSUE_ACCEPTANCE_REQUIRED', message: '仅指定验收人或项目管理员可以完成审核中的工作项', resolution: '由指定验收人或项目管理员验收' });
         }
       }
       const blocked = issue.blockedReason && (starting || completing);
@@ -4929,6 +5051,7 @@ export class WorkService {
         .where(and(eq(issues.tenantId, tenantId), eq(issues.projectId, projectId))).groupBy(issues.statusId),
       listDeliverableSlots(db, tenantId, projectId),
     ]);
+    const [scope] = await db.select({ handlerScope: projects.handlerScope }).from(projects).where(and(eq(projects.tenantId, tenantId), eq(projects.id, projectId)));
     const countByStatus = new Map(counts.map(row => [row.statusId, Number(row.count)]));
     const stageOrder = issueStatusSchema.options;
     const statuses = [...statusRows].sort((left, right) => stageOrder.indexOf(left.stage) - stageOrder.indexOf(right.stage)).map(row => ({
@@ -4937,7 +5060,7 @@ export class WorkService {
       claimable: row.claimable, requiresNote: row.requiresNote, entryFields: row.entryFields, wipLimit: row.wipLimit, issueCount: countByStatus.get(row.id) ?? 0,
     }));
     return {
-      projectId, canEdit,
+      projectId, canEdit, handlerScope: scope?.handlerScope ?? 'duty',
       stages: stageOrder.map(stage => {
         const setting = stageRows.find(row => row.stage === stage);
         return {
@@ -5212,13 +5335,13 @@ export class WorkService {
    */
   private async planHandoff(
     tx: Transaction, actor: Actor, issue: IssueRecord, target: ProjectStatusRecord, handoff: HandoffInput | undefined, note: string | null,
-    via: StatusChangeVia,
+    via: StatusChangeVia, manager: boolean,
   ): Promise<HandoffPlan> {
     const parsed = handoffInputSchema.parse(handoff ?? {});
     const role = appointedRole(target.handlerRole);
     if (parsed.handlerId) {
       if (!role) throw new DomainError(409, 'HANDOFF_HANDLER_FIXED', `「${target.name}」的处理人由流程决定，不能在移交时指定`);
-      await this.eligibleMember(tx, actor.tenantId, issue.projectId, parsed.handlerId, role);
+      await this.requireRoleHolder(tx, actor.tenantId, issue.projectId, parsed.handlerId, role, 'appoint', manager);
     }
     // Nobody named and nobody in the role: the status's default handler rules may name someone (not when undoing).
     const chosen = parsed.handlerId ?? (role && !issue[`${role}Id`] && via !== 'system' ? await this.defaultHandler(tx, issue, target.id, role) : null);
@@ -5234,7 +5357,7 @@ export class WorkService {
 
   /**
    * The first default handler rule of the status whose module, type and label conditions all match the issue and whose
-   * person still holds the role's duty in the project; null when none does.
+   * person may still hold the role and is taking work; null when none does.
    */
   private async defaultHandler(tx: Executor, issue: IssueRecord, statusId: string, role: AppointedIssueRole): Promise<string | null> {
     const rules = await tx.select().from(projectHandlerRules)
@@ -5244,12 +5367,11 @@ export class WorkService {
     for (const rule of rules) {
       if ((rule.moduleId && rule.moduleId !== issue.moduleId) || (rule.kind && rule.kind !== issue.kind)
         || (rule.label && !labels.includes(rule.label.toLowerCase()))) continue;
-      if (await this.holdsDuty(tx, issue.tenantId, issue.projectId, rule.personId, role)) return rule.personId;
+      if ((await this.roleEligibility(tx, issue.tenantId, issue.projectId, rule.personId, role, 'default', false)).ok) return rule.personId;
     }
     return null;
   }
 
-  /** Whether the person is an active, writable member of the project accepting work with the duty; read-only, unlike `eligibleMember`. */
   /**
    * Each collaborator newly added must be an active project member who may write in it; no duty or taking work is
    * needed, as collaborators own nothing. Those already on the item stay even if they no longer qualify.
@@ -5280,16 +5402,7 @@ export class WorkService {
     });
   }
 
-  private async holdsDuty(db: Executor, tenantId: string, projectId: string, personId: string, duty: Exclude<Duty, 'backup'>): Promise<boolean> {
-    const [row] = await db.select({ id: people.id }).from(people)
-      .innerJoin(memberships, and(eq(memberships.tenantId, people.tenantId), eq(memberships.personId, people.id)))
-      .innerJoin(roleGrants, workProjectGrantPredicate(tenantId, memberships.projectId, memberships.personId, true))
-      .where(and(
-        eq(people.tenantId, tenantId), eq(people.id, personId), eq(people.active, true), eq(memberships.projectId, projectId),
-        eq(memberships.acceptingWork, true), sql`${duty} = any(${memberships.duties})`,
-      )).limit(1);
-    return Boolean(row);
-  }
+
 
   /**
    * Tells the new handler the work is theirs, or, when it waits for a claim, the members holding the role's duty. People
@@ -5312,14 +5425,19 @@ export class WorkService {
     }
     const role = appointedRole(after.handlerRole);
     if (!role || after.handlerId || after.statusId === before.statusId) return;
-    const members = await tx.select({ personId: memberships.personId }).from(memberships)
+    const members = await tx.select({ personId: memberships.personId, duties: memberships.duties }).from(memberships)
       .innerJoin(people, and(eq(people.tenantId, memberships.tenantId), eq(people.id, memberships.personId)))
       .innerJoin(roleGrants, currentMembershipGrant(actor.tenantId))
       .where(and(
         eq(memberships.tenantId, actor.tenantId), eq(memberships.projectId, after.projectId), eq(memberships.acceptingWork, true),
-        eq(people.active, true), sql`${role} = any(${memberships.duties})`,
+        eq(people.active, true),
       ));
-    const personIds = members.map(member => member.personId).filter(personId => !skip.has(personId));
+    // Those who may take the role; in an open project where nobody does, everyone taking work, so the claim is not lost.
+    const holders = members.filter(member => member.duties.includes(role));
+    const [project] = holders.length > 0 ? [] : await tx.select({ handlerScope: projects.handlerScope }).from(projects)
+      .where(and(eq(projects.tenantId, actor.tenantId), eq(projects.id, after.projectId)));
+    const offered = holders.length > 0 ? holders : project?.handlerScope === 'open' ? members : [];
+    const personIds = offered.map(member => member.personId).filter(personId => !skip.has(personId));
     if (personIds.length === 0) return;
     await this.enqueueNotification(tx, {
       actor, source: issueNotificationSource(after.id, after.rowVersion), eventKey: `issue:${after.id}:claimable:${after.rowVersion}`,
@@ -5419,7 +5537,7 @@ export class WorkService {
     }
     const entry = triage ? 'triage' : 'backlog';
     if (chosen && chosen !== entry) {
-      throw new DomainError(403, 'ISSUE_CREATE_STAGE_RESTRICTED', `项目成员新建的工作项先进入「${label(entry)}」，由项目负责人安排后续阶段`);
+      throw new DomainError(403, 'ISSUE_CREATE_STAGE_RESTRICTED', `项目成员新建的工作项先进入「${label(entry)}」，由项目管理员安排后续阶段`);
     }
     return entry;
   }

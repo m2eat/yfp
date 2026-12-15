@@ -46,7 +46,7 @@ async function fixture() {
     await runtime.db.insert(people).values({ id: personId, tenantId, name });
     return { tenantId, personId };
   };
-  const manager = await person('项目负责人');
+  const manager = await person('项目管理员');
   const member = await person('项目成员');
   const outsider = await person('其他人');
   const project = async (name: string) => {
@@ -148,7 +148,7 @@ describe('saved views', () => {
 
     const { result: shared } = await save(f.manager, { scope: 'project', projectId: f.alpha, name: '本迭代', source: { projectIds: [f.alpha] } });
     const seen = (await views().list(f.member, { projectId: f.alpha })).find(view => view.id === shared.id);
-    expect(seen).toMatchObject({ canEdit: false, ownerName: '项目负责人' });
+    expect(seen).toMatchObject({ canEdit: false, ownerName: '项目管理员' });
     await expect(commands().execute(f.member, 'views.update', { viewId: shared.id, changes: { version: 1, name: '成员改' } }, ui))
       .rejects.toMatchObject({ code: 'VIEW_EDIT_DENIED' });
     await expect(views().get(f.outsider, shared.id)).rejects.toMatchObject({ code: 'PROJECT_ACCESS_DENIED' });

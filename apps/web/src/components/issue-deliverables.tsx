@@ -15,12 +15,12 @@ export function IssueDeliverables({ view, stages, projectId, error, pending, onR
 }) {
   if (pending) return <LoadingPanel rows={2} />;
   if (error || !view) return <ErrorPanel error={error} onRetry={onRetry} title="无法加载交付物" />;
-  if (view.items.length === 0) return <p className="work-detail-empty">项目还没有为这类工作项设置交付物。项目负责人可以在项目的“流程”里按阶段设置。</p>;
+  if (view.items.length === 0) return <p className="work-detail-empty">项目还没有为这类工作项设置交付物。项目管理员可以在项目的“流程”里按阶段设置。</p>;
   const label = (stage: string) => stages?.find(entry => entry.stage === stage)?.label ?? stage;
   const unconnected = !view.codeConnected && view.items.some(item => item.kind === "pull_request" && !item.satisfied);
   return <div className="flex flex-col gap-4">
     {unconnected ? <Banner closeIcon={null} fullMode={false} type="warning" title="项目还没有连接代码仓库" description={<span>
-      PR 交付物要靠关联并合并的 PR 来满足，没有连接仓库就无法满足，必填的 PR 交付物会让工作项一直停在所在阶段。请项目负责人在
+      PR 交付物要靠关联并合并的 PR 来满足，没有连接仓库就无法满足，必填的 PR 交付物会让工作项一直停在所在阶段。请项目管理员在
       <Link to={`/projects/${encodeURIComponent(projectId)}/manage?tab=integrations`}>“成员与设置 → 集成”</Link>中连接代码仓库，或在项目“流程”里把它改为选填。
     </span>} /> : null}
     <p className="text-sm text-muted-foreground">PR 交付物不需要手动提交：关联的 PR 合并到交付分支、且必需检查都通过后自动满足；检查失败、或代码信息还没更新时会变回未满足（代码信息会自动更新，请稍后再看）。必填交付物未满足时，工作项不能向后离开所在阶段。</p>

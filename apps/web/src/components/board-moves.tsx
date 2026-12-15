@@ -9,6 +9,8 @@ import { useWorkspace } from "@/components/workspace";
 import { workApi, type IssueTransitionInput, type WorkItem } from "@/lib/work-api";
 import { modalBodyStyle } from "@/lib/form";
 import { roleName, useProjectWorkflow } from "@/lib/work-workflow";
+import { roleOptions, roleOptionsHint } from "@/lib/role-eligibility";
+import { MissingDutyFix, missingDuties } from "@/components/missing-duty-fix";
 
 export const actionVerbs: Record<NonNullable<IssueTransitionOption["action"]>, string> = {
   triage: "完成分诊，移到", start: "开始执行", submit: "提交验收", complete: "完成", cancel: "终止为", return: "退回到", reopen: "重新打开到", move: "移到",
@@ -53,7 +55,9 @@ function HandoffDialog({ item, option, saving, onSubmit, onCancel }: {
   const workflow = useProjectWorkflow(item.projectId);
   const role = option.handoff?.role;
   const members = useQuery({ queryKey: ["project-members", item.projectId], queryFn: () => workApi.projectMembers(item.projectId), enabled: Boolean(role) });
-  const candidates = (members.data ?? []).filter(member => member.active && member.acceptingWork && role && member.duties.includes(role));
+  const manager = Boolean(workflow.data?.canEdit);
+  const scope = workflow.data?.handlerScope;
+  const candidates = roleOptions(members.data, role, scope, { manager });
   const roleLabel = role ? roleName(workflow.data, role) : "";
   // The reason of a return or reopen is its note.
   const asksNote = !option.needsReason && (option.requiresNote || Boolean(option.handoff));
@@ -74,8 +78,10 @@ function HandoffDialog({ item, option, saving, onSubmit, onCancel }: {
     }}>
       {cancelling ? <CancelReasonFields reason={cancelReason} /> : null}
       {option.needsReason ? <Form.TextArea field="reason" label="原因" maxLength={2000} rows={3} rules={[{ required: true, message: "请填写原因。" }]} /> : null}
-      {role ? <Form.Select extraText={option.handoff?.claimable && !option.handoff.personId ? `不指定时进入待认领，由有${roleLabel}职责的成员认领。` : `只能选择有${roleLabel}职责的成员。`}
-        field="handlerId" filter label={roleLabel} loading={members.isPending} optionList={candidates.map(member => ({ value: member.id, label: member.name }))}
+      {role ? <Form.Select extraText={option.handoff?.claimable && !option.handoff.personId
+        ? `不指定时进入待认领，${scope === "open" ? "项目成员都可以认领" : `由设为可担任「${roleLabel}」的成员认领`}。`
+        : roleOptionsHint(roleLabel, scope, manager)}
+        field="handlerId" filter label={roleLabel} loading={members.isPending} optionList={candidates}
         placeholder={`选择${roleLabel}`} rules={option.handoff?.mustChoose ? [{ required: true, message: `请指定${roleLabel}。` }] : []} style={{ width: "100%" }} /> : null}
       {asksNote ? <Form.TextArea field="note" label="附言" maxLength={2000} rows={2} placeholder="交接时需要知道的事"
         rules={option.requiresNote ? [{ required: true, message: "请填写附言。" }] : []} /> : null}
@@ -92,6 +98,18 @@ function HandoffDialog({ item, option, saving, onSubmit, onCancel }: {
  * Moves board cards with the same commands as the detail page: the server's options say which statuses accept the card,
  * moves that need a reason or a handoff ask first, and a move within a stage can be undone right after.
  */
+/** A handoff refused because the person may not take the role yet; a project manager can let them and retry. */
+function DutyRefusalDialog({ item, error, onClose, onFixed }: { item: WorkItem; error: unknown; onClose: () => void; onFixed: () => void }) {
+  const workflow = useProjectWorkflow(item.projectId);
+  return <Modal centered footer={null} onCancel={onClose} title={`「${item.title}」未能移交`} visible width="min(480px, calc(100vw - 32px))">
+    <p className="mb-4 text-sm">{errorText(error, "此人不能担任该角色")}</p>
+    <div className="flex flex-wrap justify-end gap-2">
+      <Button onClick={onClose} theme="borderless">关闭</Button>
+      <MissingDutyFix error={error} manager={Boolean(workflow.data?.canEdit)} onFixed={onFixed} projectId={item.projectId} />
+    </div>
+  </Modal>;
+}
+
 export function useBoardMoves(onMoved: (item: WorkItem) => void) {
   const { session } = useWorkspace();
   const [asking, setAsking] = useState<{ item: WorkItem; option: IssueTransitionOption; cascadeChildren?: boolean } | null>(null);
@@ -99,6 +117,7 @@ export function useBoardMoves(onMoved: (item: WorkItem) => void) {
   const [sendingBack, setSendingBack] = useState<{ item: WorkItem; target: SendBackTarget } | null>(null);
   const [blocked, setBlocked] = useState<{ title: string; blockers: TransitionBlocker[] } | null>(null);
   const [saving, setSaving] = useState(false);
+  const [dutyRefusal, setDutyRefusal] = useState<{ item: WorkItem; option: IssueTransitionOption; extra: MoveExtra; error: unknown } | null>(null);
 
   const send = (item: WorkItem, option: IssueTransitionOption, extra: MoveExtra): Promise<WorkItem> => {
     const version = item.rowVersion;
@@ -136,6 +155,7 @@ export function useBoardMoves(onMoved: (item: WorkItem) => void) {
       onMoved(item);
       const blockers = transitionBlockers(error);
       if (blockers) setBlocked({ title: `「${item.title}」暂不能${actionVerbs[option.action!]}「${option.statusName}」`, blockers });
+      else if (missingDuties(error).size > 0) setDutyRefusal({ item, option, extra, error });
       else Toast.error(errorText(error, "无法变更状态，请刷新后重试"));
     } finally {
       setSaving(false);
@@ -225,7 +245,9 @@ export function useBoardMoves(onMoved: (item: WorkItem) => void) {
         </div>
       </Form>
     </Modal> : cascadeDialog;
-  const dialogs = <>{reasonDialog}{blocked ? <TransitionBlockersDialog blockers={blocked.blockers} onClose={() => setBlocked(null)} title={blocked.title} /> : null}</>;
+  const dutyDialog = dutyRefusal ? <DutyRefusalDialog error={dutyRefusal.error} item={dutyRefusal.item} onClose={() => setDutyRefusal(null)}
+    onFixed={() => { const { item, option, extra } = dutyRefusal; setDutyRefusal(null); void run(item, option, extra); }} /> : null;
+  const dialogs = <>{reasonDialog}{dutyDialog}{blocked ? <TransitionBlockersDialog blockers={blocked.blockers} onClose={() => setBlocked(null)} title={blocked.title} /> : null}</>;
 
   return { perform: (item: WorkItem, option: IssueTransitionOption) => void perform(item, option), claim, sendBack, reasonDialog: dialogs, saving };
 }

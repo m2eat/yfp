@@ -329,7 +329,7 @@ export function AutomationsPage() {
     <PageHeader actions={canCreate ? <AutomationDialog /> : undefined} description="定时、在事件发生时，或按工作项的截止和停留时间，以你的身份按顺序执行动作：改字段、加标签、指定角色人员、流转、新建工作项、调用 Webhook、通知或交给 Agent；所有操作遵守你的权限、门禁与 Agent 策略。" title="自动化" />
     {!canCreate ? <Banner bordered closeIcon={null} description="你的角色尚未开通“创建自动化”能力，可联系组织管理员在「访问授权 → 角色与能力」中开通。" fullMode={false} title="暂不能创建自动化" type="info" /> : null}
     {automations.isPending ? <LoadingPanel rows={3} /> : automations.isError ? <ErrorPanel error={automations.error} onRetry={() => automations.refetch()} title="无法加载自动化" />
-      : items.length === 0 ? <EmptyPanel description={canCreate ? "例如每周一让 Agent 梳理本周计划，或工作项被阻塞时通知项目负责人。" : "开通能力后即可创建。"} title="还没有自动化" />
+      : items.length === 0 ? <EmptyPanel description={canCreate ? "例如每周一让 Agent 梳理本周计划，或工作项被阻塞时通知项目管理员。" : "开通能力后即可创建。"} title="还没有自动化" />
         : <div className="automations-page__list">{items.map((automation) => <AutomationCard automation={automation} key={automation.id} />)}</div>}
   </div>;
 }

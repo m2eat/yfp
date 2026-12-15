@@ -781,8 +781,8 @@ describe('Pi-backed persistent agent runtime', () => {
     };
 
     provider.queueToolCall('work_update_own_issue', { issueId: reported.id, version: reported.rowVersion, status: 'backlog' });
-    provider.queueText('只有项目负责人可以完成分诊。');
-    expect(JSON.stringify(await ask(f.employee, '把这个缺陷转入待规划。'))).toContain('仅项目负责人可以完成分诊');
+    provider.queueText('只有项目管理员可以完成分诊。');
+    expect(JSON.stringify(await ask(f.employee, '把这个缺陷转入待规划。'))).toContain('仅项目管理员可以完成分诊');
     expect(await work.getIssue(f.manager, reported.id)).toMatchObject({ status: 'triage' });
 
     provider.queueToolCall('work_update_own_issue', { issueId: reported.id, version: reported.rowVersion, status: 'backlog' });
@@ -803,7 +803,7 @@ describe('Pi-backed persistent agent runtime', () => {
     const work = backend.get('work');
     const commands = backend.get('commands');
     provider.queueToolCall('work_create_issue', { title: '登录页偶发白屏', kind: 'bug', severity: 'critical' });
-    provider.queueText('已创建缺陷，等待项目负责人分诊。');
+    provider.queueText('已创建缺陷，等待项目管理员分诊。');
 
     const session = await agent.createSession(f.employee, { scope: workScope(f.projectId), title: '成员建单' });
     const submitted = await agent.sendMessage(f.employee, session.id, {

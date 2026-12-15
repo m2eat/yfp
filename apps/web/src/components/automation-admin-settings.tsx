@@ -149,7 +149,7 @@ export function AutomationAdminSettings() {
     <header className="administration-surface__header">
       <div className="administration-surface__heading">
         <h2 id="automation-admin-title">自动化</h2>
-        <p>成员自动化与项目管理检查都以创建者本人的身份和权限运行。谁能创建成员自动化，由「访问授权」中的“创建自动化”能力决定（默认团队负责人与项目负责人）。</p>
+        <p>成员自动化与项目管理检查都以创建者本人的身份和权限运行。谁能创建成员自动化，由「访问授权」中的“创建自动化”能力决定（默认团队负责人与项目管理员）。</p>
       </div>
     </header>
     <Tabs className="px-4" type="line">

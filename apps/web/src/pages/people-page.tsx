@@ -307,13 +307,13 @@ function MemberOverviewCard({
         </div>
       </header>
       <div className="member-card__body">
-        <section aria-label={`${member.name} 的项目职责`} className="member-card__assignment">
-          <p className="member-card__label">项目职责</p>
+        <section aria-label={`${member.name} 的可担任角色`} className="member-card__assignment">
+          <p className="member-card__label">可担任</p>
           <div className="member-card__duties">
             <Tag color={member.role === "manager" ? "green" : "grey"} size="small">{member.role === "manager" ? "项目管理员" : "项目成员"}</Tag>
             {member.duties.length > 0
               ? member.duties.map(duty => <Tag color="blue" key={duty} size="small" type="ghost">{dutyLabels[duty]}</Tag>)
-              : <span className="text-xs text-muted-foreground">未指定职责</span>}
+              : <span className="text-xs text-muted-foreground">未设置</span>}
           </div>
           <p className="member-card__scope">{member.responsibleModules ? `负责范围：${member.responsibleModules}` : "未指定负责范围"}</p>
         </section>
@@ -443,7 +443,7 @@ export function PeoplePage() {
           <div className="people-page__section-header">
             <div>
               <h2 id="accessible-projects">可访问项目</h2>
-              <p>选择一个项目后查看该项目的成员职责与所选周容量。</p>
+              <p>选择一个项目后查看该项目成员可担任的角色与所选周容量。</p>
             </div>
           </div>
           {projectGroups.length === 0 ? <EmptyPanel description="当前没有可访问项目。获得项目成员资格后可在这里查看团队成员和容量。" title="没有可访问项目" /> : <>
@@ -505,7 +505,7 @@ export function PeoplePage() {
     <div className="page-layout people-page">
       <PageHeader
         actions={canManage ? <AddPersonDialog project={selectedProject} /> : <Link className="text-sm font-medium text-primary" to="/settings">编辑我的全局资料</Link>}
-        description={selectedProject.role === "manager" ? "了解成员的专长、负责模块与本周可用时间。" : "查看自己的能力资料、项目职责与可用时间。"}
+        description={selectedProject.role === "manager" ? "了解成员的专长、负责模块与本周可用时间。" : "查看自己的能力资料、可担任的角色与可用时间。"}
         title={`${selectedProject.name} · 成员`}
       />
       <div className="people-page__week-toolbar">

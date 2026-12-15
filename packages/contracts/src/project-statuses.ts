@@ -2,7 +2,7 @@ import type { IssueCancelReason } from './issue-lifecycle.js';
 import { z } from 'zod';
 import type { IssueStatus } from './index.js';
 import type { IssuePriority } from './priorities.js';
-import { issueRoleSchema, type AppointedIssueRole, type IssueRole, type ProjectRoleView } from './issue-roles.js';
+import { issueRoleSchema, type AppointedIssueRole, type HandlerScope, type IssueRole, type ProjectRoleView } from './issue-roles.js';
 import type { ProjectKindView, ProjectSeverityView } from './issue-kinds.js';
 import type { ProjectHandlerRuleView, ProjectStatusRuleView } from './status-rules.js';
 import type { ProjectDeliverableSlotView } from './deliverables.js';
@@ -90,6 +90,8 @@ export type ProjectPriorityView = {
 /** How a project names and shows its stages, statuses, priority levels, roles and work item types. */
 export type ProjectWorkflowView = {
   projectId: string; canEdit: boolean;
+  /** Who may hold the project's work-item roles. */
+  handlerScope: HandlerScope;
   stages: ProjectStageView[]; statuses: ProjectWorkflowStatusView[]; priorities: ProjectPriorityView[]; roles: ProjectRoleView[]; kinds: ProjectKindView[]; severities: ProjectSeverityView[];
   /** In the order they are tried; the first matching rule runs. */
   statusRules: ProjectStatusRuleView[];

@@ -53,7 +53,7 @@ export async function resolveStatusIds(work: WorkService, actor: Actor, projectI
 export const emptyInputSchema = z.object({}).strict();
 export const personalWorkToolInputSchema = z.object({
   relation: personalWorkRelationSchema.optional(),
-  focus: personalWorkFocusSchema.optional().describe('handling：当前由用户处理的未结束工作（待我处理）；claimable：等待用户所在职责认领的工作'),
+  focus: personalWorkFocusSchema.optional().describe('handling：当前由用户处理的未结束工作（待我处理）；claimable：等待认领、可由用户认领的工作'),
   status: z.array(z.enum(['triage', 'backlog', 'planned', 'active', 'review', 'done', 'cancelled'])).max(7).optional(),
   page: z.number().int().positive().optional(),
   bucket: personalWorkBucketSchema.optional().describe('只看一个桶的未结束工作：overdue 已延期、today 今天、this_week 本周、later 之后、unscheduled 未排期；给出时忽略 relation、focus、status 与 page'),
@@ -75,12 +75,12 @@ export const sendBackToolInputSchema = issueVersionToolInputSchema.extend({
   reason: z.string().trim().min(1).max(2_000).describe('打回原因，会通知收到工作的人'),
 }).strict();
 const agentHandoffSchema = handoffInputSchema.describe(
-  '移交信息：目标状态的处理人（work_get_transitions 中 handoff.mustChoose 为 true 时必填，须有对应职责，可用 work_list_project_candidates 按 duty 推荐）、附言、各项必填信息（按名称填写）',
+  '移交信息：目标状态的处理人（work_get_transitions 中 handoff.mustChoose 为 true 时必填，项目按可担任角色限定时须设为可担任该角色；暂停接单的人只有项目管理员能指定；可用 work_list_project_candidates 按 duty 推荐）、附言、各项必填信息（按名称填写）',
 );
 export const ownIssueUpdateInputSchema = z.object({
   issueId: idSchema,
   version: z.number().int().positive(),
-  status: z.enum(['backlog', 'active', 'review', 'done']).describe('目标阶段；backlog：完成分诊，仅项目负责人'),
+  status: z.enum(['backlog', 'active', 'review', 'done']).describe('目标阶段；backlog：完成分诊，仅项目管理员'),
   statusId: idSchema.optional().describe('目标阶段中的具体状态（来自 work_get_workflow）；不填则进入该阶段排第一的状态'),
   handoff: agentHandoffSchema.optional(),
 }).strict();
@@ -103,13 +103,13 @@ const agentIssueFieldsSchema = z.object({
   moduleId: idSchema.nullable().optional().describe('所属模块（来自 work_list_modules）；创建时未指定评审人则使用模块默认评审人'),
   milestoneId: idSchema.nullable().optional().describe('所属里程碑（来自 work_list_milestones，须未关闭）'),
   labels: z.array(z.string().trim().min(1).max(30)).max(10).optional().describe('标签，最多 10 个，修改时整体替换；请优先使用 work_list_labels 中的标签，项目不允许随手新增时只能用库中启用的标签'),
-  reviewerId: idSchema.nullable().optional().describe('评审人，须是有评审职责的项目成员（可用 work_list_project_candidates 按 duty 查找）'),
-  testerId: idSchema.nullable().optional().describe('测试人，须有测试职责'),
-  acceptorId: idSchema.nullable().optional().describe('验收人，须有验收职责'),
-  releaserId: idSchema.nullable().optional().describe('发布人，须有发布职责'),
-  collaboratorIds: z.array(idSchema).max(10).optional().describe('协作人，最多 10 人，修改时整体替换；须是本项目在职成员，不需要特定职责。协作人只协助，不承担交付承诺，负责人仍只有一位'),
+  reviewerId: idSchema.nullable().optional().describe('评审人，须是项目的有效成员；项目按可担任角色限定时还须设为可担任评审（可用 work_list_project_candidates 按 duty 查找）'),
+  testerId: idSchema.nullable().optional().describe('测试人，项目按可担任角色限定时须设为可担任测试'),
+  acceptorId: idSchema.nullable().optional().describe('验收人，项目按可担任角色限定时须设为可担任验收'),
+  releaserId: idSchema.nullable().optional().describe('发布人，项目按可担任角色限定时须设为可担任发布'),
+  collaboratorIds: z.array(idSchema).max(10).optional().describe('协作人，最多 10 人，修改时整体替换；须是本项目在职成员，不需要设为可担任某个角色。协作人只协助，不承担交付承诺，负责人仍只有一位'),
 }).strict();
-const stageFieldSchema = z.enum(['triage', 'backlog']).optional().describe('进入的阶段：triage 待分诊、backlog 待规划。项目负责人默认待规划；成员新建的一律进入待分诊（项目不经过待分诊时为待规划），不要为成员填写');
+const stageFieldSchema = z.enum(['triage', 'backlog']).optional().describe('进入的阶段：triage 待分诊、backlog 待规划。项目管理员默认待规划；成员新建的一律进入待分诊（项目不经过待分诊时为待规划），不要为成员填写');
 export const createIssueToolInputSchema = agentIssueFieldsSchema.extend({
   stage: stageFieldSchema,
   parentId: idSchema.nullable().optional().describe('父项'),

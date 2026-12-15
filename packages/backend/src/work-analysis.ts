@@ -176,7 +176,7 @@ export async function queryWorkAnalysis(
       scope: {
         projects: scopedProjects.map(toProject),
         coverage: 'authorized_only',
-        notice: '仅统计当前具备项目负责人权限且未归档的项目；未获授权项目及其人员、工作项和占用均不会显示。',
+        notice: '仅统计当前具备项目管理员权限且未归档的项目；未获授权项目及其人员、工作项和占用均不会显示。',
       },
       options: {
         projects: managed.map(toProject),

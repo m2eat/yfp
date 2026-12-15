@@ -37,7 +37,7 @@ async function fixture(): Promise<{ projectId: string; manager: Actor }> {
   fixtureTenants.add(tenantId);
   await runtime.db.insert(tenants).values({ id: tenantId, name: '命令测试', feishuTenantKey: `commands_${tenantId}`, timezone: 'Asia/Shanghai' });
   await runtime.db.insert(teams).values({ id: teamId, tenantId, name: '命令团队' });
-  await runtime.db.insert(people).values({ id: manager.personId, tenantId, name: '项目负责人' });
+  await runtime.db.insert(people).values({ id: manager.personId, tenantId, name: '项目管理员' });
   await runtime.db.insert(projects).values({ id: projectId, tenantId, teamId, name: '命令项目' });
   await runtime.db.insert(memberships).values({ tenantId, projectId, personId: manager.personId, duties: ['executor', 'reviewer', 'acceptor'] });
   await runtime.db.insert(roleGrants).values(projectGrant(tenantId, manager.personId, projectId, 'manager'));

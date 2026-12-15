@@ -191,7 +191,7 @@ async function projectCodeConnected(db: Database, tenantId: string, projectId: s
 /** What to do about a missing PR deliverable: link and merge a PR, or first connect a repository when there is none. */
 export const deliverableResolution = {
   connected: '关联并合并 PR，等待必需检查通过',
-  unconnected: '项目还没有连接代码仓库，PR 交付物无法满足。请项目负责人先在“成员与设置 → 集成”中连接仓库，再关联并合并 PR',
+  unconnected: '项目还没有连接代码仓库，PR 交付物无法满足。请项目管理员先在“成员与设置 → 集成”中连接仓库，再关联并合并 PR',
 } as const;
 
 /** A PR slot is met when at least one linked PR is delivered on the evidence stored now. */

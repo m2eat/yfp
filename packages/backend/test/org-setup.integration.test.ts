@@ -169,7 +169,7 @@ describe('organization setup manifests', () => {
     expect(result.problems.map(problem => problem.path)).toEqual([
       'people[2].name', 'people[0].person', 'people[1].person', 'projects[0]', 'projects[1].team', 'projects[2]',
     ]);
-    expect(result.problems.find(problem => problem.path === 'projects[2]')!.message).toContain('负责人');
+    expect(result.problems.find(problem => problem.path === 'projects[2]')!.message).toContain('项目管理员');
     await expect(apply(admin, { projects: [{ key: 'NEW', name: '缺团队' }] }, '0'.repeat(64))).rejects.toMatchObject({ code: 'ORG_SETUP_INVALID' });
   });
 

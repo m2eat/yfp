@@ -520,7 +520,7 @@ export class OrgSetupService {
         if (personId === actor.personId && !managed.has(entry.key) && changes.length > 0 && !soleAdmin) {
           problems.push({
             path: `${path}.members[${memberIndex}].person`,
-            message: '组织管理员不能给自己授予项目权限；请由其他组织管理员或该项目负责人把你加入项目',
+            message: '组织管理员不能给自己授予项目权限；请由其他组织管理员或该项目管理员把你加入项目',
           });
           continue;
         }
@@ -543,7 +543,7 @@ export class OrgSetupService {
       const configures = entry.freeLabels !== undefined || entry.labels !== undefined || entry.milestones !== undefined || entry.modules !== undefined;
       if (!configures) continue;
       if (!managed.has(entry.key)) {
-        problems.push({ path, message: `修改项目 ${entry.key} 的标签、里程碑或模块需要你是该项目负责人；唯一的组织管理员可在 members 中把自己设为 manager，否则请该项目负责人操作` });
+        problems.push({ path, message: `修改项目 ${entry.key} 的标签、里程碑或模块需要你是该项目管理员；唯一的组织管理员可在 members 中把自己设为 manager，否则请该项目管理员操作` });
         continue;
       }
       const existing = projectId.startsWith(NEW) ? null : projectId;
@@ -609,8 +609,13 @@ export class OrgSetupService {
         const reviewerId = module.reviewer === undefined || module.reviewer === null ? module.reviewer : person(module.reviewer, `${modulePath}.reviewer`, { unless: current?.reviewerId });
         if ((module.owner && !ownerId) || (module.reviewer && !reviewerId)) continue;
         if (ownerId && ownerId !== current?.ownerId && !roster.has(ownerId)) { problems.push({ path: `${modulePath}.owner`, message: `模块负责人“${module.owner}”需要是项目成员` }); continue; }
-        if (reviewerId && reviewerId !== current?.reviewerId && !roster.get(reviewerId)?.duties.includes('reviewer')) {
-          problems.push({ path: `${modulePath}.reviewer`, message: `模块评审人“${module.reviewer}”需要是承担“评审”职责的项目成员` });
+        // New projects start open: any member may review. Existing ones keep the scope they have.
+        const dutyScoped = projectByKey.get(entry.key)?.handlerScope === 'duty';
+        const reviewer = reviewerId ? roster.get(reviewerId) : undefined;
+        if (reviewerId && reviewerId !== current?.reviewerId && (!reviewer || (dutyScoped && !reviewer.duties.includes('reviewer')))) {
+          problems.push({ path: `${modulePath}.reviewer`, message: dutyScoped
+            ? `模块评审人“${module.reviewer}”需要是设为可担任“评审”的项目成员`
+            : `模块评审人“${module.reviewer}”需要是项目成员` });
           continue;
         }
         if (!current) {

@@ -172,7 +172,7 @@ async function credentialFor(db: Database, connection: Connection): Promise<stri
   try {
     return decryptCodePlatformCredential(encrypted);
   } catch {
-    throw new DomainError(503, 'CODE_PLATFORM_CREDENTIALS_UNAVAILABLE', '代码平台凭据当前不可用，请由项目负责人重新配置');
+    throw new DomainError(503, 'CODE_PLATFORM_CREDENTIALS_UNAVAILABLE', '代码平台凭据当前不可用，请由项目管理员重新配置');
   }
 }
 
@@ -290,6 +290,12 @@ async function currentProjectMember(db: Database, actor: Actor, projectId: strin
   return Boolean(member);
 }
 
+/** Holds the duty, or the project lets any current member hold its roles (`handler_scope = 'open'`). */
+function dutyOrOpenProject(actor: Actor, projectId: string, duty: 'reviewer' | 'acceptor') {
+  return sql`(${duty} = any(${memberships.duties})
+    or exists (select 1 from projects p where p.tenant_id = ${actor.tenantId} and p.id = ${projectId} and p.handler_scope = 'open'))`;
+}
+
 async function hasCurrentProjectDuty(db: Database, actor: Actor, projectId: string, duty: 'reviewer' | 'acceptor'): Promise<boolean> {
   const [member] = await db.select({ id: people.id }).from(people)
     .innerJoin(memberships, and(eq(memberships.tenantId, people.tenantId), eq(memberships.personId, people.id)))
@@ -299,7 +305,7 @@ async function hasCurrentProjectDuty(db: Database, actor: Actor, projectId: stri
       eq(people.id, actor.personId),
       eq(people.active, true),
       eq(memberships.projectId, projectId),
-      sql`${duty} = any(${memberships.duties})`,
+      dutyOrOpenProject(actor, projectId, duty),
     ));
   return Boolean(member);
 }
@@ -313,16 +319,16 @@ async function currentProjectDuty(tx: ModuleTransaction, actor: Actor, projectId
       eq(people.id, actor.personId),
       eq(people.active, true),
       eq(memberships.projectId, projectId),
-      sql`${duty} = any(${memberships.duties})`,
+      dutyOrOpenProject(actor, projectId, duty),
     )).for('update');
-  if (!member) throw new DomainError(403, 'CODE_REVIEW_DUTY_REQUIRED', '当前人员不具备项目中的有效技术审核/验收职责');
+  if (!member) throw new DomainError(403, 'CODE_REVIEW_DUTY_REQUIRED', '当前人员不能在本项目担任技术审核/验收：本项目按可担任角色限定，需设为可担任评审或验收');
 }
 
 async function validateReaderIds(tx: ModuleTransaction, actor: Actor, projectId: string, rawReaderIds: readonly string[], requireActor: boolean): Promise<string[]> {
   const readerIds = [...new Set(rawReaderIds)].sort();
   if (readerIds.length !== rawReaderIds.length) throw new DomainError(400, 'CODE_CONNECTION_READERS_DUPLICATE', '仓库读者不能重复');
   if (requireActor && !readerIds.includes(actor.personId)) {
-    throw new DomainError(400, 'CODE_CONNECTION_CREATOR_READER_REQUIRED', '创建连接的项目负责人必须将自己加入仓库读者');
+    throw new DomainError(400, 'CODE_CONNECTION_CREATOR_READER_REQUIRED', '创建连接的项目管理员必须将自己加入仓库读者');
   }
   const rows = readerIds.length === 0 ? [] : await tx.select({ id: people.id }).from(people)
     .innerJoin(memberships, and(eq(memberships.tenantId, people.tenantId), eq(memberships.personId, people.id)))
@@ -1544,7 +1550,7 @@ async function assertCodeCompletionAllowed(
     throw new DomainError(409, 'CODE_TECHNICAL_REVIEW_REQUIRED', '必须存在匹配当前代码证据和策略的技术审核通过结论');
   }
   if (!await technicalDecisionStillQualified(tx, issue, state, latest)) {
-    throw new DomainError(409, 'CODE_TECHNICAL_REVIEWER_REVOKED', '技术审核人已不再是当前指定、具备职责且有仓库读取权限的审核人');
+    throw new DomainError(409, 'CODE_TECHNICAL_REVIEWER_REVOKED', '技术审核人已不再是当前指定、能担任该角色且有仓库读取权限的审核人');
   }
   return contentHash;
 }

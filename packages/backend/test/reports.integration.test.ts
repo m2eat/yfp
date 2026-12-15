@@ -83,7 +83,7 @@ async function fixture(): Promise<ReportFixture> {
   await runtime.db.insert(tenants).values({ id: tenantId, name: '报告权限测试', feishuTenantKey: tenantId, timezone: 'Asia/Shanghai' });
   await runtime.db.insert(people).values([
     { tenantId, id: employee.personId, name: '报告作者' },
-    { tenantId, id: projectManager.personId, name: '仅项目负责人' },
+    { tenantId, id: projectManager.personId, name: '仅项目管理员' },
     { tenantId, id: reportManager.personId, name: '显式报告管理员' },
     { tenantId, id: admin.personId, name: '组织管理员' },
   ]);

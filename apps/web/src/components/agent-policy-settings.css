@@ -67,3 +67,7 @@
     flex-wrap: wrap;
   }
 }
+
+.agent-policy__tier { display: flex; flex-direction: column; gap: 6px; margin-bottom: 12px; }
+.agent-policy__tier-label { font-weight: 600; }
+.agent-policy__advanced-toggle { align-self: flex-start; margin: 4px 0 8px; }

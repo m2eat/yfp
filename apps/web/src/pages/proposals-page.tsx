@@ -199,13 +199,12 @@ function ManualProposalDialog({ project }: { project: ProjectView }) {
               </div>
             </div>
             <div className="proposals-page__field">
-              <label htmlFor="proposal-rationale">分配理由</label>
+              <label htmlFor="proposal-rationale">分配理由（选填）</label>
               <TextArea
                 id="proposal-rationale"
                 maxLength={4000}
                 onChange={setRationale}
                 placeholder="说明技能匹配、容量和交付风险。"
-                required
                 rows={4}
                 validateStatus={inputStatus}
                 value={rationale}
@@ -361,7 +360,7 @@ function ProposalCard({ proposal, project }: { proposal: ProposalView; project: 
           {content.overCapacityHours ? <div><dt>超出容量</dt><dd className="text-[var(--semi-color-warning)]">{formatHours(content.overCapacityHours)}</dd></div> : null}
         </dl>
         <Divider style={{ margin: 0 }} />
-        <div><span className="proposals-page__rationale-label">分配理由</span><p className="proposals-page__rationale">{content.rationale}</p></div>
+        {content.rationale ? <div><span className="proposals-page__rationale-label">分配理由</span><p className="proposals-page__rationale">{content.rationale}</p></div> : null}
         <details className="proposals-page__audit">
           <summary>查看校验快照与记录信息</summary>
           <div>

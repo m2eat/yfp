@@ -195,7 +195,8 @@ export const projectCandidatesQuerySchema = z.object({
 export const proposalInputSchema = z.object({
   issueId: idSchema, personId: idSchema, weekStart: weekSchema, hours: hours.positive(),
   dueAt: dateTimeSchema, plannedStart: dateSchema.nullable().default(null), plannedEnd: dateSchema.nullable().default(null),
-  rationale: text(4000).min(1),
+  /** Why this person and week; optional. */
+  rationale: text(4000).default(''),
 }).strict().refine(input => !input.plannedStart || !input.plannedEnd || input.plannedStart <= input.plannedEnd, '计划结束日期不能早于开始日期');
 export const approveInputSchema = z.object({ version: z.number().int().positive(), contentHash: z.string().regex(/^[a-f0-9]{64}$/) }).strict();
 export const responseInputSchema = z.object({

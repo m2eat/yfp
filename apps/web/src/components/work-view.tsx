@@ -929,7 +929,6 @@ export function ScheduleProposalSurface({ item, people, canApprove, initialDates
     if (!validWeek) return setError("容量周必须从周一开始。");
     if (!plannedStart || !plannedEnd || plannedEnd < plannedStart) return setError("请填写有效的计划开始和结束日期。");
     if (!input.personId || !dueAt || !Number.isFinite(hours) || hours <= 0) return setError("请指定负责人、承诺截止时间和大于 0 的计划工时。");
-    if (!rationale) return setError("请说明安排理由。");
     setError(null);
     setSubmitting(true);
     void workApi.createScheduleProposal(item.projectId, {
@@ -967,7 +966,7 @@ export function ScheduleProposalSurface({ item, people, canApprove, initialDates
         <div><dt>计划工时 / 可用容量</dt><dd>{formatHours(proposal.content.hours)} / {formatHours(proposal.content.capacityRemaining)}{proposal.content.capacityKnown === false ? "（按每周默认工时估算）" : ""}</dd></div>
       </dl>
       {proposal.content.overCapacityHours ? <Banner bordered closeIcon={null} description={`计划工时超出本周剩余容量 ${formatHours(proposal.content.overCapacityHours)}，仍可批准；请确认这是有意加急。`} fullMode={false} title="超出容量" type="warning" /> : null}
-      <p className="whitespace-pre-wrap text-sm">{proposal.content.rationale}</p>
+      {proposal.content.rationale ? <p className="whitespace-pre-wrap text-sm">{proposal.content.rationale}</p> : null}
       {error ? <Banner bordered description={error} fullMode={false} title="无法处理安排" type="danger" /> : null}
       <div className="flex flex-wrap gap-2">
         {canApprove ? <Button disabled={submitting} loading={submitting} onClick={approve}>审批并应用</Button> : <span>等待有权管理者审批。</span>}
@@ -988,7 +987,7 @@ export function ScheduleProposalSurface({ item, people, canApprove, initialDates
       <Form.Input field="dueAt" type="datetime-local" label="提案承诺截止（上海时间）" rules={[{ required: true, message: "请选择承诺截止。" }]} />
       <Form.Input allowEmptyString field="hours" label="计划工时" min="0" step="0.5" type="number" />
     </div>
-    <Form.TextArea field="rationale" label="安排理由" maxLength={4000} rows={3} rules={[{ required: true, message: "请填写安排理由。" }]} />
+    <Form.TextArea field="rationale" label="安排理由（选填）" maxLength={4000} rows={3} />
     {error ? <Banner bordered description={error} fullMode={false} title="无法生成提案" type="danger" /> : null}
     <div className="flex gap-2">
       <Button disabled={!allowedStatus || missing.length > 0 || changed || submitting} htmlType="submit" loading={submitting}>生成安排提案</Button>

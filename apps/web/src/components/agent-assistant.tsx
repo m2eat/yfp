@@ -1959,7 +1959,7 @@ function ProposalConfirmation({
         </Tag>
         <span>工作项：{proposal.content.issueTitle}</span>
       </div>
-      <p>{proposal.content.rationale}</p>
+      {proposal.content.rationale ? <p>{proposal.content.rationale}</p> : null}
       <dl className="agent-assistant-proposal-detail">
         <div><dt>执行人</dt><dd>{proposal.content.personName}</dd></div>
         <div><dt>预计投入</dt><dd>{proposal.content.hours} 小时</dd></div>

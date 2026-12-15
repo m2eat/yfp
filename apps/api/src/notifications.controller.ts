@@ -1,5 +1,5 @@
-import { Body, Controller, Get, HttpCode, Param, Post, Put, Req } from '@nestjs/common';
-import { idSchema, manualNotificationPreviewInputSchema, notificationPreferencesInputSchema, notificationPreviewConfirmInputSchema, type Actor } from '@yfp/contracts';
+import { Body, Controller, Get, HttpCode, Param, Post, Put, Query, Req } from '@nestjs/common';
+import { idSchema, manualNotificationPreviewInputSchema, notificationPageQuerySchema, notificationPreferencesInputSchema, notificationPreviewConfirmInputSchema, type Actor } from '@yfp/contracts';
 import { AuthService } from '@yfp/backend/auth';
 import { NotificationService } from '@yfp/backend/notifications';
 import type { Request } from 'express';
@@ -24,8 +24,8 @@ export class NotificationsController {
   }
 
   @Get('notifications')
-  list(@Req() request: Request) {
-    return this.notifications.listNotifications(this.auth.requireActor(request));
+  list(@Req() request: Request, @Query() query: Record<string, unknown>) {
+    return this.notifications.pageNotifications(this.auth.requireActor(request), notificationPageQuerySchema.parse(query));
   }
 
   @Post('notifications/:notificationId/read')

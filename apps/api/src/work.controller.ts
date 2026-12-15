@@ -41,6 +41,7 @@ import {
   capacityInputSchema,
   dependencySetInputSchema,
   idSchema,
+  proposalPageQuerySchema,
   intakeAcceptInputSchema,
   intakeInputSchema,
   intakeRejectInputSchema,
@@ -1104,8 +1105,8 @@ export class WorkController {
   }
 
   @Get('projects/:projectId/proposals')
-  listProposals(@Req() request: Request, @Param('projectId') projectId: unknown) {
-    return this.work.listProposals(this.auth.requireActor(request), idSchema.parse(projectId));
+  listProposals(@Req() request: Request, @Param('projectId') projectId: unknown, @Query() query: Record<string, unknown>) {
+    return this.work.pageProposals(this.auth.requireActor(request), idSchema.parse(projectId), proposalPageQuerySchema.parse(query));
   }
 
   @Post('projects/:projectId/proposals')

@@ -1,17 +1,20 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import type { Readable } from 'node:stream';
 import * as lark from '@larksuiteoapi/node-sdk';
-import { and, desc, eq, inArray, sql } from 'drizzle-orm';
+import { and, desc, eq, ilike, inArray, isNull, lt, or, sql } from 'drizzle-orm';
 import {
   externalOperationRequests,
   manualNotificationPreviewInputSchema,
   notificationPreviewConfirmInputSchema,
+  notificationPageQuerySchema,
   notificationSourceSchema,
   resourceRefSchema,
   sameResource,
   type Actor,
   type ManualNotificationPreviewInput,
   type NotificationDeliveryView,
+  type NotificationPageQuery,
+  type NotificationPageView,
   type NotificationPreviewView,
   type NotificationSource,
   type NotificationView,
@@ -169,6 +172,83 @@ export class NotificationService {
       });
     }
     return [...views.values()];
+  }
+
+  /**
+   * One page of the inbox, newest first, continuing after `beforeAt`/`beforeId`. Notifications whose source the person
+   * can no longer read are skipped, so a page may hold fewer than `limit`; the cursor follows the last row scanned, not
+   * the last one shown, and a page stops after a bounded scan so an inbox of mostly unreadable rows still answers fast.
+   * `unreadCount` counts readable unread notifications (scanning at most the newest 1000 unread).
+   */
+  async pageNotifications(actor: Actor, input: NotificationPageQuery): Promise<NotificationPageView> {
+    const query = notificationPageQuerySchema.parse(input);
+    await this.requireActivePerson(actor);
+    const db = this.runtime.db;
+    const mine = and(eq(notifications.tenantId, actor.tenantId), eq(notifications.personId, actor.personId));
+    const unreadOnly = query.unread !== undefined;
+    const pattern = query.q ? `%${query.q.replace(/[\\%_]/g, '\\$&')}%` : null;
+    const filters = and(mine, unreadOnly ? isNull(notifications.readAt) : undefined, pattern ? ilike(notifications.message, pattern) : undefined);
+    const qualify = async (raw: unknown): Promise<{ source: NotificationSource; objectPath: string } | null> => {
+      try {
+        const source = this.parseSource(raw);
+        return { source, objectPath: (await this.sourceOwner(source).qualifyRead(actor, source)).objectPath };
+      } catch {
+        return null;
+      }
+    };
+
+    const picked: { row: typeof notifications.$inferSelect; source: NotificationSource; objectPath: string }[] = [];
+    let cursor = query.beforeAt && query.beforeId ? { beforeAt: query.beforeAt, beforeId: query.beforeId } : null;
+    let exhausted = false;
+    const batchSize = Math.min(200, query.limit * 2);
+    for (let batch = 0; batch < 5 && picked.length < query.limit && !exhausted; batch += 1) {
+      const rows = await db.select().from(notifications).where(and(filters, cursor
+        ? or(lt(notifications.createdAt, cursor.beforeAt), and(eq(notifications.createdAt, cursor.beforeAt), lt(notifications.id, cursor.beforeId)))
+        : undefined)).orderBy(desc(notifications.createdAt), desc(notifications.id)).limit(batchSize);
+      if (rows.length < batchSize) exhausted = true;
+      for (const row of rows) {
+        cursor = { beforeAt: row.createdAt, beforeId: row.id };
+        const access = await qualify(row.source);
+        if (access) picked.push({ row, ...access });
+        if (picked.length === query.limit) {
+          // Rows after this one in the batch were not shown; the next page starts right after it.
+          if (row !== rows.at(-1)) exhausted = false;
+          break;
+        }
+      }
+    }
+
+    const deliveries = picked.length === 0 ? [] : await db.select().from(notificationDeliveries).where(and(
+      inArray(notificationDeliveries.notificationId, picked.map(entry => entry.row.id)),
+      eq(notificationDeliveries.targetPersonId, actor.personId),
+    ));
+    const byNotification = new Map<string, NotificationDeliveryView[]>();
+    for (const delivery of deliveries) {
+      if (!delivery.notificationId) continue;
+      const list = byNotification.get(delivery.notificationId) ?? [];
+      list.push({
+        error: delivery.error,
+        deliveryPart: delivery.deliveryPart === 'message' ? 'message' : 'attachment',
+        status: delivery.status,
+        targetType: delivery.targetType,
+        updatedAt: delivery.updatedAt,
+      });
+      byNotification.set(delivery.notificationId, list);
+    }
+
+    const unreadRows = await db.select({ source: notifications.source }).from(notifications)
+      .where(and(mine, isNull(notifications.readAt))).orderBy(desc(notifications.createdAt)).limit(1000);
+    let unreadCount = 0;
+    for (const row of unreadRows) if (await qualify(row.source)) unreadCount += 1;
+
+    return {
+      items: picked.map(({ row, source, objectPath }) => ({
+        id: row.id, source, kind: row.kind, message: row.message, objectPath,
+        readAt: row.readAt, createdAt: row.createdAt, deliveries: byNotification.get(row.id) ?? [],
+      })),
+      nextCursor: exhausted ? null : cursor,
+      unreadCount,
+    };
   }
 
   async markRead(actor: Actor, notificationId: string): Promise<void> {

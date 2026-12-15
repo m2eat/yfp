@@ -82,6 +82,9 @@ import {
   type ProposalContent,
   type ProposalInput,
   type ProposalView,
+  type ProposalPageQuery,
+  proposalPageQuerySchema,
+  type ListCursor,
   type WorkItemVersionView,
   type ResponseInput,
   type ReturnInput,
@@ -293,7 +296,7 @@ import {
   commandActivities,
   type Runtime,
 } from '@yfp/database';
-import { and, asc, desc, eq, ilike, inArray, or, sql, type SQL } from 'drizzle-orm';
+import { and, asc, desc, eq, ilike, inArray, lt, or, sql, type SQL } from 'drizzle-orm';
 import { DomainError } from './errors.js';
 import { recordDomainEvent } from './domain-events.js';
 import { advanceAuthorizationVersion } from './grants.js';
@@ -4066,6 +4069,41 @@ export class WorkService {
       eq(proposals.tenantId, actor.tenantId), eq(proposals.projectId, projectId),
     ));
     return rows.map(proposal => toProposalView(proposal));
+  }
+
+  /**
+   * A project's proposals a page at a time, newest first, optionally by status, by issue title or person, or exactly the
+   * listed ids. `counts` holds the project's totals per status whatever the filter, for the status switch.
+   */
+  async pageProposals(actor: Actor, projectId: string, input: ProposalPageQuery): Promise<{
+    items: ProposalView[]; nextCursor: ListCursor | null; counts: Record<ProposalView['status'] | 'all', number>;
+  }> {
+    const query = proposalPageQuerySchema.parse(input);
+    await this.requireProject(actor, projectId, true);
+    const db = moduleReadDatabase(this.runtime);
+    const ids = query.ids ? query.ids.split(',').map(id => id.trim()).filter(Boolean) : null;
+    if (ids && (ids.length > 100 || ids.some(id => !/^[0-9a-f-]{36}$/i.test(id)))) throw new DomainError(400, 'INVALID_PROPOSAL_IDS', '提案编号无效');
+    const pattern = query.q ? `%${query.q.replace(/[\\%_]/g, '\\$&')}%` : null;
+    const scope = and(eq(proposals.tenantId, actor.tenantId), eq(proposals.projectId, projectId));
+    const rows = await db.select().from(proposals).where(and(
+      scope,
+      query.status ? eq(proposals.status, query.status) : undefined,
+      ids ? (ids.length ? inArray(proposals.id, ids) : sql`false`) : undefined,
+      pattern ? or(sql`${proposals.content}->>'issueTitle' ilike ${pattern}`, sql`${proposals.content}->>'personName' ilike ${pattern}`) : undefined,
+      query.beforeAt && query.beforeId
+        ? or(lt(proposals.createdAt, query.beforeAt), and(eq(proposals.createdAt, query.beforeAt), lt(proposals.id, query.beforeId)))
+        : undefined,
+    )).orderBy(desc(proposals.createdAt), desc(proposals.id)).limit(query.limit + 1);
+    const page = rows.slice(0, query.limit);
+    const last = page.at(-1);
+    const totals = await db.select({ status: proposals.status, count: sql<number>`count(*)::int` }).from(proposals).where(scope).groupBy(proposals.status);
+    const counts = { all: 0, pending: 0, applied: 0, rejected: 0 };
+    for (const total of totals) { counts[total.status] = total.count; counts.all += total.count; }
+    return {
+      items: page.map(proposal => toProposalView(proposal)),
+      nextCursor: rows.length > query.limit && last ? { beforeAt: last.createdAt, beforeId: last.id } : null,
+      counts,
+    };
   }
 
   async approveProposal(actor: Actor, proposalId: string, input: ApproveInput): Promise<ProposalView> {

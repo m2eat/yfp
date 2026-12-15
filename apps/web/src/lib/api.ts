@@ -20,6 +20,7 @@ import type {
   CapacityView,
   DirectoryPage,
   MembershipInput,
+  NotificationPageView,
   NotificationView,
   PersonInput,
   PersonView,
@@ -171,6 +172,18 @@ export type OutboundWebhookView = {
   recent: Array<{ eventId: number; eventType: string; status: string; httpStatus: number | null; error: string | null; attemptedAt: string }>;
 };
 type OutboundWebhookInput = { name: string; url: string; eventTypes: string[]; enabled: boolean };
+
+/** Optional query parameters as a `?…` string, skipping empty ones. */
+function searchOf(query: Record<string, string | number | boolean | undefined | null>): string {
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(query)) if (value !== undefined && value !== null && value !== "" && value !== false) params.set(key, String(value));
+  const text = params.toString();
+  return text ? `?${text}` : "";
+}
+export type PageCursor = { beforeAt: string; beforeId: string };
+export type NotificationPageRequest = Partial<PageCursor> & { limit?: number; unread?: boolean; q?: string };
+export type ProposalPageRequest = Partial<PageCursor> & { limit?: number; status?: ProposalView["status"]; q?: string; ids?: string };
+export type ProposalPageView = { items: ProposalView[]; nextCursor: PageCursor | null; counts: Record<ProposalView["status"] | "all", number> };
 
 export type AuditEntryView = {
   id: string; at: string; actorId: string; actorName: string; source: "audit" | "command"; action: string; summary: string;
@@ -348,7 +361,9 @@ export const api = {
     workWrite<CapacityView>("PUT", `/projects/${projectId}/capacity`, csrfToken, input),
 
 
-  proposals: (projectId: string) => request<ProposalView[]>(`/projects/${projectId}/proposals`),
+  /** A page of a project's proposals; `ids` reads exactly those (an Agent run's own proposals). */
+  proposals: (projectId: string, query: ProposalPageRequest = {}) =>
+    request<ProposalPageView>(`/projects/${projectId}/proposals${searchOf(query)}`),
   createProposal: (projectId: string, csrfToken: string, input: ProposalInput) =>
     workWrite<ProposalView>("POST", `/projects/${projectId}/proposals`, csrfToken, input),
   approveProposal: (proposalId: string, csrfToken: string, input: ApproveInput) =>
@@ -356,7 +371,8 @@ export const api = {
   rejectProposal: (proposalId: string, csrfToken: string, input: ApproveInput) =>
     workWrite<ProposalView>("POST", `/proposals/${proposalId}/reject`, csrfToken, input),
 
-  notifications: () => request<NotificationView[]>("/notifications"),
+  /** A page of the inbox plus the readable unread count; `{ limit: 1 }` is enough for the navigation badge. */
+  notifications: (query: NotificationPageRequest = {}) => request<NotificationPageView>(`/notifications${searchOf(query)}`),
 };
 
 export function isApiClientError(error: unknown): error is ApiClientError {

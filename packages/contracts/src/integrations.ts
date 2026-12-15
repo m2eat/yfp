@@ -133,6 +133,36 @@ export type NotificationView = {
   source: NotificationSource;
 };
 
+/** Keyset cursor through a newest-first list: the stored time and id of the last row already read. */
+export type ListCursor = { beforeAt: string; beforeId: string };
+
+/** One page of the inbox, plus how many readable notifications are unread in all. */
+export type NotificationPageView = {
+  items: NotificationView[];
+  nextCursor: ListCursor | null;
+  unreadCount: number;
+};
+
+export const notificationPageQuerySchema = z.object({
+  limit: z.coerce.number().int().min(1).max(100).default(30),
+  unread: z.enum(['1', 'true']).optional(),
+  q: z.string().trim().max(100).optional(),
+  beforeAt: z.string().trim().regex(/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(\.\d{1,6})?(Z|[+-]\d{2}(:?\d{2})?)$/).optional(),
+  beforeId: z.uuid().optional(),
+}).strict().refine(query => (query.beforeAt === undefined) === (query.beforeId === undefined), '翻页游标需要同时提供 beforeAt 与 beforeId');
+export type NotificationPageQuery = z.input<typeof notificationPageQuerySchema>;
+
+export const proposalPageQuerySchema = z.object({
+  limit: z.coerce.number().int().min(1).max(100).default(10),
+  status: z.enum(['pending', 'applied', 'rejected']).optional(),
+  q: z.string().trim().max(100).optional(),
+  /** Comma-separated proposal ids: exactly those, newest first (for an Agent run's own proposals). */
+  ids: z.string().trim().max(3800).optional(),
+  beforeAt: z.string().trim().regex(/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(\.\d{1,6})?(Z|[+-]\d{2}(:?\d{2})?)$/).optional(),
+  beforeId: z.uuid().optional(),
+}).strict().refine(query => (query.beforeAt === undefined) === (query.beforeId === undefined), '翻页游标需要同时提供 beforeAt 与 beforeId');
+export type ProposalPageQuery = z.input<typeof proposalPageQuerySchema>;
+
 export type NotificationPreviewTargetView = {
   id: string;
   label: string;

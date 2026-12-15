@@ -38,3 +38,4 @@
 }
 .notification-filters { flex-wrap: wrap; align-items: center; row-gap: 0; }
 .notification-filters__search.semi-input-wrapper { margin-bottom: 8px; }
+.notification-pagination { color: var(--semi-color-text-3); font-size: 12px; }

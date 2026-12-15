@@ -48,6 +48,7 @@ import { clearTestModuleState } from './module-fixtures.js';
 
 let runtime: Runtime;
 let work: WorkService;
+let inbox: NotificationService;
 const fixtureTenants = new Set<string>();
 const monday = new Date();
 monday.setUTCHours(0, 0, 0, 0);
@@ -60,6 +61,7 @@ beforeAll(async () => {
   if (!process.env.TEST_DATABASE_URL || new URL(process.env.TEST_DATABASE_URL).pathname !== '/yfp_test') throw new Error('Run migrations against isolated /yfp_test and set TEST_DATABASE_URL');
   runtime = await createRuntime(process.env.TEST_DATABASE_URL);
   const notifications = new NotificationService(runtime);
+  inbox = notifications;
   work = new WorkService(runtime, notifications);
   notifications.registerSourceOwner(createWorkNotificationSourceOwner(work));
   notifications.sealSourceOwners();
@@ -227,6 +229,61 @@ describe('真实数据库中的派单和员工反馈', () => {
     expect(await work.listNotifications(f.employee)).toHaveLength(2);
     const c = await assignment(f, '任务 C');
     expect(c.proposal.content).toMatchObject({ capacityKnown: true, capacityRemaining: -8, overCapacityHours: 20 });
+  });
+
+  it('通知收件箱按游标分页、可只看未读和搜索，未读数只计仍可读的通知', async () => {
+    const f = await fixture();
+    for (const title of ['分页一', '分页二', '分页三', '分页四', '分页五']) {
+      const item = await assignment(f, title);
+      await work.approveProposal(f.manager, item.proposal.id, approval(item.proposal));
+    }
+    const all = await inbox.listNotifications(f.employee);
+    expect(all).toHaveLength(5);
+    const paged: string[] = [];
+    let cursor: { beforeAt: string; beforeId: string } | undefined;
+    for (let guard = 0; guard < 10; guard += 1) {
+      const page = await inbox.pageNotifications(f.employee, { limit: 2, ...cursor });
+      expect(page.unreadCount).toBe(5);
+      paged.push(...page.items.map(item => item.id));
+      if (!page.nextCursor) break;
+      cursor = page.nextCursor;
+    }
+    expect(paged).toEqual(all.map(item => item.id));
+    await inbox.markRead(f.employee, all[0]!.id);
+    const unread = await inbox.pageNotifications(f.employee, { unread: '1' });
+    expect(unread.items.map(item => item.id)).toEqual(all.slice(1).map(item => item.id));
+    expect(unread.unreadCount).toBe(4);
+    expect(unread.nextCursor).toBeNull();
+    const term = all[2]!.message.slice(0, 6);
+    const searched = await inbox.pageNotifications(f.employee, { q: term });
+    expect(searched.items.length).toBeGreaterThan(0);
+    expect(searched.items.every(item => item.message.includes(term))).toBe(true);
+  });
+
+  it('排期提案按游标分页、按状态与关键词筛选，可按编号精确读取，计数不随筛选变化', async () => {
+    const f = await fixture();
+    const made = [];
+    for (const title of ['提案甲', '提案乙', '提案丙', '提案丁']) made.push(await assignment(f, title));
+    await work.approveProposal(f.manager, made[0]!.proposal.id, approval(made[0]!.proposal));
+    const all = await work.listProposals(f.manager, f.projectId);
+    const newest = [...all].sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id)).map(proposal => proposal.id);
+    const paged: string[] = [];
+    let cursor: { beforeAt: string; beforeId: string } | undefined;
+    for (let guard = 0; guard < 10; guard += 1) {
+      const page = await work.pageProposals(f.manager, f.projectId, { limit: 3, ...cursor });
+      expect(page.counts).toEqual({ all: 4, pending: 3, applied: 1, rejected: 0 });
+      paged.push(...page.items.map(proposal => proposal.id));
+      if (!page.nextCursor) break;
+      cursor = page.nextCursor;
+    }
+    expect(paged).toEqual(newest);
+    const pending = await work.pageProposals(f.manager, f.projectId, { status: 'pending' });
+    expect(pending.items.map(proposal => proposal.status)).toEqual(['pending', 'pending', 'pending']);
+    const byTitle = await work.pageProposals(f.manager, f.projectId, { q: '提案丙' });
+    expect(byTitle.items.map(proposal => proposal.content.issueTitle)).toEqual(['提案丙']);
+    const exact = await work.pageProposals(f.manager, f.projectId, { ids: [made[1]!.proposal.id, made[3]!.proposal.id].join(',') });
+    expect(exact.items.map(proposal => proposal.id).sort()).toEqual([made[1]!.proposal.id, made[3]!.proposal.id].sort());
+    await expect(work.pageProposals(f.manager, f.projectId, { ids: 'not-an-id' })).rejects.toMatchObject({ code: 'INVALID_PROPOSAL_IDS' });
   });
 
   it('错误内容哈希和过期提案均不能消耗批准', async () => {

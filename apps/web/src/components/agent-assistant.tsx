@@ -1247,7 +1247,8 @@ function AssistantPanel({
   const proposalProjectIds = useMemo(() => [...new Set(proposalArtifacts.flatMap(artifact => artifact.target ? [artifact.target.id] : []))].sort(), [proposalArtifacts]);
   const proposalsQuery = useQuery({
     queryKey: ['proposals', 'assistant', proposalProjectIds, proposalArtifactIds],
-    queryFn: async () => (await Promise.all(proposalProjectIds.map(id => api.proposals(id)))).flat(),
+    // Only this conversation's proposals, by id, instead of every proposal the projects ever had.
+    queryFn: async () => (await Promise.all(proposalProjectIds.map(id => api.proposals(id, { ids: proposalArtifactIds.slice(0, 100).join(","), limit: 100 })))).flatMap(page => page.items),
     enabled: workAvailable && open && proposalProjectIds.length > 0 && proposalArtifactIds.length > 0,
   });
   const assistantProposals = useMemo(() => {

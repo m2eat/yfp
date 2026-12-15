@@ -276,8 +276,9 @@ function pathActive(pathname: string, paths: readonly string[]): boolean {
 }
 
 function useUnreadNotifications(): number {
-  const notifications = useQuery({ queryKey: ["notifications"], queryFn: api.notifications, staleTime: 30_000, refetchInterval: 60_000 });
-  return notifications.data?.filter(notification => !notification.readAt).length ?? 0;
+  // The badge needs only the count; the server answers it without sending the inbox.
+  const notifications = useQuery({ queryKey: ["notifications", "badge"], queryFn: () => api.notifications({ limit: 1 }), staleTime: 30_000, refetchInterval: 60_000 });
+  return notifications.data?.unreadCount ?? 0;
 }
 
 /**

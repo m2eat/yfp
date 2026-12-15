@@ -1,14 +1,14 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { IconCheckCircleStroked, IconExternalOpen, IconRefresh, IconSearch } from "@douyinfe/semi-icons";
-import { Button, Input, Pagination } from "@douyinfe/semi-ui";
+import { Button, Input } from "@douyinfe/semi-ui";
 import type { NotificationDeliveryStatus, NotificationView } from "@yfp/contracts";
 
 import { useWorkspace } from "@/components/workspace";
 import { EmptyPanel, ErrorPanel, LoadingPanel, PageHeader } from "@/components/states";
 import { formatDateTime } from "@/lib/format";
-import { api } from "@/lib/api";
+import { api, type PageCursor } from "@/lib/api";
 import { integrationApi } from "@/lib/integrations-api";
 import "./notifications-page.css";
 
@@ -88,7 +88,7 @@ function NotificationCard({ notification }: { notification: NotificationView }) 
   );
 }
 
-const NOTIFICATIONS_PER_PAGE = 30;
+const NOTIFICATIONS_PER_BATCH = 30;
 const dayFormat = new Intl.DateTimeFormat("zh-CN", { year: "numeric", month: "long", day: "numeric", weekday: "short" });
 function dayLabel(iso: string): string {
   const day = new Date(iso);
@@ -98,24 +98,31 @@ function dayLabel(iso: string): string {
   return diff === 0 ? "今天" : diff === 1 ? "昨天" : dayFormat.format(day);
 }
 
+/** The inbox newest first, read from the server a batch at a time; unread and search filter on the server too. */
 export function NotificationsPage() {
   const [unreadOnly, setUnreadOnly] = useState(false);
   const [query, setQuery] = useState("");
-  const [page, setPage] = useState(1);
-  const notificationsQuery = useQuery({ queryKey: ["notifications"], queryFn: api.notifications });
+  const [search, setSearch] = useState("");
+  useEffect(() => {
+    const timer = window.setTimeout(() => setSearch(query.trim()), 300);
+    return () => window.clearTimeout(timer);
+  }, [query]);
+  const notificationsQuery = useInfiniteQuery({
+    queryKey: ["notifications", "inbox", unreadOnly, search],
+    initialPageParam: null as PageCursor | null,
+    queryFn: ({ pageParam }) => api.notifications({ limit: NOTIFICATIONS_PER_BATCH, unread: unreadOnly, q: search, ...(pageParam ?? {}) }),
+    getNextPageParam: last => last.nextCursor,
+    placeholderData: previous => previous,
+  });
 
   if (notificationsQuery.isPending) return <LoadingPanel rows={4} />;
   if (notificationsQuery.isError) return <ErrorPanel error={notificationsQuery.error} onRetry={() => notificationsQuery.refetch()} title="无法读取通知" />;
 
-  const notifications = [...notificationsQuery.data].sort((left, right) => right.createdAt.localeCompare(left.createdAt));
-  const unreadCount = notifications.filter(notification => !notification.readAt).length;
-  const needle = query.trim().toLowerCase();
-  const visible = notifications.filter(notification => (!unreadOnly || !notification.readAt) && (!needle || notification.message.toLowerCase().includes(needle)));
-  const pageCount = Math.max(1, Math.ceil(visible.length / NOTIFICATIONS_PER_PAGE));
-  const currentPage = Math.min(page, pageCount);
-  const paged = visible.slice((currentPage - 1) * NOTIFICATIONS_PER_PAGE, currentPage * NOTIFICATIONS_PER_PAGE);
-  const days: { label: string; items: typeof paged }[] = [];
-  for (const notification of paged) {
+  const pages = notificationsQuery.data.pages;
+  const visible = pages.flatMap(page => page.items);
+  const unreadCount = pages[0]?.unreadCount ?? 0;
+  const days: { label: string; items: typeof visible }[] = [];
+  for (const notification of visible) {
     const label = dayLabel(notification.createdAt);
     const last = days.at(-1);
     if (last?.label === label) last.items.push(notification); else days.push({ label, items: [notification] });
@@ -124,16 +131,20 @@ export function NotificationsPage() {
     <div className="page-layout page-layout--narrow notifications-page">
       <PageHeader description="查看协作动态、工作安排与报告提醒。" title="通知收件箱" actions={<Button icon={<IconRefresh />} loading={notificationsQuery.isFetching} theme="borderless" onClick={() => notificationsQuery.refetch()}>刷新</Button>} />
       <div className="notification-filters" role="group" aria-label="通知阅读状态">
-        <Button aria-pressed={!unreadOnly} theme="borderless" onClick={() => { setUnreadOnly(false); setPage(1); }}>全部 <span>{notifications.length}</span></Button>
-        <Button aria-pressed={unreadOnly} theme="borderless" onClick={() => { setUnreadOnly(true); setPage(1); }}>未读 <span>{unreadCount}</span></Button>
-        <Input aria-label="搜索通知" className="notification-filters__search" onChange={value => { setQuery(value); setPage(1); }} placeholder="搜索通知内容" prefix={<IconSearch />} showClear value={query} />
+        <Button aria-pressed={!unreadOnly} theme="borderless" onClick={() => setUnreadOnly(false)}>全部</Button>
+        <Button aria-pressed={unreadOnly} theme="borderless" onClick={() => setUnreadOnly(true)}>未读 <span>{unreadCount}</span></Button>
+        <Input aria-label="搜索通知" className="notification-filters__search" onChange={setQuery} placeholder="搜索通知内容" prefix={<IconSearch />} showClear value={query} />
       </div>
-      {visible.length === 0 ? <EmptyPanel description={unreadOnly && notifications.length > 0 ? "所有通知都已读，可切换到全部查看历史消息。" : "收到工作安排、协作提醒或报告动态后，会显示在这里。"} title={needle ? "没有匹配的通知" : unreadOnly ? "没有未读通知" : "收件箱为空"} /> : <>
+      {visible.length === 0 ? <EmptyPanel description={search ? "换个关键词再试。" : unreadOnly ? "所有通知都已读，可切换到全部查看历史消息。" : "收到工作安排、协作提醒或报告动态后，会显示在这里。"} title={search ? "没有匹配的通知" : unreadOnly ? "没有未读通知" : "收件箱为空"} /> : <>
         {days.map(day => <section className="notification-day" aria-label={day.label} key={day.label}>
           <h2 className="notification-day__label">{day.label}</h2>
           <div className="notification-list">{day.items.map(notification => <NotificationCard key={notification.id} notification={notification} />)}</div>
         </section>)}
-        {visible.length > NOTIFICATIONS_PER_PAGE ? <Pagination className="notification-pagination" currentPage={currentPage} onPageChange={value => { setPage(value); document.querySelector("[data-workspace-main]")?.scrollTo({ top: 0 }); }} pageSize={NOTIFICATIONS_PER_PAGE} showTotal total={visible.length} /> : null}
+        <div className="notification-pagination">
+          {notificationsQuery.hasNextPage
+            ? <Button loading={notificationsQuery.isFetchingNextPage} onClick={() => void notificationsQuery.fetchNextPage()}>加载更早的通知</Button>
+            : <span>已显示全部 {visible.length} 条</span>}
+        </div>
       </>}
     </div>
   );

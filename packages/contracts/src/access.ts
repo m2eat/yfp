@@ -107,6 +107,32 @@ export const agentPolicyInputSchema = z.object({
 export type AgentPolicyInput = z.input<typeof agentPolicyInputSchema>;
 export type AgentPolicySettings = Omit<z.output<typeof agentPolicyInputSchema>, 'version'>;
 
+/**
+ * Presets for what the Agent may do, so a policy is usually one choice plus its scopes and quotas. A preset fixes the
+ * switch, operation level, channels, models, tool areas and automation; scopes and the four quotas stay separate.
+ */
+export const agentPolicyTiers = ['off', 'basic', 'full'] as const;
+export type AgentPolicyTier = typeof agentPolicyTiers[number];
+export type AgentPolicyTierSettings = Pick<AgentPolicySettings, 'enabled' | 'maxRisk' | 'channels' | 'modelIds' | 'toolDomains' | 'allowAutomation'>;
+export const agentPolicyTierLabels: Record<AgentPolicyTier | 'custom', string> = { off: '关闭', basic: '基础', full: '完整', custom: '自定义' };
+export const agentPolicyTierSettings: Record<AgentPolicyTier, AgentPolicyTierSettings> = {
+  off: { enabled: false, maxRisk: 'read', channels: [...agentChannelSchema.options], modelIds: [], toolDomains: [], allowAutomation: false },
+  basic: { enabled: true, maxRisk: 'direct', channels: [...agentChannelSchema.options], modelIds: [], toolDomains: [], allowAutomation: false },
+  full: { enabled: true, maxRisk: 'confirm', channels: [...agentChannelSchema.options], modelIds: [], toolDomains: [], allowAutomation: true },
+};
+
+/** The preset a policy matches, or `custom`. A switched-off policy is `off` whatever else it says. */
+export function agentPolicyTier(policy: AgentPolicyTierSettings): AgentPolicyTier | 'custom' {
+  if (!policy.enabled) return 'off';
+  const same = (left: readonly string[], right: readonly string[]) => left.length === right.length && left.every(value => right.includes(value));
+  for (const tier of ['basic', 'full'] as const) {
+    const preset = agentPolicyTierSettings[tier];
+    if (policy.maxRisk === preset.maxRisk && policy.allowAutomation === preset.allowAutomation && same(policy.channels, preset.channels)
+      && same(policy.modelIds, preset.modelIds) && same(policy.toolDomains, preset.toolDomains)) return tier;
+  }
+  return 'custom';
+}
+
 export type AgentPolicyView = AgentPolicySettings & {
   subjectType: 'role' | 'person';
   subjectKey: string;

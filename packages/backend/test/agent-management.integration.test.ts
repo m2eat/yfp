@@ -103,7 +103,7 @@ async function fixture(): Promise<Fixture> {
   await runtime.db.insert(teams).values({ id: teamId, tenantId, name: '项目管理团队' });
   await runtime.db.insert(projects).values({ id: projectId, tenantId, teamId, name: '全量事实项目' });
   await runtime.db.insert(people).values([
-    { id: manager.personId, tenantId, name: '项目负责人' },
+    { id: manager.personId, tenantId, name: '项目管理员' },
     { id: member.personId, tenantId, name: '项目成员' },
   ]);
   await runtime.db.insert(memberships).values([
@@ -190,7 +190,7 @@ describe('项目管理风险工作流', () => {
     const [listed] = await management.adminListPolicies(f.manager);
     expect(listed).toMatchObject({
       enabled: true, analysisGranted: true, intervalMinutes: 120, analysisBudgetUsd: 3,
-      project: { id: f.projectId, name: '全量事实项目', archived: false }, owner: { id: f.manager.personId, name: '项目负责人', active: true },
+      project: { id: f.projectId, name: '全量事实项目', archived: false }, owner: { id: f.manager.personId, name: '项目管理员', active: true },
     });
 
     await expect(management.adminStopPolicy(f.member, listed!.id, '费用过高')).rejects.toMatchObject({ code: 'ORG_ADMIN_REQUIRED' });
@@ -607,7 +607,7 @@ describe('项目管理风险工作流', () => {
   it('retries each manager policy event with its original scheduled time', async () => {
     const f = await fixture();
     const otherManager: Actor = { tenantId: f.tenantId, personId: randomUUID() };
-    await runtime.db.insert(people).values({ id: otherManager.personId, tenantId: f.tenantId, name: '另一位项目负责人' });
+    await runtime.db.insert(people).values({ id: otherManager.personId, tenantId: f.tenantId, name: '另一位项目管理员' });
     await runtime.db.insert(memberships).values({ tenantId: f.tenantId, projectId: f.projectId, personId: otherManager.personId });
     await runtime.db.insert(roleGrants).values([
       organizationAdminGrant(f.tenantId, otherManager.personId),

@@ -1603,7 +1603,7 @@ function AssistantPanel({
           : key === 'proposals'
             ? <div className="agent-workspace-context-content">
               <p className="agent-assistant-muted">当前会话生成的派单建议，确认后才会提交服务端应用。</p>
-              {!detailLoading && !detailError && !proposalsQuery.isLoading && !proposalsQuery.isError && assistantProposals.length === 0 ? <div className="agent-workspace-empty-state"><IconAIEditLevel2 size="extra-large" /><strong>暂无待处理提案</strong><p>{scopeManager ? '让 Agent 分析候选人和容量，并生成派单提案。' : '项目负责人可在项目范围内生成并确认派单提案。'}</p></div> : null}
+              {!detailLoading && !detailError && !proposalsQuery.isLoading && !proposalsQuery.isError && assistantProposals.length === 0 ? <div className="agent-workspace-empty-state"><IconAIEditLevel2 size="extra-large" /><strong>暂无待处理提案</strong><p>{scopeManager ? '让 Agent 分析候选人和容量，并生成派单提案。' : '项目管理员可在项目范围内生成并确认派单提案。'}</p></div> : null}
               <ProposalConfirmation csrfToken={workspaceCsrfToken} error={detailError ?? (proposalsQuery.isError ? proposalsQuery.error : null)} loading={detailLoading || proposalsQuery.isLoading} proposals={assistantProposals} />
             </div>
             : key === 'management' && managementProjectId
@@ -1971,7 +1971,7 @@ function ProposalConfirmation({
         <Button disabled={pending} onClick={() => { setMutationError(null); setConfirmation({ action: 'approve', proposal }); }} size="small" theme="solid">批准并分配</Button>
         <Button disabled={pending} onClick={() => { setMutationError(null); setConfirmation({ action: 'reject', proposal }); }} size="small" theme="outline" type="danger">拒绝</Button>
       </div> : null}
-      {proposal.status === 'pending' && !canApprove(proposal.projectId) ? <p className="agent-assistant-muted">此提案等待项目负责人确认。</p> : null}
+      {proposal.status === 'pending' && !canApprove(proposal.projectId) ? <p className="agent-assistant-muted">此提案等待项目管理员确认。</p> : null}
       {confirmation?.proposal.id === proposal.id ? <div className="agent-assistant-proposal-confirm">
         <strong>{confirmation.action === 'approve' ? '确认批准此不可变提案？' : '确认拒绝此提案？'}</strong>
         <p>{confirmation.action === 'approve' ? '服务端会重新校验工作项、容量和版本；通过后才会生效。' : '拒绝后原提案不会被修改。'}</p>
@@ -2088,7 +2088,7 @@ function emptySuggestionsFor(scope: AssistantScopeInput | AssistantScope, label:
   return [
     { title: '查看项目待办', description: '查看未完成事项与推进顺序。', prompt: `查看 ${label} 的未完成事项。` },
     { title: '聚焦近期重点', description: '梳理近期工作重点。', prompt: `整理 ${label} 的近期工作重点。` },
-    ...(manager ? [{ title: '制定派单方案', description: '基于资格与容量生成待人工审批的建议。', prompt: `检查 ${label} 未分配的待安排工作项，结合候选人职责、技能与真实容量，生成一条合理的待确认派单提案；不要跳过审批。` }] : []),
+    ...(manager ? [{ title: '制定派单方案', description: '基于资格与容量生成待人工审批的建议。', prompt: `检查 ${label} 未分配的待安排工作项，结合候选人可担任的角色、技能与真实容量，生成一条合理的待确认派单提案；不要跳过审批。` }] : []),
   ];
 }
 
@@ -2205,7 +2205,7 @@ function runEventLabel(event: RunEventView): string {
     case 'own_issue_updated': return '已更新本人已确认的工作项。';
     case 'read_people': return '正在读取获权成员信息。';
     case 'read_capacity': return '正在读取项目容量。';
-    case 'read_project_candidates': return '正在读取候选人的职责、技能和容量依据。';
+    case 'read_project_candidates': return '正在读取候选人可担任的角色、技能和容量依据。';
     case 'proposal_saved': return '已创建待确认提案。';
     case 'command': return typeof event.payload.summary === 'string' ? `已执行：${event.payload.summary}。` : '已执行操作。';
     case 'command_pending': return typeof event.payload.summary === 'string' ? `待你确认：${event.payload.summary}。` : '有一项操作待你确认。';

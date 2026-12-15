@@ -94,7 +94,7 @@ export const positions = pgTable('positions', {
   sortOrder: integer('sort_order').notNull().default(0), archived: boolean().notNull().default(false),
   rowVersion: integer('row_version').notNull().default(1),
 }, t => [unique().on(t.tenantId, t.id), unique('positions_name_unique').on(t.tenantId, t.name),
-  check('position_default_duties', sql`${t.defaultDuties} <@ array['executor','reviewer','tester','acceptor','releaser','backup']::text[]`),
+  check('position_default_duties', sql`${t.defaultDuties} <@ array['executor','reviewer','tester','acceptor','releaser']::text[]`),
 ]);
 /** Ordered seniority levels; a higher rank is more senior. */
 export const grades = pgTable('grades', {
@@ -147,12 +147,15 @@ export const projects = pgTable('projects', {
   freeLabels: boolean('free_labels').notNull().default(true),
   /** Fields the project's work cards show; null derives them from the scenario. */
   cardFields: text('card_fields').array().$type<CardField[]>(),
+  /** Who may hold a work item's roles: `open` lets any current member; `duty` needs the role's duty on the membership. */
+  handlerScope: text('handler_scope').$type<'open' | 'duty'>().notNull().default('open'),
   scenario: jsonb().$type<WorkScenario>().notNull().default(sql`'{"version":1,"preset":"strict","defaultView":"table","visibleFields":["priority","targetDate","acceptance"],"enabledChecks":["overdue","blocked","unassigned","intake","review","capacity","dependency","report","handoff","wip"]}'::jsonb`),
 }, (t): PgTableExtraConfigValue[] => [unique().on(t.tenantId, t.id), unique().on(t.tenantId, t.id, t.teamId),
   foreignKey({ columns: [t.tenantId, t.teamId], foreignColumns: [teams.tenantId, teams.id] }),
   foreignKey({ columns: [t.tenantId, t.parentId], foreignColumns: [projects.tenantId, projects.id] }),
   foreignKey({ columns: [t.tenantId, t.leadId], foreignColumns: [people.tenantId, people.id] }),
   check('project_status', sql`${t.status} in ('planning','active','paused')`),
+  check('project_handler_scope', sql`${t.handlerScope} in ('open','duty')`),
   unique('projects_key_unique').on(t.tenantId, t.key),
   check('project_key', sql`${t.key} ~ '^[A-Z][A-Z0-9]{1,9}$'`),
   check('project_card_fields', sql`${t.cardFields} is null or ${t.cardFields} <@ array['kind','severity','priority','labels','assignee','handler','due','module','milestone','estimate']::text[]`),
@@ -176,7 +179,7 @@ export const memberships = pgTable('memberships', {
 }, t => [primaryKey({ columns: [t.tenantId, t.projectId, t.personId] }),
   foreignKey({ columns: [t.tenantId, t.projectId], foreignColumns: [projects.tenantId, projects.id] }),
   foreignKey({ columns: [t.tenantId, t.personId], foreignColumns: [people.tenantId, people.id] }),
-  check('membership_duties', sql`${t.duties} <@ array['executor','reviewer','tester','acceptor','releaser','backup']::text[]`),
+  check('membership_duties', sql`${t.duties} <@ array['executor','reviewer','tester','acceptor','releaser']::text[]`),
 ]);
 export const capacityWindows = pgTable('capacity_windows', {
   tenantId: uuid('tenant_id').notNull(), personId: uuid('person_id').notNull(), weekStart: date('week_start').notNull(),

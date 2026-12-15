@@ -68,6 +68,8 @@ import {
   projectLabelCreateInputSchema,
   projectLabelMergeInputSchema,
   projectLabelSettingsInputSchema,
+  projectHandlerScopeInputSchema,
+  memberDutiesAddInputSchema,
   projectLabelUpdateInputSchema,
   projectLabelVersionInputSchema,
   projectSeverityUpdateInputSchema,
@@ -504,6 +506,21 @@ export class WorkController {
   @Put('projects/:projectId/label-library/settings')
   updateLabelSettings(@Req() request: Request, @Param('projectId') projectId: unknown, @Body() body: unknown) {
     return this.command(request, 'work.updateLabelSettings', actor => this.work.updateLabelSettings(actor, idSchema.parse(projectId), projectLabelSettingsInputSchema.parse(body)));
+  }
+
+  @Get('projects/:projectId/handler-scope')
+  getHandlerScope(@Req() request: Request, @Param('projectId') projectId: unknown) {
+    return this.work.getHandlerScope(this.auth.requireActor(request), idSchema.parse(projectId));
+  }
+
+  @Put('projects/:projectId/handler-scope')
+  updateHandlerScope(@Req() request: Request, @Param('projectId') projectId: unknown, @Body() body: unknown) {
+    return this.command(request, 'work.updateHandlerScope', actor => this.work.updateHandlerScope(actor, idSchema.parse(projectId), projectHandlerScopeInputSchema.parse(body)));
+  }
+
+  @Post('projects/:projectId/member-duties')
+  addMemberDuties(@Req() request: Request, @Param('projectId') projectId: unknown, @Body() body: unknown) {
+    return this.command(request, 'work.addMemberDuties', actor => this.work.addMemberDuties(actor, idSchema.parse(projectId), memberDutiesAddInputSchema.parse(body)));
   }
 
   @Put('projects/:projectId/label-library/:labelId')

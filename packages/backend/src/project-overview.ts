@@ -115,7 +115,7 @@ export async function queryProjectOverview(
       })).sort((left, right) => right.overHours - left.overHours),
     };
   } else {
-    restrictions.push('待处理事项和人员负载只对项目负责人显示。');
+    restrictions.push('待处理事项和人员负载只对项目管理员显示。');
   }
   // A repository connected to several of the projects lists its PRs once.
   const pullById = new Map(pullLists.flatMap(list => list.items).map(pull => [pull.id, pull]));

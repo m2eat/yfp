@@ -183,12 +183,12 @@ export class AuthorizationService {
     const owner = resource?.owner();
     const scopes = owner?.managedScopes;
     if (!resource || !scopes) {
-      throw new DomainError(403, 'AUTHORIZATION_OVERVIEW_DENIED', '只有组织管理员或项目负责人可以查看可管理的授权范围');
+      throw new DomainError(403, 'AUTHORIZATION_OVERVIEW_DENIED', '只有组织管理员或项目管理员可以查看可管理的授权范围');
     }
     const managed = await scopes(actor);
     const projectIds = [...new Set(managed.filter(scope => scope.scopeVersion === 0).map(scope => scope.resourceId))];
     if (projectIds.length === 0) {
-      throw new DomainError(403, 'AUTHORIZATION_OVERVIEW_DENIED', '只有组织管理员或项目负责人可以查看可管理的授权范围');
+      throw new DomainError(403, 'AUTHORIZATION_OVERVIEW_DENIED', '只有组织管理员或项目管理员可以查看可管理的授权范围');
     }
     return this.runtime.db.select({
       id: roleGrants.id,

@@ -200,3 +200,13 @@
 .project-labels__group > h3 { display: flex; align-items: baseline; gap: 6px; margin: 0; color: var(--semi-color-text-1); font-size: 13px; font-weight: 600; }
 .project-labels__group > h3 > span { color: var(--semi-color-text-2); font-weight: 400; font-size: 12px; }
 .project-labels__group > h3 > small { color: var(--semi-color-text-3); font-weight: 400; font-size: 12px; }
+
+.project-workflow__handler-scope {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 12px;
+  padding: 12px;
+  border: 1px solid var(--semi-color-border);
+  border-radius: 8px;
+}

@@ -416,7 +416,7 @@ export function createWorkQueries(work: WorkService): CommandDefinition[] {
       name: 'work_list_project_candidates',
       action: 'list_project_candidates',
       scopes: [PROJECT_SCOPE],
-      description: '读取当前项目可派候选人的职责、负责模块、技能、岗位职级、容量、当前负载与资格；提供 issueId 时按匹配度排序并给出理由（fit.reasons），推荐时请引用这些理由。eligible 为 false 的候选人不得用于提案。',
+      description: '读取当前项目可派候选人的职责、负责模块、技能、岗位职级、容量、当前负载与资格；提供 issueId 时按匹配度排序并给出理由（fit.reasons），推荐时请引用这些理由。eligible 为 false 的候选人不得用于提案；hints 只是提示（如项目不限范围时未设为可担任），不妨碍提案。',
       input: projectCandidateToolInputSchema,
       available: (actor, scope) => projectAvailable(work, actor, scope, true),
       async bind(call, parsed: z.output<typeof projectCandidateToolInputSchema>) {
@@ -546,7 +546,7 @@ export function createWorkQueries(work: WorkService): CommandDefinition[] {
       name: 'work_analyze',
       action: 'analyze_work',
       scopes: [PROJECT_SCOPE, PERSONAL_SCOPE],
-      description: '统计一周的工作情况：各状态与优先级数量、逾期/风险/阻塞/待确认/长期未更新等计数、成员负载，并列出指定类别的前 20 项。项目范围统计当前项目（仅项目负责人），个人范围统计你负责管理的全部项目。',
+      description: '统计一周的工作情况：各状态与优先级数量、逾期/风险/阻塞/待确认/长期未更新等计数、成员负载，并列出指定类别的前 20 项。项目范围统计当前项目（仅项目管理员），个人范围统计你负责管理的全部项目。',
       input: analysisToolInputSchema,
       available: async (actor, scope) => isScope(scope, 'work', 'project') ? projectAvailable(work, actor, scope, true) : isScope(scope, 'identity', 'personal'),
       async bind(call, parsed: z.output<typeof analysisToolInputSchema>) {
@@ -595,7 +595,7 @@ export function createWorkQueries(work: WorkService): CommandDefinition[] {
 
   const overview = projectRead(work, {
     command: 'work.get_project_overview', tool: 'work_get_project_overview', action: 'read_project_overview',
-    description: '读取当前固定项目的概览，与项目“概览”页一致，适合站会和周报：各阶段数量与延期数；近 4 周每周完成数与周期时间（秒）；30 天内到期及已过期未达成的里程碑，含进度与偏差（past_due 截止已过未达成，late_work 有未结束工作计划结束晚于截止）；超出在制品上限的状态；最近 7 天合并的 PR 与完成的工作项；可读取的直接子项目。待处理事项（按类别计数与最重要的 5 条）和本周过载的人只对项目负责人返回，其他人为 null，原因见 restrictions。没有仓库读取权限的 PR 只计数（restricted），不要猜测其内容。',
+    description: '读取当前固定项目的概览，与项目“概览”页一致，适合站会和周报：各阶段数量与延期数；近 4 周每周完成数与周期时间（秒）；30 天内到期及已过期未达成的里程碑，含进度与偏差（past_due 截止已过未达成，late_work 有未结束工作计划结束晚于截止）；超出在制品上限的状态；最近 7 天合并的 PR 与完成的工作项；可读取的直接子项目。待处理事项（按类别计数与最重要的 5 条）和本周过载的人只对项目管理员返回，其他人为 null，原因见 restrictions。没有仓库读取权限的 PR 只计数（restricted），不要猜测其内容。',
     read: (projectId, actor) => work.projectOverview(actor, projectId),
   });
   const labels = projectRead(work, {
@@ -647,7 +647,7 @@ export function createWorkQueries(work: WorkService): CommandDefinition[] {
       name: 'work_list_assignment_projects',
       action: 'list_assignment_projects',
       scopes: [TEAM_SCOPE],
-      description: '列出当前团队中本人实际拥有项目负责人权限的未归档项目；报告管理权限不会自动授予派工权限。',
+      description: '列出当前团队中本人实际拥有项目管理员权限的未归档项目；报告管理权限不会自动授予派工权限。',
       input: emptyInputSchema,
       available: (actor, scope) => assignmentAvailable(work, actor, scope),
       async bind(call) {

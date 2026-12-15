@@ -1,0 +1,445 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>权限体系分析</title>
+<style>
+:root {
+  --bg: #f7f7f5; --panel: #ffffff; --text: #1d1d1b; --muted: #6b6b66; --line: #e3e2dd;
+  --accent: #2f5fd0; --accent-soft: #e8eefc;
+  --ok: #1f7a4d; --ok-soft: #e3f3ea; --warn: #9a6400; --warn-soft: #fbf0d9;
+  --bad: #b3261e; --bad-soft: #fbe5e3; --info-soft: #eef0f3;
+  --mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #161615; --panel: #1f1f1d; --text: #ecebe6; --muted: #9b9a94; --line: #34332f;
+    --accent: #8aa9f5; --accent-soft: #1f2a44;
+    --ok: #6fcf9b; --ok-soft: #173326; --warn: #e6b452; --warn-soft: #3a2e14;
+    --bad: #f08a80; --bad-soft: #3d1c19; --info-soft: #26272a;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text);
+  font: 15px/1.65 -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif; }
+main { max-width: 1080px; margin: 0 auto; padding: 32px 16px 80px; }
+h1 { font-size: 28px; margin: 0 0 4px; }
+h2 { font-size: 21px; margin: 48px 0 12px; padding-top: 8px; border-top: 1px solid var(--line); }
+h3 { font-size: 16px; margin: 24px 0 8px; }
+p { margin: 8px 0; }
+.sub { color: var(--muted); margin: 0 0 20px; }
+code { font-family: var(--mono); font-size: 12.5px; background: var(--info-soft); padding: 1px 5px; border-radius: 4px; word-break: break-all; }
+nav.toc { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px 16px; }
+nav.toc ol { margin: 0; padding-left: 20px; columns: 2; column-gap: 32px; }
+nav.toc a { color: var(--accent); text-decoration: none; }
+@media (max-width: 640px) { nav.toc ol { columns: 1; } }
+.callout { background: var(--accent-soft); border-left: 4px solid var(--accent); border-radius: 6px; padding: 12px 16px; margin: 16px 0; }
+.callout strong { color: var(--accent); }
+.table-wrap { overflow-x: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; margin: 12px 0; }
+table { border-collapse: collapse; width: 100%; font-size: 13.5px; }
+th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { background: var(--info-soft); font-weight: 600; white-space: nowrap; }
+tr:last-child td { border-bottom: 0; }
+td.c, th.c { text-align: center; }
+.y { color: var(--ok); font-weight: 600; } .n { color: var(--muted); } .p { color: var(--warn); font-weight: 600; }
+.tag { display: inline-block; font-size: 12px; padding: 1px 8px; border-radius: 999px; white-space: nowrap; }
+.t-bug { background: var(--bad-soft); color: var(--bad); }
+.t-sec { background: var(--warn-soft); color: var(--warn); }
+.t-cost { background: var(--warn-soft); color: var(--warn); }
+.t-sem { background: var(--accent-soft); color: var(--accent); }
+.t-ref { background: var(--info-soft); color: var(--muted); }
+.t-ok { background: var(--ok-soft); color: var(--ok); }
+.sev-h { background: var(--bad-soft); color: var(--bad); }
+.sev-m { background: var(--warn-soft); color: var(--warn); }
+.sev-l { background: var(--info-soft); color: var(--muted); }
+.layers { display: grid; gap: 10px; margin: 16px 0; }
+.layer { display: grid; grid-template-columns: 150px 1fr; gap: 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }
+.layer .name { font-weight: 600; }
+.layer .name small { display: block; color: var(--muted); font-weight: 400; font-size: 12px; }
+@media (max-width: 640px) { .layer { grid-template-columns: 1fr; } }
+.flow { display: grid; gap: 6px; margin: 16px 0; }
+.step { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px; position: relative; }
+.step b { color: var(--accent); margin-right: 6px; }
+.step .why { color: var(--muted); font-size: 13px; }
+.arrow { text-align: center; color: var(--muted); line-height: 1; font-size: 14px; }
+.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+@media (max-width: 760px) { .grid2 { grid-template-columns: 1fr; } }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px 16px; }
+.card h4 { margin: 0 0 6px; font-size: 15px; }
+.card ul { margin: 4px 0; padding-left: 18px; }
+.issue { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px 16px; margin: 10px 0; }
+.issue .head { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 4px; }
+.issue .id { font-family: var(--mono); font-weight: 700; }
+.issue .title { font-weight: 600; }
+.issue dl { margin: 6px 0 0; display: grid; grid-template-columns: 64px 1fr; gap: 2px 10px; font-size: 14px; }
+.issue dt { color: var(--muted); }
+.issue dd { margin: 0; }
+.phase { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px 16px; margin: 10px 0; }
+.phase h4 { margin: 0 0 6px; }
+footer { color: var(--muted); font-size: 13px; margin-top: 48px; }
+</style>
+</head>
+<body>
+<main>
+
+<h1>权限体系分析</h1>
+<p class="sub">yfp · 基于 main@7e5bbee 代码梳理 · 2026-12-11 · 已处理：B1 S1 C1 M1 S2 R1 R2 L1 L3；暂不处理：D1 L2；待需求：L5 L6 · 2026-12-15 补充第 13–15 节（繁琐度评估、对标、简化方案，基于 main@3cb7b6a）</p>
+
+<nav class="toc"><ol>
+  <li><a href="#model">一句话模型</a></li>
+  <li><a href="#layers">四层结构</a></li>
+  <li><a href="#roles">角色总表</a></li>
+  <li><a href="#caps">能力（功能开关）</a></li>
+  <li><a href="#grant">授权怎么给、怎么失效</a></li>
+  <li><a href="#matrix">项目内操作矩阵</a></li>
+  <li><a href="#flow">一次请求的判定流程</a></li>
+  <li><a href="#agent">Agent 权限</a></li>
+  <li><a href="#visibility">谁能看到什么</a></li>
+  <li><a href="#issues">问题清单</a></li>
+  <li><a href="#plan">整改路线</a></li>
+  <li><a href="#index">代码索引</a></li>
+  <li><a href="#friction">繁琐度评估</a></li>
+  <li><a href="#benchmark">与常见项目管理工具对比</a></li>
+  <li><a href="#optimize">简化方案</a></li>
+</ol></nav>
+
+<h2 id="model">1. 一句话模型</h2>
+<div class="callout">
+  <strong>人</strong> 通过三种途径持有 <strong>角色</strong>（显式授权 / 组织资料自动派生 / 管理员分配自定义角色）；
+  角色在 <strong>资源范围</strong>（组织、项目、团队报告策略）内允许若干 <strong>动作</strong>，并附带一组跨模块 <strong>能力开关</strong>；
+  具体业务操作再由各模块按 <strong>职责、工作项角色、阶段门禁</strong> 细判。
+  <strong>Agent</strong> 不拥有自己的权限：它以用户当前资格代执行，策略只做 <em>收窄</em>。
+</div>
+<p>贯穿全系统的四条原则（来自 <code>CONTEXT.md</code>，代码基本遵守）：</p>
+<ul>
+  <li><b>角色 ≠ 岗位</b>：岗位、职级、技能不产生权限。</li>
+  <li><b>授权必须带范围</b>：链接、视图、页面位置、模型文字都不会扩大可读范围。</li>
+  <li><b>组织管理员 ≠ 超级业务读者</b>：管理配置和授权，不自动读项目、工作项、报告正文。</li>
+  <li><b>资格按"当前"判定</b>：授权版本变化后，排队作业和执行记录失效；历史授权不留永久读权。</li>
+</ul>
+
+<h2 id="layers">2. 四层结构</h2>
+<div class="layers">
+  <div class="layer"><div class="name">① 授权<small>谁 · 在哪 · 是什么角色</small></div>
+    <div>表 <code>role_grants</code>：人 + 角色 + 资源类型/ID + scopeVersion，带 <code>includeDescendants</code>（含子项目）与 <code>validUntil</code>（到期）。各资源由注册的 owner 判定 <code>query / single / write / reference / history</code> 五个动作。</div></div>
+  <div class="layer"><div class="name">② 能力<small>跨模块功能开关</small></div>
+    <div>表 <code>access_roles</code> / <code>access_role_members</code>：给角色挂 6 项能力（导出、审计、建自动化等）。不涉及业务数据可读性。</div></div>
+  <div class="layer"><div class="name">③ 业务规则<small>项目/工作项内细判</small></div>
+    <div>表 <code>memberships</code>（职责 duties、接单开关）+ 工作项上的固定角色人员（创建人、负责人、评审、测试、验收、发布）+ 阶段门禁、冻结。</div></div>
+  <div class="layer"><div class="name">④ Agent 策略<small>只收窄、不加权</small></div>
+    <div>表 <code>agent_policies</code>：开通与否、可用范围、渠道、模型白名单、配额、工具领域、最高风险、是否允许自动化。MCP 令牌再叠加只读/读写。</div></div>
+</div>
+
+<h2 id="roles">3. 角色总表</h2>
+<p>把代码里分散在三处的内置角色定义（<code>modules.ts</code> 授权注册、<code>access.ts</code> 能力、<code>agent-policy.ts</code> 默认策略）合并成一张：</p>
+<div class="table-wrap"><table>
+<thead><tr><th>角色</th><th>怎么获得</th><th>范围</th><th>资源动作</th><th>默认能力</th><th>默认 Agent</th></tr></thead>
+<tbody>
+<tr><td><b>组织管理员</b><br><code>identity.organization-admin</code></td><td>授权（初始化 CLI / 其他管理员）</td><td>整个组织</td><td>manage</td><td>全部（不可改）</td><td>全开、不限量</td></tr>
+<tr><td><b>部门负责人</b><br><code>identity.department-head</code></td><td>自动：飞书部门 leader</td><td>本部门含子部门</td><td>—</td><td>Agent 用量、导出</td><td>全开、不限量</td></tr>
+<tr><td><b>团队负责人</b><br><code>identity.team-lead</code></td><td>自动：团队设置的负责人</td><td>团队</td><td>—</td><td>创建自动化</td><td>全开、不限量</td></tr>
+<tr><td><b>项目负责人</b><br><code>work.project-manager</code></td><td>授权（管理员 / 上级负责人）</td><td>项目，可含子项目</td><td>query single write reference history</td><td>自动化、导出、连接仓库</td><td>全开、不限量</td></tr>
+<tr><td><b>项目成员</b><br><code>work.project-member</code></td><td>授权（管理员 / 负责人）</td><td>项目</td><td>single reference history</td><td>无</td><td>个人+项目，最高 direct，50 次/天，无自动化</td></tr>
+<tr><td><b>报告管理员</b><br><code>reports.team-manager</code></td><td>报告策略中配置</td><td>团队报告策略版本</td><td>query single reference history</td><td>无</td><td>个人+团队，不限量</td></tr>
+<tr><td><b>全员</b><br><code>identity.everyone</code></td><td>在职即有</td><td>—</td><td>—</td><td>无</td><td>个人，最高 direct，50 次/天</td></tr>
+<tr><td><b>自定义角色</b><br><code>custom.*</code></td><td>管理员直接分配</td><td><span class="p">无范围</span></td><td>—</td><td>管理员勾选</td><td>可单独配置</td></tr>
+</tbody></table></div>
+<p>一个人同时持有多个角色时：能力取并集；Agent 策略取<b>最宽松</b>的合并（个人策略若存在则整体替代）。</p>
+
+<h2 id="caps">4. 能力（功能开关）</h2>
+<div class="table-wrap"><table>
+<thead><tr><th>能力</th><th>开启什么</th><th>默认持有</th></tr></thead>
+<tbody>
+<tr><td><code>directory.read_all</code></td><td>查看全员组织资料（部门、岗位、职级、上级、技能），不含项目内容</td><td>组织管理员</td></tr>
+<tr><td><code>agent.usage.read</code></td><td>查看所辖人员 Agent 次数与费用</td><td>组织管理员、部门负责人</td></tr>
+<tr><td><code>automation.create</code></td><td>创建定时/事件自动化，以本人身份运行</td><td>组织管理员、团队负责人、项目负责人</td></tr>
+<tr><td><code>data.export</code></td><td>按自身权限导出工作项、周报、工时</td><td>组织管理员、部门负责人、项目负责人</td></tr>
+<tr><td><code>audit.read</code></td><td>检索操作与 Agent 执行记录</td><td>组织管理员</td></tr>
+<tr><td><code>code.repository.connect</code></td><td>在自己管理的项目中直接选组织仓库连接</td><td>组织管理员、项目负责人</td></tr>
+</tbody></table></div>
+<p>管理员可在 <code>/admin?tab=roles</code> 调整除"组织管理员"外所有内置角色的能力，或新建自定义角色。</p>
+
+<h2 id="grant">5. 授权怎么给、怎么失效</h2>
+<div class="grid2">
+  <div class="card"><h4>谁能授予</h4><ul>
+    <li>组织管理员：开关他人的组织管理员资格；给任意项目加/改/删成员；创建顶层项目。</li>
+    <li>项目负责人：管理本项目成员；在本项目下建子项目（自动成为负责人）。</li>
+    <li>报告设置：组织管理员配置团队报告策略与报告管理员。</li>
+    <li>派生角色不需授予：改飞书部门 leader 或团队负责人即生效。</li>
+  </ul></div>
+  <div class="card"><h4>委派上限（项目负责人授权他人时）</h4><ul>
+    <li>自己没有子项目范围，就不能给出子项目范围。</li>
+    <li>授出的有效期不能晚于自己的有效期。</li>
+    <li>普通成员不能拿到子项目范围。</li>
+    <li>组织管理员不受以上限制。</li>
+  </ul></div>
+  <div class="card"><h4>继承</h4><ul>
+    <li>先查本项目授权；没有则沿父项目上溯。</li>
+    <li>只有"负责人 + 含子项目"的授权能向下继承；父项目的普通成员看不到子项目。</li>
+  </ul></div>
+  <div class="card"><h4>失效与保护</h4><ul>
+    <li><code>validUntil</code> 到期即失效；人员停用则全部失效。</li>
+    <li>授权一变，<code>tenants.authorizationVersion</code> +1，进行中的后台作业与执行记录作废。</li>
+    <li>至少保留一名在职组织管理员；每个项目至少保留一名负责人。</li>
+    <li>只有到期时间，<span class="p">没有"未来生效"</span>。</li>
+  </ul></div>
+</div>
+
+<h2 id="matrix">6. 项目内操作矩阵</h2>
+<p>"组织管理员"一列指<b>未被加入该项目</b>的管理员。✔ 可以，✘ 不可以，△ 有条件。</p>
+<div class="table-wrap"><table>
+<thead><tr><th>操作</th><th class="c">组织管理员</th><th class="c">项目负责人</th><th class="c">项目成员</th><th>补充条件</th></tr></thead>
+<tbody>
+<tr><td>查看项目与全部工作项</td><td class="c n">✘</td><td class="c y">✔</td><td class="c y">✔</td><td>"我负责的"只是筛选，不是权限</td></tr>
+<tr><td>新建工作项</td><td class="c n">✘</td><td class="c y">✔</td><td class="c p">△</td><td>成员建单进待分诊，其他角色只能填自己</td></tr>
+<tr><td>完成分诊</td><td class="c n">✘</td><td class="c y">✔</td><td class="c n">✘</td><td></td></tr>
+<tr><td>认领</td><td class="c n">✘</td><td class="c p">△</td><td class="c p">△</td><td>需对应职责且开着"接单"；负责人角色不可认领</td></tr>
+<tr><td>移动状态</td><td class="c n">✘</td><td class="c y">✔</td><td class="c p">△</td><td>仅当前处理人；已结束项改结论仅负责人</td></tr>
+<tr><td>完成审核中的工作项</td><td class="c n">✘</td><td class="c y">✔</td><td class="c p">△</td><td>指定验收人</td></tr>
+<tr><td>退回</td><td class="c n">✘</td><td class="c y">✔</td><td class="c p">△</td><td>指定评审/验收人</td></tr>
+<tr><td>取消 / 冻结 / 解冻</td><td class="c n">✘</td><td class="c y">✔</td><td class="c n">✘</td><td>冻结期仍可评论、关注、催办、复制</td></tr>
+<tr><td>管理成员与职责</td><td class="c y">✔</td><td class="c y">✔</td><td class="c n">✘</td><td>负责人受委派上限约束</td></tr>
+<tr><td>配置仓库、检查</td><td class="c n">✘</td><td class="c y">✔</td><td class="c n">✘</td><td>选组织仓库需"连接组织仓库"能力或管理员已分配</td></tr>
+<tr><td>修改项目视图</td><td class="c n">✘</td><td class="c y">✔</td><td class="c p">△</td><td>视图创建人</td></tr>
+<tr><td>创建子项目</td><td class="c y">✔</td><td class="c y">✔</td><td class="c n">✘</td><td>顶层项目只有组织管理员可建</td></tr>
+</tbody></table></div>
+<p class="sub">注意"管理成员"一行：管理员虽然看不到正文，但能把自己加进任意项目——见问题 S1。</p>
+
+<h2 id="flow">7. 一次请求的判定流程</h2>
+<div class="flow">
+  <div class="step"><b>①</b>身份：会话 → Actor（租户 + 人员） <span class="why">· <code>auth.requireActor</code>；飞书私聊按 open_id 映射；MCP 按令牌</span></div>
+  <div class="arrow">↓</div>
+  <div class="step"><b>②</b>在职与租户：<code>tenantTransaction</code> 检查人员在职、后台作业来源仍有效 <span class="why">· 停用即全部拒绝</span></div>
+  <div class="arrow">↓</div>
+  <div class="step"><b>③</b>Agent / MCP 才有：策略检查（开通、范围、渠道、配额、模型、工具领域、风险）<span class="why">· 只收窄</span></div>
+  <div class="arrow">↓</div>
+  <div class="step"><b>④</b>资格：组织管理员？资源授权（项目继承链）？能力？ <span class="why">· 三者按操作需要组合</span></div>
+  <div class="arrow">↓</div>
+  <div class="step"><b>⑤</b>业务规则：职责、工作项角色、冻结、门禁 <span class="why">· 人、Agent、自动化走同一套</span></div>
+  <div class="arrow">↓</div>
+  <div class="step"><b>⑥</b>Agent 的 confirm 级操作：只生成待确认，发起人本人确认后按确认时资格执行</div>
+</div>
+<p>前端用的 <code>GET /authorization/resources/...</code> 只是预检，真正执行时一定重判。</p>
+
+<h2 id="agent">8. Agent 权限</h2>
+<h3>8.1 五道闸</h3>
+<div class="table-wrap"><table>
+<thead><tr><th>闸</th><th>检查什么</th><th>何时检查</th></tr></thead>
+<tbody>
+<tr><td>策略</td><td>开通、范围类型、渠道、配额、模型白名单</td><td>发消息时；MCP 每次调用</td></tr>
+<tr><td>范围授权</td><td>个人=本人；项目=项目授权（写用可写校验，部分工具限负责人）；团队=报告管理员</td><td>建会话、发消息、<b>每次工具调用前</b></td></tr>
+<tr><td>工具筛选</td><td>工具领域 ⊂ 策略；风险 ≤ 上限；模块启用；工具对本人可用</td><td>一次运行开始时</td></tr>
+<tr><td>执行</td><td>命令总线以用户当前资格执行，业务规则同人工</td><td>每次</td></tr>
+<tr><td>确认</td><td>confirm 级只生成待确认，本人在网页/飞书卡片确认</td><td>确认时</td></tr>
+</tbody></table></div>
+
+<h3>8.2 四个渠道</h3>
+<div class="grid2">
+  <div class="card"><h4>网页</h4><ul><li>完整的五道闸；模型白名单在发消息时校验。</li></ul></div>
+  <div class="card"><h4>飞书机器人</h4><ul><li>只处理私聊文本，群聊忽略。</li><li>只接受已映射的在职人员，固定个人范围。</li></ul></div>
+  <div class="card"><h4>MCP 外部 Agent</h4><ul><li>个人令牌 / OAuth，分只读、读写，可随时撤销。</li><li>只读令牌只看得到读工具；写操作计入配额，<span class="p">读操作不计</span>。</li><li>项目工具逐个项目校验。</li></ul></div>
+  <div class="card"><h4>自动化</h4><ul><li>以规则所有者当前资格运行，只能执行 direct 命令。</li><li>需要"创建自动化"能力 + 策略 allowAutomation；运行时重新核对。</li></ul></div>
+</div>
+
+<h2 id="visibility">9. 谁能看到什么</h2>
+<div class="table-wrap"><table>
+<thead><tr><th>内容</th><th>本人</th><th>项目负责人</th><th>组织管理员</th><th>备注</th></tr></thead>
+<tbody>
+<tr><td>项目 / 工作项正文</td><td>按授权</td><td>本项目（含获授子项目）</td><td class="n">✘（除非加入项目）</td><td></td></tr>
+<tr><td>团队报告</td><td>自己的</td><td class="n">✘</td><td class="n">✘</td><td>仅报告管理员按策略读；撤回后仅作者</td></tr>
+<tr><td>组织资料</td><td>本部门负责人看本部门；同项目成员互见</td><td>同项目成员</td><td class="y">全部</td><td>"查看全员组织资料"能力可看全部</td></tr>
+<tr><td>Agent 会话与运行</td><td class="y">✔</td><td class="n">✘</td><td class="n">✘</td><td>严格按 owner 过滤</td></tr>
+<tr><td>Agent 待确认操作</td><td class="y">✔</td><td class="n">✘</td><td class="n">✘</td><td>只有发起人能确认</td></tr>
+<tr><td>Agent 用量</td><td class="y">✔</td><td class="n">✘</td><td class="y">全部</td><td>有"查看 Agent 用量"能力者看所辖</td></tr>
+<tr><td>审计记录</td><td></td><td></td><td class="y">✔</td><td>"查看审计记录"能力；不含对话正文</td></tr>
+<tr><td>Agent 引用过的历史来源</td><td>失权后不再发给模型</td><td></td><td></td><td>重放/压缩前重新核验</td></tr>
+</tbody></table></div>
+<p><b>数据外发</b>：Agent 读到的正文会发给该用户被允许使用的模型供应商；模型由组织管理员配置，白名单只能按人/角色限定，不能按项目限定（问题 D1）。</p>
+
+<h2 id="issues">10. 问题清单</h2>
+<p>三轮分析的全部发现，统一编号。<span class="tag t-bug">缺陷</span> 现在就会出错；<span class="tag t-sec">安全</span> 越权可能；<span class="tag t-cost">成本</span>；<span class="tag t-sem">语义</span> 文档与实现不一致；<span class="tag t-ref">重构</span> 可维护性。</p>
+
+<div class="issue"><div class="head"><span class="id">B1</span><span class="tag t-ok">已修复</span><span class="tag sev-h">高</span><span class="tag t-bug">缺陷</span><span class="title">3 处只查成员表，不看授权是否过期</span></div>
+<dl><dt>位置</dt><dd><code>work.ts:2224</code> 模块负责人校验；<code>work.ts:5159</code> 待认领通知；<code>org-directory.ts:115</code> 同项目通讯录可见</dd>
+<dt>后果</dt><dd>授权过期的人仍可被设为模块负责人并被默认处理人规则带出；仍收到"待认领"通知；同项目可见范围被放大</dd>
+<dt>建议</dt><dd>统一改用带授权有效期判断的查询（同 <code>eligibleMember</code> 写法）</dd></dl></div>
+
+<div class="issue"><div class="head"><span class="id">S1</span><span class="tag t-ok">已修复</span><span class="tag sev-h">高</span><span class="tag t-sec">安全</span><span class="title">组织管理员可以给自己授项目权限</span></div>
+<dl><dt>位置</dt><dd><code>administration.ts:540</code> <code>setMember</code> 管理员分支不检查目标是否本人</dd>
+<dt>后果</dt><dd>与"管理员不自动读业务正文"矛盾，目前仅靠审计兜底</dd>
+<dt>建议</dt><dd>A 禁止自授（仅剩一名管理员时允许但须填理由）/ B 允许但必须填理由并通知 / C 明确为有意保留 —— <b>需你决定</b></dd></dl></div>
+
+<div class="issue"><div class="head"><span class="id">C1</span><span class="tag t-ok">已修复</span><span class="tag sev-h">高</span><span class="tag t-cost">成本</span><span class="title">Agent 默认全员开通，且没有费用上限</span></div>
+<dl><dt>位置</dt><dd><code>agent-policy.ts:38</code></dd>
+<dt>后果</dt><dd>上线即人人可用、只限次数不限费用；"最宽松合并"使整体关闭需逐个角色操作</dd>
+<dt>建议</dt><dd>全员默认关闭或加日/月费用上限；增加组织级 Agent 总开关</dd></dl></div>
+
+<div class="issue"><div class="head"><span class="id">M1</span><span class="tag t-ok">已修复</span><span class="tag sev-m">中</span><span class="tag t-sec">安全</span><span class="title">MCP 读调用不计配额，可绕开"导出数据"能力</span></div>
+<dl><dt>位置</dt><dd><code>mcp.ts</code> <code>counted = risk !== 'read'</code></dd>
+<dt>后果</dt><dd>外部 Agent 可无限次读取有权看到的数据，效果等同导出（影响取决于读工具能否批量列出，未逐一核实）</dd>
+<dt>建议</dt><dd>读调用单独计数限流，或批量读工具要求 <code>data.export</code></dd></dl></div>
+
+<div class="issue"><div class="head"><span class="id">S2</span><span class="tag t-ok">已修复</span><span class="tag sev-m">中</span><span class="tag t-sem">语义</span><span class="title">"确认"是本人确认，不是审批</span></div>
+<dl><dt>位置</dt><dd><code>commands.ts:278/511</code> 仅发起人可确认；<code>CONTEXT.md</code> 写"有资格的人确认"</dd>
+<dt>后果</dt><dd>只能防 Agent 误操作，不能当第二人审批（如分派给他人仍是本人点确认）</dd>
+<dt>建议</dt><dd>先改 <code>CONTEXT.md</code> 措辞；需要审批再单独设计</dd></dl></div>
+
+<div class="issue"><div class="head"><span class="id">R1</span><span class="tag t-ok">已修复</span><span class="tag sev-m">中</span><span class="tag t-ref">重构</span><span class="title">内置角色定义散在三处，管理页展示两遍</span></div>
+<dl><dt>位置</dt><dd><code>modules.ts:155</code>、<code>access.ts:51</code>、<code>agent-policy.ts:38</code>；前端 <code>authorization-settings.tsx:121</code> 与 <code>AccessRolesSettings</code></dd>
+<dt>后果</dt><dd>描述已不一致，后续改角色易漏改</dd>
+<dt>建议</dt><dd>新建单一声明 <code>builtin-roles.ts</code>，三处派生；前端合并为一个角色面板</dd></dl></div>
+
+<div class="issue"><div class="head"><span class="id">R2</span><span class="tag t-ok">已修复</span><span class="tag sev-m">中</span><span class="tag t-ref">重构</span><span class="title">项目成员关系存两份（B1 的根因）</span></div>
+<dl><dt>位置</dt><dd><code>memberships</code>（职责、接单）+ <code>role_grants</code>（角色、有效期）</dd>
+<dt>建议</dt><dd>保留两表，新增唯一查询入口 <code>activeProjectMembers()</code>；加架构测试禁止裸查 <code>memberships</code></dd></dl></div>
+
+<div class="issue"><div class="head"><span class="id">D1</span><span class="tag sev-l">暂不处理</span><span class="tag sev-m">中</span><span class="tag t-sec">合规</span><span class="title">发往哪个模型只能按人限定，不能按项目</span></div>
+<dl><dt>后果</dt><dd>无法表达"某项目内容不得发往外部模型"</dd>
+<dt>建议</dt><dd>项目级"允许模型 / 禁用 Agent"设置 —— <b>取决于是否有合规要求</b></dd></dl></div>
+
+<div class="issue"><div class="head"><span class="id">L1–L6</span><span class="tag sev-l">低</span><span class="title">其他小问题</span></div>
+<dl>
+<dt>L1</dt><dd><span class="tag t-ok">已修复</span> 运行中途降级或关闭策略：每次工具调用前重新检查策略（确认待确认操作时仍不复查，属本人操作）</dd>
+<dt>L2</dt><dd>配额检查非原子，并发可少量超限 —— 暂不处理，影响为少量超额</dd>
+<dt>L3</dt><dd><span class="tag t-ok">已修复</span> <code>roleHolders</code> 改为按角色批量查询，并有与逐人计算一致的测试</dd>
+<dt>L4</dt><dd><span class="tag sev-l">无需修改</span> 部门负责人描述与行为一致，只是实现方式不同（<code>ledDepartmentIds</code>）</dd>
+<dt>L5</dt><dd>项目授权只有到期，没有"未来生效" —— 新功能，待需求</dd>
+<dt>L6</dt><dd>自定义角色不能带资源范围 —— 新功能，待需求</dd>
+</dl></div>
+
+<h2 id="plan">11. 整改路线</h2>
+<div class="phase"><h4>第一批 · 修缺陷、堵口子（小改动、低风险）</h4>
+<ul><li>B1 + R2：<code>activeProjectMembers()</code> 收口，修 3 处，加架构测试</li>
+<li>C1：全员默认策略收紧 + 费用上限 + 组织总开关</li>
+<li>S2：修正 <code>CONTEXT.md</code> 措辞</li></ul></div>
+<div class="phase"><h4>第二批 · 需要你拍板</h4>
+<ul><li>S1：管理员自授选 A / B / C</li>
+<li>M1：MCP 读调用的限流方式</li>
+<li>D1：是否有项目级模型/Agent 限制的合规需求</li></ul></div>
+<div class="phase"><h4>第三批 · 重构与体验</h4>
+<ul><li>R1：内置角色单一声明 + 前端合并角色面板</li>
+<li>L1–L6 按需处理</li></ul></div>
+
+<h2 id="index">12. 代码索引</h2>
+<div class="table-wrap"><table>
+<thead><tr><th>关注点</th><th>位置</th></tr></thead>
+<tbody>
+<tr><td>授权表、能力表、Agent 策略表</td><td><code>packages/database/src/authorization-schema.ts</code></td></tr>
+<tr><td>组织管理员判定与授予、授权版本</td><td><code>packages/backend/src/grants.ts</code></td></tr>
+<tr><td>授权注册（角色与资源 owner）</td><td><code>packages/backend/src/modules.ts:155</code></td></tr>
+<tr><td>授权总览与命令</td><td><code>packages/backend/src/authorization.ts</code></td></tr>
+<tr><td>内置角色、能力、有效角色计算</td><td><code>packages/backend/src/access.ts</code></td></tr>
+<tr><td>项目授权判定与继承</td><td><code>packages/backend/src/work.ts:739</code></td></tr>
+<tr><td>成员授予与委派上限</td><td><code>packages/backend/src/administration.ts:540 / 1071</code></td></tr>
+<tr><td>成员关系与授权关联工具函数</td><td><code>packages/backend/src/work-memberships.ts</code></td></tr>
+<tr><td>Agent 策略与配额</td><td><code>packages/backend/src/agent-policy.ts</code></td></tr>
+<tr><td>Agent 运行入口与策略检查</td><td><code>packages/backend/src/agent.ts:262</code></td></tr>
+<tr><td>Agent 范围与工具复查</td><td><code>packages/backend/src/agent-contributions.ts</code></td></tr>
+<tr><td>命令确认与撤销</td><td><code>packages/backend/src/commands.ts</code></td></tr>
+<tr><td>MCP 与令牌</td><td><code>packages/backend/src/mcp.ts</code>、<code>access-tokens.ts</code>、<code>command-tool-catalog.ts</code></td></tr>
+<tr><td>飞书机器人</td><td><code>packages/backend/src/feishu-bot.ts</code></td></tr>
+<tr><td>领域语义</td><td><code>CONTEXT.md</code>「身份与授权」「Agent」各节</td></tr>
+</tbody></table></div>
+
+<h2 id="friction">13. 繁琐度评估</h2>
+<div class="callout"><strong>结论：</strong>安全底线（授权带范围、到期、授权版本失效、Agent 只收窄）都在后台执行，用户感觉不到，不繁琐。繁琐的是<b>“谁能被指派”</b>和<b>“管理员要配多少项”</b>：yfp 把常见工具里属于<b>高级选项</b>的“按职责限定处理人”做成了<b>默认且不能关</b>。</div>
+
+<h3>13.1 场景测算：3 人项目跑通“开发 → 评审 → 测试 → 验收”</h3>
+<div class="grid2">
+<div class="card"><h4>yfp 当前</h4><ol>
+<li>管理员建项目、指定项目负责人</li>
+<li>逐个加成员：选角色、选职责（<b>默认只有“执行”</b>，<code>administration.ts:589</code>）、接单开关</li>
+<li>给评审人、测试人、验收人分别补勾对应职责（不勾就会出现“不能担任：没有「评审」职责”）</li>
+<li>给模块设默认评审人，此人也必须有评审职责（<code>project-modules.tsx:73</code>）</li>
+<li>流程方案里设置各状态的处理角色，并决定是否允许待认领</li>
+<li>如果有人暂停接单，连负责人都不能显式指定他（<code>work.ts:4687</code>）</li>
+</ol></div>
+<div class="card"><h4>Linear / Asana 一类工具</h4><ol>
+<li>建团队/项目</li>
+<li>邀请成员</li>
+<li>直接指派任何成员（评审一般在代码平台完成，或由负责人临时指定）</li>
+</ol><p class="n">按角色限定处理人只出现在飞书项目、Jira 这类重配置工具里，而且是可选项。</p></div>
+</div>
+
+<h3>13.2 繁琐点清单</h3>
+<div class="table-wrap"><table><thead><tr><th>编号</th><th>繁琐点</th><th>谁受影响</th><th>程度</th><th>代码</th></tr></thead><tbody>
+<tr><td>F1</td><td>担任评审、测试、验收、发布要同时满足五个条件：在职、授权有效、有成员记录、有对应职责、开着接单；默认职责只有“执行”</td><td>项目负责人、成员</td><td><span class="tag sev-h">高</span></td><td><code>work.ts:4669 eligibleMember</code>、<code>work.ts:5283 holdsDuty</code></td></tr>
+<tr><td>F2</td><td>“暂停接单”会挡住负责人的<b>显式指定</b>，和“容量只作参考”的方向（<code>797b439</code>）不一致</td><td>项目负责人</td><td><span class="tag sev-m">中</span></td><td><code>work.ts:4687</code></td></tr>
+<tr><td>F3</td><td>被拒后只能离开工作项，去成员页改职责再回来；拒绝原因已经能说清（<code>e257600</code>），但没有一键修复</td><td>项目负责人</td><td><span class="tag sev-m">中</span></td><td><code>board-moves.tsx</code>、<code>project-workflow.tsx:383</code></td></tr>
+<tr><td>F4</td><td>术语撞车：“角色”有授权角色、职责、工作项角色三套；“负责人”有项目、工作项、部门、团队、模块五种；“备份”职责不对应任何工作项角色</td><td>所有人</td><td><span class="tag sev-m">中</span></td><td><code>issue-roles.ts</code>、<code>builtin-roles.ts</code></td></tr>
+<tr><td>F5</td><td>Agent 策略：每个角色 13 项配置 × 7 个内置角色，加上个人例外（整套替代）、组织总开关、“取最宽松”合并、MCP 只读/读写，最终结果难以推断</td><td>组织管理员</td><td><span class="tag sev-m">中</span></td><td><code>agent-policy.ts:57</code>、<code>agent-policy-settings.tsx</code></td></tr>
+<tr><td>F6</td><td>一个角色的资源动作、能力开关、Agent 策略分在“访问授权”和“Agent 策略”两个页签</td><td>组织管理员</td><td><span class="tag sev-l">低</span></td><td><code>ui-contributions.tsx:169-170</code></td></tr>
+<tr><td>F7</td><td>管理员不能给自己授项目权限：小团队里老板既是管理员又要看项目时，需要别人代为授权</td><td>小团队管理员</td><td><span class="tag sev-l">低</span></td><td><code>administration.ts</code> <code>requireSelfGrantReason</code></td></tr>
+</tbody></table></div>
+
+<h2 id="benchmark">14. 与常见项目管理工具对比</h2>
+<p>资料来自各产品公开文档（见本节末），只对比和本问题有关的部分。</p>
+<div class="table-wrap"><table><thead><tr><th>工具</th><th>权限层级</th><th>谁能被指派</th><th>处理角色限定</th><th>特点</th></tr></thead><tbody>
+<tr><td>Linear</td><td>工作区 Admin / Member / Guest，加团队成员关系；私有团队只对成员可见；没有自定义角色</td><td>团队成员</td><td>无</td><td>极简；管理员也只能管理自己所在的私有团队，和 yfp“管理员不自动读正文”的思路一致</td></tr>
+<tr><td>Asana</td><td>项目四档：Admin / Editor / Commenter / Viewer；同一人有多个来源时取较高一档</td><td>能看到项目的人</td><td>无</td><td>被指派人在自己的任务上获得额外权限（如 Viewer 也能完成被指派给自己的任务）</td></tr>
+<tr><td>Plane（开源）</td><td>工作区和项目两级，各有 Admin / Member / Guest</td><td>项目成员</td><td>无</td><td>和 yfp 的“组织 + 项目”两级结构最接近</td></tr>
+<tr><td>Jira</td><td>权限方案（scheme）授予用户、组或项目角色，一套方案可复用到多个项目</td><td>持有 Assignable User 权限的人</td><td>按项目角色，不按“每人每职责”</td><td>“能被指派”和“能指派别人”是两项独立权限；非常灵活，也以配置繁琐著称</td></tr>
+<tr><td>飞书项目</td><td>空间管理员、业务线管理员、流程角色、节点负责人</td><td>由节点配置决定</td><td><b>三种模式可选</b>：可自行添加且不限范围 / 自行添加但限定在角色范围内 / 与角色联动</td><td>官方 FAQ 的常见问题之一，正是“角色自动出现且不允许手动增删时无法添加人员，需要联系管理员”，和 yfp 的 F1 是同一类问题</td></tr>
+</tbody></table></div>
+<div class="callout"><strong>共识：</strong>① 项目内用 3–4 档访问级别；② <b>默认是“项目成员就能被指派”</b>；③ 按角色限定处理人只在重配置工具里作为<b>可选的严格模式</b>，飞书项目甚至把“不限范围”列为第一种模式。yfp 面向软件团队、以 Agent 为首要入口，默认体验应该靠近 Linear，再按项目打开飞书项目式的严格模式。</div>
+<p>Agent 管控：在主流工具里，AI 功能通常按组织开关，再加套餐或席位限制，很少按角色配十几项策略。yfp 的费用上限和“只收窄”是真正的差异化，应该保留，但配置界面要分档。</p>
+<p class="n" style="font-size:13px">来源：
+<a href="https://linear.app/docs/members-roles">Linear Members and roles</a> ·
+<a href="https://linear.app/changelog/2022-07-14-guest-accounts">Linear Guest accounts</a> ·
+<a href="https://help.asana.com/s/article/permissions-overview">Asana Permissions overview</a> ·
+<a href="https://help.asana.com/s/article/individual-project-permissions">Asana project permissions</a> ·
+<a href="https://docs.plane.so/roles-and-permissions/member-roles">Plane member roles</a> ·
+<a href="https://confluence.atlassian.com/adminjiraserver/managing-project-permissions-938847145.html">Jira Managing project permissions</a> ·
+<a href="https://www.feishu.cn/content/7rgg2vro">飞书项目权限指南</a> ·
+<a href="https://www.feishu.cn/content/py7go937">飞书项目角色管理 FAQ</a> ·
+<a href="https://www.feishu.cn/content/3bv61iew">飞书项目节点流程规则配置</a></p>
+
+<h2 id="optimize">15. 简化方案</h2>
+<p>原则：<b>默认简单、严格可选；安全底线不动；职责从“门槛”改为“推荐信号”。</b></p>
+
+<div class="phase"><h4>第一批 · 改默认体验（解决 F1–F3，改动集中，建议先做）</h4>
+<div class="table-wrap"><table><thead><tr><th>编号</th><th>做什么</th><th>怎么做</th><th>对标</th></tr></thead><tbody>
+<tr><td>O1</td><td><b>项目级“处理人范围”</b>：<u>不限（默认）</u> / 按职责限定</td><td>项目设置新增开关；“不限”时 <code>holdsDuty</code> / <code>eligibleMember</code> 只校验在职和授权有效；职责只用于推荐、默认带出、待认领通知（没有人有该职责时通知全部可接单成员）。老项目迁移时保持“按职责限定”，行为不变</td><td>飞书项目节点负责人的三种模式</td></tr>
+<tr><td>O2</td><td><b>接单开关改成软约束</b></td><td>负责人显式指定时只给提示，不拦截；认领、默认带出、Agent 推荐仍然排除暂停接单的人</td><td>Linear 的不在岗状态只显示不拦截；和 yfp 的容量规则保持一致</td></tr>
+<tr><td>O3</td><td><b>就地修复</b></td><td>在“严格”模式下被拒时，如果操作人是项目负责人，提示里直接给“为 TA 加上「评审」职责并指定”的按钮，一步完成（仍然走正常命令和审计）</td><td>—</td></tr>
+</tbody></table></div>
+<p class="n">影响面：<code>work.ts</code>（<code>holdsDuty</code>、<code>eligibleMember</code>、待认领通知、认领池查询 <code>work.ts:1793</code>）、项目设置契约、<code>board-moves.tsx</code> / <code>project-workflow.tsx</code> / <code>project-modules.tsx</code> 的候选人过滤和提示文案、<code>CONTEXT.md</code>「待认领」「角色人员」两条。Agent 工具和自动化走同一套命令，不需要单独改。</p></div>
+
+<div class="phase"><h4>第二批 · 收拢管理面（解决 F4–F6）</h4>
+<div class="table-wrap"><table><thead><tr><th>编号</th><th>做什么</th><th>怎么做</th></tr></thead><tbody>
+<tr><td>O4</td><td><b>Agent 策略分档</b></td><td>预设三档：关闭 / 基础（个人范围，direct，默认额度）/ 完整；页面默认只显示“档位 + 费用上限”，其余 10 项收进“高级”。组织设默认档，个人例外照旧。按角色的策略保留，但移到“高级”</td></tr>
+<tr><td>O5</td><td><b>角色详情一页看全</b></td><td>点开一个角色，同一页显示它的资源范围与动作、能力开关、Agent 档位和持有人；“Agent 策略”页签只保留组织总开关、个人例外和用量</td></tr>
+<tr><td>O6</td><td><b>改名，消除撞车</b></td><td>“项目负责人”改为<b>项目管理员</b>（和 Asana Admin、Plane Admin 的叫法一致），“负责人”只留给工作项；“职责”改为<b>可担任</b>；“备份”要么补上明确用途，要么删掉</td></tr>
+</tbody></table></div></div>
+
+<div class="phase"><h4>第三批 · 按需求再做</h4>
+<ul>
+<li><b>O7 项目访客 / 只读</b>：主流工具都有 Guest / Viewer / Commenter，用于外包测试、客户、跨部门旁观者。yfp 目前的“项目成员”最低也能建单。有外部协作需求时再加，只在项目范围内授予。</li>
+<li><b>O8 管理员临时访问（解决 F7）</b>：允许管理员给自己授权，但必须填理由，同时通知其他管理员，默认 7 天到期。<span class="tag t-sem">会推翻 S1 已定的方案</span>，需要你拍板；企业客户为主时保持现状更稳。</li>
+</ul></div>
+
+<div class="grid2">
+<div class="card"><h4>不建议做</h4><ul>
+<li>L6 自定义角色带资源范围、Jira 式权限方案：灵活度换来的是配置成本，与“默认简单”冲突</li>
+<li>自定义工作项角色种类：保持固定 6 种，只允许改显示名（现状即可）</li>
+</ul></div>
+<div class="card"><h4>保持不动（差异化，且用户感觉不到）</h4><ul>
+<li>授权带范围、到期、授权版本失效</li>
+<li>管理员不自动读正文</li>
+<li>Agent 只收窄、确认、费用上限</li>
+<li>门禁对人、Agent、自动化一视同仁</li>
+</ul></div>
+</div>
+
+<h3>15.1 预期效果</h3>
+<div class="table-wrap"><table><thead><tr><th>场景</th><th>当前</th><th>第一批之后</th></tr></thead><tbody>
+<tr><td>3 人项目跑通评审、测试、验收</td><td>建项目 → 加成员 → 每人补勾职责 → 模块评审人 → 流程处理角色（约 5 步，漏一步就会被拒）</td><td>建项目 → 加成员 → 直接指派（3 步；需要分工的项目再打开“按职责限定”）</td></tr>
+<tr><td>把工作指派给暂停接单的人</td><td>被拒</td><td>提示后可以继续</td></tr>
+<tr><td>管理员给新角色配 Agent</td><td>13 项配置</td><td>选档位 + 费用上限（第二批）</td></tr>
+</tbody></table></div>
+
+<footer>本页由代码阅读整理。第 1–12 节行号对应 main@7e5bbee，第 13–15 节对应 main@3cb7b6a。</footer>
+</main>
+</body>
+</html>

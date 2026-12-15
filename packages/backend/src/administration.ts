@@ -274,7 +274,7 @@ export class AdministrationService {
       rowVersion: project.rowVersion,
       scenario: project.scenario,
       key: project.key, status: project.status, leadId: project.leadId, leadName: project.leadName,
-      startDate: project.startDate, endDate: project.endDate, goal: project.goal,
+      startDate: project.startDate, endDate: project.endDate, goal: project.goal, handlerScope: project.handlerScope,
       role: project.role,
       membershipVersion: project.membershipVersion,
       includeDescendants: project.includeDescendants,
@@ -1103,7 +1103,7 @@ export class AdministrationService {
       if (!(error instanceof DomainError) || error.status !== 403) throw error;
     }
     if (await activeOrganizationAdminCount(tx, actor.tenantId) > 1) {
-      throw new DomainError(403, 'ADMIN_SELF_GRANT_DENIED', '组织管理员不能给自己授予项目权限，请由其他组织管理员或该项目负责人授予');
+      throw new DomainError(403, 'ADMIN_SELF_GRANT_DENIED', '组织管理员不能给自己授予项目权限，请由其他组织管理员或该项目管理员授予');
     }
     return { ...access, selfGrant: true };
   }
@@ -1114,9 +1114,9 @@ export class AdministrationService {
   ): void {
     if (access.isOrganizationAdmin) return;
     const delegator = access.membership;
-    if (!delegator) throw new DomainError(403, 'MANAGER_ROLE_REQUIRED', '该操作需要项目负责人权限');
+    if (!delegator) throw new DomainError(403, 'MANAGER_ROLE_REQUIRED', '该操作需要项目管理员权限');
     if (grant.includeDescendants && !delegator.includeDescendants) {
-      throw new DomainError(403, 'DESCENDANT_DELEGATION_DENIED', '当前项目负责人未获授子项目管理范围，不能变更子项目管理授权');
+      throw new DomainError(403, 'DESCENDANT_DELEGATION_DENIED', '当前项目管理员未获授子项目管理范围，不能变更子项目管理授权');
     }
     if (delegator.validUntil !== null && (
       grant.validUntil === null
@@ -1210,7 +1210,7 @@ export class AdministrationService {
       or(sql`${roleGrants.validUntil} is null`, sql`${roleGrants.validUntil} > now()`),
     )).for('update');
     if (managers.length <= 1) {
-      throw new DomainError(409, 'LAST_ACTIVE_MANAGER', '至少需要保留一名在职项目负责人');
+      throw new DomainError(409, 'LAST_ACTIVE_MANAGER', '至少需要保留一名在职项目管理员');
     }
   }
 
@@ -1237,7 +1237,7 @@ export class AdministrationService {
         or(sql`${roleGrants.validUntil} is null`, sql`${roleGrants.validUntil} > now()`),
       )).for('update');
       if (managers.length <= 1) {
-        throw new DomainError(409, 'LAST_ACTIVE_MANAGER', '该人员是项目唯一在职负责人，请先交接项目负责人后再停用');
+        throw new DomainError(409, 'LAST_ACTIVE_MANAGER', '该人员是项目唯一在职负责人，请先交接项目管理员后再停用');
       }
     }
   }

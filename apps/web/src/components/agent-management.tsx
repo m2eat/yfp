@@ -443,7 +443,7 @@ function DecisionItemCard({ action, policyEnabled, projectId }: { action: Decisi
       input = { ...command, operation: draft.operation, nextCheckAt: nextCheckAt.value };
     } else if (draft.operation === 'transfer') {
       if (!draft.ownerId || !detail.eligibleOwners.some(owner => owner.id === draft.ownerId)) {
-        setFormError('请选择当前有资格处理此决策的项目负责人。');
+        setFormError('请选择当前有资格处理此决策的项目管理员。');
         return;
       }
       input = { ...command, operation: 'transfer', ownerId: draft.ownerId };
@@ -665,7 +665,7 @@ function ManualDecisionCreator({ projectId, projectName }: { projectId: string; 
       return;
     }
     if (!draft.ownerId || !ownerOptions.some(option => option.value === draft.ownerId)) {
-      setFormError('请选择当前有资格处理该决策的项目负责人。');
+      setFormError('请选择当前有资格处理该决策的项目管理员。');
       return;
     }
     const title = draft.title.trim();

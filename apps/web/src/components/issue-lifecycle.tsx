@@ -122,7 +122,7 @@ export function FrozenBanner({ item, canManage, onSaved }: { item: WorkItem; can
   const unfreeze = useMutation({ mutationFn: () => workApi.unfreezeIssue(item.id, { version: item.rowVersion }, session.csrfToken) });
   if (!item.frozen) return null;
   return <Banner bordered closeIcon={null} fullMode={false} type="warning" title="已冻结，解冻前只能评论"
-    description={<span>{item.frozen.reason}（{item.frozen.byName || "项目负责人"}，{formatDateTime(item.frozen.at)}）
+    description={<span>{item.frozen.reason}（{item.frozen.byName || "项目管理员"}，{formatDateTime(item.frozen.at)}）
       {canManage ? <Button loading={unfreeze.isPending} onClick={() => unfreeze.mutate(undefined, {
         onSuccess: next => { onSaved(next); Toast.success("已解冻"); },
         onError: error => Toast.error(errorText(error, "解冻没有成功，请刷新后重试")),

@@ -176,7 +176,7 @@ export function WorkBatchBar({ projectId, items, people, onClear, onDone }: {
       case "role": return <div className="work-batch__fields">
         <Select aria-label="角色" onChange={value => set({ role: value as AppointedRole })} optionList={appointedIssueRoles.map(role => ({ value: role, label: roleName(workflow.data, role) }))} style={{ width: "100%" }} value={draft.role} />
         <Select aria-label="人员" filter onChange={value => set({ value: String(value) })} optionList={[{ value: NONE, label: "清空" }, ...people.filter(person => person.active).map(person => ({ value: person.id, label: person.name }))]} placeholder="选择人员" style={{ width: "100%" }} value={draft.value ?? undefined} />
-        <p className="work-batch__hint">人员须有该角色对应的职责，不符合的项会单独列出原因。</p>
+        <p className="work-batch__hint">人员须能担任该角色（项目按可担任角色限定时须设为可担任），不符合的项会单独列出原因。</p>
       </div>;
       case "status": return <div className="work-batch__fields">
         <Select aria-label="状态" filter onChange={value => set({ value: String(value) })} optionList={statuses.map(status => ({ value: status.id, label: `${stageLabel(status.stage)} / ${status.name}` }))} placeholder="选择状态" style={{ width: "100%" }} value={draft.value ?? undefined} />

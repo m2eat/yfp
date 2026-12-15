@@ -5,7 +5,7 @@ import type { FormApi } from "@douyinfe/semi-ui/lib/es/form/interface";
 import type { RenderMultipleSelectedItemFn } from "@douyinfe/semi-ui/lib/es/select";
 import { Banner, Button, Card, Dropdown, Form, Input, Modal, TabPane, Tabs, Tag, Toast, useFormState } from "@douyinfe/semi-ui";
 import { IconAlertCircle, IconArrowLeft, IconCalendarClock, IconChevronDown, IconChevronLeft, IconChevronRight, IconComment, IconCopy, IconEditStroked, IconLink, IconMore, IconPlus, IconTickCircle } from "@douyinfe/semi-icons";
-import { issueCancelReasonLabels, workScenarioDefaults, type IssueRole, type IssueSeverity, type IssueTimelineView, type IssueTransitionOption, type IssueTransitionsView, type MilestoneView, type ProjectModuleView, type WorkScenario } from "@yfp/contracts";
+import { issueCancelReasonLabels, workScenarioDefaults, type HandlerScope, type IssueRole, type IssueSeverity, type IssueTimelineView, type IssueTransitionOption, type IssueTransitionsView, type MilestoneView, type ProjectModuleView, type WorkScenario } from "@yfp/contracts";
 
 import { MarkdownView, type MarkdownViewSource } from "@/components/markdown-view";
 import { MarkdownEditorField } from "@/components/markdown-editor-field";
@@ -46,6 +46,7 @@ import "./tasks-page.css";
 import { useBoardMoves } from "@/components/board-moves";
 import { kindChoices, priorityChoices, roleName, severityChoices, useProjectWorkflow } from "@/lib/work-workflow";
 import { endpoint } from "@/lib/api";
+import { MissingDutyFix } from "@/components/missing-duty-fix";
 import { IssueImportDialog } from "@/components/issue-import-dialog";
 import { IssueChildren } from "@/components/issue-children";
 import { ViewBar } from "@/components/view-bar";
@@ -138,15 +139,21 @@ function toPeople(members: ProjectMemberDuty[]): RolePerson[] {
 }
 
 /**
- * The people a role may go to: active members holding the role's duty and taking work. The current holder stays
- * listed, marked, when they no longer qualify, so an edit shows who is there instead of a bare id.
+ * The people a role may go to: active members, in a duty-scoped project only those who may take the role; someone who
+ * paused taking work only when a manager names them (marked). The current holder stays listed, marked, when they no
+ * longer qualify, so an edit shows who is there instead of a bare id.
  */
-function roleOptions(people: RolePerson[], role: "reviewer" | "tester" | "acceptor" | "releaser", current: unknown) {
-  const eligible = (person: RolePerson) => person.active && person.acceptingWork !== false && (!person.duties || person.duties.includes(role));
-  const options = people.filter(eligible).map(person => ({ value: person.id, label: person.name }));
+function roleOptions(people: RolePerson[], role: "reviewer" | "tester" | "acceptor" | "releaser", current: unknown, scope: HandlerScope | undefined, manager: boolean) {
+  const eligible = (person: RolePerson) => person.active && (manager || person.acceptingWork !== false)
+    && (scope === "open" || !person.duties || person.duties.includes(role));
+  const options = people.filter(eligible).map(person => ({ value: person.id, label: person.acceptingWork === false ? `${person.name}（暂停接单）` : person.name }));
   const holder = typeof current === "string" && current ? people.find(person => person.id === current) : undefined;
-  if (holder && !eligible(holder)) options.push({ value: holder.id, label: `${holder.name}（不具备该职责）` });
+  if (holder && !eligible(holder)) options.push({ value: holder.id, label: `${holder.name}（未设为可担任）` });
   return [{ value: "", label: "未指定" }, ...options];
+}
+
+function roleHint(scope: HandlerScope | undefined, label: string): string {
+  return scope === "open" ? "可选择项目的任意成员。" : `只列出设为可担任「${label}」的成员。`;
 }
 
 /**
@@ -218,12 +225,12 @@ function IssueFields({ projectId, currentPriority, currentKind, people, scenario
     {strict ? <div className="grid gap-4 sm:grid-cols-2">
       <Form.Input allowEmptyString disabled={disabled} field="estimateHours" label="估算工时" min="0" step="0.5" type="number" />
       {visible.has("targetDate") ? <Form.DatePicker disabled={disabled} field="targetDate" format="yyyy-MM-dd" label="目标日期" /> : null}
-      {includePeople ? <Form.Select disabled={disabled} extraText="只列出有评审职责且接单的成员。" field="reviewerId" filter label={roleName(workflow.data, "reviewer")} optionList={roleOptions(people, "reviewer", formValues?.reviewerId)} /> : null}
-      {includePeople ? <Form.Select disabled={disabled} extraText="只列出有验收职责且接单的成员。" field="acceptorId" filter label={roleName(workflow.data, "acceptor")} optionList={roleOptions(people, "acceptor", formValues?.acceptorId)} /> : null}
+      {includePeople ? <Form.Select disabled={disabled} extraText={roleHint(workflow.data?.handlerScope, roleName(workflow.data, "reviewer"))} field="reviewerId" filter label={roleName(workflow.data, "reviewer")} optionList={roleOptions(people, "reviewer", formValues?.reviewerId, workflow.data?.handlerScope, Boolean(workflow.data?.canEdit))} /> : null}
+      {includePeople ? <Form.Select disabled={disabled} extraText={roleHint(workflow.data?.handlerScope, roleName(workflow.data, "acceptor"))} field="acceptorId" filter label={roleName(workflow.data, "acceptor")} optionList={roleOptions(people, "acceptor", formValues?.acceptorId, workflow.data?.handlerScope, Boolean(workflow.data?.canEdit))} /> : null}
     </div> : visible.has("targetDate") ? <Form.DatePicker disabled={disabled} field="targetDate" format="yyyy-MM-dd" label="目标日期" /> : null}
     {includePeople ? <div className="grid gap-4 sm:grid-cols-2">
-      <Form.Select disabled={disabled} extraText="只列出有测试职责且接单的成员。" field="testerId" filter label={roleName(workflow.data, "tester")} optionList={roleOptions(people, "tester", formValues?.testerId)} />
-      <Form.Select disabled={disabled} extraText="只列出有发布职责且接单的成员。" field="releaserId" filter label={roleName(workflow.data, "releaser")} optionList={roleOptions(people, "releaser", formValues?.releaserId)} />
+      <Form.Select disabled={disabled} extraText={roleHint(workflow.data?.handlerScope, roleName(workflow.data, "tester"))} field="testerId" filter label={roleName(workflow.data, "tester")} optionList={roleOptions(people, "tester", formValues?.testerId, workflow.data?.handlerScope, Boolean(workflow.data?.canEdit))} />
+      <Form.Select disabled={disabled} extraText={roleHint(workflow.data?.handlerScope, roleName(workflow.data, "releaser"))} field="releaserId" filter label={roleName(workflow.data, "releaser")} optionList={roleOptions(people, "releaser", formValues?.releaserId, workflow.data?.handlerScope, Boolean(workflow.data?.canEdit))} />
     </div> : null}
     {includePeople ? <Form.Select disabled={disabled} extraText="协助完成这项工作的项目成员，最多 10 人。他们会自动关注、在“我的工作”中看到它，但不承担交付承诺，也不占用容量；负责人仍只有一位。" field="collaboratorIds" filter label="协作人" max={10} multiple optionList={collaboratorOptions(people, formValues?.collaboratorIds)} placeholder="不指定" style={{ width: "100%" }} /> : null}
   </>;
@@ -296,7 +303,7 @@ export function CreateWorkSurface({ projectId, mode }: { projectId: string; mode
         invalidateWorkData(queryClient, projectId, issue.id);
         setDirty(false);
         markClean();
-        Toast.success(isManager ? "已创建工作项。" : `已创建，工作项在「${issue.statusName}」等待项目负责人安排。`);
+        Toast.success(isManager ? "已创建工作项。" : `已创建，工作项在「${issue.statusName}」等待项目管理员安排。`);
         panel.openDetail(issue.id);
       },
       onError: reason => {
@@ -325,7 +332,7 @@ export function CreateWorkSurface({ projectId, mode }: { projectId: string; mode
   }
 
   if (isArchived) return <section className="work-create-surface work-create-surface--read-only"><Banner bordered closeIcon={null} description="该项目已归档，只能查看历史内容，不能新建工作项或提交请求。" fullMode={false} title="项目已归档" type="warning" /></section>;
-  if (mode === "issue" && !canCreateIssue) return <section className="work-create-surface work-create-surface--read-only"><Banner bordered closeIcon={null} description="只有项目成员可以在这里新建工作项。可改为提交需求请求，由项目负责人处理。" fullMode={false} title="不能新建工作项" type="warning" /><Button onClick={() => panel.openCreate("intake")} theme="outline">提交需求请求</Button></section>;
+  if (mode === "issue" && !canCreateIssue) return <section className="work-create-surface work-create-surface--read-only"><Banner bordered closeIcon={null} description="只有项目成员可以在这里新建工作项。可改为提交需求请求，由项目管理员处理。" fullMode={false} title="不能新建工作项" type="warning" /><Button onClick={() => panel.openCreate("intake")} theme="outline">提交需求请求</Button></section>;
   if (!currentScenario || !capturedScenario) return <section className="work-create-surface work-create-surface--read-only"><Banner bordered closeIcon={null} description="尚未读取项目协作配置；不会以默认规则替代当前配置。" fullMode={false} title="暂不能创建" type="warning" /></section>;
   if (mode === "intake") return <section className="work-create-surface work-create-surface--intake">
     <p className="work-create-surface__intro">提交到 <strong>{currentName}</strong>，由项目管理者确认后转为工作项。当前使用{capturedScenario.preset === "simple" ? "简洁协作" : "严格安排"}配置 v{capturedScenario.version}。</p>
@@ -347,7 +354,7 @@ export function CreateWorkSurface({ projectId, mode }: { projectId: string; mode
   const landing = capturedScenario.preset === "strict" && triage?.enabled ? triage : workflow.data.stages.find(stage => stage.stage === "backlog");
   return <section className="work-create-surface">
     <p className="work-create-surface__intro">创建到 <strong>{currentName}</strong>。此草稿固定使用{capturedScenario.preset === "simple" ? "简洁协作" : "严格安排"}配置 v{capturedScenario.version}。</p>
-    {isManager ? null : <Banner bordered closeIcon={null} description="由项目负责人确定负责人和后续安排。评审、测试、验收、发布等角色只能填你自己或留空。" fullMode={false} title={`新建后进入「${landing?.label ?? "待分诊"}」`} type="info" />}
+    {isManager ? null : <Banner bordered closeIcon={null} description="由项目管理员确定负责人和后续安排。评审、测试、验收、发布等角色只能填你自己或留空。" fullMode={false} title={`新建后进入「${landing?.label ?? "待分诊"}」`} type="info" />}
     {isManager && capturedScenario.preset === "simple" ? <Banner bordered closeIcon={null} description="保存后由项目管理者直接分派；实际负责人确认后可开始和完成，无需工时、容量或审核。" fullMode={false} title="简洁协作" type="info" /> : null}
     {scenarioNotice}
     <Form<IssueFormValues> autoScrollToError onSubmitFail={focusFirstInvalidField} className="work-create-form" initValues={{ kind: "feature", priority: "medium" }} key={`${mode}:${projectId}:${formEpoch}`} onValueChange={() => setDirty(true)} onSubmit={createOfficial}>
@@ -355,7 +362,7 @@ export function CreateWorkSurface({ projectId, mode }: { projectId: string; mode
       {error ? <Banner bordered description={error} fullMode={false} title="无法创建工作项" type="danger" /> : null}
       <Button className="work-create-form__submit" disabled={scenarioChanged} theme="solid" htmlType="submit" loading={createIssue.isPending}>创建工作项</Button>
     </Form>
-    {isManager ? null : <p className="work-create-surface__intro">不确定该不该做、或者想请别的项目处理？可以<Button onClick={() => panel.openCreate("intake")} size="small" theme="borderless">提交需求请求</Button>，由项目负责人决定。</p>}
+    {isManager ? null : <p className="work-create-surface__intro">不确定该不该做、或者想请别的项目处理？可以<Button onClick={() => panel.openCreate("intake")} size="small" theme="borderless">提交需求请求</Button>，由项目管理员决定。</p>}
   </section>;
 }
 
@@ -390,14 +397,15 @@ function AssignmentActions({ item, onSaved }: { item: WorkItem; onSaved: (next: 
 }
 function SimpleAssignmentActions({ item, people, onSaved }: { item: WorkItem; people: ProjectMemberDuty[]; onSaved: (next: WorkItem) => void }) {
   const { session } = useWorkspace();
+  const scope = useProjectWorkflow(item.projectId).data?.handlerScope;
   const [open, setOpen] = useState(false);
   const [dirty, setDirty] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const markClean = usePanelDraft(`simple-assignment:${item.id}`, dirty);
   const assign = useMutation({ mutationFn: (input: { personId: string; reason: string }) => workApi.assignSimpleIssue(item.id, { version: item.rowVersion, ...input }, session.csrfToken) });
   const peopleOptions = people
-    .filter(person => person.active && person.acceptingWork && person.duties.includes("executor"))
-    .map(person => ({ value: person.id, label: person.jobTitle ? `${person.name} · ${person.jobTitle}` : person.name }));
+    .filter(person => person.active && (scope === "open" || person.duties.includes("executor")))
+    .map(person => ({ value: person.id, label: `${person.jobTitle ? `${person.name} · ${person.jobTitle}` : person.name}${person.acceptingWork ? "" : "（暂停接单）"}` }));
   const formApi = useRef<FormApi<SimpleAssignmentValues> | null>(null);
   const recommendations = useQuery({
     queryKey: ["candidates", item.id, item.rowVersion],
@@ -464,6 +472,7 @@ function DetailEditor({ item, people, scenario, onSaved }: { item: WorkItem; peo
   const queryClient = useQueryClient();
   const [draftItem, setDraftItem] = useState<WorkItem | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [refused, setRefused] = useState<{ error: unknown; input: IssueUpdateInput } | null>(null);
   const [dirty, setDirty] = useState(false);
   const markClean = usePanelDraft(`issue-edit:${item.id}`, dirty);
   const save = useMutation({ mutationFn: (input: IssueUpdateInput) => workApi.updateIssue(item.id, input, session.csrfToken) });
@@ -473,11 +482,16 @@ function DetailEditor({ item, people, scenario, onSaved }: { item: WorkItem; peo
   function submit(values: IssueFormValues) {
     const input = issueInput(values);
     if (!input || !draftItem) return setError("请填写标题；工时估算须为大于 0 的数字或留空。");
+    send({ ...input, version: draftItem.rowVersion });
+  }
+  function send(input: IssueUpdateInput) {
     setError(null);
-    save.mutate({ ...input, version: draftItem.rowVersion }, {
+    setRefused(null);
+    save.mutate(input, {
       onSuccess: updated => { setDraftItem(null); setDirty(false); markClean(); onSaved(updated); },
       onError: reason => {
         setError(issueError(reason, "无法保存。已保留输入，请核对最新内容。"));
+        setRefused({ error: reason, input });
         void queryClient.invalidateQueries({ queryKey: ["issue", item.id] });
       },
     });
@@ -487,7 +501,7 @@ function DetailEditor({ item, people, scenario, onSaved }: { item: WorkItem; peo
     initValues={{ title: draftItem.title, body: draftItem.body, acceptance: draftItem.acceptance, kind: draftItem.kind, severity: draftItem.severity ?? undefined, priority: draftItem.priority, estimateHours: draftItem.estimateHours === null ? "" : String(draftItem.estimateHours), targetDate: draftItem.targetDate ?? undefined, reviewerId: draftItem.reviewerId, testerId: draftItem.testerId, collaboratorIds: draftItem.collaboratorIds, acceptorId: draftItem.acceptorId, releaserId: draftItem.releaserId, moduleId: draftItem.moduleId ?? "", milestoneId: draftItem.milestoneId ?? "", labels: draftItem.labels }}
     key={`${draftItem.id}:${draftItem.rowVersion}`} onValueChange={() => setDirty(true)} onSubmit={submit}>{draftItem.rowVersion !== item.rowVersion ? <Banner closeIcon={null} fullMode={false} type="warning" title="内容已被更新" description="上方详情已显示最新事实；你的输入和原始版本仍保留。核对后可取消本次编辑，再从最新版本重新编辑。" /> : null}
   <IssueFields currentKind={item.kind} currentMilestoneId={item.milestoneId} currentModuleId={item.moduleId} currentPriority={item.priority} projectId={item.projectId} includePeople labels={(projectLabels.data ?? []).map(entry => entry.label)} milestones={milestones.data ?? []} modules={modules.data ?? []} people={people} scenario={scenario} />
-  {error ? <Banner bordered description={error} fullMode={false} title="未保存" type="danger" /> : null}
+  {error ? <Banner bordered description={<>{error}{refused ? <div className="mt-2"><MissingDutyFix error={refused.error} manager onFixed={() => send(refused.input)} projectId={item.projectId} /></div> : null}</>} fullMode={false} title="未保存" type="danger" /> : null}
   <div className="flex gap-2">
     <Button theme="solid" htmlType="submit" loading={save.isPending}>保存</Button>
     <Button disabled={save.isPending} onClick={() => { setDraftItem(null); setDirty(false); markClean(); }} theme="outline">取消编辑</Button>
@@ -976,7 +990,7 @@ export function TaskDetailSurface({ taskId, initialIntent, embedded = false }: {
     {workReadOnly ? <Banner bordered closeIcon={null} description={workAvailable ? "该项目已归档，工作项、历史和讨论仍可查看，但不能继续写入或安排。" : "Work 当前已停用。工作项、历史和讨论仍可查看，但不能继续写入或安排；重新启用不会自动提交任何本地输入。"} fullMode={false} title={workAvailable ? "项目已归档" : "Work 当前只读"} type="warning" /> : null}
     {members.isError ? <ErrorPanel error={members.error} onRetry={() => members.refetch()} title="成员资料暂不可用，人员相关操作已暂停" /> : null}
     {scheduleVisited && !simpleWorkflow && canManage && membersReady ? <div className="work-detail-schedule" hidden={!scheduleOpen}>
-      <ScheduleProposalSurface key={`${item.id}:${initialIntent?.dates?.start ?? ""}:${initialIntent?.dates?.end ?? ""}`} canApprove initialDates={initialIntent?.dates} item={item} onDone={() => setScheduleOpen(false)} people={toPeople(members.data.filter(member => member.active && member.acceptingWork && member.duties.includes("executor")))} />
+      <ScheduleProposalSurface key={`${item.id}:${initialIntent?.dates?.start ?? ""}:${initialIntent?.dates?.end ?? ""}`} canApprove initialDates={initialIntent?.dates} item={item} onDone={() => setScheduleOpen(false)} people={toPeople(members.data.filter(member => member.active && (workflow.data?.handlerScope === "open" || member.duties.includes("executor"))))} />
     </div> : null}
     {scheduleOpen && simpleWorkflow ? <Banner closeIcon={null} fullMode={false} type="info" title="简洁协作不需要安排提案" description="请返回概览，由项目管理者直接分派；实际负责人确认后可以开始和完成。" /> : scheduleOpen && (!canManage || !membersReady) ? <Banner closeIcon={null} fullMode={false} type="warning" title="暂不能安排" description="安排需要当前项目管理资格及可用的成员资料。" /> : null}
     <div className="work-detail-content" hidden={scheduleOpen && !simpleWorkflow && canManage && membersReady}>

@@ -437,7 +437,10 @@ describe('真实隔离数据库中的管理闭环', () => {
     await runtime.db.update(memberships).set({ duties: ['executor', 'reviewer'] }).where(eq(memberships.personId, f.coManager.personId));
     await expect(work.createModule(f.member, f.projectId, { name: '支付', ownerId: f.member.personId }))
       .rejects.toMatchObject({ status: 403 });
+    await work.updateHandlerScope(f.manager, f.projectId, { handlerScope: 'duty' });
     await expect(work.createModule(f.manager, f.projectId, { name: '支付', reviewerId: f.member.personId }))
+      .rejects.toMatchObject({ status: 409 });
+    await expect(work.createModule(f.manager, f.projectId, { name: '支付', reviewerId: f.roleCandidate.personId }))
       .rejects.toMatchObject({ status: 409 });
     const payment = await work.createModule(f.manager, f.projectId, {
       name: '支付', ownerId: f.member.personId, reviewerId: f.coManager.personId, repoPaths: ['services/payment/'],
@@ -507,7 +510,7 @@ describe('真实隔离数据库中的管理闭环', () => {
     expect(byModule[0]?.fit.reasons[0]).toBe('负责模块「支付」');
   });
 
-  it('按角色解析收件人：执行人、模块负责人、项目负责人、管理员与上级', async () => {
+  it('按角色解析收件人：执行人、模块负责人、项目管理员、管理员与上级', async () => {
     const f = await fixture();
     await runtime.db.update(people).set({ managerId: f.admin.personId }).where(eq(people.id, f.member.personId));
     const module = await work.createModule(f.manager, f.projectId, { name: '支付', ownerId: f.roleCandidate.personId });
@@ -653,7 +656,7 @@ describe('真实隔离数据库中的管理闭环', () => {
     await expect(audit.search(f.admin, { beforeAt: all[0]!.at })).rejects.toThrow();
   });
 
-  it('项目负责人不能委派更广的后代范围或超过自己有效期的授权', async () => {
+  it('项目管理员不能委派更广的后代范围或超过自己有效期的授权', async () => {
     const f = await fixture();
     const expiry = new Date(Date.now() + 3600000).toISOString();
     await administration.setMember(f.admin, f.projectId, {
@@ -859,7 +862,7 @@ describe('真实隔离数据库中的管理闭环', () => {
     expect(node?.children.map(project => project.id)).toEqual([child.id]);
   });
 
-  it('并发降级两个项目负责人后仍保留一名负责人', async () => {
+  it('并发降级两个项目管理员后仍保留一名负责人', async () => {
     const f = await fixture();
     const members = await administration.listMembers(f.admin, f.projectId);
     const firstManager = members.find(person => person.id === f.manager.personId)!;

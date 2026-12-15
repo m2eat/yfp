@@ -2,9 +2,13 @@ import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { IconArrowDown, IconArrowUp, IconEditStroked, IconPlus } from "@douyinfe/semi-icons";
-import { Banner, Button, Form, Modal, Select, Switch, Tag, Toast } from "@douyinfe/semi-ui";
+import { Banner, Button, Checkbox, Form, Modal, Select, Switch, Tag, Toast } from "@douyinfe/semi-ui";
 import {
   appointedIssueRoles,
+  dutyLabels,
+  handlerScopeLabels,
+  handlerScopes,
+  type HandlerScope,
   deliverableStages,
   type DeliverableStage,
   type ProjectDeliverableSlotView,
@@ -38,6 +42,8 @@ import { useWorkspace } from "@/components/workspace";
 import { ErrorPanel, LoadingPanel } from "@/components/states";
 import { workApi } from "@/lib/work-api";
 import { focusFirstInvalidField, modalBodyStyle } from "@/lib/form";
+import { useProjectWorkflow } from "@/lib/work-workflow";
+import { roleOptions } from "@/lib/role-eligibility";
 
 const dialogWidth = "min(520px, calc(100vw - 32px))";
 const colorNames: Record<ProjectStatusColor, string> = {
@@ -101,7 +107,7 @@ function StatusDialog({ projectId, stage, status, roles, onClose }: {
         <Form.TextArea field="description" label="说明" maxLength={200} rows={2} placeholder="什么样的工作处于这个状态" />
         {closed ? null : <Form.Select extraText="工作进入这个状态时，由该角色的人处理；修改只影响以后进入的工作。" field="handlerRole" label="处理角色" style={{ width: "100%" }}
           optionList={[{ value: "", label: "无（没有特定处理人）" }, ...issueRoles.map(role => ({ value: role, label: roleLabel(roles, role) }))]} />}
-        {closed ? null : <Form.Checkbox field="claimable" noLabel>允许待认领：处理角色还没有人时，工作可以先进入，由有对应职责的成员认领；否则移交时必须指定</Form.Checkbox>}
+        {closed ? null : <Form.Checkbox field="claimable" noLabel>允许待认领：处理角色还没有人时，工作可以先进入，由项目成员认领（按可担任角色限定时只限可担任的成员）；否则移交时必须指定</Form.Checkbox>}
         <Form.Checkbox field="requiresNote" noLabel>移入时必须填写附言</Form.Checkbox>
         {closed ? null : <Form.Input allowEmptyString extraText="状态中未结束的工作超过上限时，看板标出、风险扫描提示，但不阻止移入。留空表示不设上限。" field="wipLimit" label="在制品上限" max={999} min={1} step={1} type="number"
           rules={[{ validator: (_rule: unknown, value: unknown) => value === undefined || value === "" || (Number.isInteger(Number(value)) && Number(value) >= 1 && Number(value) <= 999), message: "请输入 1–999 的整数，或留空。" }]} />}
@@ -141,7 +147,7 @@ function RoleLabelDialog({ projectId, role, onClose }: { projectId: string; role
   return <Modal bodyStyle={modalBodyStyle} centered closable={!save.isPending} footer={null} maskClosable={!save.isPending} onCancel={() => { if (!save.isPending) onClose(); }}
     title={`重命名角色 ${role.label}`} visible width={dialogWidth}>
     <div className="project-dialog">
-      <p className="project-dialog__intro">角色的职责固定（默认名“{role.defaultLabel}”），这里只改变显示名称。留空恢复默认名。</p>
+      <p className="project-dialog__intro">角色的含义固定（默认名“{role.defaultLabel}”），这里只改变显示名称。留空恢复默认名。</p>
       <Form<{ label?: string }> className="project-dialog__form" initValues={{ label: role.label === role.defaultLabel ? "" : role.label }}
         onSubmit={values => save.mutate(values, { onSuccess: onClose })}>
         <Form.Input field="label" label="显示名称" maxLength={10} placeholder={role.defaultLabel} />
@@ -277,7 +283,7 @@ function RuleDialog({ projectId, statuses, rule, onClose }: { projectId: string;
   return <Modal bodyStyle={modalBodyStyle} centered closable={!save.isPending} footer={null} maskClosable={!save.isPending} onCancel={() => { if (!save.isPending) onClose(); }}
     title={rule ? "编辑状态规则" : "添加状态规则"} visible width={dialogWidth}>
     <div className="project-dialog">
-      <p className="project-dialog__intro">代码平台的事件发生时，把关联的工作推进到指定状态。规则以保存它的项目负责人身份执行，阻塞、依赖等门禁照常检查；不会替人完成或取消工作。</p>
+      <p className="project-dialog__intro">代码平台的事件发生时，把关联的工作推进到指定状态。规则以保存它的项目管理员身份执行，阻塞、依赖等门禁照常检查；不会替人完成或取消工作。</p>
       <Form<RuleValues> autoScrollToError className="project-dialog__form" onSubmit={values => save.mutate(values, { onSuccess: onClose })} onSubmitFail={focusFirstInvalidField}
         initValues={{ trigger: rule?.trigger ?? "pr_merged", environment: rule?.environment ?? "", fromStatusIds: rule?.fromStatusIds ?? [], toStatusId: rule?.toStatusId, requireAuthorAssignee: rule?.requireAuthorAssignee ?? true }}>
         {({ formState }) => <>
@@ -370,7 +376,8 @@ function HandlerRuleDialog({ projectId, status, rule, roles, onClose }: {
     const input = { moduleId: values.moduleId || null, kind: values.kind || null, label: values.label || null, personId: values.personId ?? "" };
     return rule ? workApi.updateHandlerRule(projectId, rule.id, { version: rule.rowVersion, ...input }, csrf) : workApi.createHandlerRule(projectId, { statusId: status.id, ...input }, csrf);
   }, rule ? "已更新默认处理人规则" : "已添加默认处理人规则");
-  const candidates = (members.data ?? []).filter(member => member.active && member.acceptingWork && member.duties.includes(role as Duty));
+  const workflow = useProjectWorkflow(projectId);
+  const candidates = roleOptions(members.data, role as Duty, workflow.data?.handlerScope, { manager: true, purpose: "rule" });
   return <Modal bodyStyle={modalBodyStyle} centered closable={!save.isPending} footer={null} maskClosable={!save.isPending} onCancel={() => { if (!save.isPending) onClose(); }}
     title={`「${status.name}」的默认${roleLabel(roles, role)}`} visible width={dialogWidth}>
     <div className="project-dialog">
@@ -380,8 +387,8 @@ function HandlerRuleDialog({ projectId, status, rule, roles, onClose }: {
         <Form.Select field="moduleId" label="模块" optionList={[{ value: "", label: "不限" }, ...(modules.data ?? []).filter(module => !module.archived).map(module => ({ value: module.id, label: module.name }))]} style={{ width: "100%" }} />
         <Form.Select field="kind" label="类型" optionList={[{ value: "", label: "不限" }, ...issueKinds.map(kind => ({ value: kind, label: issueKindLabels[kind] }))]} style={{ width: "100%" }} />
         <Form.Select field="label" label="标签" optionList={[{ value: "", label: "不限" }, ...(labels.data?.labels ?? []).filter(label => !label.archived).map(label => ({ value: label.name, label: label.name }))]} style={{ width: "100%" }} />
-        <Form.Select extraText={`只能选择有${roleLabel(roles, role)}职责、可接单的成员。`} field="personId" filter label={roleLabel(roles, role)} loading={members.isPending}
-          optionList={candidates.map(member => ({ value: member.id, label: member.name }))} rules={[{ required: true, message: "请选择人员。" }]} style={{ width: "100%" }} />
+        <Form.Select extraText={`${workflow.data?.handlerScope === "open" ? "可选择项目的任意成员" : `只能选择设为可担任「${roleLabel(roles, role)}」的成员`}；暂停接单期间不会带出此人。`} field="personId" filter label={roleLabel(roles, role)} loading={members.isPending}
+          optionList={candidates} rules={[{ required: true, message: "请选择人员。" }]} style={{ width: "100%" }} />
         {save.isError ? <Banner bordered description={errorMessage(save.error, "保存失败")} fullMode={false} title="无法保存规则" type="danger" /> : null}
         <div className="project-dialog__actions">
           <Button disabled={save.isPending} onClick={onClose} theme="borderless">取消</Button>
@@ -575,6 +582,56 @@ function PriorityRow({ projectId, level, canEdit, onDialog }: { projectId: strin
 }
 
 /** Stages, statuses, priority levels and role names of a project; managers of an active project change them. */
+/** Who may hold the project's roles; switching to the strict mode lists, and can fill, the duties current holders lack. */
+function HandlerScopeSetting({ projectId, scope, canEdit }: { projectId: string; scope: HandlerScope; canEdit: boolean }) {
+  const { session } = useWorkspace();
+  const queryClient = useQueryClient();
+  const [confirming, setConfirming] = useState(false);
+  const [grant, setGrant] = useState(true);
+  const gaps = useQuery({ queryKey: ["handlerScope", projectId], queryFn: () => workApi.handlerScope(projectId), enabled: confirming });
+  const save = useMutation({
+    mutationFn: (input: { handlerScope: HandlerScope; grantMissingDuties?: boolean }) => workApi.updateHandlerScope(projectId, input, session.csrfToken),
+    onSuccess: (result) => {
+      setConfirming(false);
+      void queryClient.invalidateQueries({ queryKey: ["projectWorkflow", projectId] });
+      void queryClient.invalidateQueries({ queryKey: ["project-member-duties", projectId] });
+      void queryClient.invalidateQueries({ queryKey: ["project-members", projectId] });
+      Toast.success(result.handlerScope === "open" ? "项目成员现在都可以担任任意角色" : "现在只有设为可担任的成员才能担任对应角色");
+    },
+  });
+  const change = (next: HandlerScope) => {
+    if (next === scope) return;
+    if (next === "duty") { setGrant(true); setConfirming(true); return; }
+    save.mutate({ handlerScope: "open" });
+  };
+  return <div className="project-workflow__handler-scope">
+    <div className="flex flex-wrap items-center gap-3">
+      <span className="font-medium">谁能担任角色</span>
+      <Select aria-label="谁能担任角色" disabled={!canEdit || save.isPending} onChange={value => change(value as HandlerScope)}
+        optionList={handlerScopes.map(value => ({ value, label: handlerScopeLabels[value] }))} value={scope} />
+    </div>
+    <p className="text-sm text-muted-foreground">{scope === "open"
+      ? "项目的任意成员都能担任负责人、评审、测试、验收、发布；“可担任”只用于推荐人选和决定待认领提醒发给谁。"
+      : "成员只能担任设为“可担任”的角色，在成员设置中修改。"}</p>
+    {save.isError && !confirming ? <Banner bordered description={errorMessage(save.error, "修改失败")} fullMode={false} type="danger" /> : null}
+    {confirming ? <Modal centered closable={!save.isPending} maskClosable={!save.isPending} okButtonProps={{ loading: save.isPending, disabled: gaps.isPending }}
+      okText="改为按可担任角色限定" onCancel={() => { if (!save.isPending) setConfirming(false); }} onOk={() => save.mutate({ handlerScope: "duty", grantMissingDuties: grant })}
+      title="按可担任角色限定" visible width={dialogWidth}>
+      <div className="flex flex-col gap-3">
+        <p>之后指派、认领和默认带出都只考虑设为可担任对应角色的成员。已经在角色上的人保留不变。</p>
+        {gaps.isPending ? <LoadingPanel rows={2} /> : gaps.isError ? <ErrorPanel error={gaps.error} onRetry={() => gaps.refetch()} title="无法读取当前角色人员" /> : gaps.data.gaps.length > 0 ? <>
+          <p>以下成员正担任未设为可担任的角色：</p>
+          <ul className="list-disc pl-5 text-sm">
+            {gaps.data.gaps.map(gap => <li key={gap.personId}>{gap.name}：{gap.duties.map(duty => dutyLabels[duty]).join("、")}</li>)}
+          </ul>
+          <Checkbox checked={grant} onChange={event => setGrant(Boolean(event.target.checked))}>同时把这些角色设为他们可担任</Checkbox>
+        </> : <p className="text-sm text-muted-foreground">当前没有人担任未设为可担任的角色。</p>}
+        {save.isError ? <Banner bordered description={errorMessage(save.error, "修改失败")} fullMode={false} type="danger" /> : null}
+      </div>
+    </Modal> : null}
+  </div>;
+}
+
 export function ProjectWorkflowPanel({ project }: { project: ProjectRecordView }) {
   const workflow = useQuery({ queryKey: ["projectWorkflow", project.id], queryFn: () => workApi.workflow(project.id) });
   const [dialog, setDialog] = useState<Dialog | null>(null);
@@ -640,9 +697,10 @@ export function ProjectWorkflowPanel({ project }: { project: ProjectRecordView }
       <div className="project-manage-section__header">
         <div className="project-manage-section__copy">
           <h2 id="project-role-heading">角色</h2>
-          <p>每个工作项有六个固定角色。评审人、测试人、验收人、发布人只能指定具有对应职责的项目成员；名称可以按团队习惯修改。</p>
+          <p>每个工作项有六个固定角色，名称可以按团队习惯修改。</p>
         </div>
       </div>
+      <HandlerScopeSetting canEdit={view.canEdit} projectId={project.id} scope={view.handlerScope} />
       <ol className="project-workflow__statuses">
         {view.roles.map(role => <li key={role.role}>
           <span>{role.label}</span>

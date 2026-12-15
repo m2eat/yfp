@@ -161,7 +161,7 @@ export function createWorkCommands(runtime: Runtime, work: WorkService, collabor
       name: 'work_create_issue',
       action: 'create_issue',
       scopes: [PROJECT_SCOPE],
-      description: '在当前固定项目中直接创建一个工作项，项目负责人和项目成员都可以使用。创建后立即生效并记入活动流，用户可撤销。不能指定负责人，分派另行处理。项目成员新建的工作项进入待分诊，由项目负责人安排；成员只能把评审、测试、验收、发布等角色和协作人填为自己或留空。',
+      description: '在当前固定项目中直接创建一个工作项，项目管理员和项目成员都可以使用。创建后立即生效并记入活动流，用户可撤销。不能指定负责人，分派另行处理。项目成员新建的工作项进入待分诊，由项目管理员安排；成员只能把评审、测试、验收、发布等角色和协作人填为自己或留空。',
       input: createIssueToolInputSchema,
       available: (actor, scope) => projectAvailable(work, actor, scope, false),
       async bind(call, parsed: z.infer<typeof createIssueToolInputSchema>) {
@@ -201,7 +201,7 @@ export function createWorkCommands(runtime: Runtime, work: WorkService, collabor
       name: 'work_update_issue',
       action: 'update_issue',
       scopes: [PROJECT_SCOPE],
-      description: '直接修改当前项目中一个工作项的标题、描述、验收标准、优先级、类型、估算、目标日期、所属模块或协作人（仅项目负责人）；必须提供最近读取到的 version。不改负责人和承诺日期。',
+      description: '直接修改当前项目中一个工作项的标题、描述、验收标准、优先级、类型、估算、目标日期、所属模块或协作人（仅项目管理员）；必须提供最近读取到的 version。不改负责人和承诺日期。',
       input: updateIssueToolInputSchema,
       available: (actor, scope) => projectAvailable(work, actor, scope, true),
       async bind(call, { issueId, version, ...changes }: z.infer<typeof updateIssueToolInputSchema>) {
@@ -242,7 +242,7 @@ export function createWorkCommands(runtime: Runtime, work: WorkService, collabor
       name: 'work_update_own_issue',
       action: 'update_own_issue',
       scopes: [PROJECT_SCOPE],
-      description: '仅更新本人已确认负责的任务执行阶段：简洁协作可开始或完成，严格事项可开始或提交审核；项目负责人只能用 backlog 完成分诊。可同时指定目标阶段中的具体状态。服务端按每项固定流程拒绝越权转换；门禁条件未满足时不执行，返回 status: blocked 与全部 blockers（可先用 work_check_transition 检查）。',
+      description: '仅更新本人已确认负责的任务执行阶段：简洁协作可开始或完成，严格事项可开始或提交审核；项目管理员只能用 backlog 完成分诊。可同时指定目标阶段中的具体状态。服务端按每项固定流程拒绝越权转换；门禁条件未满足时不执行，返回 status: blocked 与全部 blockers（可先用 work_check_transition 检查）。',
       input: ownIssueUpdateInputSchema,
       available: (actor, scope) => ownIssueAvailable(work, actor, scope),
       blocked: true,
@@ -250,10 +250,10 @@ export function createWorkCommands(runtime: Runtime, work: WorkService, collabor
         const { data, authorization } = await requireToolProject(work, call, false);
         const manager = authorization.membership.role === 'manager';
         if (parsed.status === 'backlog' && !manager) {
-          throw new DomainError(403, 'MANAGER_ROLE_REQUIRED', '仅项目负责人可以完成分诊');
+          throw new DomainError(403, 'MANAGER_ROLE_REQUIRED', '仅项目管理员可以完成分诊');
         }
         if (parsed.status !== 'backlog' && manager) {
-          throw new DomainError(403, 'WORK_SCOPE_DENIED', '项目负责人只能用此工具完成分诊；其他流转由负责执行的成员进行');
+          throw new DomainError(403, 'WORK_SCOPE_DENIED', '项目管理员只能用此工具完成分诊；其他流转由负责执行的成员进行');
         }
         await requireScopedIssue(work, call, data.projectId, parsed.issueId);
         await call.bindTarget(workResourceRef('project', data.projectId));
@@ -272,7 +272,7 @@ export function createWorkCommands(runtime: Runtime, work: WorkService, collabor
       // Terminating is the transition the Agent always has confirmed (see agentConfirm.when).
       risk: 'confirm',
       scopes: [PROJECT_SCOPE],
-      description: '为当前项目中的一个未结束工作项准备“终止”（进入已取消阶段）的待确认操作（仅项目负责人）；不会立即生效，需用户确认。必须给出原因：duplicate 重复、wont_do 不做、cannot_reproduce 无法复现、superseded 被替代、other 其他（须写说明）。终止的工作项不计入吞吐和延期，出现在“终止池”，之后可用 work_restore_issue 恢复。',
+      description: '为当前项目中的一个未结束工作项准备“终止”（进入已取消阶段）的待确认操作（仅项目管理员）；不会立即生效，需用户确认。必须给出原因：duplicate 重复、wont_do 不做、cannot_reproduce 无法复现、superseded 被替代、other 其他（须写说明）。终止的工作项不计入吞吐和延期，出现在“终止池”，之后可用 work_restore_issue 恢复。',
       input: terminateIssueToolInputSchema,
       available: (actor, scope) => projectAvailable(work, actor, scope, true),
       async bind(call, parsed: z.infer<typeof terminateIssueToolInputSchema>) {
@@ -320,7 +320,7 @@ export function createWorkCommands(runtime: Runtime, work: WorkService, collabor
       name: 'work_restore_issue',
       action: 'restore_issue',
       scopes: [PROJECT_SCOPE],
-      description: '把已终止（已取消）或已完成的工作项恢复到“待规划”阶段的默认状态（仅项目负责人），清空负责人与排期；必须说明原因。不可撤销，执行前请向用户确认。',
+      description: '把已终止（已取消）或已完成的工作项恢复到“待规划”阶段的默认状态（仅项目管理员），清空负责人与排期；必须说明原因。不可撤销，执行前请向用户确认。',
       input: restoreIssueToolInputSchema,
       available: (actor, scope) => projectAvailable(work, actor, scope, true),
       async bind(call, parsed: z.infer<typeof restoreIssueToolInputSchema>) {
@@ -349,7 +349,7 @@ export function createWorkCommands(runtime: Runtime, work: WorkService, collabor
       name: 'work_freeze_issue',
       action: 'freeze_issue',
       scopes: [PROJECT_SCOPE],
-      description: '为当前项目中的一个工作项准备“冻结”的待确认操作（仅项目负责人）；需用户确认后生效。冻结后工作项仍可见，但除评论和解冻外的修改都会被拒绝（ISSUE_FROZEN）。须给出原因。',
+      description: '为当前项目中的一个工作项准备“冻结”的待确认操作（仅项目管理员）；需用户确认后生效。冻结后工作项仍可见，但除评论和解冻外的修改都会被拒绝（ISSUE_FROZEN）。须给出原因。',
       input: freezeIssueToolInputSchema,
       available: (actor, scope) => projectAvailable(work, actor, scope, true),
       async bind(call, parsed: z.infer<typeof freezeIssueToolInputSchema>) {
@@ -388,7 +388,7 @@ export function createWorkCommands(runtime: Runtime, work: WorkService, collabor
       name: 'work_unfreeze_issue',
       action: 'unfreeze_issue',
       scopes: [PROJECT_SCOPE],
-      description: '解冻当前项目中一个已冻结的工作项（仅项目负责人），之后可以照常修改。可撤销。',
+      description: '解冻当前项目中一个已冻结的工作项（仅项目管理员），之后可以照常修改。可撤销。',
       input: issueVersionToolInputSchema,
       available: (actor, scope) => projectAvailable(work, actor, scope, true),
       async bind(call, parsed: z.infer<typeof issueVersionToolInputSchema>) {
@@ -515,7 +515,7 @@ export function createWorkCommands(runtime: Runtime, work: WorkService, collabor
       name: 'work_set_parent',
       action: 'set_parent',
       scopes: [PROJECT_SCOPE],
-      description: '把工作项挂到同项目另一工作项下，parentId 为 null 则移出（仅项目负责人）。不能成环，最多 3 层。可撤销。',
+      description: '把工作项挂到同项目另一工作项下，parentId 为 null 则移出（仅项目管理员）。不能成环，最多 3 层。可撤销。',
       input: setParentToolInputSchema,
       available: (actor, scope) => projectAvailable(work, actor, scope, true),
       async bind(call, parsed: z.infer<typeof setParentToolInputSchema>) {
@@ -573,7 +573,7 @@ export function createWorkCommands(runtime: Runtime, work: WorkService, collabor
       name: 'work_move_issue_status',
       action: 'move_issue_status',
       scopes: [PROJECT_SCOPE],
-      description: '把工作项移到同一阶段内的另一个状态（如进行中阶段内从“开发中”移到“测试中”），不改变阶段；跨阶段请用对应的流转工具。当前处理人（没有处理人时为负责人）或项目负责人可移动进行中的工作，已结束工作的状态（结论）只有项目负责人能改。目标状态有移交要求时（见 work_get_transitions 的 handoff、requiresNote、entryFields）须提供 handoff。移交给他人前请先向用户确认人选。条件未满足时不执行，返回 status: blocked 与全部 blockers。可撤销。',
+      description: '把工作项移到同一阶段内的另一个状态（如进行中阶段内从“开发中”移到“测试中”），不改变阶段；跨阶段请用对应的流转工具。当前处理人（没有处理人时为负责人）或项目管理员可移动进行中的工作，已结束工作的状态（结论）只有项目管理员能改。目标状态有移交要求时（见 work_get_transitions 的 handoff、requiresNote、entryFields）须提供 handoff。移交给他人前请先向用户确认人选。条件未满足时不执行，返回 status: blocked 与全部 blockers。可撤销。',
       input: moveIssueStatusToolInputSchema,
       available: (actor, scope) => projectAvailable(work, actor, scope, false),
       blocked: true,
@@ -619,7 +619,7 @@ export function createWorkCommands(runtime: Runtime, work: WorkService, collabor
       name: 'work_claim_issue',
       action: 'claim_issue',
       scopes: [PROJECT_SCOPE],
-      description: '以用户本人认领一个待认领的工作项（awaitingClaim 为 true）：用户须有该状态处理角色对应的职责，认领后成为该角色的人和当前处理人。可撤销。',
+      description: '以用户本人认领一个待认领的工作项（awaitingClaim 为 true）：项目按可担任角色限定时，用户须设为可担任该角色；认领后成为该角色的人和当前处理人。可撤销。',
       input: issueVersionToolInputSchema,
       available: (actor, scope) => projectAvailable(work, actor, scope, false),
       async bind(call, parsed: z.infer<typeof issueVersionToolInputSchema>) {
@@ -651,7 +651,7 @@ export function createWorkCommands(runtime: Runtime, work: WorkService, collabor
       name: 'work_send_back_issue',
       action: 'send_back_issue',
       scopes: [PROJECT_SCOPE],
-      description: '把工作项打回到它进入当前状态之前的状态（见 work_get_transitions 的 sendBack），由那里的处理人重新处理；必须给出原因，并计入打回次数。只能在同一阶段内打回，或从待验收打回进行中。当前处理人或项目负责人可以打回。不可撤销，执行前请向用户确认原因。',
+      description: '把工作项打回到它进入当前状态之前的状态（见 work_get_transitions 的 sendBack），由那里的处理人重新处理；必须给出原因，并计入打回次数。只能在同一阶段内打回，或从待验收打回进行中。当前处理人或项目管理员可以打回。不可撤销，执行前请向用户确认原因。',
       input: sendBackToolInputSchema,
       available: (actor, scope) => projectAvailable(work, actor, scope, false),
       async bind(call, parsed: z.infer<typeof sendBackToolInputSchema>) {
@@ -732,7 +732,7 @@ export function createWorkCommands(runtime: Runtime, work: WorkService, collabor
       name: 'work_assign_simple_issue',
       action: 'assign_simple_issue',
       scopes: [PROJECT_SCOPE],
-      description: '为简洁协作的工作项准备“分派给某位成员”的待确认操作（仅项目负责人）；不会立即生效，需用户确认。严格安排的工作项请改用提案。personId 必须来自候选人工具。',
+      description: '为简洁协作的工作项准备“分派给某位成员”的待确认操作（仅项目管理员）；不会立即生效，需用户确认。严格安排的工作项请改用提案。personId 必须来自候选人工具。',
       input: assignSimpleIssueToolInputSchema,
       available: (actor, scope) => projectAvailable(work, actor, scope, true),
       async bind(call, { issueId, ...assignment }: z.infer<typeof assignSimpleIssueToolInputSchema>) {
@@ -831,7 +831,7 @@ export function createWorkCommands(runtime: Runtime, work: WorkService, collabor
       name: 'work_set_dependencies',
       action: 'set_dependencies',
       scopes: [PROJECT_SCOPE],
-      description: '为当前项目中的一个工作项准备“设置依赖”的待确认操作（仅项目负责人）：给出完整依赖列表，替换现有依赖；需用户确认后生效。',
+      description: '为当前项目中的一个工作项准备“设置依赖”的待确认操作（仅项目管理员）：给出完整依赖列表，替换现有依赖；需用户确认后生效。',
       input: setDependenciesToolInputSchema,
       available: (actor, scope) => projectAvailable(work, actor, scope, true),
       async bind(call, { issueId, version, dependencies }: z.infer<typeof setDependenciesToolInputSchema>) {

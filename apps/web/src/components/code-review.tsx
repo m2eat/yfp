@@ -191,7 +191,7 @@ function LinkDialog({
         <Form<LinkValues> autoScrollToError className="code-review-dialog__form" initValues={{ connectionId: undefined, number: "" }} key={`${open ? "open" : "closed"}:${formEpoch}`} onSubmit={submit} onSubmitFail={focusFirstInvalidField}>
           <Form.Select disabled={connections.isPending || link.isPending || usableConnections.length === 0} field="connectionId" label="已启用的代码连接" optionList={usableConnections.map(connection => ({ label: `${connection.name} · ${connection.repository} → ${connection.deliveryBranches.length ? connection.deliveryBranches.join("、") : "任意分支"}`, value: connection.id }))} rules={[{ message: "请选择代码连接。", required: true }]} />
           <Form.Input disabled={link.isPending} field="number" label="PR/MR 编号" maxLength={10} placeholder="例如：318" rules={[{ message: "请输入正整数编号。", required: true }]} />
-          {connections.isSuccess && usableConnections.length === 0 ? <Banner bordered description="没有已启用、且你可以管理的代码连接。请项目负责人先在“成员与设置 → 集成”中连接代码仓库。" fullMode={false} title="没有可关联连接" type="warning" /> : null}
+          {connections.isSuccess && usableConnections.length === 0 ? <Banner bordered description="没有已启用、且你可以管理的代码连接。请项目管理员先在“成员与设置 → 集成”中连接代码仓库。" fullMode={false} title="没有可关联连接" type="warning" /> : null}
           {formError ? <Banner bordered description={formError} fullMode={false} title="关联未完成" type="danger" /> : null}
           <div className="code-review-dialog__actions"><Button disabled={link.isPending} onClick={() => setOpen(false)} theme="borderless">取消</Button><Button disabled={disabled || connections.isPending || usableConnections.length === 0} htmlType="submit" loading={link.isPending} theme="solid">保存关联</Button></div>
         </Form>
@@ -344,12 +344,12 @@ export function CodeReviewSurface({ issueId, projectId, readOnly = false }: { is
       </div>
     </header>
     {readOnly ? <Banner bordered description="项目已归档或当前只读。可以查看已有记录，但不会读取代码平台，也不能记录结论。" fullMode={false} title="只读" type="warning" /> : null}
-    {!data.canManage ? <Banner bordered description="只有项目负责人可以关联或移除 PR/MR；查看 PR 的内容还需要在代码连接的读者名单里。" fullMode={false} title="不能关联 PR/MR" type="info" /> : null}
+    {!data.canManage ? <Banner bordered description="只有项目管理员可以关联或移除 PR/MR；查看 PR 的内容还需要在代码连接的读者名单里。" fullMode={false} title="不能关联 PR/MR" type="info" /> : null}
     {hasActiveCodeLinks && !data.canReview ? <Banner bordered description="只有这个工作项指定的技术评审人（且在代码连接的读者名单里）可以记录技术评审结论。" fullMode={false} title="不能记录技术评审" type="info" /> : null}
     {hasActiveCodeLinks ? data.contentHash ? null : <Banner bordered description="刷新失败、还没读取或无权查看时，不能记录技术评审结论，工作项也过不了代码这一关。" fullMode={false} title="还没有可评审的代码信息" type="warning" /> : <Banner bordered description="这个工作项还没有关联 PR，技术评审不适用，评审和验收按原流程进行。但如果项目在流程里设置了 PR 交付物，没有合并的 PR 就无法满足，详见“交付物”页签。" fullMode={false} title="未关联 PR" type="info" />}
     {hasActiveCodeLinks ? data.blockers.length ? <Banner bordered description={<ul className="code-review__blockers">{data.blockers.map(blocker => <li key={blocker}>{codeReviewBlockerText(blocker)}</li>)}</ul>} fullMode={false} title="代码这一关还差" type="danger" /> : <Banner bordered description={data.acceptanceRecorded ? "技术评审和业务验收都已记录，可在下方查看当时的代码。" : "代码这一关已经通过；业务验收仍需验收人点“验收完成”。"} fullMode={false} title="代码检查通过" type="success" /> : null}
     <section aria-label="关联的 PR/MR" className="code-review__links">
-      {data.links.length ? data.links.map(link => <LinkEvidence canManage={data.canManage && !disabled} key={link.id} link={link} onRemove={openRemove} />) : <div className="code-review__empty"><IconLink /><p>尚未关联 PR/MR。项目负责人关联后，这里会显示它的合并、检查和评审情况，技术评审也随之适用。PR 交付物是否满足见“交付物”页签。</p></div>}
+      {data.links.length ? data.links.map(link => <LinkEvidence canManage={data.canManage && !disabled} key={link.id} link={link} onRemove={openRemove} />) : <div className="code-review__empty"><IconLink /><p>尚未关联 PR/MR。项目管理员关联后，这里会显示它的合并、检查和评审情况，技术评审也随之适用。PR 交付物是否满足见“交付物”页签。</p></div>}
     </section>
     {data.commits.length || data.restrictedCommits ? <section aria-labelledby="code-review-commits-heading" className="code-review__commits">
       <header><h3 id="code-review-commits-heading">提到此工作项的提交</h3><p>推送到仓库、提交信息中写有工作项编号的提交，仅作参考，不影响代码这一关。PR 的合并提交不重复列出。</p></header>

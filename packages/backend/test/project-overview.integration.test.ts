@@ -191,7 +191,7 @@ describe('项目概览', () => {
     // A member sees the same shared numbers; decision items and overload stay with the manager.
     const memberView = await work.projectOverview(f.member, f.projectId);
     expect(memberView).toMatchObject({ viewer: { manager: false }, decisions: null, capacity: null, stages: view.stages, wip: view.wip, flow: { throughput: view.flow.throughput } });
-    expect(memberView.restrictions).toContain('待处理事项和人员负载只对项目负责人显示。');
+    expect(memberView.restrictions).toContain('待处理事项和人员负载只对项目管理员显示。');
     await expect(work.projectOverview(f.outsider, f.projectId)).rejects.toMatchObject({ status: 403 });
   });
 

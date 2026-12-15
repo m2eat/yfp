@@ -61,7 +61,7 @@ export const orgSetupMemberSchema = z.object({
   responsibleModules: text(1000).optional(),
   acceptingWork: z.boolean().optional(),
   includeDescendants: z.boolean().optional(),
-}).strict().refine(member => member.role === 'manager' || member.includeDescendants !== true, '只有项目负责人可以获得子项目管理范围');
+}).strict().refine(member => member.role === 'manager' || member.includeDescendants !== true, '只有项目管理员可以获得子项目管理范围');
 
 export const orgSetupLabelSchema = z.object({
   name: name(30),

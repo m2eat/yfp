@@ -706,7 +706,7 @@ class WorkManagementCheckingContribution implements ManagementWorkCheckingContri
           title: `计划任务没有负责人：${issue.title}`,
           explanation: issue.workflow.preset === 'strict'
             ? '请先比较真实容量和依赖，再创建待审批安排提案。'
-            : '请由项目负责人使用明确分派命令选择负责人，再由实际负责人确认。',
+            : '请由项目管理员使用明确分派命令选择负责人，再由实际负责人确认。',
           objectType: 'issue', objectId: issue.id, objectVersion: issue.version, ownerId: null,
           nextCheckAt: tomorrow, actionUrls, evidence,
         });
@@ -732,7 +732,7 @@ class WorkManagementCheckingContribution implements ManagementWorkCheckingContri
           title: issue.handlerId ? `移交后长时间未处理：${issue.title}` : `长时间无人认领：${issue.title}`,
           explanation: issue.handlerId
             ? `已在「${issue.statusName}」等待${role}处理 ${waiting} 个工作日。请确认对方是否已收到，或改派处理人。`
-            : `已在「${issue.statusName}」等待${role}认领 ${waiting} 个工作日。请指定处理人，或提醒有对应职责的成员认领。`,
+            : `已在「${issue.statusName}」等待${role}认领 ${waiting} 个工作日。请指定处理人，或提醒可担任该角色的成员认领。`,
           objectType: 'issue', objectId: issue.id, objectVersion: issue.version, ownerId: issue.handlerId,
           nextCheckAt: tomorrow, actionUrls, evidence,
         });
@@ -933,7 +933,7 @@ class WorkManagementCheckingContribution implements ManagementWorkCheckingContri
     const issue = await this.work.getIssue(actor, input.issueId);
     if (issue.projectId !== projectId) throw new DomainError(404, 'ISSUE_NOT_FOUND', '任务不存在或不属于当前项目');
     if (issue.workflow.preset !== 'strict') {
-      throw new DomainError(409, 'SIMPLE_ARRANGEMENT_NOT_SUPPORTED', '简洁协作不比较容量或创建工时安排提案；请由项目负责人明确分派。');
+      throw new DomainError(409, 'SIMPLE_ARRANGEMENT_NOT_SUPPORTED', '简洁协作不比较容量或创建工时安排提案；请由项目管理员明确分派。');
     }
     const requestedHours = input.hours ?? issue.estimateHours;
     const dependencies = await this.work.listDependencies(actor, issue.id);

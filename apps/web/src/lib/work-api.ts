@@ -23,6 +23,9 @@ import type {
   ProjectLabelLibraryView,
   ProjectLabelMergeInput,
   ProjectLabelSettingsInput,
+  ProjectHandlerScopeInput,
+  ProjectHandlerScopeView,
+  MemberDutiesAddInput,
   ProjectLabelUpdateInput,
   ProjectLabelVersionInput,
   IssueSeverity,
@@ -369,6 +372,11 @@ export const workApi = {
     request<ProjectLabelLibraryView>(`/projects/${projectId}/label-library/${labelId}/merge`, { method: "POST", csrfToken, body: input }),
   updateLabelSettings: (projectId: string, input: ProjectLabelSettingsInput, csrfToken: string) =>
     request<ProjectLabelLibraryView>(`/projects/${projectId}/label-library/settings`, { method: "PUT", csrfToken, body: input }),
+  handlerScope: (projectId: string) => request<ProjectHandlerScopeView>(`/projects/${projectId}/handler-scope`),
+  updateHandlerScope: (projectId: string, input: ProjectHandlerScopeInput, csrfToken: string) =>
+    request<ProjectHandlerScopeView>(`/projects/${projectId}/handler-scope`, { method: "PUT", csrfToken, body: input }),
+  addMemberDuties: (projectId: string, input: MemberDutiesAddInput, csrfToken: string) =>
+    request<Duty[]>(`/projects/${projectId}/member-duties`, { method: "POST", csrfToken, body: input }),
   milestones: (projectId: string) => request<MilestoneView[]>(`/projects/${projectId}/milestones`),
   createMilestone: (projectId: string, input: MilestoneInput, csrfToken: string) =>
     request<MilestoneView>(`/projects/${projectId}/milestones`, { method: "POST", csrfToken, body: input }),

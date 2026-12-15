@@ -33,3 +33,31 @@ describe('membership queries', () => {
     expect(offenders).toEqual([]);
   });
 });
+
+/**
+ * Whether someone may hold a work-item role depends on the project's handler scope: an open project lets any current
+ * member hold it, so a duty filter written in SQL must also look at `handler_scope` (directly or through a helper).
+ */
+const DUTY_FILTER = /= any\(\$\{memberships\.duties\}\)/g;
+const SCOPE_AWARE = /handler_scope|handlerScope|dutyHolderExists/;
+
+/** The function around a match: from the last line starting a top-level or class member declaration to the next. */
+function functionAt(source: string, index: number): string {
+  const starts = [...source.slice(0, index).matchAll(/\n(?: {2})?(?:export )?(?:async |private |function |const )[^\n]*/g)];
+  const start = starts.at(-1)?.index ?? 0;
+  const next = source.slice(index).search(/\n(?: {2})?(?:export )?(?:async |private |function |const )/);
+  return source.slice(start, next === -1 ? undefined : index + next);
+}
+
+describe('duty filters', () => {
+  it('always consider the project handler scope', () => {
+    const offenders: string[] = [];
+    for (const file of readdirSync(SRC).filter(name => name.endsWith('.ts'))) {
+      const source = readFileSync(join(SRC, file), 'utf8');
+      for (const match of source.matchAll(DUTY_FILTER)) {
+        if (!SCOPE_AWARE.test(functionAt(source, match.index))) offenders.push(`${file}:${source.slice(0, match.index).split('\n').length}`);
+      }
+    }
+    expect(offenders).toEqual([]);
+  });
+});

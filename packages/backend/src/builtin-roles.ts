@@ -1,6 +1,6 @@
 import {
   accessCapabilitySchema,
-  agentChannelSchema,
+  agentPolicyTierSettings,
   agentScopeKindSchema,
   type AccessCapability,
   type AccessRoleSource,
@@ -34,15 +34,14 @@ export const EVERYONE_ROLE = 'identity.everyone';
 
 const BUSINESS_ACTIONS = ['query', 'single', 'write', 'reference', 'history'] as const;
 
-/** People who manage get the full Agent. */
+/** People who manage get the full Agent preset in every scope, without quotas. */
 const managing: AgentPolicySettings = {
-  enabled: true, modelIds: [], dailyRuns: null, monthlyRuns: null, dailyCostUsd: null, monthlyCostUsd: null,
-  scopes: [...agentScopeKindSchema.options], toolDomains: [], maxRisk: 'confirm', channels: [...agentChannelSchema.options], allowAutomation: true,
+  ...agentPolicyTierSettings.full, dailyRuns: null, monthlyRuns: null, dailyCostUsd: null, monthlyCostUsd: null, scopes: [...agentScopeKindSchema.options],
 };
 
-/** Everyone else gets the self-service Agent with run and cost quotas, so a new organization's spend has a ceiling. */
+/** Everyone else gets the basic preset with run and cost quotas, so a new organization's spend has a ceiling. */
 const selfService: AgentPolicySettings = {
-  ...managing, maxRisk: 'direct', allowAutomation: false, dailyRuns: 50, dailyCostUsd: 2, monthlyCostUsd: 20, scopes: ['personal'],
+  ...agentPolicyTierSettings.basic, dailyRuns: 50, monthlyRuns: null, dailyCostUsd: 2, monthlyCostUsd: 20, scopes: ['personal'],
 };
 
 /** In display order. */
@@ -64,7 +63,7 @@ export const builtinRoles: readonly BuiltinRole[] = [
     capabilities: ['automation.create'], editable: true, agentPolicy: managing,
   },
   {
-    key: 'work.project-manager', name: '项目负责人', source: 'grant',
+    key: 'work.project-manager', name: '项目管理员', source: 'grant',
     description: '在明确获授的项目范围内管理成员和项目工作；获授子项目范围时同样管理子项目。',
     grant: { owner: 'work', resourceType: 'work.project', actions: BUSINESS_ACTIONS },
     capabilities: ['automation.create', 'data.export', 'code.repository.connect'], editable: true, agentPolicy: managing,

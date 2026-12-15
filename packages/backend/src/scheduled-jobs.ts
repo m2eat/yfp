@@ -36,7 +36,7 @@ const catalog: Catalog[] = [
   { key: 'report-reminder', name: '报告提醒与催交', group: 'business', cadence: '每分钟检查', configureAt: { label: '在工作报告的团队设置中配置', href: '/reports' },
     description: '按各团队的报告策略，在截止前提醒、逾期后催交。' },
   { key: 'agent-management', name: '项目风险扫描', group: 'business', cadence: '每分钟检查到期项目', configureAt: { label: '在项目管理的 Agent 管理中配置', href: '/projects' },
-    description: '按项目的管理策略，定期检查逾期、阻塞、无人负责等风险并提醒项目负责人。' },
+    description: '按项目的管理策略，定期检查逾期、阻塞、无人负责等风险并提醒项目管理员。' },
   { key: 'automations', name: '自动化调度', group: 'business', cadence: '每分钟', configureAt: { label: '查看全部自动化', href: '/admin?tab=automations' },
     description: '运行成员创建的、到点的定时自动化。' },
   { key: 'automation-due', name: '工作项时间提醒', group: 'business', cadence: '每小时', configureAt: { label: '查看全部自动化', href: '/admin?tab=automations' },

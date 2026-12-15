@@ -193,7 +193,7 @@ function createWorkAuthorizationOwner(get: BackendServiceResolver): Authorizatio
     async query(actor, scope) {
       const managed = await get('work').listManagedProjects(actor);
       if (!managed.some(project => project.id === scope.resourceId)) {
-        throw new DomainError(403, 'WORK_PROJECT_QUERY_DENIED', '只有项目负责人可以查询项目管理范围');
+        throw new DomainError(403, 'WORK_PROJECT_QUERY_DENIED', '只有项目管理员可以查询项目管理范围');
       }
     },
     async single(actor, scope) {

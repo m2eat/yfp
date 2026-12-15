@@ -316,7 +316,7 @@ export function ProjectMilestonesPanel({ project, canManage }: { project: Projec
       {canManage ? <MilestoneDialog project={project} /> : null}
     </div>
     {milestones.data.length === 0
-      ? <EmptyPanel description={canManage ? "添加里程碑后，可在工作项中选择所属里程碑。" : "项目负责人尚未设置里程碑。"} title="还没有里程碑" />
+      ? <EmptyPanel description={canManage ? "添加里程碑后，可在工作项中选择所属里程碑。" : "项目管理员尚未设置里程碑。"} title="还没有里程碑" />
       : <>
         <MilestoneSummary milestones={milestones.data} today={today} />
         <MilestoneRoadmap milestones={milestones.data} today={today} />

@@ -189,7 +189,7 @@ function RepositoryAssignmentDialog({ instance, settings }: { instance: CodePlat
     <Button icon={<IconBranch />} onClick={() => { setPage(1); setOpen(true); }} size="small" theme="borderless">仓库与项目{assignedCount > 0 ? ` · ${assignedCount}` : ""}</Button>
     <Modal bodyStyle={modalBodyStyle} centered footer={null} onCancel={() => setOpen(false)} title={`仓库与项目：${instance.name}`} visible={open} width="min(880px, calc(100vw - 32px))">
       <div className="grid gap-3">
-        <p className="text-sm text-muted-foreground">把仓库分配给项目后，该项目管理员可直接用组织令牌连接它。角色具有「连接组织仓库」能力的项目管理员（默认项目负责人，在「访问授权」中调整）也可以自己选择仓库连接，连接时自动记为分配，并显示在这里；其余情况下，未分配的仓库只能由项目提供自己的令牌连接。可查看代码评审的成员、目标分支和检查要求仍由项目管理员在项目「集成」中设置。</p>
+        <p className="text-sm text-muted-foreground">把仓库分配给项目后，该项目管理员可直接用组织令牌连接它。角色具有「连接组织仓库」能力的项目管理员（默认项目管理员，在「访问授权」中调整）也可以自己选择仓库连接，连接时自动记为分配，并显示在这里；其余情况下，未分配的仓库只能由项目提供自己的令牌连接。可查看代码评审的成员、目标分支和检查要求仍由项目管理员在项目「集成」中设置。</p>
         {!instance.credentialConfigured ? <Banner bordered closeIcon={null} description="该实例还没有组织令牌，无法读取仓库列表。可先在「编辑」中填写令牌；已分配的仓库仍列在下方。" fullMode={false} type="warning" /> : null}
         {instance.credentialConfigured && !instance.shareCredential ? <Banner bordered closeIcon={null} description="该实例尚未开启「允许项目使用组织令牌」，分配会先保存，开启共享后才生效。" fullMode={false} type="info" /> : null}
         <form className="flex gap-2" onSubmit={(event) => { event.preventDefault(); setSearch(draft.trim()); setPage(1); }}>

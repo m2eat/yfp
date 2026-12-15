@@ -11,9 +11,9 @@
 
 .access-roles__row {
   display: grid;
-  grid-template-columns: minmax(220px, 1.6fr) 72px repeat(5, minmax(92px, 1fr)) 40px;
+  grid-template-columns: minmax(220px, 1.6fr) 72px minmax(150px, 1fr) repeat(6, minmax(84px, 1fr)) 40px;
   align-items: center;
-  min-width: 860px;
+  min-width: 1060px;
   padding: 10px 12px;
   gap: 8px;
 }
@@ -123,3 +123,6 @@
   color: var(--semi-color-text-2);
 }
 .access-holders__pagination { display: flex; justify-content: center; margin-top: 8px; }
+
+.access-roles__agent { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.agent-policy__compact { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; white-space: nowrap; }

@@ -79,7 +79,7 @@ export function ManagementPolicyAdmin() {
   if (policies.isPending) return <LoadingPanel rows={3} />;
   if (policies.isError) return <ErrorPanel error={policies.error} onRetry={() => policies.refetch()} title="无法加载项目管理检查" />;
   return <div className="grid gap-3">
-    <p className="text-sm text-muted-foreground">项目负责人在 Agent 工作台的项目「管理」页签中开启，按设定间隔扫描逾期、阻塞、未分派等风险；授权后还会用模型分析，费用计入负责人本人。</p>
+    <p className="text-sm text-muted-foreground">项目管理员在 Agent 工作台的项目「管理」页签中开启，按设定间隔扫描逾期、阻塞、未分派等风险；授权后还会用模型分析，费用计入负责人本人。</p>
     <div className="flex flex-wrap gap-2">
       <Select onChange={(value) => setStatus(value as typeof status)} optionList={[{ value: "all", label: "全部" }, { value: "enabled", label: "开启" }, { value: "off", label: "已关闭" }]} style={{ width: 120 }} value={status} />
       <Input onChange={setKeyword} placeholder="项目或负责人" showClear style={{ width: 220, maxWidth: "100%" }} value={keyword} />

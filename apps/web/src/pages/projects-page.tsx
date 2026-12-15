@@ -338,7 +338,7 @@ function ProjectEditDialog({ project, triggerLabel = "编辑项目" }: { project
         width={compactModalWidth}
       >
         <div className="flex flex-col gap-5">
-          <p className="text-sm text-muted-foreground">{pendingArchiveStateChange.archived === "archived" ? "归档后，新的工作项、成员、职责和集成写入将保持关闭；服务端仍会检查未完成工作项、待审批提案和运行中的后台作业。" : "恢复项目只会解除该项目自身的只读状态，不会自动恢复成员资格、安排或任何未提交的编辑。"}</p>
+          <p className="text-sm text-muted-foreground">{pendingArchiveStateChange.archived === "archived" ? "归档后，新的工作项、成员、可担任角色和集成写入将保持关闭；服务端仍会检查未完成工作项、待审批提案和运行中的后台作业。" : "恢复项目只会解除该项目自身的只读状态，不会自动恢复成员资格、安排或任何未提交的编辑。"}</p>
           <div className="flex justify-end gap-2">
             <Button disabled={updateProject.isPending} onClick={() => setPendingArchiveStateChange(null)} theme="borderless">取消</Button>
             <Button disabled={updateProject.isPending} loading={updateProject.isPending} onClick={() => submit(pendingArchiveStateChange, true)} type={pendingArchiveStateChange.archived === "archived" ? "danger" : "primary"}>确认{pendingArchiveStateChange.archived === "archived" ? "归档" : "恢复"}</Button>
@@ -427,7 +427,7 @@ function InviteMemberDialog({ project }: { project: ProjectRecordView }) {
   );
 }
 
-const SELF_GRANT_DENIED_HINT = "组织管理员不能给自己授予项目权限，请由其他组织管理员或该项目负责人操作。";
+const SELF_GRANT_DENIED_HINT = "组织管理员不能给自己授予项目权限，请由其他组织管理员或该项目管理员操作。";
 
 /**
  * How an organization admin who does not manage this project may change their own access to it: not at all while
@@ -707,11 +707,11 @@ function ProjectMembers({ project }: { project: ProjectRecordView }) {
       <div className="project-manage-section__header">
         <div className="project-manage-section__copy">
           <h2 id="project-members-heading">项目成员</h2>
-          <p>{project.archived ? "归档项目保留成员资料，不能再调整成员资格。" : "职位、技能和职责与专长来自成员的全局资料；当前项目的接单范围请在“职责”中维护。"}</p>
+          <p>{project.archived ? "归档项目保留成员资料，不能再调整成员资格。" : "职位、技能和职责与专长来自成员的全局资料；当前项目可担任的角色请在“可担任角色”中维护。"}</p>
         </div>
         <div className="project-manage-section__actions">
           <Link className="project-manage-section__link" to="/settings">我的全局资料</Link>
-          {(session.isAdmin || project.role === "manager") ? <Link className="project-manage-section__link" to={`/projects/${encodeURIComponent(project.id)}/manage?tab=duties`}>职责、范围与有效期</Link> : null}
+          {(session.isAdmin || project.role === "manager") ? <Link className="project-manage-section__link" to={`/projects/${encodeURIComponent(project.id)}/manage?tab=duties`}>可担任角色、范围与有效期</Link> : null}
           {canManage ? session.isAdmin ? <AddDirectoryMemberDialog project={project} members={membersQuery.data} /> : <InviteMemberDialog project={project} /> : null}
         </div>
       </div>
@@ -986,15 +986,15 @@ function ProjectDutyDialog({ member, project, onSaved }: { member: ProjectMember
         await refreshSession();
         setOpen(false);
         onSaved();
-        Toast.success(`${member.name} 的项目职责已保存`);
+        Toast.success(`${member.name} 的可担任角色已保存`);
       },
-      onError: reason => setError(errorMessage(reason, "无法保存项目职责")),
+      onError: reason => setError(errorMessage(reason, "无法保存可担任角色")),
     });
   }
 
   return (
     <>
-      <Button disabled={project.archived} onClick={() => { setError(null); setOpen(true); }} size="small" theme="outline">编辑职责</Button>
+      <Button disabled={project.archived} onClick={() => { setError(null); setOpen(true); }} size="small" theme="outline">编辑可担任角色</Button>
       <Modal
         bodyStyle={modalBodyStyle}
         centered
@@ -1002,7 +1002,7 @@ function ProjectDutyDialog({ member, project, onSaved }: { member: ProjectMember
         footer={null}
         maskClosable={!save.isPending}
         onCancel={() => { if (!save.isPending) setOpen(false); }}
-        title={`编辑 ${member.name} 的项目职责`}
+        title={`编辑 ${member.name} 的可担任角色`}
         visible={open}
         width={wideModalWidth}
       >
@@ -1038,12 +1038,12 @@ function ProjectDutyDialog({ member, project, onSaved }: { member: ProjectMember
               />
             </div>
           </Form.Section>
-          <Form.Section text="职责与协作范围">
+          <Form.Section text="可担任角色与协作范围">
             <div className="project-dialog__form-stack">
               <Form.Select
-                extraText="职责用于当前项目的派单和审核资格。"
+                extraText="用于推荐人选和待认领提醒；项目按可担任角色限定时，也决定能否担任对应角色。"
                 field="duties"
-                label="职责"
+                label="可担任"
                 maxTagCount={6}
                 multiple
                 optionList={duties.map(duty => ({ label: dutyLabels[duty], value: duty }))}
@@ -1073,10 +1073,10 @@ function ProjectDutyDialog({ member, project, onSaved }: { member: ProjectMember
               />
             </div>
           </Form.Section>
-          {error ? <Banner bordered description={error} fullMode={false} title="无法保存职责" type="danger" /> : null}
+          {error ? <Banner bordered description={error} fullMode={false} title="无法保存可担任角色" type="danger" /> : null}
           <div className="project-dialog__actions">
             <Button disabled={save.isPending} onClick={() => setOpen(false)} theme="borderless">取消</Button>
-            <Button disabled={save.isPending} htmlType="submit" loading={save.isPending} type="primary">保存职责</Button>
+            <Button disabled={save.isPending} htmlType="submit" loading={save.isPending} type="primary">保存</Button>
           </div>
         </Form>
       </Modal>
@@ -1089,17 +1089,17 @@ function ProjectDutiesPanel({ project }: { project: ProjectRecordView }) {
   const duties = useQuery({ queryKey: ["project-member-duties", project.id], queryFn: () => workApi.projectMembers(project.id) });
   const canManage = (session.isAdmin || project.role === "manager") && !project.archived;
   if (duties.isPending) return <LoadingPanel rows={4} />;
-  if (duties.isError) return <ErrorPanel error={duties.error} onRetry={() => duties.refetch()} title="无法加载项目职责" />;
+  if (duties.isError) return <ErrorPanel error={duties.error} onRetry={() => duties.refetch()} title="无法加载可担任角色" />;
 
   return (
     <section aria-labelledby="project-duties-heading" className="project-manage-section project-duties">
       <div className="project-manage-section__header">
         <div className="project-manage-section__copy">
-          <h2 id="project-duties-heading">成员职责</h2>
-          <p>全局能力资料用于了解成员专长；以下设置决定其在当前项目的职责、协作范围和接单状态。</p>
+          <h2 id="project-duties-heading">成员可担任角色</h2>
+          <p>全局能力资料用于了解成员专长；以下设置决定其在当前项目可担任的角色、协作范围和接单状态。</p>
         </div>
       </div>
-      <p className="project-manage-section__note">负责范围仅作协作说明，不会替代职责、接单状态或有效期的资格校验。</p>
+      <p className="project-manage-section__note">负责范围仅作协作说明，不会替代可担任角色、接单状态或有效期的资格校验。</p>
       <div className="project-duty-list">
         {duties.data.map(member => (
           <article className="project-duty-row" key={member.id}>
@@ -1125,8 +1125,8 @@ function ProjectDutiesPanel({ project }: { project: ProjectRecordView }) {
                   <dd><Tag color={member.role === "manager" ? "green" : "grey"} size="small" type={member.role === "manager" ? "light" : "ghost"}>{member.role === "manager" ? "项目管理员" : "项目成员"}</Tag>{member.role === "manager" ? <Tag color={member.includeDescendants ? "blue" : "grey"} size="small" type="ghost">{member.includeDescendants ? "包含子项目" : "仅当前项目"}</Tag> : null}</dd>
                 </div>
                 <div>
-                  <dt>项目职责</dt>
-                  <dd>{member.duties.length ? member.duties.map(duty => <Tag color="blue" key={duty} size="small" type="ghost">{dutyLabels[duty]}</Tag>) : <span>未指定职责</span>}</dd>
+                  <dt>可担任</dt>
+                  <dd>{member.duties.length ? member.duties.map(duty => <Tag color="blue" key={duty} size="small" type="ghost">{dutyLabels[duty]}</Tag>) : <span>未设置</span>}</dd>
                 </div>
                 <div><dt>负责范围</dt><dd>{member.responsibleModules || "未指定"}</dd></div>
                 <div><dt>成员有效至</dt><dd>{member.validUntil ?? "未设置"}</dd></div>
@@ -1428,7 +1428,7 @@ export function ProjectManagePage() {
         <Link className="project-page__action-link" to={`/projects/${encodeURIComponent(project.id)}`}>子项目</Link>
         {canUseBusiness ? <Link className="project-page__action-link" to={projectHref("/tasks", project.id)}>本项目工作项</Link> : null}
       </div>}
-      description="在这里维护项目资料、成员和协作职责。"
+      description="在这里维护项目资料、成员和可担任的角色。"
       title={`${project.name} · 项目管理`}
     />
     {project.archived ? <Banner bordered closeIcon={null} description="项目已归档，业务写入已关闭。恢复仍需通过保留的项目设置命令完成。" fullMode={false} title="项目已归档" type="warning" /> : null}
@@ -1476,8 +1476,8 @@ export function ProjectManagePage() {
         <Tabs.TabPane itemKey="members" tab="成员">
           {activeTab === "members" ? canViewMemberSettings ? <ProjectMembers project={project} /> : <EmptyPanel description="成员资格是项目业务权限的一部分，不能由层级元数据资格替代。" title="没有成员访问权限" /> : null}
         </Tabs.TabPane>
-        <Tabs.TabPane itemKey="duties" tab="职责">
-          {activeTab === "duties" ? canViewMemberSettings ? <ProjectDutiesPanel project={project} /> : <EmptyPanel description="项目职责、接单意愿和后代范围只向拥有当前项目成员资格的人显示。" title="没有职责访问权限" /> : null}
+        <Tabs.TabPane itemKey="duties" tab="可担任角色">
+          {activeTab === "duties" ? canViewMemberSettings ? <ProjectDutiesPanel project={project} /> : <EmptyPanel description="可担任角色、接单意愿和后代范围只向拥有当前项目成员资格的人显示。" title="没有访问权限" /> : null}
         </Tabs.TabPane>
         {canUseBusiness ? <Tabs.TabPane itemKey="workflow" tab="流程">
           {activeTab === "workflow" ? <ProjectWorkflowPanel project={project} /> : null}

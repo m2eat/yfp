@@ -43,7 +43,7 @@ function ModuleDialog({ project, module }: { project: ProjectRecordView; module?
   });
   const active = (members.data ?? []).filter((member) => member.active);
   const ownerOptions = [{ label: "未设置", value: NONE }, ...active.map((member) => ({ label: member.name, value: member.id }))];
-  const reviewerOptions = [{ label: "未设置", value: NONE }, ...active.filter((member) => member.duties.includes("reviewer")).map((member) => ({ label: member.name, value: member.id }))];
+  const reviewerOptions = [{ label: "未设置", value: NONE }, ...active.filter((member) => project.handlerScope === "open" || member.duties.includes("reviewer")).map((member) => ({ label: member.name, value: member.id }))];
   return <>
     {module
       ? <Button aria-label={`编辑 ${module.name}`} icon={<IconEditStroked />} onClick={() => { setFormError(null); setOpen(true); }} size="small" theme="borderless" type="tertiary" />
@@ -70,7 +70,7 @@ function ModuleDialog({ project, module }: { project: ProjectRecordView; module?
           <Form.TextArea field="description" label="说明" maxLength={500} rows={2} />
           <div className="grid gap-4 sm:grid-cols-2">
             <Form.Select field="ownerId" filter label="模块负责人" loading={members.isPending} optionList={ownerOptions} />
-            <Form.Select extraText="需在“职责”中具备评审职责。" field="reviewerId" filter label="默认评审人" loading={members.isPending} optionList={reviewerOptions} />
+            <Form.Select extraText={project.handlerScope === "open" ? "可选择项目的任意成员。" : "需设为可担任评审。"} field="reviewerId" filter label="默认评审人" loading={members.isPending} optionList={reviewerOptions} />
           </div>
           <Form.TextArea extraText="每行一个仓库路径前缀，如 services/payment/；后续代码平台集成据此归属 PR。" field="repoPaths" label="关联代码路径" rows={3} />
           {module ? <Form.Switch extraText="停用后不能再选给新的工作项，已关联的工作项保留。" field="archived" label="停用" /> : null}
@@ -114,7 +114,7 @@ export function ProjectModulesPanel({ project, canManage }: { project: ProjectRe
       {canManage ? <ModuleDialog project={project} /> : null}
     </div>
     {modules.data.length === 0
-      ? <EmptyPanel description={canManage ? "添加模块后，新建工作项时可以选择模块，并自动带出默认评审人。" : "项目负责人尚未划分模块。"} title="还没有模块" />
+      ? <EmptyPanel description={canManage ? "添加模块后，新建工作项时可以选择模块，并自动带出默认评审人。" : "项目管理员尚未划分模块。"} title="还没有模块" />
       : <Table columns={columns} dataSource={modules.data} pagination={false} rowKey="id" scroll={{ x: 720 }} />}
   </section>;
 }

@@ -633,6 +633,26 @@ describe('真实隔离数据库中的管理闭环', () => {
     expect(positions.map(entry => entry.action)).toEqual(['position.created']);
   });
 
+  it('审计记录按游标逐页读取，与一次读取的结果一致且不重不漏', async () => {
+    const f = await fixture();
+    const audit = createBackend(runtime).get('auditSearch');
+    for (const name of ['甲', '乙', '丙']) await administration.createPosition(f.admin, { name: `岗位${name}`, description: '', defaultDuties: [], skills: [], sortOrder: 0 });
+    for (const name of ['一', '二']) await work.createModule(f.manager, f.projectId, { name: `模块${name}` });
+    const all = await audit.search(f.admin, { limit: 200 });
+    expect(all.length).toBeGreaterThanOrEqual(5);
+    const paged: string[] = [];
+    let cursor: { beforeAt: string; beforeId: string } | undefined;
+    for (let guard = 0; guard < 100; guard += 1) {
+      const page = await audit.search(f.admin, { limit: 2, ...cursor });
+      paged.push(...page.map(entry => entry.id));
+      if (page.length < 2) break;
+      const last = page.at(-1)!;
+      cursor = { beforeAt: last.at, beforeId: last.id };
+    }
+    expect(paged).toEqual(all.map(entry => entry.id));
+    await expect(audit.search(f.admin, { beforeAt: all[0]!.at })).rejects.toThrow();
+  });
+
   it('项目负责人不能委派更广的后代范围或超过自己有效期的授权', async () => {
     const f = await fixture();
     const expiry = new Date(Date.now() + 3600000).toISOString();

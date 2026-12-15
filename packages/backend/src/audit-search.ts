@@ -1,6 +1,6 @@
 import type { Actor } from '@yfp/contracts';
 import { auditEvents, commandActivities, people, type Runtime } from '@yfp/database';
-import { and, desc, eq, gte, ilike, inArray, lte, or } from 'drizzle-orm';
+import { and, desc, eq, gte, ilike, inArray, lt, lte, or, type AnyColumn } from 'drizzle-orm';
 import { z } from 'zod';
 import type { AccessService } from './access.js';
 import { DomainError } from './errors.js';
@@ -11,7 +11,10 @@ export const auditQuerySchema = z.object({
   from: z.iso.datetime().optional(),
   to: z.iso.datetime().optional(),
   limit: z.coerce.number().int().min(1).max(200).default(50),
-}).strict();
+  /** Keyset cursor: the `at` and `id` of the last entry already shown; the page continues with strictly older ones. */
+  beforeAt: z.string().trim().regex(/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(\.\d{1,6})?(Z|[+-]\d{2}(:?\d{2})?)$/).optional(),
+  beforeId: z.uuid().optional(),
+}).strict().refine(query => (query.beforeAt === undefined) === (query.beforeId === undefined), '翻页游标需要同时提供 beforeAt 与 beforeId');
 export type AuditQuery = z.input<typeof auditQuerySchema>;
 
 export type AuditEntryView = {
@@ -19,6 +22,32 @@ export type AuditEntryView = {
   source: 'audit' | 'command'; action: string; summary: string;
   via: 'ui' | 'agent' | 'automation' | 'mcp' | null; client: string | null; runId: string | null; entityId: string | null; details: Record<string, unknown>;
 };
+
+/** Rows strictly after the cursor in newest-first order: older, or as old with a smaller id. */
+function olderThan(createdAt: AnyColumn, id: AnyColumn, beforeAt: string | undefined, beforeId: string | undefined) {
+  if (!beforeAt || !beforeId) return undefined;
+  return or(lt(createdAt, beforeAt), and(eq(createdAt, beforeAt), lt(id, beforeId)));
+}
+
+/**
+ * A sortable key for a stored instant with its full microsecond precision, which `Date` would drop: rows from the two
+ * logs must merge in exactly the order the database compares them, or the keyset cursor could skip one.
+ */
+function instantKey(at: string): string {
+  const match = /^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})(?:\.(\d{1,6}))?(Z|[+-]\d{2}(?::?\d{2})?)?$/.exec(at);
+  if (!match) return String(Date.parse(at)).padStart(16, '0') + '000000';
+  const [, day, time, fraction = '', zone = 'Z'] = match;
+  const offset = zone === 'Z' ? 'Z' : zone.length === 3 ? `${zone}:00` : zone.includes(':') ? zone : `${zone.slice(0, 3)}:${zone.slice(3)}`;
+  const seconds = Date.parse(`${day}T${time}${offset}`);
+  return String(seconds).padStart(16, '0') + fraction.padEnd(6, '0');
+}
+
+/** Newest first, ties broken by id so a page boundary never splits or repeats entries made at the same instant. */
+function newestFirst(left: { at: string; id: string }, right: { at: string; id: string }): number {
+  const a = instantKey(left.at), b = instantKey(right.at);
+  if (a !== b) return a < b ? 1 : -1;
+  return left.id < right.id ? 1 : left.id > right.id ? -1 : 0;
+}
 
 /**
  * Searches who did what across the audit log and the command activity log (which records Agent actions with their
@@ -39,14 +68,16 @@ export class AuditSearchService {
         query.from ? gte(auditEvents.createdAt, query.from) : undefined,
         query.to ? lte(auditEvents.createdAt, query.to) : undefined,
         pattern ? ilike(auditEvents.action, pattern) : undefined,
-      )).orderBy(desc(auditEvents.createdAt)).limit(query.limit),
+        olderThan(auditEvents.createdAt, auditEvents.id, query.beforeAt, query.beforeId),
+      )).orderBy(desc(auditEvents.createdAt), desc(auditEvents.id)).limit(query.limit),
       db.select().from(commandActivities).where(and(
         eq(commandActivities.tenantId, actor.tenantId),
         query.personId ? eq(commandActivities.actorId, query.personId) : undefined,
         query.from ? gte(commandActivities.createdAt, query.from) : undefined,
         query.to ? lte(commandActivities.createdAt, query.to) : undefined,
         pattern ? or(ilike(commandActivities.command, pattern), ilike(commandActivities.summary, pattern)) : undefined,
-      )).orderBy(desc(commandActivities.createdAt)).limit(query.limit),
+        olderThan(commandActivities.createdAt, commandActivities.id, query.beforeAt, query.beforeId),
+      )).orderBy(desc(commandActivities.createdAt), desc(commandActivities.id)).limit(query.limit),
     ]);
     const actorIds = [...new Set([...audits.map(row => row.actorId), ...commands.map(row => row.actorId)])];
     const names = new Map(actorIds.length === 0 ? [] : (await db.select({ id: people.id, name: people.name }).from(people)
@@ -62,6 +93,6 @@ export class AuditSearchService {
         via: row.via, client: row.clientName, runId: row.runId, entityId: row.subject.id, details: { subject: row.subject, status: row.status },
       })),
     ];
-    return entries.sort((left, right) => Date.parse(right.at) - Date.parse(left.at)).slice(0, query.limit);
+    return entries.sort(newestFirst).slice(0, query.limit);
   }
 }

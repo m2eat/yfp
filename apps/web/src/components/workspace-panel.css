@@ -144,3 +144,11 @@
 
   .workspace-panel-navigation { margin-left: auto; }
 }
+
+/* The detail draws its own header (with the host's buttons) and padding. */
+.workspace-panel-body > .workspace-panel-detail { padding: 0; }
+.workspace-panel--detail .semi-sidesheet-header { display: none; }
+.workspace-detail-overlay .semi-modal-header { display: none; }
+.workspace-detail-overlay__body { padding: 0; }
+.workspace-panel-icon-link { display: inline-grid; place-items: center; width: 24px; height: 24px; border-radius: 6px; color: var(--semi-color-text-2); }
+.workspace-panel-icon-link:hover { background: var(--semi-color-fill-0); color: var(--semi-color-text-0); }

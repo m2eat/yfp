@@ -34,7 +34,7 @@ function watchHint(view: IssueWatchView | undefined): string {
 }
 
 /** Watch or stop watching the work item; whoever holds a role on it watches until they choose not to. */
-export function WatchButton({ item }: { item: WorkItem }) {
+export function WatchButton({ item, compact = false }: { item: WorkItem; compact?: boolean }) {
   const { session } = useWorkspace();
   const queryClient = useQueryClient();
   const watch = useQuery({ queryKey: ["issue-watch", item.id, item.rowVersion], queryFn: () => workApi.issueWatch(item.id), placeholderData: previous => previous });
@@ -51,9 +51,10 @@ export function WatchButton({ item }: { item: WorkItem }) {
   const title = watchHint(view);
   // Why one watches shows on the button itself, so it can be read without hovering (on a touch screen too).
   const roles = view && view.choice !== true ? view.implicit.map(role => issueWatchRoleLabels[role]).join("、") : "";
+  // Compact: why one watches moves into the hover text, so the header keeps to one line.
   return <Button aria-pressed={watching} className="issue-watch-button" disabled={!view} icon={watching ? <IconBell /> : <IconBellStroked />} loading={toggle.isPending}
-    onClick={() => toggle.mutate(!watching)} size="small" theme={watching ? "light" : "borderless"} title={title}>
-    {watching ? roles ? `已关注（${roles}）` : "已关注" : "关注"}{view && view.watcherCount > 0 ? ` · ${view.watcherCount}` : ""}
+    onClick={() => toggle.mutate(!watching)} size="small" theme={watching ? "light" : "borderless"} title={compact && roles ? `${title}（${roles}）` : title}>
+    {watching ? roles && !compact ? `已关注（${roles}）` : "已关注" : "关注"}{view && view.watcherCount > 0 ? ` · ${view.watcherCount}` : ""}
   </Button>;
 }
 

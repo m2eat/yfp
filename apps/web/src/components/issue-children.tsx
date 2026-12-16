@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Banner, Button, Input, Select, Toast } from "@douyinfe/semi-ui";
+import { IconPlus } from "@douyinfe/semi-icons";
 import type { IssueKind } from "@yfp/contracts";
 
 import { useWorkspace } from "@/components/workspace";
@@ -19,10 +20,12 @@ function errorText(error: unknown, fallback: string): string {
  * The "子项" tab: the item's children, a title box that creates one child per Enter and stays ready for the next,
  * and for managers a picker that puts an existing item under this one.
  */
-export function IssueChildren({ item, canCreate, canManage, scenarioVersion }: {
+export function IssueChildren({ item, canCreate, canManage, scenarioVersion, compact = false }: {
   item: WorkItem;
   /** Project members and managers may create children; the server applies the same rules as any new item. */
   canCreate: boolean;
+  /** In the detail document: the add controls stay folded until asked for, and the count shows in the heading. */
+  compact?: boolean;
   /** Attaching and detaching is editing the child, so it is the manager's. */
   canManage: boolean;
   scenarioVersion: number | null;
@@ -86,10 +89,12 @@ export function IssueChildren({ item, canCreate, canManage, scenarioVersion }: {
   const childIds = new Set((children.data ?? []).map(child => child.id));
   const attachable = (candidates.data?.items ?? []).filter(candidate => candidate.id !== item.id && candidate.id !== item.parentId && !childIds.has(candidate.id));
 
-  return <section aria-label="子项" className="work-detail-stack work-children">
-    <p className="work-children__summary">
+  const [adding, setAdding] = useState(!compact);
+  const showAdd = adding || createdCount > 0;
+  return <section aria-label="子项" className={`work-detail-stack work-children${compact ? " work-children--compact" : ""}`}>
+    {compact && item.children.total === 0 ? null : <p className="work-children__summary">
       {item.children.total === 0 ? "还没有子项。" : `已结束 ${item.children.closed}/${item.children.total}${item.children.estimateHours > 0 ? ` · 子项估算合计 ${formatHours(item.children.estimateHours)}` : ""}`}
-    </p>
+    </p>}
     {children.isPending ? <LoadingPanel rows={2} /> : children.isError ? <ErrorPanel error={children.error} onRetry={() => children.refetch()} title="无法加载子项" /> : children.data.length ? <ul className="work-children__list">
       {children.data.map(child => <li key={child.id}>
         <Button className="work-title-button" onClick={() => panel.openDetail(child.id)} theme="borderless" type="tertiary"><span className="work-title-button__text"><IssueKey value={child.key} />{child.title}</span></Button>
@@ -101,7 +106,8 @@ export function IssueChildren({ item, canCreate, canManage, scenarioVersion }: {
         </span>
       </li>)}
     </ul> : null}
-    {canCreate ? <div className="work-children__create">
+    {compact && !showAdd && (canCreate || canManage) ? <Button className="work-children__add" icon={<IconPlus />} onClick={() => setAdding(true)} size="small" theme="borderless">添加子项</Button> : null}
+    {canCreate && showAdd ? <div className="work-children__create">
       <div className="work-children__row" ref={createRow}>
         <Select aria-label="子项类型" onChange={value => setKind(value as IssueKind)} optionList={kinds} size="default" style={{ flex: "none", width: 96 }} value={chosenKind} />
         <Input aria-label="新子项标题" disabled={!scenarioVersion} maxLength={200} onChange={value => setTitle(value)} onEnterPress={submit} placeholder="输入标题，回车创建，接着输入下一条" value={title} />
@@ -110,7 +116,7 @@ export function IssueChildren({ item, canCreate, canManage, scenarioVersion }: {
       {createdCount > 0 ? <p className="work-children__hint">本次已创建 {createdCount} 个子项。</p> : null}
       {error ? <Banner bordered closeIcon={null} description={error} fullMode={false} type="danger" /> : null}
     </div> : null}
-    {canManage ? <div className="work-children__row">
+    {canManage && showAdd ? <div className="work-children__row">
       <Select aria-label="挂入已有工作项" emptyContent={candidates.isFetching ? "正在查找…" : "没有可挂入的工作项"} filter={false} loading={candidates.isFetching || attach.isPending}
         onChange={value => { const chosen = attachable.find(candidate => candidate.id === String(value ?? "")); if (chosen) attach.mutate(chosen); }}
         onSearch={value => setSearch(value)} optionList={attachable.map(candidate => ({ value: candidate.id, label: `${candidate.key} ${candidate.title}` }))}

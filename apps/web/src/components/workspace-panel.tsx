@@ -3,15 +3,16 @@ import type { CSSProperties, ReactNode } from 'react';
 import { Link, useBlocker, useLocation, useNavigate } from 'react-router-dom';
 import type { BlockerFunction, Location } from 'react-router-dom';
 import { Button, Modal, Resizable, SideSheet, Tooltip } from '@douyinfe/semi-ui';
-import { IconClose, IconExpand, IconShrink } from '@douyinfe/semi-icons';
+import { IconClose, IconExpand, IconExternalOpen, IconShrink } from '@douyinfe/semi-icons';
 import { useQuery } from '@tanstack/react-query';
 import type { SessionView } from '@yfp/contracts';
 import { useWorkspace } from '@/components/workspace';
+import { DetailHostContext } from '@/components/work-detail/host';
 import { LoadingPanel } from '@/components/states';
 import { workApi } from '@/lib/work-api';
 import './workspace-panel.css';
 
-const TaskDetailSurface = lazy(() => import('@/pages/tasks-page').then(module => ({ default: module.TaskDetailSurface })));
+const TaskDetailSurface = lazy(() => import('@/components/work-detail/work-detail').then(module => ({ default: module.TaskDetailSurface })));
 const CreateWorkSurface = lazy(() => import('@/pages/tasks-page').then(module => ({ default: module.CreateWorkSurface })));
 
 export type DetailIntent = { kind: 'schedule'; dates?: { start: string; end: string } };
@@ -333,10 +334,18 @@ export function WorkspacePanelProvider({ children }: { children: ReactNode }) {
   };
 
   const detailPageLink = mode === 'detail' && detailId
-    ? <Link to={{ pathname: `/tasks/${encodeURIComponent(detailId)}`, search: detailPageParams.toString(), hash: location.hash }} state={{ workspaceDetailOrigin: detailPageOrigin }}>在新页面打开</Link>
+    ? <Tooltip content="在新页面打开" position="bottomRight"><Link aria-label="在新页面打开" className="workspace-panel-icon-link" to={{ pathname: `/tasks/${encodeURIComponent(detailId)}`, search: detailPageParams.toString(), hash: location.hash }} state={{ workspaceDetailOrigin: detailPageOrigin }}><IconExternalOpen /></Link></Tooltip>
     : null;
+  // The detail's own header carries these, so neither the panel nor the overlay needs a title row of its own.
+  const hostControls = <>
+    {detailPageLink}
+    {wide
+      ? <Tooltip content="收起为侧栏" position="bottomRight"><Button aria-label="收起为侧栏" icon={<IconShrink />} onClick={() => setDetailView('panel')} size="small" theme="borderless" type="tertiary" /></Tooltip>
+      : !phone ? <Tooltip content="展开：放大显示详情" position="bottomRight"><Button aria-label="展开详情" icon={<IconExpand />} onClick={() => setDetailView('wide')} size="small" theme="borderless" type="tertiary" /></Tooltip> : null}
+    <Button aria-label="关闭详情" icon={<IconClose />} onClick={closePanel} size="small" theme="borderless" type="tertiary" />
+  </>;
   const detailSurface = workReady && detailId
-    ? <Suspense fallback={<LoadingPanel rows={5} />}><TaskDetailSurface key={`${detailId}:${detailGeneration}:${wide ? 'wide' : 'panel'}`} taskId={detailId} initialIntent={detailIntent?.id === detailId ? detailIntent.intent : undefined} embedded /></Suspense>
+    ? <DetailHostContext.Provider value={{ kind: wide ? 'wide' : 'panel', controls: hostControls }}><Suspense fallback={<LoadingPanel rows={5} />}><TaskDetailSurface key={`${detailId}:${detailGeneration}:${wide ? 'wide' : 'panel'}`} taskId={detailId} initialIntent={detailIntent?.id === detailId ? detailIntent.intent : undefined} embedded /></Suspense></DetailHostContext.Provider>
     : null;
 
   return <PanelContext.Provider value={value}>
@@ -345,18 +354,11 @@ export function WorkspacePanelProvider({ children }: { children: ReactNode }) {
     </div>
     {/* Floats over the content without a mask: the list behind stays usable, and choosing another row swaps the detail. */}
     <SideSheet
-      title={<div className="workspace-panel-heading">
-        <span>{mode === 'create' ? (createMode === 'intake' ? '提交需求请求' : '新建工作项') : '工作项详情'}</span>
-        <div className="workspace-panel-navigation">
-          {detailPageLink}
-          {mode === 'detail' && !phone ? <Tooltip content="展开：放大显示详情" position="bottomRight">
-            <Button aria-label="展开详情" className="workspace-panel-layout-toggle" icon={<IconExpand />} onClick={() => setDetailView('wide')} size="small" theme="borderless" type="tertiary" />
-          </Tooltip> : null}
-        </div>
-      </div>}
+      title={mode === 'create' ? <div className="workspace-panel-heading"><span>{createMode === 'intake' ? '提交需求请求' : '新建工作项'}</span></div> : null}
+      closable={mode === 'create'}
       visible={panelVisible} placement="right" width={phone ? '100%' : panelWidth}
       mask={false} disableScroll={false} closeOnEsc keepDOM onCancel={closePanel}
-      className="workspace-panel" bodyStyle={{ padding: 0, overflow: 'visible' }}
+      className={`workspace-panel${mode === 'detail' ? ' workspace-panel--detail' : ''}`} bodyStyle={{ padding: 0, overflow: 'visible' }}
       afterVisibleChange={open => {
         if (open) contentRef.current?.focus({ preventScroll: true });
         else if (!wide) {
@@ -408,15 +410,7 @@ export function WorkspacePanelProvider({ children }: { children: ReactNode }) {
     {/* The same detail, large: the layout the work item's own page uses. Esc shrinks it back to the side panel. */}
     <Modal
       className="workspace-detail-overlay" closable={false} footer={null} visible={wide} width="calc(100vw - 48px)"
-      onCancel={() => setDetailView('panel')} centered keepDOM={false} bodyStyle={{ padding: 0 }}
-      header={<div className="workspace-panel-heading workspace-detail-overlay__heading">
-        <span>工作项详情</span>
-        <div className="workspace-panel-navigation">
-          {detailPageLink}
-          <Tooltip content="收起为侧栏" position="bottomRight"><Button aria-label="收起为侧栏" className="workspace-panel-layout-toggle" icon={<IconShrink />} onClick={() => setDetailView('panel')} size="small" theme="borderless" type="tertiary" /></Tooltip>
-          <Button aria-label="关闭详情" className="workspace-panel-layout-toggle" icon={<IconClose />} onClick={closePanel} size="small" theme="borderless" type="tertiary" />
-        </div>
-      </div>}
+      onCancel={() => setDetailView('panel')} centered keepDOM={false} bodyStyle={{ padding: 0 }} header={null}
     >
       {wide ? <div className="workspace-detail-overlay__body">{detailSurface}</div> : null}
     </Modal>

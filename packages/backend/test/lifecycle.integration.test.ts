@@ -6,7 +6,7 @@ import {
 } from '@yfp/database';
 import { and, eq } from 'drizzle-orm';
 import {
-  transitionInputSchema, workScenarioDefaults,
+  markdownResourceLink, transitionInputSchema, workScenarioDefaults,
   type Actor, type IssueBatchResult, type IssueCopyResult, type IssueNudgeResult, type IssueView, type IssueWatchView,
 } from '@yfp/contracts';
 import { createBackend, type BackendAssembly } from '../src/modules.js';
@@ -258,6 +258,58 @@ describe('watching', () => {
   });
 });
 
+describe('mentioning', () => {
+  const mention = (actor: Actor, name: string) => markdownResourceLink({ owner: 'identity', type: 'person', contractVersion: 1, id: actor.personId }, name);
+
+  it('tells people mentioned in the description, once, who then watch it; only project members can be mentioned', async () => {
+    const f = await fixture();
+    const outsider: Actor = { tenantId: f.tenantId, personId: randomUUID() };
+    await runtime.db.insert(people).values({ id: outsider.personId, tenantId: f.tenantId, name: '外部人员' });
+    const issue = await f.create('支付页白屏', { kind: 'bug', body: `请 ${mention(f.member, '执行成员')} 看下复现条件` });
+    const [notice] = await noticesFor(f.member, 'mention');
+    expect(notice?.message).toBe(`项目管理员 在 ${issue.key}「支付页白屏」的描述中提到了你：请 @执行成员 看下复现条件`);
+    expect(await work().getIssueWatch(f.member, issue.id)).toMatchObject({ watching: true, reason: 'mentioned', choice: null });
+
+    const edited = await work().updateIssue(f.manager, issue.id, { version: issue.rowVersion, body: `${issue.body}，附上日志` });
+    expect(await noticesFor(f.member, 'mention')).toHaveLength(1);
+    await expect(work().updateIssue(f.manager, issue.id, { version: edited.rowVersion, body: `${mention(outsider, '外部人员')} 也看看` }))
+      .rejects.toMatchObject({ code: 'MENTION_TARGET_INVALID' });
+  });
+
+  it('tells people mentioned in a comment that they were, has them and the author watch, and respects an opt-out', async () => {
+    const f = await fixture();
+    const qa: Actor = { tenantId: f.tenantId, personId: randomUUID() };
+    await runtime.db.insert(people).values({ id: qa.personId, tenantId: f.tenantId, name: '测试同学' });
+    await runtime.db.insert(memberships).values({ tenantId: f.tenantId, projectId: f.projectId, personId: qa.personId, duties: ['tester'] });
+    await runtime.db.insert(roleGrants).values(projectGrant(f.tenantId, qa.personId, f.projectId, 'member'));
+    const issue = await f.create('导出账单缺列');
+    const resource = { owner: 'work', type: 'issue', id: issue.id, contractVersion: 1 };
+
+    const { result: comment } = await commands().execute<{ id: string; revision: number }>(f.member, 'collaboration.publish_comment', {
+      resource, content: { version: 2, markdown: `${mention(qa, '测试同学')} 帮忙确认下是否必现` },
+    }, ui);
+    expect((await noticesFor(qa, 'mention')).map(row => row.message)).toEqual(['执行成员 在「导出账单缺列」的讨论中提到了你：@测试同学 帮忙确认下是否必现']);
+    expect(await noticesFor(qa, 'thread_comment')).toEqual([]);
+    expect(await work().getIssueWatch(qa, issue.id)).toMatchObject({ watching: true, reason: 'mentioned' });
+    expect(await work().getIssueWatch(f.member, issue.id)).toMatchObject({ watching: true, reason: 'commented' });
+
+    // Everyone who took part hears of the next comment.
+    await commands().execute(f.manager, 'collaboration.publish_comment', { resource, content: { version: 2, markdown: '已确认，必现' } }, ui);
+    expect(await noticesFor(qa, 'issue_watch_comment')).toHaveLength(1);
+    expect(await noticesFor(f.member, 'issue_watch_comment')).toHaveLength(1);
+
+    // Mentioned again after opting out: told of the mention, but still not watching.
+    await work().setIssueWatch(qa, issue.id, false);
+    const edited = await backend.get('collaboration').updateComment(f.member, comment.id, {
+      expectedRevision: comment.revision, content: { version: 2, markdown: `${mention(qa, '测试同学')} 帮忙确认下是否必现，${mention(f.manager, '项目管理员')}` },
+    });
+    expect(edited.revision).toBe(comment.revision + 1);
+    expect(await noticesFor(f.manager, 'mention')).toHaveLength(1);
+    expect(await noticesFor(qa, 'mention')).toHaveLength(1);
+    expect(await work().getIssueWatch(qa, issue.id)).toMatchObject({ watching: false, choice: false, reason: null });
+  });
+});
+
 describe('watching by role', () => {
   /** HH:MM in Shanghai, `offset` minutes from now. */
   const shanghai = (offset: number) => new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
@@ -284,7 +336,7 @@ describe('watching by role', () => {
     const issue = await f.create('多角色工作项', {
       reviewerId: reviewer.personId, testerId: tester.personId, acceptorId: acceptor.personId, releaserId: releaser.personId,
     });
-    expect(await work().getIssueWatch(reviewer, issue.id)).toEqual({ issueId: issue.id, watching: true, implicit: ['reviewer'], choice: null, watcherCount: 5 });
+    expect(await work().getIssueWatch(reviewer, issue.id)).toEqual({ issueId: issue.id, watching: true, implicit: ['reviewer'], choice: null, reason: null, watcherCount: 5 });
     expect(await work().getIssueWatch(acceptor, issue.id)).toMatchObject({ watching: true, implicit: ['acceptor'] });
     expect(await work().getIssueWatch(f.member, issue.id)).toMatchObject({ watching: false, implicit: [], choice: null });
 

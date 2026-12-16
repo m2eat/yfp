@@ -100,6 +100,9 @@ export const issueWatchRoleLabels: Record<IssueWatchRole, string> = {
   creator: '创建人', assignee: '负责人', reviewer: '评审人', tester: '测试人', acceptor: '验收人', releaser: '发布人', handler: '当前处理人', collaborator: '协作人',
 };
 
+export type IssueWatchReason = 'mentioned' | 'commented';
+export const issueWatchReasonLabels: Record<IssueWatchReason, string> = { mentioned: '被提及', commented: '参与了讨论' };
+
 /** Whether the viewer watches the work item, and why: by choice, or because they hold a role on it. */
 export type IssueWatchView = {
   issueId: string; watching: boolean;
@@ -107,6 +110,8 @@ export type IssueWatchView = {
   implicit: IssueWatchRole[];
   /** The viewer's own choice: `true` watches, `false` opted out, `null` none (roles alone decide). */
   choice: boolean | null;
+  /** Why the viewer watches without having chosen to: mentioned, or took part in the discussion; null otherwise. */
+  reason: IssueWatchReason | null;
   watcherCount: number;
 };
 

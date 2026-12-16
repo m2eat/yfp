@@ -6,6 +6,7 @@ import {
   deleteThreadCommentInputSchema,
   documentReferenceCreateInputSchema,
   markdownResourceLink,
+  markdownPlainText,
   markdownResources,
   paginationInputSchema,
   replyPaginationInputSchema,
@@ -258,14 +259,14 @@ export class CollaborationService {
         documentReferenceCount: resources.documentReferences.length,
       });
 
+      // Those mentioned hear that they were, the rest of the thread's followers that there is a new comment.
+      const mentioned = await this.tellMentioned(tx, actor, thread, comment.id, author.name, content, [...resources.mentions.keys()]);
       const subscriptions = await tx.select({ personId: threadSubscriptions.personId })
         .from(threadSubscriptions)
         .where(and(eq(threadSubscriptions.tenantId, actor.tenantId), eq(threadSubscriptions.threadId, thread.id)));
-      const recipientIds = new Set<string>([
-        ...resources.mentions.keys(),
-        ...subscriptions.map(subscription => subscription.personId),
-      ]);
+      const recipientIds = new Set<string>(subscriptions.map(subscription => subscription.personId));
       if (parent) recipientIds.add(parent.authorId);
+      for (const personId of mentioned) recipientIds.delete(personId);
       const recipients = await this.resourceOwners.recipients(actor, thread.resource, [...recipientIds], tx);
       if (recipients.length > 0) {
         const writer = this.notificationEventWriter;
@@ -285,7 +286,7 @@ export class CollaborationService {
         });
       }
       // Watchers of the resource who were not told above hear of the comment as watchers; without a writer nobody does.
-      const told = new Set([actor.personId, ...recipients.map(recipient => recipient.id)]);
+      const told = new Set([actor.personId, ...mentioned, ...recipients.map(recipient => recipient.id)]);
       const watchers = this.notificationEventWriter
         ? (await this.resourceOwners.watchers(actor, thread.resource, tx)).filter(personId => !told.has(personId)) : [];
       if (watchers.length > 0) {
@@ -299,6 +300,7 @@ export class CollaborationService {
           personIds: watchers,
         });
       }
+      await this.resourceOwners.participated(actor, thread.resource, { mentioned: [...resources.mentions.keys()], author: actor.personId }, tx);
       return this.commentView({ comment, author });
     });
     await this.resourceOwners.changed(actor, resource, `thread-comment:${published.id}:${published.revision}`);
@@ -341,6 +343,14 @@ export class CollaborationService {
         ));
       }
       await this.audit(tx, actor, thread.id, 'thread.comment.revised', 'thread_comment', comment.id, { fromRevision: previousRevision, toRevision: comment.rowVersion });
+      // Only people the edit newly mentions are told; those mentioned before already were.
+      const earlier = new Set(markdownResources(current.comment.content.markdown)
+        .filter(match => match.resource.owner === 'identity' && match.resource.type === 'person').map(match => match.resource.id));
+      const added = [...resources.mentions.keys()].filter(personId => !earlier.has(personId));
+      if (added.length > 0) {
+        await this.tellMentioned(tx, actor, thread, comment.id, current.author.name, content, added);
+        await this.resourceOwners.participated(actor, thread.resource, { mentioned: added, author: actor.personId }, tx);
+      }
       return { comment: this.commentView({ comment, author: current.author }), resource: thread.resource };
     });
     await this.resourceOwners.changed(actor, updated.resource, `thread-comment:${updated.comment.id}:${updated.comment.revision}`);
@@ -1095,6 +1105,30 @@ export class CollaborationService {
       };
     }));
     return { attachments: attachments.map(attachmentView), documentReferences };
+  }
+
+  /**
+   * Tells the people a comment mentions, the author aside, that it names them, with a line of what it says; returns who
+   * was told. Mentioning is a request to the person, so it is a kind of its own that cannot be muted.
+   */
+  private async tellMentioned(
+    tx: Transaction, actor: Actor, thread: ThreadRow, commentId: string, authorName: string, content: MarkdownContent, personIds: string[],
+  ): Promise<string[]> {
+    const wanted = [...new Set(personIds)].filter(personId => personId !== actor.personId);
+    if (wanted.length === 0 || !this.notificationEventWriter) return [];
+    const recipients = await this.resourceOwners.recipients(actor, thread.resource, wanted, tx);
+    if (recipients.length === 0) return [];
+    const label = await this.resourceOwners.read(actor, thread.resource, tx).then(view => view.label, () => '');
+    const text = markdownPlainText(content.markdown).replace(/\s+/g, ' ').trim();
+    await this.notificationEventWriter.enqueueEvent(tx, {
+      actor,
+      source: (await this.prepareNotificationSource(actor, { owner: 'collaboration', type: 'comment', contractVersion: 1, id: commentId }, tx)).source,
+      eventKey: `thread-comment-mention:${commentId}:${randomUUID()}`,
+      kind: 'mention',
+      message: `${authorName} 在${label ? `「${label}」的` : ''}讨论中提到了你${text ? `：${text.length > 80 ? `${text.slice(0, 80)}…` : text}` : ''}`.slice(0, 1000),
+      personIds: recipients.map(recipient => recipient.id),
+    });
+    return recipients.map(recipient => recipient.id);
   }
 
   private async validatePublishResources(

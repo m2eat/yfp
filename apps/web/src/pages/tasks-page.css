@@ -29,6 +29,30 @@
   padding-inline: 0;
 }
 
+/* Folded parts of the create form: what can wait until the work is triaged or arranged. */
+.work-create-section {
+  display: grid;
+  gap: 16px;
+  padding: 10px 12px;
+  border: 1px solid var(--semi-color-border);
+  border-radius: var(--semi-border-radius-medium);
+}
+.work-create-section:not([open]) { gap: 0; }
+.work-create-section > summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  color: var(--semi-color-text-0);
+  font-weight: 600;
+  cursor: pointer;
+}
+.work-create-section > summary span {
+  color: var(--semi-color-text-2);
+  font-size: 12px;
+  font-weight: 400;
+}
+
 .work-create-form__submit {
   justify-self: start;
 }

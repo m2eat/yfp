@@ -88,6 +88,13 @@ export class WorkResourceOwnerAdapter {
     return (await this.recipients(actor, resource, watchers, tx)).map(person => person.id);
   }
 
+  /** The people mentioned in the discussion, and its author, watch the issue unless they chose otherwise. */
+  async participated(actor: Actor, resource: ResourceRef, people: { mentioned: readonly string[]; author: string }, tx: ModuleTransaction): Promise<void> {
+    const issue = await this.issue(actor, resource, tx);
+    await this.work.watchBecause(tx, actor.tenantId, issue.id, people.mentioned.filter(id => id !== people.author), 'mentioned');
+    await this.work.watchBecause(tx, actor.tenantId, issue.id, [people.author], 'commented');
+  }
+
   async changed(actor: Actor, resource: ResourceRef, eventKey: string): Promise<void> {
     if (!this.managementScanScheduler) return;
     const issue = await this.issue(actor, resource);
@@ -131,6 +138,7 @@ export function createWorkResourceContribution(adapter: WorkResourceOwnerAdapter
         recipients: (actor, resource, personIds, tx) => adapter.recipients(actor, resource, personIds, tx),
         changed: (actor, resource, eventKey) => adapter.changed(actor, resource, eventKey),
         watchers: (actor, resource, tx) => adapter.watchers(actor, resource, tx),
+        participated: (actor, resource, people, tx) => adapter.participated(actor, resource, people, tx),
       },
     }],
   };

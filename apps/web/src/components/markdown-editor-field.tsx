@@ -1,9 +1,9 @@
-import { useRef, useState } from "react";
-import { IconBold, IconCode, IconExpand, IconImage, IconItalic, IconLink, IconList, IconOrderedList, IconQuote } from "@douyinfe/semi-icons";
+import { useId, useRef, useState } from "react";
+import { IconAt, IconBold, IconCode, IconExpand, IconImage, IconItalic, IconLink, IconList, IconOrderedList, IconQuote } from "@douyinfe/semi-icons";
 import { Button, Input, Modal, Popover, Spin, Toast, Tooltip, withField } from "@douyinfe/semi-ui";
 import { markdownResourceUrl, type ResourceRef } from "@yfp/contracts";
 
-import { LiveMarkdownEditor, type LiveMarkdownEditorHandle } from "@/components/live-markdown-editor";
+import { LiveMarkdownEditor, type LiveMarkdownEditorHandle, type MentionQuery } from "@/components/live-markdown-editor";
 import { useOptionalWorkspace } from "@/components/workspace";
 import { collaborationApi } from "@/lib/collaboration-api";
 import "@/components/markdown-editor-field.css";
@@ -85,8 +85,13 @@ function ImageButton({ disabled, uploads }: { disabled: boolean; uploads: Return
   </>;
 }
 
+/** People who may be mentioned in the text; mentioning them tells them once the text is saved. */
+export type MentionPerson = { id: string; name: string };
+const personResource = { owner: "identity", type: "person", contractVersion: 1 } as const;
+
 type PanelProps = {
   disabled: boolean;
+  mentionPeople?: MentionPerson[];
   expanded?: boolean;
   label: string;
   maxLength: number;
@@ -100,10 +105,31 @@ type PanelProps = {
 };
 
 /** Toolbar and rich editing surface over one Markdown value. */
-function MarkdownEditorPanel({ disabled, expanded = false, label, maxLength, onChange, onExpand, placeholder, rows, uploadTarget, value }: PanelProps) {
+function MarkdownEditorPanel({ disabled, expanded = false, label, maxLength, mentionPeople, onChange, onExpand, placeholder, rows, uploadTarget, value }: PanelProps) {
   const editor = useRef<LiveMarkdownEditorHandle>(null);
   const uploads = useImageUpload(uploadTarget, editor);
   const [focused, setFocused] = useState(false);
+  const [mention, setMention] = useState<MentionQuery | null>(null);
+  const [mentionIndex, setMentionIndex] = useState(0);
+  const listId = useId();
+  const matches = mention && mentionPeople
+    ? mentionPeople.filter(person => !mention.query || person.name.toLocaleLowerCase().includes(mention.query.toLocaleLowerCase())).slice(0, 20) : [];
+  const updateMention = (next: MentionQuery | null) => {
+    setMention(current => current?.start === next?.start && current?.end === next?.end && current?.query === next?.query ? current : next);
+    setMentionIndex(0);
+  };
+  const addMention = (person: MentionPerson) => {
+    editor.current?.insertResource({ ...personResource, id: person.id }, `@${person.name}`, mention ?? undefined);
+    setMention(null);
+  };
+  const keyDown = (event: KeyboardEvent): boolean => {
+    if (!mention || !["ArrowDown", "ArrowUp", "Enter", "Escape"].includes(event.key) || event.metaKey || event.ctrlKey) return false;
+    event.preventDefault();
+    if (event.key === "Escape") setMention(null);
+    else if (event.key === "Enter" && matches[mentionIndex]) addMention(matches[mentionIndex]);
+    else if (matches.length) setMentionIndex(current => (current + (event.key === "ArrowUp" ? -1 : 1) + matches.length) % matches.length);
+    return true;
+  };
   const over = value.length > maxLength;
   const minHeight = expanded ? "min(56dvh, 520px)" : `${Math.max(rows, 2) * 24 + 16}px`;
   return <div
@@ -117,17 +143,27 @@ function MarkdownEditorPanel({ disabled, expanded = false, label, maxLength, onC
       </Tooltip>)}
       <LinkButton disabled={disabled} editor={editor} />
       <ImageButton disabled={disabled} uploads={uploads} />
+      {mentionPeople ? <Tooltip content="提及成员：保存后会通知对方，并让对方关注"><Button aria-label="提及成员" disabled={disabled} icon={<IconAt />} onClick={() => editor.current?.mention()} onMouseDown={event => event.preventDefault()} size="small" theme="borderless" type="tertiary" /></Tooltip> : null}
       <span className="markdown-editor-field__spacer" />
       <span className={`markdown-editor-field__count${over ? " is-over" : ""}`}>{value.length} / {maxLength}</span>
       {onExpand ? <Tooltip content="展开编辑"><Button aria-label="展开编辑" disabled={disabled} icon={<IconExpand />} onClick={onExpand} size="small" theme="borderless" type="tertiary" /></Tooltip> : null}
     </div>
+    {mention && mentionPeople ? <div aria-label="项目成员" className="markdown-editor-field__mentions" id={listId} role="listbox">
+      {matches.length === 0 ? <span className="markdown-editor-field__mention-empty">没有匹配的成员</span> : null}
+      {matches.map((person, index) => <button aria-selected={index === mentionIndex} className={`markdown-editor-field__mention${index === mentionIndex ? " is-active" : ""}`}
+        id={`${listId}-${person.id}`} key={person.id} onClick={() => addMention(person)} onMouseDown={event => event.preventDefault()} role="option" type="button">{person.name}</button>)}
+    </div> : null}
     <LiveMarkdownEditor
+      activeMentionId={mention && matches[mentionIndex] ? `${listId}-${matches[mentionIndex].id}` : undefined}
       className="markdown-editor-field__editor"
       disabled={disabled}
       label={label}
       markdown={value}
-      onBlur={() => setFocused(false)}
+      mentionListId={mention && mentionPeople ? listId : undefined}
+      onBlur={() => { setFocused(false); setMention(null); }}
       onChange={onChange}
+      onKeyDown={mentionPeople ? keyDown : undefined}
+      onMention={mentionPeople ? updateMention : undefined}
       onFiles={disabled ? undefined : files => void uploads.upload(files)}
       onFocus={() => setFocused(true)}
       placeholder={placeholder}
@@ -141,6 +177,7 @@ type InputProps = {
   /** Names the editor and its dialog; the Form field's own `label` is consumed by the field. */
   editorLabel: string;
   maxLength: number;
+  mentionPeople?: MentionPerson[];
   onChange?: (markdown: string) => void;
   placeholder?: string;
   rows?: number;
@@ -152,12 +189,12 @@ type InputProps = {
  * What-you-see-is-what-you-get editing of a Markdown value; it is still stored as Markdown source. Opens a larger
  * dialog editing the same value for longer text.
  */
-export function MarkdownEditorInput({ disabled = false, editorLabel: label, maxLength, onChange, placeholder, rows = 4, uploadTarget, value }: InputProps) {
+export function MarkdownEditorInput({ disabled = false, editorLabel: label, maxLength, mentionPeople, onChange, placeholder, rows = 4, uploadTarget, value }: InputProps) {
   const [expanded, setExpanded] = useState(false);
   const markdown = value ?? "";
   const change = (next: string) => onChange?.(next);
   return <>
-    <MarkdownEditorPanel disabled={disabled} label={label} maxLength={maxLength} onChange={change} onExpand={() => setExpanded(true)} placeholder={placeholder} rows={rows} uploadTarget={uploadTarget} value={markdown} />
+    <MarkdownEditorPanel disabled={disabled} label={label} maxLength={maxLength} mentionPeople={mentionPeople} onChange={change} onExpand={() => setExpanded(true)} placeholder={placeholder} rows={rows} uploadTarget={uploadTarget} value={markdown} />
     <Modal
       centered
       footer={<Button onClick={() => setExpanded(false)} theme="solid">完成</Button>}
@@ -166,7 +203,7 @@ export function MarkdownEditorInput({ disabled = false, editorLabel: label, maxL
       visible={expanded}
       width="min(960px, calc(100vw - 32px))"
     >
-      {expanded ? <MarkdownEditorPanel disabled={disabled} expanded label={label} maxLength={maxLength} onChange={change} placeholder={placeholder} rows={rows} uploadTarget={uploadTarget} value={markdown} /> : null}
+      {expanded ? <MarkdownEditorPanel disabled={disabled} expanded label={label} maxLength={maxLength} mentionPeople={mentionPeople} onChange={change} placeholder={placeholder} rows={rows} uploadTarget={uploadTarget} value={markdown} /> : null}
     </Modal>
   </>;
 }
@@ -179,15 +216,17 @@ type FieldProps = {
   field: string;
   label: string;
   maxLength: number;
+  mentionPeople?: MentionPerson[];
   placeholder?: string;
   rows?: number;
   uploadTarget?: ResourceRef;
 };
 
 /** A Form field holding Markdown, edited as formatted text. */
-export function MarkdownEditorField({ disabled, extraText, field, label, maxLength, placeholder, rows, uploadTarget }: FieldProps) {
+export function MarkdownEditorField({ disabled, extraText, field, label, maxLength, mentionPeople, placeholder, rows, uploadTarget }: FieldProps) {
   return <MarkdownEditorFormField
     disabled={disabled}
+    mentionPeople={mentionPeople}
     extraText={extraText}
     editorLabel={label}
     field={field}

@@ -513,8 +513,11 @@ export const issueStatusChanges = pgTable('issue_status_changes', {
 export const issueWatchers = pgTable('issue_watchers', {
   tenantId: uuid('tenant_id').notNull(), issueId: uuid('issue_id').notNull(), personId: uuid('person_id').notNull(),
   watching: boolean().notNull(),
+  /** Why they watch without having chosen to: they were mentioned, or they took part in the discussion. Null is a choice. */
+  reason: text().$type<'mentioned' | 'commented'>(),
   updatedAt: timestamp('updated_at', { withTimezone: true, mode: 'string' }).notNull().defaultNow(),
 }, t => [primaryKey({ columns: [t.tenantId, t.issueId, t.personId] }),
+  check('issue_watcher_reason', sql`${t.reason} is null or (${t.watching} and ${t.reason} in ('mentioned','commented'))`),
   foreignKey({ columns: [t.tenantId, t.issueId], foreignColumns: [issues.tenantId, issues.id] }).onDelete('cascade'),
   foreignKey({ columns: [t.tenantId, t.personId], foreignColumns: [people.tenantId, people.id] }).onDelete('cascade'),
   index('issue_watchers_person_idx').on(t.tenantId, t.personId).where(sql`${t.watching}`),

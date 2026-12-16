@@ -269,6 +269,9 @@ import {
   type IssueWatchView,
   issueWatchRoles,
   type IssueWatchRole,
+  type IssueWatchReason,
+  markdownPlainText,
+  markdownResources,
 } from '@yfp/contracts';
 import {
   allocations,
@@ -2455,6 +2458,7 @@ export class WorkService {
       const reviewerId = parsed.reviewerId ?? module?.reviewerId ?? null;
       await this.assertIssueRolesEligible(tx, actor.tenantId, projectId, { ...parsed, reviewerId }, manager);
       if (parsed.milestoneId) await this.requireOpenMilestone(tx, actor.tenantId, projectId, parsed.milestoneId);
+      const mentioned = await this.newDescriptionMentions(tx, actor, projectId, [parsed.body, parsed.acceptance], []);
       if (parsed.parentId) {
         await this.lockIssueTree(tx, actor.tenantId, projectId);
         await this.requireParentCandidate(tx, actor.tenantId, projectId, parsed.parentId);
@@ -2475,6 +2479,7 @@ export class WorkService {
       await this.recordStatusChange(tx, actor, null, issue!);
       await this.audit(tx, actor, 'issue.created', issue!.id, { projectId, stage, ...(parsed.parentId ? { parentId: parsed.parentId } : {}) });
       await this.notifyNewCollaborators(tx, actor, issue!, []);
+      await this.tellMentioned(tx, actor, issue!, mentioned);
       return (await this.toIssueViews(actor, [issue], await this.authorizedProjectIds(actor), tx))[0]!;
     });
     await this.requestManagementScan(actor, projectId, `issue:${created.id}:created:${created.rowVersion}`);
@@ -2492,6 +2497,8 @@ export class WorkService {
       assertIssueNotFrozen(issue);
       if (issue.rowVersion !== parsed.version) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '工作项已被其他操作更新，请刷新后重试');
       await this.assertIssueValuesAllowed(tx, actor, issue, parsed);
+      const mentioned = await this.newDescriptionMentions(tx, actor, issue.projectId,
+        [parsed.body ?? issue.body, parsed.acceptance ?? issue.acceptance], [issue.body, issue.acceptance]);
       const [updated] = await tx.update(issues).set({
         moduleId: parsed.moduleId === undefined ? issue.moduleId : parsed.moduleId,
         milestoneId: parsed.milestoneId === undefined ? issue.milestoneId : parsed.milestoneId,
@@ -2511,6 +2518,7 @@ export class WorkService {
       if (!updated) throw new DomainError(409, 'ISSUE_VERSION_CONFLICT', '工作项已被其他操作更新，请刷新后重试');
       await this.audit(tx, actor, 'issue.updated', issueId, { version: parsed.version });
       await this.notifyNewCollaborators(tx, actor, updated, issue.collaboratorIds);
+      await this.tellMentioned(tx, actor, updated, mentioned);
       if (updated.priority === 'urgent' && issue.priority !== 'urgent' && updated.assigneeId && updated.assigneeId !== actor.personId) {
         await this.enqueueNotification(tx, {
           actor,
@@ -3278,8 +3286,8 @@ export class WorkService {
       const holdsRole = issueWatchRoles.some(role => issueRoleHolders(issue, role).includes(actor.personId));
       if (watching === null || (watching && holdsRole)) await tx.delete(issueWatchers).where(where);
       else {
-        await tx.insert(issueWatchers).values({ tenantId: actor.tenantId, issueId, personId: actor.personId, watching })
-          .onConflictDoUpdate({ target: [issueWatchers.tenantId, issueWatchers.issueId, issueWatchers.personId], set: { watching, updatedAt: new Date().toISOString() } });
+        await tx.insert(issueWatchers).values({ tenantId: actor.tenantId, issueId, personId: actor.personId, watching, reason: null })
+          .onConflictDoUpdate({ target: [issueWatchers.tenantId, issueWatchers.issueId, issueWatchers.personId], set: { watching, reason: null, updatedAt: new Date().toISOString() } });
       }
       return { view: await this.issueWatchView(tx, actor, issue), previous: current?.watching ?? null };
     });
@@ -3288,10 +3296,56 @@ export class WorkService {
   private async issueWatchView(tx: Transaction, actor: Actor, issue: IssueRecord): Promise<IssueWatchView> {
     const watchers = await this.issueWatcherIds(tx, issue);
     const implicit = issueWatchRoles.filter(role => issueRoleHolders(issue, role).includes(actor.personId));
-    const [own] = await tx.select({ watching: issueWatchers.watching }).from(issueWatchers).where(and(
+    const [own] = await tx.select({ watching: issueWatchers.watching, reason: issueWatchers.reason }).from(issueWatchers).where(and(
       eq(issueWatchers.tenantId, issue.tenantId), eq(issueWatchers.issueId, issue.id), eq(issueWatchers.personId, actor.personId),
     ));
-    return { issueId: issue.id, watching: watchers.includes(actor.personId), implicit, choice: own?.watching ?? null, watcherCount: watchers.length };
+    return {
+      issueId: issue.id, watching: watchers.includes(actor.personId), implicit, choice: own && !own.reason ? own.watching : null,
+      reason: own?.reason ?? null, watcherCount: watchers.length,
+    };
+  }
+
+  /**
+   * Starts the people watching the issue because they were mentioned or took part in its discussion. Someone who chose
+   * already (to watch, or not to) keeps that choice; being mentioned again never undoes an opt-out.
+   */
+  async watchBecause(tx: Executor, tenantId: string, issueId: string, personIds: readonly string[], reason: IssueWatchReason): Promise<void> {
+    const ids = [...new Set(personIds)];
+    if (ids.length === 0) return;
+    await tx.insert(issueWatchers).values(ids.map(personId => ({ tenantId, issueId, personId, watching: true, reason }))).onConflictDoNothing();
+  }
+
+  /**
+   * The people newly mentioned in the issue's description and acceptance criteria, against what the text mentioned
+   * before; each must be an active member who may read the project, as in its discussion.
+   */
+  private async newDescriptionMentions(tx: Transaction, actor: Actor, projectId: string, after: string[], before: string[]): Promise<string[]> {
+    const mentioned = (texts: string[]) => new Set(texts.flatMap(text => markdownResources(text))
+      .filter(match => match.resource.owner === 'identity' && match.resource.type === 'person').map(match => match.resource.id));
+    const earlier = mentioned(before);
+    const added = [...mentioned(after)].filter(id => !earlier.has(id) && id !== actor.personId);
+    if (added.length === 0) return [];
+    const readers = new Set(await this.issueReaders(tx, actor.tenantId, projectId, added));
+    const refused = added.filter(id => !readers.has(id));
+    if (refused.length > 0) {
+      const names = await tx.select({ name: people.name }).from(people).where(and(eq(people.tenantId, actor.tenantId), inArray(people.id, refused)));
+      throw new DomainError(400, 'MENTION_TARGET_INVALID', `只能提及本项目的在职成员：${names.map(row => row.name).join('、') || '所选人员'}不在本项目中`);
+    }
+    return added;
+  }
+
+  /** Tells the people newly mentioned in the description, who then watch the issue. */
+  private async tellMentioned(tx: Transaction, actor: Actor, issue: IssueRecord, personIds: string[]): Promise<void> {
+    if (personIds.length === 0) return;
+    await this.watchBecause(tx, issue.tenantId, issue.id, personIds, 'mentioned');
+    if (!this.notifications) return;
+    const [author] = await tx.select({ name: people.name }).from(people).where(and(eq(people.tenantId, actor.tenantId), eq(people.id, actor.personId)));
+    const text = markdownPlainText(`${issue.body}\n\n${issue.acceptance}`).replace(/\s+/g, ' ').trim();
+    await this.enqueueNotification(tx, {
+      actor, source: issueNotificationSource(issue.id, issue.rowVersion), eventKey: `issue:${issue.id}:mention:${issue.rowVersion}`, kind: 'mention',
+      message: `${author?.name ?? '同事'} 在 ${issue.key}「${issue.title}」的描述中提到了你${text ? `：${text.length > 80 ? `${text.slice(0, 80)}…` : text}` : ''}`.slice(0, 2000),
+      personIds,
+    });
   }
 
   /**

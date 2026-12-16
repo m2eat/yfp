@@ -3,13 +3,13 @@ import { useLocation, useNavigate, useParams, useSearchParams } from "react-rout
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { FormApi } from "@douyinfe/semi-ui/lib/es/form/interface";
 import type { RenderMultipleSelectedItemFn } from "@douyinfe/semi-ui/lib/es/select";
-import { Banner, Button, Card, Dropdown, Form, Input, Modal, TabPane, Tabs, Tag, Toast, useFormState } from "@douyinfe/semi-ui";
+import { Banner, Button, Card, Dropdown, Form, Input, Modal, TabPane, Tabs, Tag, Toast, useFormApi, useFormState } from "@douyinfe/semi-ui";
 import { IconAlertCircle, IconArrowLeft, IconCalendarClock, IconChevronDown, IconChevronLeft, IconChevronRight, IconComment, IconCopy, IconEditStroked, IconLink, IconMore, IconPlus, IconTickCircle } from "@douyinfe/semi-icons";
 import { issueCancelReasonLabels, workScenarioDefaults, type HandlerScope, type IssueRole, type IssueSeverity, type IssueTimelineView, type IssueTransitionOption, type IssueTransitionsView, type MilestoneView, type ProjectModuleView, type WorkScenario } from "@yfp/contracts";
 
 import { MarkdownView, type MarkdownViewSource } from "@/components/markdown-view";
 import { collaborationApi } from "@/lib/collaboration-api";
-import { MarkdownEditorField } from "@/components/markdown-editor-field";
+import { MarkdownEditorField, type MentionPerson } from "@/components/markdown-editor-field";
 import { ReminderDialog } from "@/components/project-integrations";
 import { ThreadPanel } from "@/components/thread-panel";
 import { WorkAnalysisSurface } from "@/components/work-analysis";
@@ -175,7 +175,7 @@ function issueResource(id: string): MarkdownViewSource {
   return { owner: "work", type: "issue", contractVersion: 1, id };
 }
 
-function IssueFields({ projectId, currentPriority, currentKind, people, scenario, disabled = false, includePeople = true, modules = [], currentModuleId = null, milestones = [], currentMilestoneId = null, labels = [], contentResource }: {
+function IssueFields({ projectId, currentPriority, currentKind, people, scenario, disabled = false, includePeople = true, modules = [], currentModuleId = null, milestones = [], currentMilestoneId = null, labels = [], contentResource, layout = "edit", mentionPeople }: {
   projectId: string;
   currentPriority?: WorkPriority;
   currentKind?: WorkKind;
@@ -190,6 +190,13 @@ function IssueFields({ projectId, currentPriority, currentKind, people, scenario
   includePeople?: boolean;
   /** The saved work item, whose description and acceptance criteria can then hold uploaded images. */
   contentResource?: MarkdownViewSource;
+  /**
+   * `create` asks only what makes the work clear (title, type, priority, description) and folds the rest away: who
+   * takes each role is usually settled later, by the status's default handler rule, a claim or a handoff.
+   */
+  layout?: "create" | "edit";
+  /** Project members who may be mentioned in the description; each is told once it is saved. */
+  mentionPeople?: MentionPerson[];
 }) {
   const visible = new Set(scenario.visibleFields);
   const strict = scenario.preset === "strict";
@@ -204,17 +211,16 @@ function IssueFields({ projectId, currentPriority, currentKind, people, scenario
   const milestoneOptions = [{ value: "", label: "不指定" }, ...milestones
     .filter(milestone => milestone.status === "open" || milestone.id === currentMilestoneId)
     .map(milestone => ({ value: milestone.id, label: `${milestone.name} · ${milestone.dueDate}` }))];
-  return <>
-    <Form.Input disabled={disabled} field="title" label="标题" placeholder="一句话描述要做的事" maxLength={200} rules={[{ required: true, message: "请输入标题。" }]} />
-    <div className="grid gap-4 sm:grid-cols-2">
-      <Form.Select disabled={disabled} field="kind" label="类型" optionList={kindChoices(workflow.data, currentKind)} />
-      {formKind === "bug" ? <Form.Select disabled={disabled} extraText="描述缺陷的影响；处理先后看优先级。" field="severity" initValue="major" label="严重程度" optionList={severityChoices(workflow.data)} /> : null}
-      {visible.has("priority") ? <Form.Select disabled={disabled} field="priority" label="优先级" optionList={priorityChoices(workflow.data, currentPriority)} /> : null}
-      {moduleOptions.length > 1 ? <Form.Select disabled={disabled} extraText={includePeople ? "未指定评审人时使用模块的默认评审人。" : undefined} field="moduleId" label="模块" optionList={moduleOptions} /> : null}
-      {milestoneOptions.length > 1 ? <Form.Select disabled={disabled} field="milestoneId" label="里程碑" optionList={milestoneOptions} /> : null}
-    </div>
-    {/* Semi keeps a controlled allowCreate select's first option list, so it remounts once the library arrives. */}
-    <Form.Select allowCreate={freeLabels} disabled={disabled} key={library.data ? `library:${library.data.labels.length}` : "loading"} extraText={`${freeLabels ? "可选择标签库中的标签或输入新标签（会加入标签库）" : "只能选择项目标签库中的标签"}，最多 10 个；同一标签组只能选一个。`} field="labels" filter={(input: string, option: { value?: unknown }) => String(option.value ?? "").toLowerCase().includes(input.toLowerCase())} label="标签" max={10} multiple
+  const create = layout === "create";
+  const roleSelect = (role: "reviewer" | "tester" | "acceptor" | "releaser") => <Form.Select disabled={disabled} extraText={create ? undefined : roleHint(workflow.data?.handlerScope, roleName(workflow.data, role))} field={`${role}Id`} filter label={roleName(workflow.data, role)}
+    optionList={roleOptions(people, role, formValues?.[`${role}Id`], workflow.data?.handlerScope, Boolean(workflow.data?.canEdit))} />;
+  const kindField = <Form.Select disabled={disabled} field="kind" label="类型" optionList={kindChoices(workflow.data, currentKind)} />;
+  const severityField = formKind === "bug" ? <Form.Select disabled={disabled} extraText="描述缺陷的影响；处理先后看优先级。" field="severity" initValue="major" label="严重程度" optionList={severityChoices(workflow.data)} /> : null;
+  const priorityField = visible.has("priority") ? <Form.Select disabled={disabled} field="priority" label="优先级" optionList={priorityChoices(workflow.data, currentPriority)} /> : null;
+  const moduleField = moduleOptions.length > 1 ? <Form.Select disabled={disabled} extraText={includePeople ? "未指定评审人时使用模块的默认评审人。" : undefined} field="moduleId" label="模块" optionList={moduleOptions} /> : null;
+  const milestoneField = milestoneOptions.length > 1 ? <Form.Select disabled={disabled} field="milestoneId" label="里程碑" optionList={milestoneOptions} /> : null;
+  // Semi keeps a controlled allowCreate select's first option list, so it remounts once the library arrives.
+  const labelsField = <Form.Select allowCreate={freeLabels} disabled={disabled} key={library.data ? `library:${library.data.labels.length}` : "loading"} extraText={`${freeLabels ? "可选择标签库中的标签或输入新标签（会加入标签库）" : "只能选择项目标签库中的标签"}，最多 10 个；同一标签组只能选一个。`} field="labels" filter={(input: string, option: { value?: unknown }) => String(option.value ?? "").toLowerCase().includes(input.toLowerCase())} label="标签" max={10} multiple
       optionList={library.data ? library.data.labels.filter(label => !label.archived).map(label => ({ value: label.name, label: <Tag color={label.color} size="small" type="light">{label.group ? `${label.group} · ${label.name}` : label.name}</Tag> })) : labels.map(label => ({ label, value: label }))}
       // Options draw their own coloured tag; the chosen value is that one closable tag, not a tag wrapped in Semi's tag.
       renderSelectedItem={((option: Record<string, unknown>, props: Parameters<RenderMultipleSelectedItemFn>[1]) => {
@@ -222,21 +228,70 @@ function IssueFields({ projectId, currentPriority, currentKind, people, scenario
         const entry = library.data?.labels.find(label => label.name === name);
         return { isRenderInTag: false, content: <Tag className="work-label-choice" closable color={entry?.color ?? "grey"} onClose={(content, event) => { event.stopPropagation(); props.onClose(content, event); }} size="small" type="light">{entry?.group ? `${entry.group} · ${name}` : name}</Tag> };
       }) as RenderMultipleSelectedItemFn}
-      placeholder="添加标签" style={{ width: "100%" }} />
-    <MarkdownEditorField disabled={disabled} field="body" label="描述" maxLength={12000} placeholder="补充背景、目标或需要解决的问题；可粘贴图片、飞书文档或代码仓库链接" rows={4} uploadTarget={contentResource} />
-    {visible.has("acceptance") ? <MarkdownEditorField disabled={disabled} field="acceptance" label="验收标准" maxLength={6000} placeholder="列出可验证的交付结果" rows={3} uploadTarget={contentResource} /> : null}
+      placeholder="添加标签" style={{ width: "100%" }} />;
+  const bodyField = <MarkdownEditorField disabled={disabled} extraText={create && mentionPeople ? "输入 @ 提及需要一起讨论的人，创建后会通知他们，并让他们关注这个工作项。" : undefined} field="body" label="描述" maxLength={12000} mentionPeople={mentionPeople} placeholder={create && formKind === "bug" ? "复现步骤、期望结果、实际结果和环境；可粘贴截图链接" : "补充背景、目标或需要解决的问题；可粘贴图片、飞书文档或代码仓库链接"} rows={create ? 6 : 4} uploadTarget={contentResource} />;
+  const acceptanceField = visible.has("acceptance") ? <MarkdownEditorField disabled={disabled} field="acceptance" label="验收标准" maxLength={6000} mentionPeople={mentionPeople} placeholder="列出可验证的交付结果" rows={3} uploadTarget={contentResource} /> : null;
+  const estimateField = strict ? <Form.Input allowEmptyString disabled={disabled} field="estimateHours" label="估算工时" min="0" step="0.5" type="number" /> : null;
+  const targetDateField = visible.has("targetDate") ? <Form.DatePicker disabled={disabled} field="targetDate" format="yyyy-MM-dd" label="目标日期" /> : null;
+  const collaboratorsField = <Form.Select disabled={disabled} extraText="协助完成这项工作的项目成员，最多 10 人。他们会自动关注、在“我的工作”中看到它，但不承担交付承诺，也不占用容量；负责人仍只有一位。" field="collaboratorIds" filter label="协作人" max={10} multiple optionList={collaboratorOptions(people, formValues?.collaboratorIds)} placeholder="不指定" style={{ width: "100%" }} />;
+
+  if (create) {
+    // Requirements state what done means up front; for defects and tasks it can wait until the work is triaged.
+    const acceptanceUpFront = formKind === "feature";
+    return <>
+      <Form.Input disabled={disabled} field="title" label="标题" placeholder="一句话描述要做的事" maxLength={200} rules={[{ required: true, message: "请输入标题。" }]} />
+      <div className="grid gap-4 sm:grid-cols-2">{kindField}{severityField}{priorityField}</div>
+      {bodyField}
+      {acceptanceUpFront ? acceptanceField : null}
+      <details className="work-create-section">
+        <summary>更多信息<span>标签、模块、里程碑、{acceptanceUpFront ? "" : "验收标准、"}{strict ? "估算、" : ""}目标日期，可在分诊或安排时再补</span></summary>
+        {labelsField}
+        <div className="grid gap-4 sm:grid-cols-2">{moduleField}{milestoneField}{estimateField}{targetDateField}</div>
+        {acceptanceUpFront ? null : acceptanceField}
+      </details>
+      {includePeople ? <details className="work-create-section">
+        <summary>指定人员<span>通常不用现在填：进入相应状态时按默认处理人规则带出，或由成员认领、移交时指定</span></summary>
+        <div className="grid gap-4 sm:grid-cols-2">{strict ? roleSelect("reviewer") : null}{strict ? roleSelect("acceptor") : null}{roleSelect("tester")}{roleSelect("releaser")}</div>
+        {collaboratorsField}
+      </details> : null}
+    </>;
+  }
+  return <>
+    <Form.Input disabled={disabled} field="title" label="标题" placeholder="一句话描述要做的事" maxLength={200} rules={[{ required: true, message: "请输入标题。" }]} />
+    <div className="grid gap-4 sm:grid-cols-2">{kindField}{severityField}{priorityField}{moduleField}{milestoneField}</div>
+    {labelsField}
+    {bodyField}
+    {acceptanceField}
     {strict ? <div className="grid gap-4 sm:grid-cols-2">
-      <Form.Input allowEmptyString disabled={disabled} field="estimateHours" label="估算工时" min="0" step="0.5" type="number" />
-      {visible.has("targetDate") ? <Form.DatePicker disabled={disabled} field="targetDate" format="yyyy-MM-dd" label="目标日期" /> : null}
-      {includePeople ? <Form.Select disabled={disabled} extraText={roleHint(workflow.data?.handlerScope, roleName(workflow.data, "reviewer"))} field="reviewerId" filter label={roleName(workflow.data, "reviewer")} optionList={roleOptions(people, "reviewer", formValues?.reviewerId, workflow.data?.handlerScope, Boolean(workflow.data?.canEdit))} /> : null}
-      {includePeople ? <Form.Select disabled={disabled} extraText={roleHint(workflow.data?.handlerScope, roleName(workflow.data, "acceptor"))} field="acceptorId" filter label={roleName(workflow.data, "acceptor")} optionList={roleOptions(people, "acceptor", formValues?.acceptorId, workflow.data?.handlerScope, Boolean(workflow.data?.canEdit))} /> : null}
-    </div> : visible.has("targetDate") ? <Form.DatePicker disabled={disabled} field="targetDate" format="yyyy-MM-dd" label="目标日期" /> : null}
-    {includePeople ? <div className="grid gap-4 sm:grid-cols-2">
-      <Form.Select disabled={disabled} extraText={roleHint(workflow.data?.handlerScope, roleName(workflow.data, "tester"))} field="testerId" filter label={roleName(workflow.data, "tester")} optionList={roleOptions(people, "tester", formValues?.testerId, workflow.data?.handlerScope, Boolean(workflow.data?.canEdit))} />
-      <Form.Select disabled={disabled} extraText={roleHint(workflow.data?.handlerScope, roleName(workflow.data, "releaser"))} field="releaserId" filter label={roleName(workflow.data, "releaser")} optionList={roleOptions(people, "releaser", formValues?.releaserId, workflow.data?.handlerScope, Boolean(workflow.data?.canEdit))} />
-    </div> : null}
-    {includePeople ? <Form.Select disabled={disabled} extraText="协助完成这项工作的项目成员，最多 10 人。他们会自动关注、在“我的工作”中看到它，但不承担交付承诺，也不占用容量；负责人仍只有一位。" field="collaboratorIds" filter label="协作人" max={10} multiple optionList={collaboratorOptions(people, formValues?.collaboratorIds)} placeholder="不指定" style={{ width: "100%" }} /> : null}
+      {estimateField}
+      {targetDateField}
+      {includePeople ? roleSelect("reviewer") : null}
+      {includePeople ? roleSelect("acceptor") : null}
+    </div> : targetDateField}
+    {includePeople ? <div className="grid gap-4 sm:grid-cols-2">{roleSelect("tester")}{roleSelect("releaser")}</div> : null}
+    {includePeople ? collaboratorsField : null}
   </>;
+}
+
+/** What a new item's description starts with, by type: the questions worth answering for it. Tasks start empty. */
+const descriptionTemplates: Record<WorkKind, string> = {
+  bug: "**复现步骤**\n\n1. \n\n**期望结果**\n\n\n\n**实际结果**\n\n\n\n**环境**（版本、设备或浏览器）\n\n",
+  feature: "**背景**\n\n\n\n**要解决的问题**\n\n",
+  task: "",
+};
+
+/** Swaps the description for the new type's template while it is still empty or an untouched template. */
+function DescriptionTemplate() {
+  const formApi = useFormApi();
+  const kind = (useFormState().values as Record<string, unknown> | undefined)?.kind as WorkKind | undefined;
+  const previous = useRef<WorkKind | undefined>(kind);
+  useEffect(() => {
+    if (!kind || kind === previous.current) return;
+    previous.current = kind;
+    const body = String(formApi.getValue("body") ?? "");
+    if (!body.trim() || Object.values(descriptionTemplates).includes(body)) formApi.setValue("body", descriptionTemplates[kind]);
+  }, [formApi, kind]);
+  return null;
 }
 
 export function CreateWorkSurface({ projectId, mode }: { projectId: string; mode: "issue" | "intake" }) {
@@ -291,11 +346,13 @@ export function CreateWorkSurface({ projectId, mode }: { projectId: string; mode
 
   function createOfficial(values: IssueFormValues) {
     if (scenarioChanged) return;
-    const input = issueInput(values);
-    if (!input) {
+    const parsed = issueInput(values);
+    if (!parsed) {
       setError("请填写标题；工时估算须为大于 0 的数字或留空。");
       return;
     }
+    // A template nobody filled in says nothing.
+    const input = Object.values(descriptionTemplates).some(template => template.trim() && template.trim() === parsed.body) ? { ...parsed, body: "" } : parsed;
     if (!capturedScenarioVersion) {
       setError("项目协作配置尚未就绪，请重新打开创建表单。");
       return;
@@ -353,15 +410,18 @@ export function CreateWorkSurface({ projectId, mode }: { projectId: string; mode
   if (workflow.isError) return <ErrorPanel error={workflow.error} onRetry={() => workflow.refetch()} title="无法准备创建表单" />;
   // A member may name only themselves in a role; who else works on it is the manager's call.
   const people = toPeople(members.data).filter(person => isManager || person.id === session.person.id);
+  // Anyone may ask any active member to join the discussion, whoever may hold its roles.
+  const mentionable: MentionPerson[] = members.data.filter(member => member.active && member.id !== session.person.id).map(member => ({ id: member.id, name: member.name }));
   const triage = workflow.data.stages.find(stage => stage.stage === "triage");
   const landing = capturedScenario.preset === "strict" && triage?.enabled ? triage : workflow.data.stages.find(stage => stage.stage === "backlog");
   return <section className="work-create-surface">
     <p className="work-create-surface__intro">创建到 <strong>{currentName}</strong>。此草稿固定使用{capturedScenario.preset === "simple" ? "简洁协作" : "严格安排"}配置 v{capturedScenario.version}。</p>
-    {isManager ? null : <Banner bordered closeIcon={null} description="由项目管理员确定负责人和后续安排。评审、测试、验收、发布等角色只能填你自己或留空。" fullMode={false} title={`新建后进入「${landing?.label ?? "待分诊"}」`} type="info" />}
+    {isManager ? null : <Banner bordered closeIcon={null} description="说清楚要做什么就可以提交；负责人和后续安排由项目管理员确定。需要谁一起看，在描述里 @ 他。" fullMode={false} title={`新建后进入「${landing?.label ?? "待分诊"}」`} type="info" />}
     {isManager && capturedScenario.preset === "simple" ? <Banner bordered closeIcon={null} description="保存后由项目管理者直接分派；实际负责人确认后可开始和完成，无需工时、容量或审核。" fullMode={false} title="简洁协作" type="info" /> : null}
     {scenarioNotice}
-    <Form<IssueFormValues> autoScrollToError onSubmitFail={focusFirstInvalidField} className="work-create-form" initValues={{ kind: "feature", priority: "medium" }} key={`${mode}:${projectId}:${formEpoch}`} onValueChange={() => setDirty(true)} onSubmit={createOfficial}>
-      <IssueFields disabled={scenarioChanged} projectId={projectId} labels={(projectLabels.data ?? []).map(item => item.label)} milestones={milestones.data ?? []} modules={modules.data ?? []} people={people} scenario={capturedScenario} />
+    <Form<IssueFormValues> autoScrollToError onSubmitFail={focusFirstInvalidField} className="work-create-form" initValues={{ kind: "feature", priority: "medium", body: descriptionTemplates.feature }} key={`${mode}:${projectId}:${formEpoch}`} onValueChange={() => setDirty(true)} onSubmit={createOfficial}>
+      <DescriptionTemplate />
+      <IssueFields disabled={scenarioChanged} includePeople={isManager} layout="create" mentionPeople={mentionable} projectId={projectId} labels={(projectLabels.data ?? []).map(item => item.label)} milestones={milestones.data ?? []} modules={modules.data ?? []} people={people} scenario={capturedScenario} />
       {error ? <Banner bordered description={error} fullMode={false} title="无法创建工作项" type="danger" /> : null}
       <Button className="work-create-form__submit" disabled={scenarioChanged} theme="solid" htmlType="submit" loading={createIssue.isPending}>创建工作项</Button>
     </Form>
@@ -503,7 +563,7 @@ function DetailEditForm({ item, people, scenario, onSaved, onClose }: { item: Wo
   return <Form<IssueFormValues> autoScrollToError onSubmitFail={focusFirstInvalidField} className="work-detail-editor"
     initValues={{ title: draftItem.title, body: draftItem.body, acceptance: draftItem.acceptance, kind: draftItem.kind, severity: draftItem.severity ?? undefined, priority: draftItem.priority, estimateHours: draftItem.estimateHours === null ? "" : String(draftItem.estimateHours), targetDate: draftItem.targetDate ?? undefined, reviewerId: draftItem.reviewerId, testerId: draftItem.testerId, collaboratorIds: draftItem.collaboratorIds, acceptorId: draftItem.acceptorId, releaserId: draftItem.releaserId, moduleId: draftItem.moduleId ?? "", milestoneId: draftItem.milestoneId ?? "", labels: draftItem.labels }}
     key={`${draftItem.id}:${draftItem.rowVersion}`} onValueChange={() => setDirty(true)} onSubmit={submit}><h2 className="work-detail-editor__title">编辑工作项</h2>{draftItem.rowVersion !== item.rowVersion ? <Banner closeIcon={null} fullMode={false} type="warning" title="内容已被更新" description="属性栏已显示最新事实；你的输入和原始版本仍保留。核对后可取消本次编辑，再从最新版本重新编辑。" /> : null}
-  <IssueFields contentResource={issueResource(item.id)} currentKind={item.kind} currentMilestoneId={item.milestoneId} currentModuleId={item.moduleId} currentPriority={item.priority} projectId={item.projectId} includePeople labels={(projectLabels.data ?? []).map(entry => entry.label)} milestones={milestones.data ?? []} modules={modules.data ?? []} people={people} scenario={scenario} />
+  <IssueFields contentResource={issueResource(item.id)} currentKind={item.kind} currentMilestoneId={item.milestoneId} currentModuleId={item.moduleId} currentPriority={item.priority} projectId={item.projectId} includePeople labels={(projectLabels.data ?? []).map(entry => entry.label)} mentionPeople={people.filter(person => person.active && person.id !== session.person.id).map(person => ({ id: person.id, name: person.name }))} milestones={milestones.data ?? []} modules={modules.data ?? []} people={people} scenario={scenario} />
   {error ? <Banner bordered description={<>{error}{refused ? <div className="mt-2"><MissingDutyFix error={refused.error} manager onFixed={() => send(refused.input)} projectId={item.projectId} /></div> : null}</>} fullMode={false} title="未保存" type="danger" /> : null}
   <div className="work-detail-editor__actions">
     <Button theme="solid" htmlType="submit" loading={save.isPending}>保存</Button>

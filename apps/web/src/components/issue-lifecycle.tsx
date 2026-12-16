@@ -4,7 +4,7 @@ import { Banner, Button, Form, Modal, Select, Spin, Toast } from "@douyinfe/semi
 import { IconAlarm, IconBell, IconBellStroked } from "@douyinfe/semi-icons";
 
 import {
-  issueKindLabels, issueRoleLabels, issueStageLabels, issueWatchRoleLabels,
+  issueKindLabels, issueRoleLabels, issueStageLabels, issueWatchReasonLabels, issueWatchRoleLabels,
   type IssueKind, type IssueMoveOptions, type IssueMovePreview, type IssueStatus, type IssueWatchView,
 } from "@yfp/contracts";
 
@@ -26,7 +26,9 @@ function watchHint(view: IssueWatchView | undefined): string {
   if (!view) return "";
   const roles = view.implicit.map(role => issueWatchRoleLabels[role]).join("、");
   if (view.watching) {
-    return roles && view.choice !== true ? `因你是${roles}而自动关注，状态变化和新评论会通知你。点击取消关注` : "状态变化和新评论会通知你。点击取消关注";
+    if (roles && view.choice !== true) return `因你是${roles}而自动关注，状态变化和新评论会通知你。点击取消关注`;
+    if (view.reason) return `因你${issueWatchReasonLabels[view.reason]}而自动关注，状态变化和新评论会通知你。点击取消关注`;
+    return "状态变化和新评论会通知你。点击取消关注";
   }
   return roles ? `你是${roles}，已取消关注。点击重新关注` : "关注后收到状态变化和新评论的通知";
 }

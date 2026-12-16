@@ -14,6 +14,8 @@ export type ThreadResourceOwner = {
   changed?(actor: Actor, resource: ResourceRef, eventKey: string): Promise<void>;
   /** People who watch the resource and may read it, to be told of new comments; none when the owner has no watching. */
   watchers?(actor: Actor, resource: ResourceRef, tx: ModuleTransaction): Promise<string[]>;
+  /** People who took part in the discussion: those mentioned in it and the comment's author, who then follow the resource. */
+  participated?(actor: Actor, resource: ResourceRef, people: { mentioned: readonly string[]; author: string }, tx: ModuleTransaction): Promise<void>;
 };
 export type ResourceReader = {
   type: string;
@@ -62,6 +64,10 @@ export class ResourceOwnerRegistry {
 
   async watchers(actor: Actor, resource: ResourceRef, tx: ModuleTransaction): Promise<string[]> {
     return await this.threadOwner(resourceRefSchema.parse(resource)).watchers?.(actor, resource, tx) ?? [];
+  }
+
+  async participated(actor: Actor, resource: ResourceRef, people: { mentioned: readonly string[]; author: string }, tx: ModuleTransaction): Promise<void> {
+    await this.threadOwner(resourceRefSchema.parse(resource)).participated?.(actor, resource, people, tx);
   }
 
   async changed(actor: Actor, resource: ResourceRef, eventKey: string): Promise<void> {

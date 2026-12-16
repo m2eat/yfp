@@ -1,5 +1,6 @@
 /* A Markdown form field edited as formatted text: looks like the other inputs, with a toolbar on top. */
 .markdown-editor-field {
+  position: relative;
   display: grid;
   min-width: 0;
   border: 1px solid transparent;
@@ -28,3 +29,34 @@
 .markdown-editor-field__editor .live-markdown__surface { padding: 8px 12px; }
 .markdown-editor-field__link { display: flex; gap: 8px; align-items: center; width: min(360px, calc(100vw - 48px)); padding: 8px; }
 .markdown-editor-field__link > :first-child { flex: 1; min-width: 0; }
+
+/* Members to mention, over the text while typing after "@". */
+.markdown-editor-field__mentions {
+  position: absolute;
+  z-index: 10;
+  top: 40px;
+  inset-inline: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: min(240px, 35dvh);
+  overflow: auto;
+  padding: 6px;
+  border: 1px solid var(--semi-color-border);
+  border-radius: var(--semi-border-radius-medium);
+  background: var(--semi-color-bg-2);
+  box-shadow: var(--semi-shadow-elevated);
+}
+.markdown-editor-field__mention {
+  padding: 6px 8px;
+  border: 0;
+  border-radius: var(--semi-border-radius-small);
+  background: transparent;
+  color: var(--semi-color-text-0);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.markdown-editor-field__mention:hover,
+.markdown-editor-field__mention.is-active { background: var(--semi-color-fill-1); }
+.markdown-editor-field__mention-empty { padding: 6px 8px; color: var(--semi-color-text-2); }

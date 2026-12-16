@@ -23,6 +23,7 @@ import type { Runtime } from '@yfp/database';
 import {
   externalIdentities,
   externalOperations,
+  feishuCallbackEvents,
   notificationDeliveries,
   notificationPreviews,
   notificationTargetRates,
@@ -50,6 +51,7 @@ import {
   requireModuleJob,
   type ModuleJobExecution,
 } from './module-jobs.js';
+import { cardDoneText, cardElementIds, cardInState, notificationCard, openButton, type CardState } from './notification-card.js';
 import { notificationSourceParticipants } from './notification-source-owners.js';
 import type {
   NotificationDispatchAccess,
@@ -62,6 +64,7 @@ type NotificationConfig = { appId: string; appSecret: string; appOrigin: string;
 type DeliveryRecord = typeof notificationDeliveries.$inferSelect;
 type PreviewRecord = typeof notificationPreviews.$inferSelect;
 type JobRecord = { id: string; tenantId: string; payload: Record<string, unknown> };
+type CardContext = { kind: string | null; initiatorName: string | null };
 
 export type NotificationServiceOptions = { httpInstance?: lark.HttpInstance };
 type ForwardableAttachmentMetadata = {
@@ -90,6 +93,8 @@ type DispatchGate = {
   delayedUntil: Date | null;
 };
 
+/** How long a card waits for its clicked action to finish before it is left as it is. */
+const cardUpdateWaitMs = 15 * 60_000;
 const privateTargetIntervalMs = 200;
 const groupTargetIntervalMs = 200;
 
@@ -437,6 +442,8 @@ export class NotificationService {
   }
 
   readonly settleExternalOperation: ExternalOperationProjection = async (tx, operation) => {
+    // A card update changes nothing the delivery records; the ledger row is the whole fact.
+    if (operation.action === 'feishu.message.update' && operation.owner === 'notifications' && operation.sourceKind === 'notification_delivery') return;
     if (operation.owner !== 'notifications' || operation.sourceKind !== 'notification_delivery' || !['feishu.message.create', 'feishu.image.create', 'feishu.file.create'].includes(operation.action) || operation.provider !== 'feishu' || !operation.providerAppId || !operation.providerTenantKey) throw projectionMismatch();
     const [delivery] = await tx.select().from(notificationDeliveries).where(and(eq(notificationDeliveries.id, operation.sourceId), eq(notificationDeliveries.tenantId, operation.tenantId))).for('update');
     const source = delivery ? this.parseSource(delivery.source) : null;
@@ -447,10 +454,78 @@ export class NotificationService {
       await this.settleMessageDelivery(tx, delivery, operation);
       return;
     }
+    if (operation.action !== 'feishu.image.create' && operation.action !== 'feishu.file.create') throw projectionMismatch();
     const request = externalOperationRequests[operation.action].parse(operation.request);
     if (!delivery.sourceAttachmentId || request.attachmentId !== delivery.sourceAttachmentId) throw projectionMismatch();
     await this.settleMediaDelivery(tx, delivery, operation);
   };
+
+  /** The card a delivery sent and the Feishu message holding it; null when no card went out. */
+  async deliveredCard(tenantId: string, deliveryId: string): Promise<{ messageId: string; card: Record<string, unknown> } | null> {
+    const [operation] = await this.runtime.db.select({ externalId: externalOperations.externalId, request: externalOperations.request, status: externalOperations.status })
+      .from(externalOperations).where(and(
+        eq(externalOperations.tenantId, tenantId), eq(externalOperations.sourceKind, 'notification_delivery'),
+        eq(externalOperations.sourceId, deliveryId), eq(externalOperations.action, 'feishu.message.create'),
+      ));
+    if (!operation || operation.status !== 'accepted' || !operation.externalId) return null;
+    const request = externalOperationRequests['feishu.message.create'].safeParse(operation.request);
+    if (!request.success || request.data.msgType !== 'interactive') return null;
+    return { messageId: operation.externalId, card: request.data.content };
+  }
+
+  /**
+   * Rewrites the card whose button was clicked once the action is done or refused, so it shows the outcome instead of
+   * buttons that no longer apply. Waits while the action is still being carried out; gives up on one left that way.
+   */
+  async processCardUpdate(): Promise<void> {
+    const execution = requireModuleJob(this.runtime, 'notification-card');
+    const deliveryId = stringPayload(execution.payload, 'deliveryId');
+    const eventId = stringPayload(execution.payload, 'eventId');
+    if (!deliveryId || !eventId) quarantineModuleJob('卡片更新任务缺少投递或回调标识。');
+    const [event] = await this.runtime.db.select().from(feishuCallbackEvents)
+      .where(and(eq(feishuCallbackEvents.eventId, eventId), eq(feishuCallbackEvents.tenantId, execution.tenantId)));
+    if (!event || event.deliveryId !== deliveryId) quarantineModuleJob('卡片更新任务与卡片动作记录不匹配。');
+    if (event.status === 'queued' || event.status === 'processing') {
+      if (Date.now() - Date.parse(event.createdAt) > cardUpdateWaitMs) return;
+      deferModuleJob(new Date(Date.now() + 3_000), '等待卡片动作处理完成。');
+    }
+    const config = notificationConfig();
+    if (!config) return;
+    const sent = await this.deliveredCard(execution.tenantId, deliveryId);
+    if (!sent) return;
+    const [tenant] = await this.runtime.db.select({ timezone: tenants.timezone }).from(tenants).where(eq(tenants.id, execution.tenantId));
+    const state: CardState = event.status === 'accepted'
+      ? { kind: 'done', text: cardDoneText(event.action, sent.card, new Date(), tenant?.timezone ?? 'Asia/Shanghai') }
+      : { kind: 'failed', text: `没能完成：${event.error?.trim() || '请在详情页查看当前状态。'}` };
+    const content = cardInState(sent.card, state);
+    let authorization: ExternalAuthorization;
+    try {
+      authorization = await tenantTransaction(this.runtime, execution.authority, 'notifications', 'notification.card.authorize', async tx => {
+        const [tenantRow] = await tx.select({ tenantKey: tenants.feishuTenantKey }).from(tenants).where(eq(tenants.id, execution.tenantId)).for('share');
+        if (tenantRow?.tenantKey !== config.tenantKey) throw new DomainError(409, 'NOTIFICATION_NOT_CONFIGURED', '当前飞书租户未配置同一通知应用。');
+        return authorizeExternalOperation(this.runtime, tx, {
+          action: 'feishu.message.update', source: { kind: 'notification_delivery', id: deliveryId },
+          provider: { appId: config.appId, tenantKey: config.tenantKey },
+          request: { messageId: sent.messageId, content }, idempotencyKey: `card-update:${deliveryId}`,
+        });
+      });
+    } catch (error) {
+      // A card is rewritten once; a later click's outcome does not replace the first.
+      if (error instanceof DomainError && (error.code === 'EXTERNAL_IDEMPOTENCY_CONFLICT' || error.code === 'NOTIFICATION_NOT_CONFIGURED')) return;
+      throw error;
+    }
+    if (authorization.kind !== 'dispatch') return;
+    await dispatchExternalOperation(this.runtime, authorization, operation => this.patchCard(operation.request, config));
+  }
+
+  private async patchCard(request: Record<string, unknown>, config: NotificationConfig): Promise<ExternalOutcome> {
+    const update = externalOperationRequests['feishu.message.update'].parse(request);
+    try {
+      const response = await this.clientFor(config).im.message.patch({ path: { message_id: update.messageId }, data: { content: JSON.stringify(update.content) } });
+      if (response.code === 0) return { status: 'accepted', externalId: update.messageId, code: response.code };
+      return this.providerOutcome(response, '卡片更新');
+    } catch (error) { return this.providerFailure(error, '卡片更新'); }
+  }
 
   async settleJob(tx: ModuleTransaction, job: JobRecord, reason: string): Promise<void> {
     const deliveryId = stringPayload(job.payload, 'deliveryId');
@@ -511,11 +586,20 @@ export class NotificationService {
         ? { attachmentId: attachment!.id, byteSize: attachment!.byteSize, filename: attachment!.filename, mimeType: attachment!.mimeType, sha256: attachment!.sha256 }
         : dispatch.media
           ? { receiveIdType: 'open_id' as const, receiveId, msgType: dispatch.media.action, content: dispatch.media.action === 'image' ? { image_key: dispatch.media.externalId } : { file_key: dispatch.media.externalId }, uuid: locked.sendUuid }
-          : this.messageRequest(locked, receiveId, access, config);
+          : this.messageRequest(locked, receiveId, access, config, await this.cardContext(tx, locked));
       const authorization = await authorizeExternalOperation(this.runtime, tx, { action, source: { kind: 'notification_delivery', id: locked.id }, provider: { appId: config.appId, tenantKey: config.tenantKey }, request, idempotencyKey: locked.sendUuid, ...(dispatch.kind === 'message' && dispatch.media ? { parentOperationId: dispatch.media.parentOperationId } : {}) });
       if (dispatch.kind === 'message' && authorization.kind === 'dispatch') await tx.update(notificationDeliveries).set({ attemptCount: sql`${notificationDeliveries.attemptCount} + 1`, attemptedAt: now.toISOString(), error: '飞书投递已发起，正在等待平台确认。', nextAttemptAt: null, status: 'unknown_external', updatedAt: now.toISOString() }).where(and(eq(notificationDeliveries.id, locked.id), eq(notificationDeliveries.tenantId, locked.tenantId), eq(notificationDeliveries.jobId, execution.id), eq(notificationDeliveries.status, 'queued')));
       return { access, attachment, authorization, delayedUntil: null };
     });
+  }
+
+  /** The notification's kind and who caused it, as the card names them; the recipient is never named as the cause. */
+  private async cardContext(tx: Transaction, record: DeliveryRecord): Promise<CardContext> {
+    const [notification] = record.notificationId ? await tx.select({ kind: notifications.kind }).from(notifications)
+      .where(and(eq(notifications.id, record.notificationId), eq(notifications.tenantId, record.tenantId))) : [];
+    const [initiator] = record.initiatedBy && record.initiatedBy !== record.targetPersonId
+      ? await tx.select({ name: people.name }).from(people).where(and(eq(people.id, record.initiatedBy), eq(people.tenantId, record.tenantId))) : [];
+    return { kind: notification?.kind ?? null, initiatorName: initiator?.name ?? null };
   }
 
   private async currentTarget(record: DeliveryRecord, access: NotificationDispatchAccess, config: NotificationConfig, tx: Transaction): Promise<string | null> {
@@ -525,32 +609,43 @@ export class NotificationService {
     return target?.openId ?? null;
   }
 
-  private messageRequest(record: DeliveryRecord, receiveId: string, access: NotificationDispatchAccess, config: NotificationConfig): Record<string, unknown> {
+  private messageRequest(record: DeliveryRecord, receiveId: string, access: NotificationDispatchAccess, config: NotificationConfig, card: CardContext): Record<string, unknown> {
     const targetUrl = new URL(access.objectPath, config.appOrigin).toString();
-    const payload = this.messagePayload(record.content, record, access, targetUrl, config.appId);
+    const payload = this.messagePayload(record.content, record, access, targetUrl, config.appId, card);
     return { receiveIdType: record.targetType === 'person' ? 'open_id' : 'chat_id', receiveId, msgType: payload.msgType, content: payload.content, uuid: record.sendUuid };
   }
 
-  private messagePayload(text: string, record: DeliveryRecord, access: NotificationDispatchAccess, targetUrl: string, appId: string): { content: Record<string, unknown>; msgType: 'interactive' | 'text' } {
-    const elements: Record<string, unknown>[] = [{ tag: 'div', text: { content: text, tag: 'plain_text' } }];
+  private messagePayload(text: string, record: DeliveryRecord, access: NotificationDispatchAccess, targetUrl: string, appId: string, card: CardContext): { content: Record<string, unknown>; msgType: 'interactive' | 'text' } {
+    const elements: Record<string, unknown>[] = [];
+    const detail = openInFeishu(targetUrl, appId);
+    const callback = (action: string, elementId: string, label: string) => ({
+      behaviors: [{ type: 'callback', value: { action, idempotencyKey: record.id, objectId: access.assignment!.objectId, version: access.assignment!.version } }],
+      element_id: elementId, tag: 'button', text: { content: label, tag: 'plain_text' }, type: 'primary_filled',
+    });
+    const openWith = (url: string, elementId: string, label: string) => ({
+      behaviors: [{ default_url: openInFeishu(url, appId), type: 'open_url' }], element_id: elementId, tag: 'button', text: { content: label, tag: 'plain_text' }, type: 'default',
+    });
+    // Cards that act from the card keep a way into the page beside their actions: some things need a look first.
     if (record.targetType === 'person' && record.action === 'accept_review' && access.assignment) {
-      elements.push({ behaviors: [{ type: 'callback', value: { action: 'accept_review', idempotencyKey: record.id, objectId: access.assignment.objectId, version: access.assignment.version } }], element_id: 'acceptReview', tag: 'button', text: { content: '验收通过', tag: 'plain_text' }, type: 'primary_filled' });
-      elements.push({ behaviors: [{ default_url: openInFeishu(targetUrl, appId), type: 'open_url' }], element_id: 'openObject', tag: 'button', text: { content: '查看并退回', tag: 'plain_text' }, type: 'default' });
+      elements.push(callback('accept_review', 'acceptReview', '验收通过'));
+      elements.push(openWith(this.intentUrl(targetUrl, access.assignment.version, 'send-back'), 'sendBack', '退回'));
+      elements.push(openButton(detail, '查看详情', false));
     } else if (record.targetType === 'person' && record.action === 'pass_handoff' && access.assignment) {
       // Passing needs nothing more than the click; sending back needs a reason, so it opens the page.
-      if (access.pass) {
-        elements.push({ behaviors: [{ type: 'callback', value: { action: 'pass_handoff', idempotencyKey: record.id, objectId: access.assignment.objectId, version: access.assignment.version } }], element_id: 'passHandoff', tag: 'button', text: { content: `通过，移到「${access.pass.statusName}」`, tag: 'plain_text' }, type: 'primary_filled' });
-      } else {
-        elements.push({ behaviors: [{ default_url: openInFeishu(targetUrl, appId), type: 'open_url' }], element_id: 'openObject', tag: 'button', text: { content: '打开详情', tag: 'plain_text' }, type: 'primary_filled' });
-      }
-      elements.push({ behaviors: [{ default_url: openInFeishu(this.intentUrl(targetUrl, access.assignment.version, 'send-back'), appId), type: 'open_url' }], element_id: 'sendBack', tag: 'button', text: { content: '打回', tag: 'plain_text' }, type: 'default' });
+      if (access.pass) elements.push(callback('pass_handoff', cardElementIds.pass, `通过，移到「${access.pass.statusName}」`));
+      elements.push(openWith(this.intentUrl(targetUrl, access.assignment.version, 'send-back'), 'sendBack', '打回'));
+      elements.push(openButton(detail, access.pass ? '查看详情' : '打开详情', !access.pass));
     } else if (record.targetType === 'person' && record.action === 'respond_assignment' && access.assignment) {
-      elements.push({ behaviors: [{ type: 'callback', value: { action: 'accept_assignment', idempotencyKey: record.id, objectId: access.assignment.objectId, version: access.assignment.version } }], element_id: 'acceptTask', tag: 'button', text: { content: '确认接受任务', tag: 'plain_text' }, type: 'primary_filled' });
-      elements.push({ behaviors: [{ default_url: openInFeishu(this.intentUrl(targetUrl, access.assignment.version, 'report-conflict'), appId), type: 'open_url' }], element_id: 'reportConflict', tag: 'button', text: { content: '反馈冲突', tag: 'plain_text' }, type: 'default' });
+      elements.push(callback('accept_assignment', 'acceptTask', '确认接受任务'));
+      elements.push(openWith(this.intentUrl(targetUrl, access.assignment.version, 'report-conflict'), 'reportConflict', '反馈冲突'));
+      elements.push(openButton(detail, '查看详情', false));
+    } else if (record.action === 'review') {
+      elements.push({ ...openWith(this.intentUrl(targetUrl, null, 'submit-review'), 'submitReview', '提交审核'), type: 'primary_filled' });
+      elements.push(openButton(detail, '查看详情', false));
     } else {
-      elements.push({ behaviors: [{ default_url: openInFeishu(record.action === 'review' ? this.intentUrl(targetUrl, null, 'submit-review') : targetUrl, appId), type: 'open_url' }], element_id: 'openObject', tag: 'button', text: { content: record.action === 'review' ? '提交审核' : '打开详情', tag: 'plain_text' }, type: 'primary_filled' });
+      elements.push(openButton(detail, '打开详情', true));
     }
-    return { msgType: 'interactive', content: { body: { elements }, config: { enable_forward: false, enable_forward_interaction: false, width_mode: 'fill' }, header: { template: 'blue', title: { content: '协作提醒', tag: 'plain_text' } }, schema: '2.0' } };
+    return { msgType: 'interactive', content: notificationCard({ kind: card.kind, text, brief: access.brief ?? null, initiatorName: card.initiatorName, link: detail, buttons: elements }) };
   }
 
   private intentUrl(targetUrl: string, version: number | null, intent: 'report-conflict' | 'submit-review' | 'send-back'): string {

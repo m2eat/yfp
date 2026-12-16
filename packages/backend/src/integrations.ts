@@ -28,10 +28,18 @@ import {
 } from './feishu-callback-auth.js';
 import { parseFeishuReadReceiptEvent, recordFeishuReadReceipts } from './feishu-external-evidence.js';
 import type { FeishuBotService } from './feishu-bot.js';
+import { cardInState, cardPendingText, type CardState } from './notification-card.js';
+import type { NotificationService } from './notifications.js';
 
 type CallbackConfig = FeishuCallbackConfig;
 type HeaderValue = FeishuCallbackHeaderValue;
-type CallbackResult = { challenge?: string; toast?: { content: string; type: 'error' | 'info' | 'success' | 'warning' } };
+type CallbackResult = {
+  challenge?: string;
+  toast?: { content: string; type: 'error' | 'info' | 'success' | 'warning' };
+  /** Replaces the clicked card at once (card.action.trigger response). */
+  card?: { type: 'raw'; data: Record<string, unknown> };
+};
+type CardSource = Pick<NotificationService, 'deliveredCard'>;
 type CallbackEvent = typeof feishuCallbackEvents.$inferSelect;
 type JobRecord = { id: string; tenantId: string; payload: Record<string, unknown> };
 
@@ -60,6 +68,7 @@ const receivedToast: Record<string, string> = {
 
 export class IntegrationService {
   private bot?: FeishuBotService;
+  private cards?: CardSource;
 
   constructor(
     private readonly runtime: Runtime,
@@ -68,6 +77,11 @@ export class IntegrationService {
 
   setBotReceiver(bot: FeishuBotService): void {
     this.bot = bot;
+  }
+
+  /** Where clicked cards are read from, so a click can turn its card into the action's progress and outcome. */
+  setCardSource(cards: CardSource): void {
+    this.cards = cards;
   }
 
   /** An event or card callback Feishu pushed to the public callback URL: signed, encrypted and token-bearing. */
@@ -155,7 +169,10 @@ export class IntegrationService {
       try {
         await this.workService().handoffPass({ tenantId: identity.tenantId, personId: identity.personId }, command.objectId, command.version);
       } catch (error) {
-        if (error instanceof DomainError) return { toast: { type: 'warning', content: error.message } };
+        if (error instanceof DomainError) {
+          const card = await this.cardInState(identity.tenantId, command.idempotencyKey, () => ({ kind: 'failed', text: `没能完成：${error.message}` }));
+          return { toast: { type: 'warning', content: error.message }, ...card };
+        }
         throw error;
       }
     }
@@ -238,13 +255,30 @@ export class IntegrationService {
             eq(feishuCallbackEvents.eventId, eventId),
             eq(feishuCallbackEvents.tenantId, currentIdentity.tenantId),
           ));
+          // Once the action is done or refused, the card is rewritten to say so.
+          if (this.cards) {
+            await enqueueModuleJob(this.runtime, tx, {
+              key: 'notification-card',
+              source: { owner: 'work', key: `callback-card:${eventId}` },
+              payload: { deliveryId: delivery.id, eventId },
+              dedupeKey: `notification-card:${eventId}`,
+              participants: ['notifications', 'feishu'],
+            });
+          }
         }
         return Boolean(recorded);
       },
     );
-    return inserted
-      ? { toast: { type: 'success', content: receivedToast[command.action]! } }
-      : { toast: { type: 'info', content: '该卡片动作已处理或正在处理，请回到工作项查看当前状态。' } };
+    if (!inserted) return { toast: { type: 'info', content: '该卡片动作已处理或正在处理，请回到工作项查看当前状态。' } };
+    const pending = await this.cardInState(identity.tenantId, command.idempotencyKey, card => ({ kind: 'pending', text: cardPendingText(command.action, card) }));
+    return { toast: { type: 'success', content: receivedToast[command.action]! }, ...pending };
+  }
+
+  /** The clicked card redrawn in `state`, as a callback response; nothing when the card cannot be found. */
+  private async cardInState(tenantId: string, deliveryId: string, state: (card: Record<string, unknown>) => CardState): Promise<Pick<CallbackResult, 'card'>> {
+    const sent = await this.cards?.deliveredCard(tenantId, deliveryId).catch(() => null);
+    if (!sent) return {};
+    return { card: { type: 'raw', data: cardInState(sent.card, state(sent.card)) } };
   }
 
   async processFeishuCallback(): Promise<void> {

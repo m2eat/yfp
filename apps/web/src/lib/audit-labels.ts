@@ -38,6 +38,7 @@ const auditActionLabels: Record<string, string> = {
   "code_review.unlinked": "取消关联代码评审",
   "external.operation.reconcile": "核对外部请求",
   "feishu.message.create": "发送飞书消息",
+  "feishu.message.update": "更新飞书卡片",
   "grade.created": "新建职级",
   "grade.updated": "更新职级",
   "intake.accepted": "接受需求",

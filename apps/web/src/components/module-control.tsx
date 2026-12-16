@@ -52,6 +52,7 @@ const externalOperationStatusColors: Record<ExternalOperationView["status"], "gr
 
 const externalOperationActionLabels: Record<ExternalOperationView["action"], string> = {
   "feishu.message.create": "飞书消息创建",
+  "feishu.message.update": "飞书卡片更新",
   "feishu.image.create": "飞书图片上传",
   "feishu.file.create": "飞书文件上传",
 };
@@ -199,6 +200,7 @@ function JobDiagnostics({ data }: { data: ModuleJobControlView }) {
 function externalReconcileBlocker(operation: ExternalOperationView): string | null {
   if (!operation.handlerAvailable) return "原始处理器当前不可用，不能补记归属方状态或核对已知消息。";
   if (operation.projectionPending) return null;
+  if (operation.action === "feishu.message.update") return "卡片更新没有可核对的结果查询；没更新成功只是卡片停在原样，不影响工作本身。";
   if (operation.action !== "feishu.message.create") return "媒体操作没有可用的已知消息只读查询；上传不会生成可核对的消息引用。";
   if (!operation.externalId) return "没有已知的提供方消息引用，不能核对，也绝不会因此重新发送。";
   if (!operation.credentialsAvailable) return "原始凭据命名空间当前不可用，不能核对已知消息。";

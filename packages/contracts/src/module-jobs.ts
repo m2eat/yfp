@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { builtinModuleCatalog } from './module-catalog.js';
 
-export type ModuleJobKey = 'agent-run' | 'agent-management' | 'notification' | 'report-submitted' | 'report-reminder' | 'directory-sync' | 'chat-sync' | 'feishu-callback' | 'feishu-bot-reply' | 'daily-digest' | 'collaboration-attachment-cleanup' | 'domain-events' | 'code-poll' | 'automations' | 'automation-due' | 'retention';
+export type ModuleJobKey = 'agent-run' | 'agent-management' | 'notification' | 'notification-card' | 'report-submitted' | 'report-reminder' | 'directory-sync' | 'chat-sync' | 'feishu-callback' | 'feishu-bot-reply' | 'daily-digest' | 'collaboration-attachment-cleanup' | 'domain-events' | 'code-poll' | 'automations' | 'automation-due' | 'retention';
 export type ModuleJobPurpose = 'ordinary' | 'schedule' | 'cleanup';
 export type ModuleJobStatus = 'queued' | 'running' | 'retry_wait' | 'completed' | 'failed' | 'cancelled' | 'quarantined';
 export type ModuleJobContract = {
@@ -38,6 +38,11 @@ export const builtinModuleJobContracts: Readonly<Record<ModuleJobKey, Readonly<M
   notification: defineJob({
     key: 'notification', owner: 'notifications', action: 'deliver', contractVersion: 3, purposes: ['ordinary'],
     input: z.object({ deliveryId: z.uuid() }).strict(), localConcurrency: 2, retryLimit: 2, retryDelaySeconds: 10, expireSeconds: 60,
+  }),
+  // Rewrites a sent card once the action its button asked for has been carried out or refused.
+  'notification-card': defineJob({
+    key: 'notification-card', owner: 'notifications', action: 'update-card', purposes: ['ordinary'],
+    input: z.object({ deliveryId: z.uuid(), eventId: z.string().min(1).max(200) }).strict(), localConcurrency: 2, retryLimit: 2, retryDelaySeconds: 10, expireSeconds: 60,
   }),
   'report-submitted': defineJob({
     key: 'report-submitted', owner: 'reports', action: 'submitted', purposes: ['ordinary'],

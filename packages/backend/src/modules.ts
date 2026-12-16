@@ -352,6 +352,7 @@ export function createBackend(runtime: Runtime, options: BackendOptions = {}): B
   const integrations = new IntegrationService(runtime, work);
   const feishuBot = new FeishuBotService(runtime, agent, notifications);
   integrations.setBotReceiver(feishuBot);
+  integrations.setCardSource(notifications);
   agent.onRunSettled(feishuBot.onRunSettled);
   const dailyDigest = new DailyDigestService(runtime, work, commands, notifications, agentPolicy);
   commands.register(createWorkCommands(runtime, work, collaboration));
@@ -434,6 +435,7 @@ export function createBackend(runtime: Runtime, options: BackendOptions = {}): B
     jobWorker('notification', async () => { await notifications.processNotification(); }, {
       settle: (tx, job, reason) => notifications.settleJob(tx, job, reason),
     }),
+    jobWorker('notification-card', async () => { await notifications.processCardUpdate(); }),
     jobWorker('automations', async () => {}, {
       enqueueScheduled: async () => `运行 ${await automations.runDue()} 条到期规则`,
     }),

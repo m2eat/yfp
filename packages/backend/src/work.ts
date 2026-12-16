@@ -319,6 +319,7 @@ import {
 import { and, asc, desc, eq, ilike, inArray, lt, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import type { z } from 'zod';
 import { DomainError } from './errors.js';
+import type { NotificationBrief } from './notification-card.js';
 import { recordDomainEvent } from './domain-events.js';
 import { advanceAuthorizationVersion } from './grants.js';
 import {
@@ -1007,6 +1008,7 @@ export class WorkService {
           ? { objectId: issue.id, version: issue.rowVersion } : null,
         groupReceiveId: null,
         pass: pass ? { statusName: pass.name } : null,
+        brief: await this.notificationBrief(tx, issue),
       };
     }
     if (
@@ -1036,7 +1038,7 @@ export class WorkService {
         sql`'manual' = any(${projectChatBindings.allowedEventKinds})`,
       )).for('share');
     if (!binding) throw new DomainError(403, 'NOTIFICATION_RECIPIENTS_CHANGED', '项目群不再由当前飞书应用验证或无法接收手动提醒。');
-    return { objectPath: `/tasks/${issue.id}`, assignment: null, groupReceiveId: binding.chatId };
+    return { objectPath: `/tasks/${issue.id}`, assignment: null, groupReceiveId: binding.chatId, brief: await this.notificationBrief(tx, issue) };
   }
 
 
@@ -5883,6 +5885,30 @@ export class WorkService {
       subject: { owner: input.source.resource.owner, type: input.source.resource.type, id: input.source.resource.id },
       payload: { personIds: [...input.personIds], message: input.message, eventKey: input.eventKey, ...input.source.data },
     });
+  }
+
+  /** The work as a notification card shows it: key and title, then project, status, priority and handler. */
+  private async notificationBrief(tx: Transaction, issue: IssueRecord): Promise<NotificationBrief> {
+    const [place] = await tx.select({ project: projects.name, status: projectStatuses.name }).from(projects)
+      .innerJoin(projectStatuses, and(eq(projectStatuses.tenantId, projects.tenantId), eq(projectStatuses.id, issue.statusId)))
+      .where(and(eq(projects.tenantId, issue.tenantId), eq(projects.id, issue.projectId)));
+    const [priority] = await tx.select({ label: projectPrioritySettings.label }).from(projectPrioritySettings).where(and(
+      eq(projectPrioritySettings.tenantId, issue.tenantId), eq(projectPrioritySettings.projectId, issue.projectId), eq(projectPrioritySettings.level, issue.priority),
+    ));
+    const [handler] = issue.handlerId
+      ? await tx.select({ name: people.name }).from(people).where(and(eq(people.tenantId, issue.tenantId), eq(people.id, issue.handlerId))) : [];
+    const awaitingClaim = !issue.handlerId && appointedRole(issue.handlerRole) !== null;
+    return {
+      heading: issue.key ? `${issue.key} ${issue.title}` : issue.title,
+      title: issue.title,
+      facts: [
+        { label: '项目', value: place?.project ?? null },
+        { label: '状态', value: place?.status ?? null },
+        { label: '优先级', value: issue.priority === 'none' ? null : priority?.label ?? issuePriorityLabels[issue.priority] },
+        { label: '处理人', value: handler?.name ?? (awaitingClaim ? '待认领' : null) },
+      ],
+      urgent: issue.priority === 'urgent',
+    };
   }
 
   private async notificationIssue(

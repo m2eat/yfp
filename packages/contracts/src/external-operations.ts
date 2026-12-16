@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-export type ExternalOperationAction = 'feishu.message.create' | 'feishu.image.create' | 'feishu.file.create';
+export type ExternalOperationAction = 'feishu.message.create' | 'feishu.message.update' | 'feishu.image.create' | 'feishu.file.create';
 export type ExternalOperationSourceKind = 'notification_delivery' | 'feishu_self_message' | 'feishu_bot_reply' | 'feishu_daily_digest';
 export type ExternalOperationStatus = 'unknown_external' | 'accepted' | 'rejected';
 export type ExternalVerificationStatus = 'verified' | 'unavailable' | 'deleted';
@@ -14,6 +14,10 @@ export const externalOperationRequests = Object.freeze({
     receiveIdType: z.enum(['open_id', 'chat_id']), receiveId: z.string().min(1).max(200),
     msgType: z.enum(['text', 'interactive', 'image', 'file']), content: z.record(z.string(), z.unknown()),
     uuid: z.string().min(1).max(50),
+  }).strict(),
+  /** Replaces the content of a card this app sent earlier (PATCH im/v1/messages/:message_id). */
+  'feishu.message.update': z.object({
+    messageId: z.string().min(1).max(200), content: z.record(z.string(), z.unknown()),
   }).strict(),
   'feishu.image.create': mediaRequest,
   'feishu.file.create': mediaRequest,

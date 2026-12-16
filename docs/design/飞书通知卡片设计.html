@@ -1,0 +1,382 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>飞书通知卡片设计</title>
+<style>
+  :root {
+    --page: #f2f3f5;
+    --surface: #ffffff;
+    --chat: #f5f6f7;
+    --text: #1f2329;
+    --muted: #646a73;
+    --faint: #8f959e;
+    --line: #dee0e3;
+    --primary: #3370ff;
+    --primary-text: #ffffff;
+    --note-bg: #fff7e8;
+    --note-line: #ffd591;
+
+    --red-bg: #fde2e2;     --red-fg: #c02a2a;
+    --orange-bg: #feead2;  --orange-fg: #b75a00;
+    --blue-bg: #e1eaff;    --blue-fg: #245bdb;
+    --turquoise-bg: #d5f6f2; --turquoise-fg: #077a6b;
+    --indigo-bg: #e0e3fa;  --indigo-fg: #3d48b8;
+    --grey-bg: #eff0f1;    --grey-fg: #51565d;
+    --tag-red-bg: #f54a45; --tag-red-fg: #fff;
+    --ok-bg: #d9f5d6; --ok-fg: #237b19; --ok-tag: #34c724;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --page: #141518; --surface: #1f2023; --chat: #18191c; --text: #ebebeb; --muted: #a6a6a6; --faint: #7a7d82; --line: #34363b;
+      --primary: #4c88ff; --note-bg: #2b2414; --note-line: #6b5426;
+      --red-bg: #4a1f1f; --red-fg: #ff8a85; --orange-bg: #47301a; --orange-fg: #ffb366; --blue-bg: #1d2c52; --blue-fg: #8fb0ff;
+      --turquoise-bg: #133d38; --turquoise-fg: #5fd8c6; --indigo-bg: #262a52; --indigo-fg: #a3abff; --grey-bg: #2c2e33; --grey-fg: #c3c6cc;
+      --ok-bg: #1d3a1a; --ok-fg: #7fdc73; --ok-tag: #2ea121;
+    }
+  }
+  :root[data-theme="dark"] {
+    --page: #141518; --surface: #1f2023; --chat: #18191c; --text: #ebebeb; --muted: #a6a6a6; --faint: #7a7d82; --line: #34363b;
+    --primary: #4c88ff; --note-bg: #2b2414; --note-line: #6b5426;
+    --red-bg: #4a1f1f; --red-fg: #ff8a85; --orange-bg: #47301a; --orange-fg: #ffb366; --blue-bg: #1d2c52; --blue-fg: #8fb0ff;
+    --turquoise-bg: #133d38; --turquoise-fg: #5fd8c6; --indigo-bg: #262a52; --indigo-fg: #a3abff; --grey-bg: #2c2e33; --grey-fg: #c3c6cc;
+    --ok-bg: #1d3a1a; --ok-fg: #7fdc73; --ok-tag: #2ea121;
+  }
+
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--page); color: var(--text);
+    font: 14px/1.6 -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", "Microsoft YaHei", sans-serif;
+  }
+  main { max-width: 1120px; margin: 0 auto; padding: 32px 16px 64px; }
+  h1 { font-size: 24px; margin: 0 0 6px; }
+  h2 { font-size: 18px; margin: 44px 0 6px; }
+  h3 { font-size: 15px; margin: 0 0 10px; }
+  .lead { color: var(--muted); margin: 0 0 8px; max-width: 760px; }
+  .section-note { color: var(--muted); margin: 0 0 18px; max-width: 760px; }
+
+  .toolbar { display: flex; gap: 8px; margin: 16px 0 0; flex-wrap: wrap; }
+  .toolbar button {
+    border: 1px solid var(--line); background: var(--surface); color: var(--text);
+    border-radius: 6px; padding: 4px 12px; font: inherit; cursor: pointer;
+  }
+  .toolbar button[aria-pressed="true"] { border-color: var(--primary); color: var(--primary); }
+
+  /* Before / after */
+  .compare { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 20px; }
+  .panel { background: var(--chat); border: 1px solid var(--line); border-radius: 10px; padding: 16px; }
+  .panel > .label { font-size: 12px; color: var(--faint); margin-bottom: 10px; letter-spacing: .02em; }
+
+  /* Gallery */
+  .gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 20px; }
+  .slot { display: flex; flex-direction: column; gap: 8px; }
+  .slot .caption { font-size: 12px; color: var(--muted); }
+  .slot .caption code { font-size: 11px; color: var(--faint); }
+
+  /* Feishu-like chat bubble */
+  .msg { display: flex; gap: 10px; align-items: flex-start; }
+  .avatar {
+    flex: none; width: 32px; height: 32px; border-radius: 50%;
+    background: var(--primary); color: #fff; display: grid; place-items: center; font-size: 13px; font-weight: 600;
+  }
+  .msg-body { flex: 1; min-width: 0; }
+  .sender { font-size: 12px; color: var(--faint); margin-bottom: 4px; }
+
+  .card {
+    background: var(--surface); border: 1px solid var(--line); border-radius: 8px; overflow: hidden;
+    max-width: 420px;
+  }
+  .card-header { padding: 10px 14px; display: flex; align-items: center; gap: 8px; }
+  .card-header .title { font-weight: 600; font-size: 15px; }
+  .tag { font-size: 12px; line-height: 18px; padding: 0 6px; border-radius: 4px; background: var(--tag-red-bg); color: var(--tag-red-fg); font-weight: 500; }
+  .t-red { background: var(--red-bg); color: var(--red-fg); }
+  .t-orange { background: var(--orange-bg); color: var(--orange-fg); }
+  .t-blue { background: var(--blue-bg); color: var(--blue-fg); }
+  .t-turquoise { background: var(--turquoise-bg); color: var(--turquoise-fg); }
+  .t-indigo { background: var(--indigo-bg); color: var(--indigo-fg); }
+  .t-grey { background: var(--grey-bg); color: var(--grey-fg); }
+
+  .card-body { padding: 12px 14px 14px; display: flex; flex-direction: column; gap: 8px; }
+  .heading { font-size: 16px; font-weight: 600; line-height: 1.45; word-break: break-word; }
+  .heading .key { color: var(--muted); font-weight: 500; margin-right: 4px; }
+  .text { white-space: pre-wrap; word-break: break-word; }
+  .quote { border-left: 3px solid var(--line); padding: 2px 0 2px 10px; color: var(--muted); }
+  .facts { font-size: 12px; color: var(--faint); line-height: 1.7; display: flex; flex-wrap: wrap; align-items: center; }
+  .facts span { white-space: nowrap; }
+  .facts:not(.grid) { column-gap: 16px; }
+  .facts:not(.grid) span + span::before { content: none; }
+  .facts-row { display: flex; align-items: center; }
+  .facts span + span::before { content: "　|　"; color: var(--line); }
+  .facts.grid { display: grid; grid-template-columns: auto 1fr auto 1fr; gap: 2px 10px; }
+  .facts.grid span + span::before { content: none; }
+  .facts.grid .k { color: var(--faint); }
+  .facts.grid .v { color: var(--text); }
+  .buttons { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
+  .btn {
+    border-radius: 6px; padding: 5px 14px; font-size: 14px; border: 1px solid var(--line);
+    background: var(--surface); color: var(--text); cursor: default;
+  }
+  .btn.primary { background: var(--primary); border-color: var(--primary); color: var(--primary-text); }
+  .status { border-radius: 6px; padding: 8px 10px; font-size: 13px; line-height: 1.5; }
+  .status.pending { background: var(--blue-bg); color: var(--blue-fg); }
+  .status.ok { background: var(--ok-bg); color: var(--ok-fg); }
+  .status.fail { background: var(--red-bg); color: var(--red-fg); }
+  .status.stale { background: var(--grey-bg); color: var(--grey-fg); }
+  .tag.ok { background: var(--ok-tag); }
+  .tag.grey { background: var(--faint); }
+  .old .card-header { background: var(--blue-bg); color: var(--blue-fg); }
+
+  /* Anatomy */
+  .anatomy { display: grid; grid-template-columns: minmax(300px, 420px) 1fr; gap: 28px; align-items: start; }
+  @media (max-width: 760px) { .anatomy { grid-template-columns: 1fr; } }
+  .anatomy ol { margin: 0; padding-left: 20px; }
+  .anatomy li { margin-bottom: 10px; }
+  .anatomy li b { display: inline-block; min-width: 4.5em; }
+  .pin { display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; background: var(--primary); color: #fff; font-size: 11px; margin-right: 6px; vertical-align: 1px; }
+
+  /* Table */
+  .table-wrap { overflow-x: auto; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; }
+  table { border-collapse: collapse; width: 100%; min-width: 640px; }
+  th, td { text-align: left; padding: 8px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { font-size: 12px; color: var(--faint); font-weight: 500; }
+  tr:last-child td { border-bottom: 0; }
+  td code { font-size: 12px; color: var(--muted); }
+  .swatch { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 6px; vertical-align: 0; }
+
+  /* Open questions */
+  .questions { background: var(--note-bg); border: 1px solid var(--note-line); border-radius: 10px; padding: 16px 20px; }
+  .questions ol { margin: 0; padding-left: 20px; }
+  .questions li { margin-bottom: 8px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>飞书通知卡片设计</h1>
+  <p class="lead">一张通知卡片要让人只看标题就知道两件事：这条要不要自己处理，是关于哪件工作。下面先对比现在和改后的效果，再列出各种通知的样子和每块内容的规则。末尾有几处需要你拍板的地方。</p>
+  <p class="lead">卡片按飞书卡片 2.0 的能力模拟（彩色标题栏、大字标题、灰色小字、标签、按钮），实际渲染以飞书客户端为准。</p>
+  <div class="toolbar" role="group" aria-label="信息行样式">
+    <button type="button" data-facts="line" aria-pressed="true">信息行：一行</button>
+    <button type="button" data-facts="grid" aria-pressed="false">信息行：两列</button>
+  </div>
+
+  <h2>现在 vs 改后</h2>
+  <p class="section-note">同一条“移交给你”的通知。</p>
+  <div class="compare">
+    <div class="panel">
+      <div class="label">现在</div>
+      <div class="msg">
+        <div class="avatar">项</div>
+        <div class="msg-body">
+          <div class="sender">项目管理</div>
+          <div class="card old">
+            <div class="card-header"><span class="title">协作提醒</span></div>
+            <div class="card-body">
+              <div class="text">支付回调重试 已移交给你（测试中）</div>
+              <div class="buttons"><span class="btn primary">通过，移到「待发布」</span><span class="btn">打回</span></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="panel">
+      <div class="label">改后</div>
+      <div id="compare-after"></div>
+    </div>
+  </div>
+
+  <h2>结构</h2>
+  <div class="anatomy">
+    <div id="anatomy-card"></div>
+    <ol>
+      <li><span class="pin">1</span><b>标题栏</b>写通知的类型，不写工作的名字。颜色表示要不要你动手：红是出了问题，橙是等你处理，蓝是有人找你，灰是你关注的工作有动静。紧急的工作统一变红，并加「紧急」标签。</li>
+      <li><span class="pin">2</span><b>工作</b>编号加标题，大字。看到这一行就知道是哪件事，不用点开。</li>
+      <li><span class="pin">3</span><b>发生了什么</b>一句话说清楚变化。评论类通知附上评论的前 80 个字，以引用的样式显示。</li>
+      <li><span class="pin">4</span><b>信息行</b>灰色小字：项目、状态、优先级、处理人、发起人。没有值的项不显示；没人处理时写「待认领」；发起人就是你自己时不显示。</li>
+      <li><span class="pin">5</span><b>按钮</b>能在卡片里直接办完的放主按钮（蓝色实心），要填理由的（打回、退回、反馈冲突）打开详情页去办。<b>每张卡片都有进入详情的入口</b>：有动作按钮的卡片最后放一个「查看详情」，只是告知的卡片只放「打开详情」。另外点卡片空白处也能打开详情页。</li>
+    </ol>
+  </div>
+
+  <h2>点击之后：卡片跟着变</h2>
+  <p class="section-note">以移交卡为例。点「通过」后卡片马上变成「处理中」，按钮收起，防止重复点击；后台处理完，卡片再更新成最终结果。不管处于哪个状态，「查看详情」都一直保留。</p>
+  <div class="gallery" id="states"></div>
+  <p class="section-note" style="margin-top:14px">「未完成」是现在缺的一环：后台处理失败时（比如工作刚被别人改过，或者下一状态要求填写备注），目前只在后台记一条记录，点按钮的人收不到任何反馈。改后失败原因直接写在卡片上。</p>
+  <p class="section-note">「已在别处处理」：如果这件事已经在网页上、或由别人办完了，旧卡片上的按钮也一并收起，避免点了才发现过期。这一项工作量更大，可以放到第二步做。</p>
+
+  <h2>各类通知</h2>
+  <p class="section-note">按颜色分组，示例数据是虚构的。</p>
+  <div class="gallery" id="gallery"></div>
+
+  <h2>类型对照表</h2>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>通知类型</th><th>卡片标题</th><th>颜色</th><th>按钮</th></tr></thead>
+      <tbody id="kind-table"></tbody>
+    </table>
+  </div>
+
+  <h2>需要你决定的</h2>
+  <div class="questions">
+    <ol>
+      <li><b>正文是否去掉重复的工作标题。</b>现在不少通知的正文以工作标题开头（如“支付回调重试 已移交给你”），卡片里第 2 块已经写了标题，正文会重复。建议正文改成只说变化：“已移交给你，当前状态：测试中”。这会同时改变站内通知的文案，因为站内通知没有第 2 块，所以站内要保留标题，需要拆成两份文案。示例里的正文按建议写法展示。</li>
+      <li><b>信息行用一行还是两列。</b>一行更紧凑，四五项时在手机上会折行；两列更整齐，但卡片更高。页面顶部可以切换着看。</li>
+      <li><b>灰色的“关注”卡片是否保留按钮。</b>只是告知的卡片可以不放按钮，整张卡片点击打开详情，这样卡片更轻。</li>
+      <li><b>「查看详情」放在按钮区，还是只靠点卡片空白处。</b>示例里两者都有：按钮一眼能看到，点空白处更顺手但不明显。</li>
+      <li><b>完成后卡片要不要变灰。</b>示例里完成后标题栏变灰、加绿色「已完成」标签，在聊天列表里一眼能分出哪些还没处理；也可以保持原色，只加标签。</li>
+      <li><b>发起人放在哪里。</b>现在放在信息行末尾；也可以放进正文开头（“韩梅梅 把工作移交给你”），更像一句话。</li>
+    </ol>
+  </div>
+</main>
+
+<script>
+  const kinds = [
+    { kind: 'issue_returned', title: '工作被打回', tone: 'red', buttons: '打开详情' },
+    { kind: 'issue_blocked', title: '工作被阻塞', tone: 'red', buttons: '打开详情' },
+    { kind: 'issue_urgent', title: '工作被标为紧急', tone: 'red', buttons: '打开详情' },
+    { kind: 'code_checks_failed', title: '代码检查失败', tone: 'red', buttons: '打开详情' },
+    { kind: 'assignment_pending', title: '待你确认的工作', tone: 'orange', buttons: '确认接受任务 · 反馈冲突 · 查看详情' },
+    { kind: 'issue_review_pending', title: '待你审核', tone: 'orange', buttons: '提交审核 · 查看详情；验收人：验收通过 · 退回 · 查看详情' },
+    { kind: 'issue_handed_off', title: '工作移交给你', tone: 'orange', buttons: '通过，移到「下一状态」 · 打回 · 查看详情' },
+    { kind: 'issue_nudge', title: '同事催办', tone: 'orange', buttons: '打开详情' },
+    { kind: 'issue_claimable', title: '等待认领', tone: 'turquoise', buttons: '打开详情' },
+    { kind: 'mention', title: '有人提到了你', tone: 'blue', buttons: '打开详情' },
+    { kind: 'issue_message', title: '同事发来消息', tone: 'blue', buttons: '打开详情' },
+    { kind: 'thread_comment / thread_reply', title: '新的评论 / 新的回复', tone: 'blue', buttons: '打开详情' },
+    { kind: 'issue_collaborator_added', title: '你被加为协作人', tone: 'blue', buttons: '打开详情' },
+    { kind: 'manual_reminder', title: '协作提醒', tone: 'blue', buttons: '按发送时选的动作，另加查看详情' },
+    { kind: 'issue_watch_status', title: '关注的工作有变化', tone: 'grey', buttons: '打开详情' },
+    { kind: 'issue_watch_comment', title: '关注的工作有新评论', tone: 'grey', buttons: '打开详情' },
+    { kind: 'issue_moved', title: '关注的工作换了项目', tone: 'grey', buttons: '打开详情' },
+    { kind: 'automation_notice', title: '自动化提醒', tone: 'indigo', buttons: '打开详情' },
+    { kind: 'automation_admin', title: '自动化有变动', tone: 'indigo', buttons: '打开详情' },
+  ];
+  const toneNames = { red: '红', orange: '橙', blue: '蓝', turquoise: '青', indigo: '靛蓝', grey: '灰' };
+
+  const handoff = {
+    kind: 'issue_handed_off', title: '工作移交给你', tone: 'orange',
+    key: 'PAY-12', name: '支付回调重试',
+    text: '已移交给你，当前状态：测试中',
+    facts: [['项目', '支付'], ['状态', '测试中'], ['优先级', '高'], ['处理人', '李雷'], ['发起人', '韩梅梅']],
+    buttons: [['通过，移到「待发布」', true], ['打回', false], ['查看详情', false]],
+  };
+
+  const samples = [
+    { caption: '打回：说明理由', ...{
+      kind: 'issue_returned', title: '工作被打回', tone: 'red', key: 'PAY-9', name: '退款对账导出',
+      text: '被打回到「开发中」：导出的金额列少了手续费，请补上后再提测。',
+      facts: [['项目', '支付'], ['状态', '开发中'], ['优先级', '中'], ['处理人', '李雷'], ['发起人', '王芳']],
+      buttons: [['打开详情', true]] } },
+    { caption: '紧急：任何类型都变红并加标签', ...{
+      kind: 'issue_urgent', title: '工作被标为紧急', tone: 'red', urgent: true, key: 'OPS-3', name: '线上下单接口超时',
+      text: '被标为紧急，请优先处理。',
+      facts: [['项目', '运维'], ['状态', '处理中'], ['优先级', '紧急'], ['处理人', '你'], ['发起人', '赵强']],
+      buttons: [['打开详情', true]] } },
+    { caption: '代码检查失败', ...{
+      kind: 'code_checks_failed', title: '代码检查失败', tone: 'red', key: 'PAY-12', name: '支付回调重试',
+      text: '关联的合并请求 !48 有 2 项检查未通过：lint、unit-test。',
+      facts: [['项目', '支付'], ['状态', '代码审核'], ['优先级', '高'], ['处理人', '李雷']],
+      buttons: [['打开详情', true]] } },
+    { caption: '待确认：可在卡片里直接接受', ...{
+      kind: 'assignment_pending', title: '待你确认的工作', tone: 'orange', key: 'CRM-21', name: '客户标签批量导入',
+      text: '你被安排为负责人，确认后开始计时。',
+      facts: [['项目', 'CRM'], ['状态', '待开始'], ['优先级', '中'], ['发起人', '韩梅梅']],
+      buttons: [['确认接受任务', true], ['反馈冲突', false], ['查看详情', false]] } },
+    { caption: '移交：通过在卡片里办完，打回去详情页填理由', ...handoff },
+    { caption: '验收：只发给当前验收人', ...{
+      kind: 'issue_review_pending', title: '待你审核', tone: 'orange', key: 'APP-7', name: '订单详情页改版',
+      text: '已提交验收，请确认是否满足验收标准。',
+      facts: [['项目', 'App'], ['状态', '验收中'], ['优先级', '高'], ['处理人', '你'], ['发起人', '李雷']],
+      buttons: [['验收通过', true], ['退回', false], ['查看详情', false]] } },
+    { caption: '待认领：处理人显示「待认领」', ...{
+      kind: 'issue_claimable', title: '等待认领', tone: 'turquoise', key: 'PAY-15', name: '发票抬头校验',
+      text: '进入「测试中」，等待测试认领。',
+      facts: [['项目', '支付'], ['状态', '测试中'], ['优先级', '中'], ['处理人', '待认领']],
+      buttons: [['打开详情', true]] } },
+    { caption: '提到你：附评论摘要', ...{
+      kind: 'mention', title: '有人提到了你', tone: 'blue', key: 'APP-7', name: '订单详情页改版',
+      text: '王芳 在讨论中提到了你',
+      quote: '@李雷 物流卡片的折叠逻辑和设计稿不一致，展开后没有显示预计送达时间，麻烦看一下是不是接口没返回…',
+      facts: [['项目', 'App'], ['状态', '开发中'], ['处理人', '李雷']],
+      buttons: [['打开详情', true]] } },
+    { caption: '关注：状态变化，只是告知', ...{
+      kind: 'issue_watch_status', title: '关注的工作有变化', tone: 'grey', key: 'CRM-18', name: '销售漏斗报表',
+      text: '状态从「开发中」变为「测试中」',
+      facts: [['项目', 'CRM'], ['状态', '测试中'], ['处理人', '刘洋'], ['发起人', '陈晨']],
+      buttons: [['打开详情', false]] } },
+    { caption: '关注：新评论', ...{
+      kind: 'issue_watch_comment', title: '关注的工作有新评论', tone: 'grey', key: 'CRM-18', name: '销售漏斗报表',
+      text: '陈晨 发布了评论',
+      quote: '数据口径和财务对过了，按签约日期统计，下周一前出第一版。',
+      facts: [['项目', 'CRM']],
+      buttons: [['打开详情', false]] } },
+    { caption: '自动化提醒', ...{
+      kind: 'automation_notice', title: '自动化提醒', tone: 'indigo', key: 'PAY-12', name: '支付回调重试',
+      text: '已在「测试中」停留 3 天，超过项目设定的 2 天。',
+      facts: [['项目', '支付'], ['状态', '测试中'], ['处理人', '李雷']],
+      buttons: [['打开详情', true]] } },
+    { caption: '项目群里的手动提醒：没有收件人信息，只有工作', ...{
+      kind: 'manual_reminder', title: '协作提醒', tone: 'blue', key: 'APP-7', name: '订单详情页改版',
+      text: '有一项工作需要获权查看。',
+      facts: [['项目', 'App'], ['状态', '开发中']],
+      buttons: [['打开详情', true]] } },
+  ];
+
+
+  const states = [
+    { caption: '① 收到时', ...handoff },
+    { caption: '② 点了「通过」，后台处理中（点击后立即显示）', ...handoff, tags: [['处理中', 'grey']],
+      status: ['pending', '正在把工作移到「待发布」…'], buttons: [['查看详情', false]] },
+    { caption: '③ 处理完成', ...handoff, tone: 'grey', tags: [['已完成', 'ok']],
+      status: ['ok', '✓ 你已通过，工作移到「待发布」，交给 王芳 发布 · 12-16 18:32'], buttons: [['查看详情', false]] },
+    { caption: '④ 处理失败：原因写在卡片上', ...handoff, tags: [['未完成', '']],
+      status: ['fail', '没能移到「待发布」：进入这个状态需要填写发布说明。请在详情页完成。'], buttons: [['去详情页处理', true]] },
+    { caption: '⑤ 已在别处处理（第二步）', ...handoff, tone: 'grey', tags: [['已失效', 'grey']],
+      status: ['stale', '这件工作已由 李雷 在网页上移到「待发布」，卡片上的操作已收起。'], buttons: [['查看详情', false]] },
+  ];
+
+  let factsMode = 'line';
+  const esc = value => String(value).replace(/[&<>"]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]));
+
+  function card(data, pins = false) {
+    const pin = n => pins ? `<span class="pin">${n}</span>` : '';
+    const tone = data.urgent ? 'red' : data.tone;
+    const facts = factsMode === 'grid'
+      ? `<div class="facts grid">${data.facts.map(([k, v]) => `<span class="k">${esc(k)}</span><span class="v">${esc(v)}</span>`).join('')}</div>`
+      : `<div class="facts">${data.facts.map(([k, v]) => `<span>${esc(k)}：${esc(v)}</span>`).join('')}</div>`;
+    return `<div class="msg"><div class="avatar">项</div><div class="msg-body"><div class="sender">项目管理</div>
+      <div class="card">
+        <div class="card-header t-${tone}">${pin(1)}<span class="title">${esc(data.title)}</span>${data.urgent ? '<span class="tag">紧急</span>' : ''}${(data.tags || []).map(([label, kind]) => `<span class="tag ${kind}">${esc(label)}</span>`).join('')}</div>
+        <div class="card-body">
+          <div class="heading">${pin(2)}<span class="key">${esc(data.key)}</span>${esc(data.name)}</div>
+          <div class="text">${pin(3)}${esc(data.text)}</div>
+          ${data.quote ? `<div class="text quote">${esc(data.quote)}</div>` : ''}
+          <div class="facts-row">${pin(4)}${facts}</div>
+          ${data.status ? `<div class="status ${data.status[0]}">${esc(data.status[1])}</div>` : ''}
+          <div class="buttons">${pin(5)}${data.buttons.map(([label, primary]) => `<span class="btn${primary ? ' primary' : ''}">${esc(label)}</span>`).join('')}</div>
+        </div>
+      </div></div></div>`;
+  }
+
+  function render() {
+    document.getElementById('compare-after').innerHTML = card(handoff);
+    document.getElementById('anatomy-card').innerHTML = card(samples[7], true);
+    document.getElementById('states').innerHTML = states.map(state =>
+      `<div class="slot"><div class="caption">${esc(state.caption)}</div>${card(state)}</div>`).join('');
+    document.getElementById('gallery').innerHTML = samples.map(sample =>
+      `<div class="slot"><div class="caption">${esc(sample.caption)} <code>${esc(sample.kind)}</code></div>${card(sample)}</div>`).join('');
+  }
+
+  document.getElementById('kind-table').innerHTML = kinds.map(row => `<tr>
+    <td><code>${esc(row.kind)}</code></td><td>${esc(row.title)}</td>
+    <td><span class="swatch t-${row.tone}" style="background: var(--${row.tone}-fg)"></span>${toneNames[row.tone]}</td>
+    <td>${esc(row.buttons)}</td></tr>`).join('');
+
+  document.querySelectorAll('[data-facts]').forEach(button => button.addEventListener('click', () => {
+    factsMode = button.dataset.facts;
+    document.querySelectorAll('[data-facts]').forEach(other => other.setAttribute('aria-pressed', String(other === button)));
+    render();
+  }));
+  render();
+</script>
+</body>
+</html>

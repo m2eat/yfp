@@ -282,7 +282,7 @@ export class CollaborationService {
           }, tx)).source,
           eventKey: `thread-comment:${comment.id}`,
           kind: parent ? 'thread_reply' : 'thread_comment',
-          message: `${author.name} 在讨论中发布了${parent ? '回复' : '评论'}`,
+          message: `${author.name} 在讨论中发布了${parent ? '回复' : '评论'}${commentExcerpt(content)}`.slice(0, 1000),
           personIds: recipients.map(recipient => recipient.id),
         });
       }
@@ -297,7 +297,7 @@ export class CollaborationService {
           source: (await this.prepareNotificationSource(actor, { owner: 'collaboration', type: 'comment', contractVersion: 1, id: comment.id }, tx)).source,
           eventKey: `thread-comment-watch:${comment.id}`,
           kind: 'issue_watch_comment',
-          message: `${author.name} 在你关注的「${label}」下发布了${parent ? '回复' : '评论'}`.slice(0, 1000),
+          message: `${author.name} 在你关注的「${label}」下发布了${parent ? '回复' : '评论'}${commentExcerpt(content)}`.slice(0, 1000),
           personIds: watchers,
         });
       }
@@ -1147,13 +1147,12 @@ export class CollaborationService {
     const recipients = await this.resourceOwners.recipients(actor, thread.resource, wanted, tx);
     if (recipients.length === 0) return [];
     const label = await this.resourceOwners.read(actor, thread.resource, tx).then(view => view.label, () => '');
-    const text = markdownPlainText(content.markdown).replace(/\s+/g, ' ').trim();
     await this.notificationEventWriter.enqueueEvent(tx, {
       actor,
       source: (await this.prepareNotificationSource(actor, { owner: 'collaboration', type: 'comment', contractVersion: 1, id: commentId }, tx)).source,
       eventKey: `thread-comment-mention:${commentId}:${randomUUID()}`,
       kind: 'mention',
-      message: `${authorName} 在${label ? `「${label}」的` : ''}讨论中提到了你${text ? `：${text.length > 80 ? `${text.slice(0, 80)}…` : text}` : ''}`.slice(0, 1000),
+      message: `${authorName} 在${label ? `「${label}」的` : ''}讨论中提到了你${commentExcerpt(content)}`.slice(0, 1000),
       personIds: recipients.map(recipient => recipient.id),
     });
     return recipients.map(recipient => recipient.id);
@@ -1544,7 +1543,7 @@ export class CollaborationService {
     source: NotificationSource,
     target: { targetType: 'person' | 'group'; targetPersonId: string | null; bindingId: string | null },
     tx: Transaction,
-  ): Promise<{ objectPath: string }> {
+  ): Promise<{ objectPath: string; brief: { heading: string; title: string; facts: [] } | null }> {
     this.validateNotificationSource(source);
     const current = await this.commentSource(actor, source.resource, tx, source.version);
     if (target.targetType === 'person') {
@@ -1554,7 +1553,11 @@ export class CollaborationService {
       const recipients = await this.resourceOwners.recipients(actor, current.thread.resource, [target.targetPersonId], tx);
       if (recipients.length !== 1) throw new DomainError(403, 'NOTIFICATION_TARGET_INVALID', '通知接收对象已失去来源资源访问资格');
     }
-    return { objectPath: await this.notificationObjectPath(actor, current.thread, current.comment.id, tx) };
+    const label = await this.resourceOwners.read(actor, current.thread.resource, tx).then(view => view.label.trim(), () => '');
+    return {
+      objectPath: await this.notificationObjectPath(actor, current.thread, current.comment.id, tx),
+      brief: label ? { heading: label, title: label, facts: [] } : null,
+    };
   }
 
   private async notificationObjectPath(actor: Actor, thread: ThreadRow, commentId: string, tx?: Transaction): Promise<string> {
@@ -1667,3 +1670,8 @@ function documentResourceId(url: string): string {
   return resourceId;
 }
 
+/** `：` and the first words of a comment, for a notification about it; empty when the comment has no text. */
+function commentExcerpt(content: MarkdownContent): string {
+  const text = markdownPlainText(content.markdown).replace(/\s+/g, ' ').trim();
+  return text ? `：${text.length > 80 ? `${text.slice(0, 80)}…` : text}` : '';
+}

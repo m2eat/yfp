@@ -18,6 +18,7 @@ import {
   issues,
   projectStatuses,
   memberships,
+  moduleJobs,
   notificationDeliveries,
   notificationPreviews,
   notificationTargetRates,
@@ -479,6 +480,85 @@ describe('受控飞书提醒和卡片回调边界', () => {
     expect(await runtime.db.select().from(feishuCallbackEvents).where(eq(feishuCallbackEvents.tenantId, f.tenantId))).toEqual([]);
   });
 
+
+  it('turns a clicked card into progress at once and into the outcome once the action is done', async () => {
+    const protocol = await FeishuProtocolServer.start();
+    try {
+      const sender = new NotificationService(runtime, { httpInstance: protocol.httpInstance() });
+      sender.registerSourceOwner(createWorkNotificationSourceOwner(new WorkService(runtime, sender)));
+      sender.sealSourceOwners();
+      const clicks = new IntegrationService(runtime, work);
+      clicks.setCardSource(sender);
+      const f = await fixture();
+      const version = await preparePendingAssignment(f);
+      const delivery = await createDelivery(f, { action: 'respond_assignment', objectVersion: version, status: 'queued' });
+      protocol.plan('POST', '/open-apis/im/v1/messages', { body: { code: 0, data: { message_id: 'om_card' } } });
+      await runModuleJobForTest(runtime, 'notification', { deliveryId: delivery.id }, () => sender.processNotification());
+      const sent = JSON.parse(JSON.parse(protocol.requests.find(request => request.path === '/open-apis/im/v1/messages')!.body.toString()).content);
+      const buttons = (sent.body.elements as Array<{ tag: string; text: { content: string } }>).filter(element => element.tag === 'button').map(element => element.text.content);
+      expect(buttons).toEqual(['确认接受任务', '反馈冲突', '查看详情']);
+      expect(sent.card_link.url).toContain('applink.feishu.cn');
+
+      const eventId = randomUUID();
+      const request = callbackRequest(eventId, f.recipientOpenId, { action: 'accept_assignment', idempotencyKey: delivery.id, objectId: f.issueId, version });
+      const answer = await clicks.handleFeishuCallback(request.body, request.headers);
+      expect(answer.toast?.type).toBe('success');
+      const pending = answer.card!.data as typeof sent;
+      expect(pending.header.text_tag_list.map((tag: { text: { content: string } }) => tag.text.content)).toEqual(['处理中']);
+      expect((pending.body.elements as Array<{ tag: string; text?: { content: string } }>).filter(element => element.tag === 'button').map(element => element.text!.content)).toEqual(['查看详情']);
+
+      // The card waits for the action, then shows how it went.
+      await runModuleJobForTest(runtime, 'notification-card', { deliveryId: delivery.id, eventId }, () => sender.processCardUpdate());
+      expect(protocol.requests.filter(request => request.method === 'PATCH')).toHaveLength(0);
+      await runModuleJobForTest(runtime, 'feishu-callback', { eventId }, () => clicks.processFeishuCallback());
+      await runtime.db.update(moduleJobs).set({ availableAt: new Date().toISOString() }).where(eq(moduleJobs.key, 'notification-card'));
+      protocol.plan('PATCH', '/open-apis/im/v1/messages/om_card', { body: { code: 0 } });
+      await runModuleJobForTest(runtime, 'notification-card', { deliveryId: delivery.id, eventId }, () => sender.processCardUpdate());
+
+      const patch = protocol.requests.find(request => request.method === 'PATCH')!;
+      const done = JSON.parse(JSON.parse(patch.body.toString()).content);
+      expect(done.header.template).toBe('grey');
+      expect(done.header.text_tag_list.map((tag: { text: { content: string } }) => tag.text.content)).toEqual(['已完成']);
+      expect(done.body.elements.at(-2).text.content).toMatch(/^✓ 你已确认接受这项工作 · /);
+      expect(done.config.update_multi).toBe(true);
+      // A repeated run rewrites nothing.
+      await runModuleJobForTest(runtime, 'notification-card', { deliveryId: delivery.id, eventId }, () => sender.processCardUpdate());
+      expect(protocol.requests.filter(request => request.method === 'PATCH')).toHaveLength(1);
+    } finally {
+      await protocol.close();
+    }
+  });
+
+  it('says on the card why a clicked action was not carried out', async () => {
+    const protocol = await FeishuProtocolServer.start();
+    try {
+      const sender = new NotificationService(runtime, { httpInstance: protocol.httpInstance() });
+      sender.registerSourceOwner(createWorkNotificationSourceOwner(new WorkService(runtime, sender)));
+      sender.sealSourceOwners();
+      const clicks = new IntegrationService(runtime, work);
+      clicks.setCardSource(sender);
+      const f = await fixture();
+      const version = await preparePendingAssignment(f);
+      const delivery = await createDelivery(f, { action: 'respond_assignment', objectVersion: version, status: 'queued' });
+      protocol.plan('POST', '/open-apis/im/v1/messages', { body: { code: 0, data: { message_id: 'om_refused' } } });
+      await runModuleJobForTest(runtime, 'notification', { deliveryId: delivery.id }, () => sender.processNotification());
+      const eventId = randomUUID();
+      const request = callbackRequest(eventId, f.recipientOpenId, { action: 'accept_assignment', idempotencyKey: delivery.id, objectId: f.issueId, version });
+      expect((await clicks.handleFeishuCallback(request.body, request.headers)).card).toBeDefined();
+      // Someone changes the work before the click is carried out.
+      await runtime.db.update(issues).set({ rowVersion: version + 1 }).where(and(eq(issues.tenantId, f.tenantId), eq(issues.id, f.issueId)));
+      await runModuleJobForTest(runtime, 'feishu-callback', { eventId }, () => clicks.processFeishuCallback());
+      protocol.plan('PATCH', '/open-apis/im/v1/messages/om_refused', { body: { code: 0 } });
+      await runModuleJobForTest(runtime, 'notification-card', { deliveryId: delivery.id, eventId }, () => sender.processCardUpdate());
+
+      const done = JSON.parse(JSON.parse(protocol.requests.find(request => request.method === 'PATCH')!.body.toString()).content);
+      expect(done.header.text_tag_list.map((tag: { text: { content: string } }) => tag.text.content)).toEqual(['未完成']);
+      expect(done.body.elements.at(-2).text.content).toMatch(/^没能完成：/);
+      expect(done.body.elements.at(-1)).toMatchObject({ type: 'primary_filled', text: { content: '去详情页处理' } });
+    } finally {
+      await protocol.close();
+    }
+  });
 
   it('applies one verified card confirmation at most once when the platform retries its event', async () => {
     const f = await fixture();

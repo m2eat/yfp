@@ -6,6 +6,7 @@ import type {
   ResourceRef,
 } from '@yfp/contracts';
 import { DomainError } from './errors.js';
+import type { NotificationBrief } from './notification-card.js';
 
 import type { ModuleTransaction } from './tenant-transaction.js';
 import type { CollaborationService } from './collaboration.js';
@@ -23,6 +24,8 @@ export type NotificationDispatchAccess = NotificationSourceAccess & {
   groupReceiveId: string | null;
   /** For a handoff card, the status "通过" moves the work to; null when the card cannot move it. */
   pass?: { statusName: string } | null;
+  /** What the card says about the object; read at send time so it shows the object as it is then. */
+  brief?: NotificationBrief | null;
 };
 export type NotificationPreviewQualification = NotificationSourceAccess & {
   bindings: Array<{ id: string; name: string }>;
@@ -79,7 +82,7 @@ export function createCollaborationNotificationSourceOwner(
     async qualifyDispatch(actor, source, target, _input, tx) {
       if (!('personId' in actor)) throw new DomainError(403, 'NOTIFICATION_SOURCE_UNAVAILABLE', '协作通知需要有效的发起人。');
       const access = await collaboration.authorizeNotificationDispatch(actor, source, target, tx);
-      return { ...access, assignment: null, groupReceiveId: null };
+      return { assignment: null, groupReceiveId: null, ...access };
     },
     qualifyEventRecipients: (actor, source, personIds, _action, tx) => collaboration.authorizeNotificationRecipients(actor, source, personIds, tx),
     async qualifyPreview(actor, resource, input, tx) {

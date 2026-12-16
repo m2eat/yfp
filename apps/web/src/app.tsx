@@ -74,7 +74,7 @@ function LoginScreen({ onSignedIn }: { onSignedIn: () => Promise<unknown> }) {
         <div className="flex flex-col gap-5">
           <div className="flex items-center gap-3">
             <span className="flex size-11 items-center justify-center rounded-lg bg-primary text-primary-foreground"><IconApps size="extra-large" /></span>
-            <Typography.Title heading={3} style={{ margin: 0 }}>研发协作</Typography.Title>
+            <Typography.Title heading={3} style={{ margin: 0 }}>项目管理</Typography.Title>
           </div>
           <Typography.Paragraph type="tertiary" style={{ margin: 0 }}>
             使用组织飞书账号登录，查看工作项、记录工作进展，与团队协作。

@@ -17,6 +17,9 @@ export const UNPREFIXED_PATHS = ['mcp', '.well-known/oauth-protected-resource', 
  * check their raw payload; the MCP endpoint and the OAuth token, registration and revocation endpoints are called by
  * external clients with a bearer token or a PKCE verifier, never with cookies.
  */
+/** Signing in from inside the Feishu client, before there is a session to carry a CSRF token. */
+const CLIENT_SIGN_IN_PATH = '/api/v1/auth/feishu/client';
+
 function selfAuthenticated(req: Request): boolean {
   if (req.method !== 'POST') return false;
   return req.path === '/api/v1/integrations/feishu/callback'
@@ -51,6 +54,15 @@ export function configureApp(app: NestExpressApplication, origin: string): void 
     res.setHeader('Referrer-Policy', 'no-referrer');
     void (async () => {
       if (selfAuthenticated(req)) {
+        next();
+        return;
+      }
+      if (req.method === 'POST' && req.path === CLIENT_SIGN_IN_PATH) {
+        // Signing in comes before any session or CSRF token, so only the site's own pages may post a code here: another
+        // site posting its own person's code would sign the browser in as that person.
+        if (req.headers.origin !== origin || !String(req.headers['content-type'] ?? '').startsWith('application/json')) {
+          throw new DomainError(403, 'CSRF_REJECTED', '请求来源无效，请刷新页面');
+        }
         next();
         return;
       }

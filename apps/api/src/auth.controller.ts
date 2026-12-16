@@ -1,4 +1,4 @@
-import { Controller, Get, Post, Query, Req, Res } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, Post, Query, Req, Res } from '@nestjs/common';
 import { AuthService } from '@yfp/backend/auth';
 import { DomainError } from '@yfp/backend/errors';
 import type { Request, Response } from 'express';
@@ -14,6 +14,8 @@ const oauthStartQuerySchema = z.object({
   /** A path on this site to land on after signing in, such as an external Agent's consent page. */
   returnTo: z.string().max(2_000).optional(),
 }).strict();
+
+const clientSignInSchema = z.object({ code: z.string().trim().min(1).max(4_096) }).strict();
 
 @Controller()
 export class AuthController {
@@ -44,6 +46,21 @@ export class AuthController {
     const completion = await this.auth.callback(oauthCallbackQuerySchema.parse(query), request.headers);
     response.setHeader('Set-Cookie', [completion.sessionCookie, completion.clearStateCookie, ...(completion.clearReturnToCookie ? [completion.clearReturnToCookie] : [])]);
     response.redirect(302, completion.redirectUrl);
+  }
+
+  /** Inside the Feishu client: the app ID the page's JSSDK asks for a sign-in code with. */
+  @Get('auth/feishu/client')
+  clientConfig() {
+    return this.auth.clientSignInConfig();
+  }
+
+  /** Inside the Feishu client: signs in with the JSSDK's one-time code; the session check only lets this site's pages call it. */
+  @Post('auth/feishu/client')
+  @HttpCode(204)
+  async clientSignIn(@Body() body: unknown, @Req() request: Request, @Res({ passthrough: true }) response: Response): Promise<void> {
+    const { code } = clientSignInSchema.parse(body);
+    const { sessionCookie } = await this.auth.signInWithClientCode(code, request.headers);
+    response.setHeader('Set-Cookie', sessionCookie);
   }
 
   @Post('auth/logout')

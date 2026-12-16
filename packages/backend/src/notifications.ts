@@ -527,28 +527,28 @@ export class NotificationService {
 
   private messageRequest(record: DeliveryRecord, receiveId: string, access: NotificationDispatchAccess, config: NotificationConfig): Record<string, unknown> {
     const targetUrl = new URL(access.objectPath, config.appOrigin).toString();
-    const payload = this.messagePayload(record.content, record, access, targetUrl);
+    const payload = this.messagePayload(record.content, record, access, targetUrl, config.appId);
     return { receiveIdType: record.targetType === 'person' ? 'open_id' : 'chat_id', receiveId, msgType: payload.msgType, content: payload.content, uuid: record.sendUuid };
   }
 
-  private messagePayload(text: string, record: DeliveryRecord, access: NotificationDispatchAccess, targetUrl: string): { content: Record<string, unknown>; msgType: 'interactive' | 'text' } {
+  private messagePayload(text: string, record: DeliveryRecord, access: NotificationDispatchAccess, targetUrl: string, appId: string): { content: Record<string, unknown>; msgType: 'interactive' | 'text' } {
     const elements: Record<string, unknown>[] = [{ tag: 'div', text: { content: text, tag: 'plain_text' } }];
     if (record.targetType === 'person' && record.action === 'accept_review' && access.assignment) {
       elements.push({ behaviors: [{ type: 'callback', value: { action: 'accept_review', idempotencyKey: record.id, objectId: access.assignment.objectId, version: access.assignment.version } }], element_id: 'acceptReview', tag: 'button', text: { content: '验收通过', tag: 'plain_text' }, type: 'primary_filled' });
-      elements.push({ behaviors: [{ default_url: targetUrl, type: 'open_url' }], element_id: 'openObject', tag: 'button', text: { content: '查看并退回', tag: 'plain_text' }, type: 'default' });
+      elements.push({ behaviors: [{ default_url: openInFeishu(targetUrl, appId), type: 'open_url' }], element_id: 'openObject', tag: 'button', text: { content: '查看并退回', tag: 'plain_text' }, type: 'default' });
     } else if (record.targetType === 'person' && record.action === 'pass_handoff' && access.assignment) {
       // Passing needs nothing more than the click; sending back needs a reason, so it opens the page.
       if (access.pass) {
         elements.push({ behaviors: [{ type: 'callback', value: { action: 'pass_handoff', idempotencyKey: record.id, objectId: access.assignment.objectId, version: access.assignment.version } }], element_id: 'passHandoff', tag: 'button', text: { content: `通过，移到「${access.pass.statusName}」`, tag: 'plain_text' }, type: 'primary_filled' });
       } else {
-        elements.push({ behaviors: [{ default_url: targetUrl, type: 'open_url' }], element_id: 'openObject', tag: 'button', text: { content: '打开详情', tag: 'plain_text' }, type: 'primary_filled' });
+        elements.push({ behaviors: [{ default_url: openInFeishu(targetUrl, appId), type: 'open_url' }], element_id: 'openObject', tag: 'button', text: { content: '打开详情', tag: 'plain_text' }, type: 'primary_filled' });
       }
-      elements.push({ behaviors: [{ default_url: this.intentUrl(targetUrl, access.assignment.version, 'send-back'), type: 'open_url' }], element_id: 'sendBack', tag: 'button', text: { content: '打回', tag: 'plain_text' }, type: 'default' });
+      elements.push({ behaviors: [{ default_url: openInFeishu(this.intentUrl(targetUrl, access.assignment.version, 'send-back'), appId), type: 'open_url' }], element_id: 'sendBack', tag: 'button', text: { content: '打回', tag: 'plain_text' }, type: 'default' });
     } else if (record.targetType === 'person' && record.action === 'respond_assignment' && access.assignment) {
       elements.push({ behaviors: [{ type: 'callback', value: { action: 'accept_assignment', idempotencyKey: record.id, objectId: access.assignment.objectId, version: access.assignment.version } }], element_id: 'acceptTask', tag: 'button', text: { content: '确认接受任务', tag: 'plain_text' }, type: 'primary_filled' });
-      elements.push({ behaviors: [{ default_url: this.intentUrl(targetUrl, access.assignment.version, 'report-conflict'), type: 'open_url' }], element_id: 'reportConflict', tag: 'button', text: { content: '反馈冲突', tag: 'plain_text' }, type: 'default' });
+      elements.push({ behaviors: [{ default_url: openInFeishu(this.intentUrl(targetUrl, access.assignment.version, 'report-conflict'), appId), type: 'open_url' }], element_id: 'reportConflict', tag: 'button', text: { content: '反馈冲突', tag: 'plain_text' }, type: 'default' });
     } else {
-      elements.push({ behaviors: [{ default_url: record.action === 'review' ? this.intentUrl(targetUrl, null, 'submit-review') : targetUrl, type: 'open_url' }], element_id: 'openObject', tag: 'button', text: { content: record.action === 'review' ? '提交审核' : '打开详情', tag: 'plain_text' }, type: 'primary_filled' });
+      elements.push({ behaviors: [{ default_url: openInFeishu(record.action === 'review' ? this.intentUrl(targetUrl, null, 'submit-review') : targetUrl, appId), type: 'open_url' }], element_id: 'openObject', tag: 'button', text: { content: record.action === 'review' ? '提交审核' : '打开详情', tag: 'plain_text' }, type: 'primary_filled' });
     }
     return { msgType: 'interactive', content: { body: { elements }, config: { enable_forward: false, enable_forward_interaction: false, width_mode: 'fill' }, header: { template: 'blue', title: { content: '协作提醒', tag: 'plain_text' } }, schema: '2.0' } };
   }
@@ -729,3 +729,14 @@ function stableJson(value: unknown): string { if (Array.isArray(value)) return `
 function notificationNotFound(): DomainError { return new DomainError(404, 'NOTIFICATION_NOT_FOUND', '通知不存在或已不在你的当前范围内。'); }
 function previewStale(): DomainError { return new DomainError(409, 'NOTIFICATION_PREVIEW_STALE', '通知来源或收件人已变化；请重新预览。'); }
 function projectionMismatch(): DomainError { return new DomainError(409, 'EXTERNAL_PROJECTION_SOURCE_MISMATCH', '原外部操作不再匹配其通知投递来源。'); }
+
+/**
+ * A card button's link that opens the page inside Feishu, as this site's web app, rather than in an outside browser:
+ * there the page signs in on its own. `lk_target_url` carries the whole URL, query included, which `path` cannot.
+ */
+export function openInFeishu(url: string, appId: string): string {
+  const link = new URL('https://applink.feishu.cn/client/web_app/open');
+  link.searchParams.set('appId', appId);
+  link.searchParams.set('lk_target_url', url);
+  return link.toString();
+}

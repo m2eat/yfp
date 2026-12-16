@@ -6,6 +6,7 @@ import { IconApps, IconFeishuLogo, IconShield } from "@douyinfe/semi-icons";
 import type { SessionView } from "@yfp/contracts";
 
 import { api, isApiClientError } from "@/lib/api";
+import { claimRedirectSignIn, FeishuSignInRefused, insideFeishuClient, signInInsideFeishu } from "@/lib/feishu-client";
 import { getUiRoutes, type UiRouteContribution } from "@/lib/ui-contributions";
 import { EmptyPanel, ErrorPanel, LoadingPanel } from "@/components/states";
 import { AdministrationRoute, AgentRoute, ManagerRoute, WorkspaceShell } from "@/components/workspace";
@@ -19,9 +20,10 @@ const queryClient = new QueryClient({
   },
 });
 
-function LoginScreen() {
+/** Inside the Feishu client the person is already signed in to Feishu, so the screen signs them in on its own. */
+function LoginScreen({ onSignedIn }: { onSignedIn: () => Promise<unknown> }) {
   const [error, setError] = useState<string | null>(null);
-  const [starting, setStarting] = useState(false);
+  const [starting, setStarting] = useState(() => insideFeishuClient());
 
   async function beginLogin() {
     setError(null);
@@ -34,6 +36,31 @@ function LoginScreen() {
     }
   }
 
+  useEffect(() => {
+    if (!insideFeishuClient()) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        await signInInsideFeishu();
+        if (!cancelled) await onSignedIn();
+      } catch (reason) {
+        if (cancelled) return;
+        // The site refused this person: signing in another way ends the same, so say why instead.
+        if (reason instanceof FeishuSignInRefused && reason.status === 403) {
+          setStarting(false);
+          setError(reason.message);
+        } else if (claimRedirectSignIn()) {
+          await beginLogin();
+        } else {
+          setStarting(false);
+          setError(reason instanceof Error ? reason.message : "飞书免登失败");
+        }
+      }
+    })();
+    return () => { cancelled = true; };
+    // Runs once per screen: signing in again is the button's job.
+  }, []);
+
   return (
     <main className="flex min-h-svh items-center justify-center bg-background p-4">
       <Card
@@ -41,7 +68,7 @@ function LoginScreen() {
         bodyStyle={{ padding: 24 }}
         footerStyle={{ padding: "0 24px 24px" }}
         footer={<Button block theme="solid" size="large" icon={<IconFeishuLogo />} loading={starting} onClick={() => void beginLogin()}>
-          {starting ? "正在跳转到飞书" : "使用飞书登录"}
+          {starting ? (insideFeishuClient() ? "正在通过飞书登录" : "正在跳转到飞书") : "使用飞书登录"}
         </Button>}
       >
         <div className="flex flex-col gap-5">
@@ -81,7 +108,7 @@ function SessionGate() {
   }
   if (sessionQuery.isError) {
     if (isApiClientError(sessionQuery.error) && sessionQuery.error.status === 401) {
-      return <LoginScreen />;
+      return <LoginScreen onSignedIn={() => sessionQuery.refetch()} />;
     }
     return <main className="mx-auto flex min-h-svh max-w-lg items-center p-4"><ErrorPanel error={sessionQuery.error} onRetry={() => sessionQuery.refetch()} title="无法确认会话状态" /></main>;
   }

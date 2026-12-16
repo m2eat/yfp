@@ -171,4 +171,36 @@ describe('Feishu OAuth user credentials', () => {
     ));
     expect(activeSessions).toHaveLength(1);
   });
+
+  it('signs in inside the Feishu client with the JSSDK code, without a redirect URI or document credentials', async () => {
+    const f = await fixture();
+    const bodies: string[] = [];
+    const recording = feishuOAuthFetcher();
+    const auth = new AuthService(runtime, { fetcher: async (input, init) => {
+      if (String(input) === 'https://accounts.feishu.cn/oauth/v3/token') bodies.push(String(init?.body));
+      return recording(input, init);
+    } });
+    expect(auth.clientSignInConfig()).toEqual({ appId });
+
+    const { sessionCookie } = await auth.signInWithClientCode('jssdk-one-time-code', { cookie: '' });
+    expect(sessionCookie).toMatch(/^yfp_session=[^;]+; Path=\/; HttpOnly; SameSite=Lax; Max-Age=28800; Secure$/);
+    expect(bodies).toHaveLength(1);
+    expect(new URLSearchParams(bodies[0]).get('code')).toBe('jssdk-one-time-code');
+    expect(new URLSearchParams(bodies[0]).has('redirect_uri')).toBe(false);
+
+    const token = decodeURIComponent(sessionCookie.split(';')[0]!.slice('yfp_session='.length));
+    const signedIn = await auth.authenticate({ headers: { cookie: `yfp_session=${encodeURIComponent(token)}` } });
+    expect(signedIn?.actor).toEqual({ tenantId: f.tenantId, personId: f.personId });
+    const credentials = await runtime.db.select().from(feishuUserCredentials).where(eq(feishuUserCredentials.tenantId, f.tenantId));
+    expect(credentials).toEqual([]);
+  });
+
+  it('refuses a JSSDK sign-in for a Feishu person who was never provisioned', async () => {
+    await fixture();
+    const auth = new AuthService(runtime, { fetcher: async (input, init) => {
+      if (String(input) === 'https://accounts.feishu.cn/oauth/v3/token') return feishuOAuthFetcher()(input, init);
+      return new Response(JSON.stringify({ code: 0, data: { open_id: 'ou_stranger', tenant_key: tenantKey } }), { status: 200 });
+    } });
+    await expect(auth.signInWithClientCode('jssdk-one-time-code', { cookie: '' })).rejects.toMatchObject({ status: 403, code: 'identity_not_provisioned' });
+  });
 });

@@ -192,7 +192,36 @@ export class AuthService {
       throw new DomainError(400, 'invalid_oauth_state', '飞书授权状态无效或已过期');
     }
 
-    const token = await this.exchangeCode(config, code);
+    const token = await this.exchangeCode(config, code, config.redirectUrl);
+    const sessionCookie = await this.issueSession(config, token, headers, oauthStateRequestsDocuments(state));
+
+    const returnTo = localPath(readCookie(cookieHeader(headers), RETURN_TO_COOKIE));
+    return {
+      sessionCookie,
+      clearStateCookie: this.clearCookie(OAUTH_STATE_COOKIE),
+      redirectUrl: returnTo ? new URL(returnTo, config.appOrigin).toString() : config.appOrigin,
+      ...(returnTo ? { clearReturnToCookie: this.clearCookie(RETURN_TO_COOKIE) } : {}),
+    };
+  }
+
+  /**
+   * Signs in from inside the Feishu client without leaving the page: the web app's JSSDK hands the page a one-time code
+   * for the person already signed in to Feishu, and this exchanges it like an OAuth callback. There is no OAuth state to
+   * check, so the caller must make sure the request came from this site's own pages.
+   */
+  async signInWithClientCode(code: string, headers: unknown): Promise<{ sessionCookie: string }> {
+    const config = this.feishuConfig();
+    const token = await this.exchangeCode(config, code, null);
+    return { sessionCookie: await this.issueSession(config, token, headers, false) };
+  }
+
+  /** What the page inside the Feishu client needs to ask the JSSDK for a sign-in code. */
+  clientSignInConfig(): { appId: string } {
+    return { appId: this.feishuConfig().appId };
+  }
+
+  /** Checks the Feishu person behind a user token may use this site and opens a session for them; returns its cookie. */
+  private async issueSession(config: FeishuConfig, token: OAuthToken, headers: unknown, documentsGranted: boolean): Promise<string> {
     const user = await this.fetchUser(token.accessToken);
     if (user.tenantKey !== config.tenantKey) {
       throw new DomainError(403, 'unexpected_feishu_tenant', '该飞书租户未获准访问本系统');
@@ -220,7 +249,7 @@ export class AuthService {
     const priorSession = readCookie(cookieHeader(headers), SESSION_COOKIE);
     const rawSessionToken = randomToken(32);
     const csrfToken = randomToken(24);
-    const userCredential = oauthStateRequestsDocuments(state) ? this.encryptedUserCredential(token) : null;
+    const userCredential = documentsGranted ? this.encryptedUserCredential(token) : null;
     await tenantTransaction(this.runtime, provisioned, 'identity', 'identity.create_session', async tx => {
       if (priorSession) await tx.delete(sessions).where(eq(sessions.tokenHash, hash(priorSession)));
       await tx.insert(sessions).values({
@@ -240,13 +269,7 @@ export class AuthService {
       });
     });
 
-    const returnTo = localPath(readCookie(cookieHeader(headers), RETURN_TO_COOKIE));
-    return {
-      sessionCookie: this.cookie(SESSION_COOKIE, rawSessionToken, SESSION_LIFETIME_MS),
-      clearStateCookie: this.clearCookie(OAUTH_STATE_COOKIE),
-      redirectUrl: returnTo ? new URL(returnTo, config.appOrigin).toString() : config.appOrigin,
-      ...(returnTo ? { clearReturnToCookie: this.clearCookie(RETURN_TO_COOKIE) } : {}),
-    };
+    return this.cookie(SESSION_COOKIE, rawSessionToken, SESSION_LIFETIME_MS);
   }
 
   async logout(req: { headers: unknown }): Promise<string> {
@@ -255,13 +278,14 @@ export class AuthService {
     return this.clearCookie(SESSION_COOKIE);
   }
 
-  private async exchangeCode(config: FeishuConfig, code: string): Promise<OAuthToken> {
+  /** A code from the JSSDK was not issued for a redirect, so it is exchanged without `redirect_uri`. */
+  private async exchangeCode(config: FeishuConfig, code: string, redirectUri: string | null): Promise<OAuthToken> {
     const body = new URLSearchParams({
       grant_type: 'authorization_code',
       client_id: config.appId,
       client_secret: config.appSecret,
       code,
-      redirect_uri: config.redirectUrl,
+      ...(redirectUri ? { redirect_uri: redirectUri } : {}),
     });
 
     let response: Response;

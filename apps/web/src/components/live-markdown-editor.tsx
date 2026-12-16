@@ -1,4 +1,4 @@
-import { useEffect, useImperativeHandle, useRef, type Ref } from 'react';
+import { createContext, useContext, useEffect, useImperativeHandle, useRef, type ReactNode, type Ref } from 'react';
 import { Node, type Editor, type JSONContent } from '@tiptap/core';
 import { EditorContent, NodeViewWrapper, ReactNodeViewRenderer, useEditor, type NodeViewProps } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
@@ -46,15 +46,23 @@ type Props = {
 };
 
 
+/**
+ * Lets the editor's owner show some references itself — a comment's attachments still uploading, which the server
+ * cannot preview until published. Returning undefined leaves the reference to the usual preview.
+ */
+export const EditorResourceRenderer = createContext<((resource: ResourceRef, label: string) => ReactNode | undefined) | null>(null);
+
 function ResourceView({ node }: NodeViewProps) {
+  const render = useContext(EditorResourceRenderer);
   const resource: ResourceRef = {
     owner: node.attrs.owner,
     type: node.attrs.type,
     contractVersion: node.attrs.contractVersion,
     id: node.attrs.id,
   };
+  const label = String(node.attrs.label ?? '');
   return <NodeViewWrapper as="span" className="live-markdown__resource" contentEditable={false}>
-    <MarkdownResourceReference label={String(node.attrs.label ?? '')} resource={resource} />
+    {render?.(resource, label) ?? <MarkdownResourceReference label={label} resource={resource} />}
   </NodeViewWrapper>;
 }
 

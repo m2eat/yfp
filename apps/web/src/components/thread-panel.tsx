@@ -36,14 +36,27 @@ import { useWorkspace } from '@/components/workspace';
 import { usePanelDraft } from '@/components/workspace-panel';
 import { ErrorPanel, LoadingPanel } from '@/components/states';
 import { FeishuDocumentCard, MarkdownView } from '@/components/markdown-view';
-import { LiveMarkdownEditor, type LiveMarkdownEditorHandle, type MentionQuery } from '@/components/live-markdown-editor';
+import { EditorResourceRenderer, LiveMarkdownEditor, type LiveMarkdownEditorHandle, type MentionQuery } from '@/components/live-markdown-editor';
 import './thread-panel.css';
+
+/** Something that happened to the resource, shown between the comments at its time. */
+export type ThreadEvent = { id: string; at: string; node: ReactNode };
 
 export type ThreadPanelProps = {
   projectId: string;
   resource: ResourceRef;
   readOnly?: boolean;
-  openingPost: ReactNode;
+  openingPost?: ReactNode;
+  /**
+   * `panel`: the discussion fills its box, newest first, with its own scroll. `stream`: part of a page that scrolls,
+   * oldest first, with the composer kept at the bottom of the page's view and changes between the comments.
+   */
+  variant?: 'panel' | 'stream';
+  /** In a stream, the heading row; it receives the subscribe button to place. */
+  renderHeader?: (subscribe: ReactNode) => ReactNode;
+  events?: ThreadEvent[];
+  /** Which entries a stream shows. */
+  show?: 'all' | 'comments' | 'events';
 };
 
 type DraftAttachment = ThreadAttachmentView & { existing?: boolean; file?: File; localOnly?: boolean; previewUrl?: string };
@@ -61,7 +74,7 @@ export function ThreadPanel(props: ThreadPanelProps) {
   return <ThreadContent key={`${props.resource.owner}:${props.resource.type}:${props.resource.contractVersion}:${props.resource.id}`} {...props} />;
 }
 
-function ThreadContent({ projectId, resource, readOnly = false, openingPost }: ThreadPanelProps) {
+function ThreadContent({ projectId, resource, readOnly = false, openingPost, variant = 'panel', renderHeader, events = [], show = 'all' }: ThreadPanelProps) {
   const { project, session, workContext } = useWorkspace();
   const writesBlocked = readOnly;
   const projects = workContext?.projects ?? [];
@@ -74,6 +87,11 @@ function ThreadContent({ projectId, resource, readOnly = false, openingPost }: T
     queryKey: ['thread', resource.owner, resource.type, resource.contractVersion, resource.id, commentId],
     queryFn: () => collaborationApi.thread(target, { commentId }),
   });
+  const attachmentConfig = useQuery({ queryKey: ['attachment-policy'], queryFn: collaborationApi.attachmentConfiguration, staleTime: 5 * 60_000 });
+  // Files are offered only where the store and the scanner are configured; otherwise every upload would fail.
+  const uploadsAvailable = Boolean(attachmentConfig.data?.storage.configured && attachmentConfig.data.scanner.configured);
+  const [composerOpen, setComposerOpen] = useState(false);
+  const composerRef = useRef<HTMLElement>(null);
   const membersQuery = useQuery({
     queryKey: ['thread-members', projectId],
     queryFn: () => api.people(projectId),
@@ -181,6 +199,18 @@ function ThreadContent({ projectId, resource, readOnly = false, openingPost }: T
     };
   }, []);
 
+  // An empty composer folds back to one line when the person turns elsewhere; menus it opened live in Semi portals.
+  useEffect(() => {
+    if (!composerOpen) return;
+    const away = (event: MouseEvent) => {
+      const node = event.target instanceof Node ? event.target : null;
+      if (!node || composerRef.current?.contains(node) || (node instanceof Element && node.closest('.semi-portal'))) return;
+      if (!markdown.trim() && draftAttachments.length === 0 && draftReferences.length === 0 && !replyTo && !editing) setComposerOpen(false);
+    };
+    document.addEventListener('mousedown', away);
+    return () => document.removeEventListener('mousedown', away);
+  }, [composerOpen, markdown, draftAttachments.length, draftReferences.length, replyTo, editing]);
+
   const invalidate = useCallback(async () => {
     await queryClient.invalidateQueries({ queryKey: ['thread', resource.owner, resource.type, resource.contractVersion, resource.id] });
   }, [queryClient, resource.contractVersion, resource.id, resource.owner, resource.type]);
@@ -238,6 +268,10 @@ function ThreadContent({ projectId, resource, readOnly = false, openingPost }: T
 
   const startUpload = useCallback(async (files: File[]) => {
     if (writesBlocked || files.length === 0) {
+      return;
+    }
+    if (!uploadsAvailable) {
+      Toast.info('附件服务尚未配置，暂不能上传图片或文件。');
       return;
     }
     const uploadTargetKey = targetKey;
@@ -300,11 +334,11 @@ function ThreadContent({ projectId, resource, readOnly = false, openingPost }: T
             previewUrl,
           }]);
         }
-        setComposerError(message);
+        // The failure shows on the attachment itself, with retry and remove; it is not repeated below the composer.
       }
     }
     if (draftGenerationRef.current === generation) setUploadsInProgress(current => current - 1);
-  }, [session.csrfToken, target, targetKey, writesBlocked]);
+  }, [session.csrfToken, target, targetKey, writesBlocked, uploadsAvailable]);
 
   const retryUpload = useCallback(async (attachment: DraftAttachment) => {
     if (!attachment.file || writesBlocked) return;
@@ -529,6 +563,12 @@ function ThreadContent({ projectId, resource, readOnly = false, openingPost }: T
   if (threadQuery.isError) return <ErrorPanel title="无法加载讨论" error={threadQuery.error} onRetry={() => threadQuery.refetch()} />;
   const thread = threadQuery.data;
 
+  const composerExpanded = variant !== 'stream' || composerOpen || composerDirty || Boolean(mention);
+  const renderDraftResource = (resource: ResourceRef) => {
+    if (resource.owner !== attachmentResource.owner || resource.type !== attachmentResource.type) return undefined;
+    const attachment = draftAttachmentById.get(resource.id);
+    return attachment ? <DraftAttachmentChip attachment={attachment} onDiscard={discardAttachment} onPreview={item => setPreview({ attachment: item, localUrl: attachment.previewUrl })} onRetry={retryUpload} /> : undefined;
+  };
   const commentCardProps = {
     source: target,
     onPreviewAttachment: (id: string) => {
@@ -573,24 +613,16 @@ function ThreadContent({ projectId, resource, readOnly = false, openingPost }: T
     readOnly: writesBlocked,
   };
 
-  return (
-    <section className="thread-panel" aria-label="工作项探讨">
-      <header className="thread-panel__header">
-        <Typography.Text type="tertiary" size="small">围绕工作项交流问题与方案</Typography.Text>
-        <Button
-          disabled={writesBlocked || setSubscription.isPending}
-          loading={setSubscription.isPending}
-          onClick={() => setSubscription.mutate(!thread.thread.subscribed)}
-          size="small"
-          theme={thread.thread.subscribed ? 'solid' : 'outline'}
-        >
-          {thread.thread.subscribed ? '已订阅' : '订阅讨论'}
-        </Button>
-      </header>
-
-      <div className="thread-panel__scroll" aria-label="探讨内容"><div className="thread-panel__timeline">
-        {openingPost}
-        {comments.length === 0 ? <p className="thread-panel__empty">还没有回复，从这个工作项开始探讨。</p> : comments.map(comment => {
+  const subscribeButton = <Button
+    disabled={writesBlocked || setSubscription.isPending}
+    loading={setSubscription.isPending}
+    onClick={() => setSubscription.mutate(!thread.thread.subscribed)}
+    size="small"
+    theme={variant === 'stream' ? 'borderless' : thread.thread.subscribed ? 'solid' : 'outline'}
+  >
+    {thread.thread.subscribed ? '已订阅' : '订阅讨论'}
+  </Button>;
+  const renderTopic = (comment: ThreadCommentView) => {
           const topicPages = replyPages[comment.id] ?? [];
           const topicReplies = repliesByTopic.get(comment.id) ?? [];
           const expanded = expandedTopics.has(comment.id);
@@ -618,11 +650,38 @@ function ThreadContent({ projectId, resource, readOnly = false, openingPost }: T
               </div>}
             </section> : null}
           </div>;
-        })}</div>
-      {nextCursor ? <div className="thread-panel__more"><Button loading={loadingMore} onClick={() => void loadMore()} theme="outline">加载更早的讨论</Button></div> : null}
+  };
+  const stream = variant === 'stream';
+  // A stream reads oldest first with the composer under it; changes older than the oldest loaded comment wait until
+  // the earlier comments are loaded, so the order stays true.
+  const oldestLoaded = nextCursor && comments.length ? comments.reduce((oldest, comment) => comment.createdAt < oldest ? comment.createdAt : oldest, comments[0]!.createdAt) : null;
+  const shownEvents = show === 'comments' ? [] : events.filter(event => !oldestLoaded || event.at >= oldestLoaded);
+  const entries = stream
+    ? [
+      ...(show === 'events' ? [] : comments.map(comment => ({ key: `c:${comment.id}`, at: comment.createdAt, node: renderTopic(comment) }))),
+      ...shownEvents.map(event => ({ key: `e:${event.id}`, at: event.at, node: <div className="thread-panel__event" key={event.id}>{event.node}</div> })),
+    ].sort((left, right) => left.at < right.at ? -1 : left.at > right.at ? 1 : 0)
+    : comments.map(comment => ({ key: `c:${comment.id}`, at: comment.createdAt, node: renderTopic(comment) }));
+  const earlier = nextCursor && show !== 'events' ? <div className="thread-panel__more"><Button loading={loadingMore} onClick={() => void loadMore()} size={stream ? 'small' : 'default'} theme={stream ? 'borderless' : 'outline'}>加载更早的讨论</Button></div> : null;
+  const empty = show === 'events' ? '还没有变更记录。' : stream ? '还没有讨论，写下第一条评论。' : '还没有回复，从这个工作项开始探讨。';
+
+  return (
+    <section className={`thread-panel${stream ? ' thread-panel--stream' : ''}`} aria-label="工作项探讨">
+      {stream ? renderHeader?.(subscribeButton) ?? null : <header className="thread-panel__header">
+        <Typography.Text type="tertiary" size="small">围绕工作项交流问题与方案</Typography.Text>
+        {subscribeButton}
+      </header>}
+
+      <div className="thread-panel__scroll" aria-label="探讨内容">
+        {stream ? earlier : null}
+        <div className="thread-panel__timeline">
+        {openingPost}
+        {entries.length === 0 ? <p className="thread-panel__empty">{empty}</p> : entries.map(entry => <div className="thread-panel__entry" key={entry.key}>{entry.node}</div>)}
+        </div>
+        {stream ? null : earlier}
       </div>
 
-      {!readOnly ? <section className="thread-panel__composer" aria-label="撰写探讨">
+      {!readOnly ? <section className={`thread-panel__composer${composerExpanded ? '' : ' is-collapsed'}`} aria-label="撰写探讨" onFocus={() => setComposerOpen(true)} ref={composerRef}>
         {replyTo ? <Banner closeIcon={null} fullMode={false} title={`正在回复 ${replyTo.author.name}`} type="info" description={<Button size="small" theme="borderless" onClick={() => setReplyTo(null)}>取消回复</Button>} /> : null}
         {editing ? <Banner closeIcon={null} fullMode={false} title="正在编辑评论" type="info" description={<Button size="small" theme="borderless" onClick={clearComposer}>取消编辑</Button>} /> : null}
         {mention ? <div className="thread-panel__mention-menu" id={`mention-list-${resource.id}`} role="listbox" aria-label="项目成员">
@@ -649,7 +708,7 @@ function ThreadContent({ projectId, resource, readOnly = false, openingPost }: T
             }}>插入</Button>
           </div>}><Button aria-label="插入链接" icon={<IconLink />} size="small" theme="borderless" /></Popover>
         </div> : null}
-        <LiveMarkdownEditor
+        <EditorResourceRenderer.Provider value={renderDraftResource}><LiveMarkdownEditor
           ref={editorRef}
           markdown={markdown}
           disabled={writesBlocked || publish.isPending}
@@ -659,7 +718,8 @@ function ThreadContent({ projectId, resource, readOnly = false, openingPost }: T
           onMention={updateMention}
           onKeyDown={handleComposerKeyDown}
           onFiles={files => void startUpload(files)}
-        />
+          placeholder={replyTo ? `回复 ${replyTo.author.name}…` : '写评论，输入 @ 提及成员，可粘贴图片…'}
+        /></EditorResourceRenderer.Provider>
         <div className="thread-panel__composer-footer">
           <div className="thread-panel__composer-entry-actions">
             <Button aria-label={formatToolsOpen ? '隐藏格式工具' : '显示格式工具'} aria-pressed={formatToolsOpen} disabled={writesBlocked || publish.isPending} icon={<IconText />} onClick={() => setFormatToolsOpen(current => !current)} size="small" theme="borderless" type="tertiary" />
@@ -672,7 +732,7 @@ function ThreadContent({ projectId, resource, readOnly = false, openingPost }: T
               </Dropdown.Menu>}
               trigger="click"
             >
-              <Button aria-label="添加附件或图片" disabled={writesBlocked || publish.isPending} icon={<IconPaperclip />} size="small" theme="borderless" type="tertiary" />
+              <Button aria-label="添加附件或图片" disabled={writesBlocked || publish.isPending || !uploadsAvailable} icon={<IconPaperclip />} size="small" theme="borderless" title={uploadsAvailable ? undefined : '附件服务尚未配置'} type="tertiary" />
             </Dropdown>
             <Popover
               trigger="click"
@@ -699,7 +759,7 @@ function ThreadContent({ projectId, resource, readOnly = false, openingPost }: T
           void startUpload([...event.target.files ?? []]);
           event.target.value = '';
         }} ref={imageInputRef} type="file" />
-        <DraftAttachments attachments={listedDraftAttachments} onDiscard={discardAttachment} onPreview={attachment => setPreview({ attachment, localUrl: draftAttachmentById.get(attachment.id)?.previewUrl })} onRetry={retryUpload} />
+        <DraftAttachments attachments={listedDraftAttachments.filter(attachment => attachment.localOnly)} onDiscard={discardAttachment} onPreview={attachment => setPreview({ attachment, localUrl: draftAttachmentById.get(attachment.id)?.previewUrl })} onRetry={retryUpload} />
         {draftReferences.length > 0 ? <div className="thread-panel__reference-list">{draftReferences.map(reference => <DocumentReferenceCard key={reference.id} reference={reference} removable onRemove={() => {
           setDraftReferences(current => current.filter(item => item.id !== reference.id));
           editorRef.current?.removeResource({ ...documentResource, id: reference.id });
@@ -789,6 +849,24 @@ function DraftAttachments({ attachments, onDiscard, onPreview, onRetry }: {
     {attachment.state === 'failed' ? <Button size="small" theme="borderless" onClick={() => void onRetry(attachment)}>重试</Button> : null}
     <Button size="small" theme="borderless" onClick={() => void onDiscard(attachment)}>移除</Button>
   </div>)}</div>;
+}
+
+/** A draft attachment where it sits in the composer: thumbnail, name and state, with retry and remove at hand. */
+function DraftAttachmentChip({ attachment, onDiscard, onPreview, onRetry }: {
+  attachment: DraftAttachment;
+  onDiscard: (attachment: DraftAttachment) => Promise<void>;
+  onPreview: (attachment: ThreadAttachmentView) => void;
+  onRetry: (attachment: DraftAttachment) => Promise<void>;
+}) {
+  const failed = attachment.state === 'failed' || attachment.state === 'rejected';
+  const busy = attachment.state === 'pending' || attachment.state === 'scanning';
+  return <span className={`thread-panel__draft-chip${failed ? ' is-failed' : ''}`} title={attachment.failureReason ?? attachment.name}>
+    {attachment.previewUrl ? <img alt="" className="thread-panel__draft-chip-thumb" src={attachment.previewUrl} /> : <IconPaperclip size="small" />}
+    <button className="thread-panel__draft-chip-name" onClick={() => onPreview(attachment)} type="button">{attachment.name}</button>
+    <span className="thread-panel__draft-chip-state">{failed ? attachment.failureReason ?? '上传失败' : busy ? '上传中…' : formatBytes(attachment.size)}</span>
+    {failed && attachment.state === 'failed' ? <button className="thread-panel__draft-chip-action" onClick={() => void onRetry(attachment)} type="button">重试</button> : null}
+    <button aria-label={`移除 ${attachment.name}`} className="thread-panel__draft-chip-action" onClick={() => void onDiscard(attachment)} type="button">✕</button>
+  </span>;
 }
 
 function DocumentReferenceCard({ reference, removable, onRemove }: { reference: DocumentReferenceView; removable?: boolean; onRemove?: () => void }) {

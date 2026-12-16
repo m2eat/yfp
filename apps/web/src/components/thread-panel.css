@@ -396,3 +396,48 @@
 .thread-panel__opening > h2 { flex: 1 1 200px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .thread-panel__opening > .thread-panel__opening-details { flex: 1 0 100%; }
 .thread-panel__opening > .thread-panel__opening-details:not([open]) { flex: 0 0 auto; order: 3; }
+
+/* Draft attachments inside the composer: one chip carries the thumbnail, the state and the actions. */
+.thread-panel__draft-chip {
+  display: inline-flex; align-items: center; gap: 6px; max-width: 100%; height: 26px; padding: 0 4px 0 6px;
+  border-radius: 6px; background: var(--semi-color-fill-0); color: var(--semi-color-text-1); font-size: 12px; line-height: 26px; vertical-align: middle;
+}
+.thread-panel__draft-chip.is-failed { background: var(--semi-color-danger-light-default); color: var(--semi-color-danger); }
+.thread-panel__draft-chip-thumb { width: 20px; height: 16px; border-radius: 3px; object-fit: cover; }
+.thread-panel__draft-chip-name { max-width: 180px; overflow: hidden; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-overflow: ellipsis; white-space: nowrap; cursor: zoom-in; }
+.thread-panel__draft-chip-state { max-width: 220px; overflow: hidden; color: var(--semi-color-text-2); text-overflow: ellipsis; white-space: nowrap; }
+.thread-panel__draft-chip.is-failed .thread-panel__draft-chip-state { color: inherit; }
+.thread-panel__draft-chip-action { padding: 0 4px; border: 0; border-radius: 4px; background: none; color: inherit; font: inherit; cursor: pointer; }
+.thread-panel__draft-chip-action:hover { background: var(--semi-color-fill-1); }
+
+/*
+ * Stream: part of a document that scrolls as a whole. Oldest first, comments as a compact list without cards, the
+ * changes between them as one-line events, and the composer kept at the bottom of the view, one line until used.
+ */
+.thread-panel--stream { height: auto; flex: none; gap: 0; }
+.thread-panel--stream .thread-panel__scroll { overflow: visible; padding: 0; scrollbar-gutter: auto; }
+.thread-panel--stream .thread-panel__timeline { gap: 0; }
+.thread-panel--stream .thread-panel__entry + .thread-panel__entry { margin-top: 2px; }
+.thread-panel--stream .thread-panel__topic { padding: 6px 0; }
+.thread-panel--stream .thread-panel__comment { padding: 0; border: 0; background: none; box-shadow: none; }
+.thread-panel--stream .thread-panel__more { display: flex; justify-content: center; margin: 0 0 6px; }
+.thread-panel--stream .thread-panel__empty { padding: 12px 0; text-align: left; }
+.thread-panel__event { display: flex; align-items: center; gap: 8px; padding: 4px 0 4px 6px; color: var(--semi-color-text-2); font-size: 12px; line-height: 1.5; }
+.thread-panel--stream .thread-panel__composer {
+  position: sticky; bottom: 0; z-index: 2; margin-top: 12px; padding: 8px 10px;
+  box-shadow: 0 -12px 16px -8px var(--semi-color-bg-1), 0 1px 3px rgba(0, 0, 0, .06);
+  --live-markdown-max-height: 32dvh;
+}
+.thread-panel--stream .thread-panel__composer.is-collapsed { gap: 0; }
+.thread-panel--stream .thread-panel__composer.is-collapsed .thread-panel__composer-footer,
+.thread-panel--stream .thread-panel__composer.is-collapsed .thread-panel__composer-toolbar { display: none; }
+.thread-panel--stream .thread-panel__composer.is-collapsed .live-markdown__surface { min-height: 22px; max-height: 22px; padding-bottom: 0; overflow: hidden; }
+.thread-panel--stream .thread-panel__comment-body { padding: 0; border: 0; background: none; }
+.thread-panel--stream .thread-panel__comment-meta { margin-bottom: 1px; }
+.thread-panel--stream .thread-panel__comment-more { opacity: 0; transition: opacity .12s; }
+.thread-panel--stream .thread-panel__comment:hover .thread-panel__comment-more,
+.thread-panel--stream .thread-panel__comment-more:focus-visible,
+.thread-panel--stream .thread-panel__comment-more[aria-expanded="true"] { opacity: 1; }
+.thread-panel--stream .thread-panel__comment .markdown-view { font-size: 13.5px; }
+.thread-panel--stream .thread-panel__comment .markdown-view > :last-child { margin-bottom: 0; }
+@media (hover: none) { .thread-panel--stream .thread-panel__comment-more { opacity: 1; } }

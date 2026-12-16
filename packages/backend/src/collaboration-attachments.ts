@@ -337,16 +337,24 @@ function requiredValue(name: string): string {
 }
 
 function requiredUrl(name: string): string {
-  const value = requiredValue(name);
+  return attachmentStoreEndpoint(name, requiredValue(name));
+}
+
+/**
+ * The object store's address: HTTPS, or plain HTTP only where traffic never leaves the host or the deployment's own
+ * network — loopback, or a single-label name such as the Compose service `rustfs`. Never with credentials in it.
+ */
+export function attachmentStoreEndpoint(name: string, value: string): string {
   let parsed: URL;
   try {
     parsed = new URL(value);
   } catch {
     throw new DomainError(503, 'ATTACHMENT_STORAGE_NOT_CONFIGURED', `${name} 必须是有效 URL`);
   }
-  const local = ['localhost', '127.0.0.1', '::1'].includes(parsed.hostname);
-  if ((parsed.protocol !== 'https:' && !(local && parsed.protocol === 'http:')) || parsed.username || parsed.password) {
-    throw new DomainError(503, 'ATTACHMENT_STORAGE_NOT_CONFIGURED', `${name} 必须是无凭据的 HTTPS 地址`);
+  const host = parsed.hostname.replace(/^\[|\]$/g, '');
+  const internal = ['localhost', '127.0.0.1', '::1'].includes(host) || /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(host);
+  if ((parsed.protocol !== 'https:' && !(internal && parsed.protocol === 'http:')) || parsed.username || parsed.password) {
+    throw new DomainError(503, 'ATTACHMENT_STORAGE_NOT_CONFIGURED', `${name} 必须是无凭据的 HTTPS 地址，或部署内部服务（如 http://rustfs:9000）的地址`);
   }
   return parsed.toString();
 }

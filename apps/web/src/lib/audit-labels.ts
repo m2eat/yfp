@@ -86,6 +86,7 @@ const auditActionLabels: Record<string, string> = {
   "team.created": "新建团队",
   "team.updated": "更新团队",
   "work_calendar.updated": "更新工作日历",
+  "site.updated": "更新系统名称",
 };
 
 export function auditActionLabel(action: string): string {

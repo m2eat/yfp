@@ -97,6 +97,7 @@ const ConfirmActivityPage = lazy(() => import("@/pages/connect-pages").then(modu
 const OAuthAuthorizePage = lazy(() => import("@/pages/connect-pages").then(module => ({ default: module.OAuthAuthorizePage })));
 const WorkspaceIndex = lazy(() => import("@/components/workspace").then(module => ({ default: module.WorkspaceIndex })));
 
+const SiteSettings = lazy(() => import("@/components/organization-settings").then(module => ({ default: module.SiteSettings })));
 const OrganizationPeopleSettings = lazy(() => import("@/components/organization-settings").then(module => ({ default: module.OrganizationPeopleSettings })));
 const AuditSettings = lazy(() => import("@/components/audit-settings").then(module => ({ default: module.AuditSettings })));
 const CodePlatformSettings = lazy(() => import("@/components/code-platform-settings").then(module => ({ default: module.CodePlatformSettings })));
@@ -163,6 +164,7 @@ const navigation = [
 ] as const satisfies readonly WorkspaceNavigationContribution[];
 
 const adminSettings = [
+  { id: "site", owner: "identity", order: 5, title: "系统名称", description: "设置显示在标题、登录页和左上角的名称。", group: "organization", href: "/admin?tab=site", render: () => <SiteSettings /> },
   { id: "people", owner: "identity", order: 10, title: "成员", description: "同步飞书成员，维护资料与账号状态。", group: "organization", href: "/admin?tab=people", render: () => <OrganizationPeopleSettings /> },
   { id: "teams", owner: "identity", order: 20, title: "团队", description: "维护项目归属与报告使用的团队。", group: "organization", href: "/admin?tab=teams", render: () => <OrganizationTeamSettings /> },
   { id: "positions", owner: "identity", order: 25, title: "岗位与职级", description: "维护岗位与职级目录，用于派单匹配与 Agent 推理。", group: "organization", href: "/admin?tab=positions", render: () => <PositionGradeSettings /> },

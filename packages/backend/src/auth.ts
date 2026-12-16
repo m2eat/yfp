@@ -1,7 +1,7 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { and, eq, gt, sql } from 'drizzle-orm';
 import { z } from 'zod';
-import type { Actor, SessionView } from '@yfp/contracts';
+import { siteView, type Actor, type SessionView, type SiteView } from '@yfp/contracts';
 import type { Runtime } from '@yfp/database';
 import {
   assistantModelProviders,
@@ -113,6 +113,7 @@ export class AuthService {
         tenantId: tenants.id,
         tenantName: tenants.name,
         timezone: tenants.timezone,
+        siteName: tenants.siteName,
       })
       .from(people)
       .innerJoin(tenants, eq(tenants.id, people.tenantId))
@@ -143,7 +144,16 @@ export class AuthService {
       capabilities: this.access ? (await this.access.effective(actor)).capabilities : [],
       agent: await this.agentSummary(actor),
       modules,
+      site: siteView(identity.siteName),
     };
+  }
+
+  /** The site's name before anyone signs in: the organization this deployment's Feishu app belongs to names it. */
+  async site(): Promise<SiteView> {
+    const tenantKey = process.env.FEISHU_TENANT_KEY?.trim();
+    if (!tenantKey) return siteView(null);
+    const [tenant] = await this.runtime.db.select({ siteName: tenants.siteName }).from(tenants).where(eq(tenants.feishuTenantKey, tenantKey));
+    return siteView(tenant?.siteName);
   }
 
   async start(options: { documents?: boolean; returnTo?: string } = {}): Promise<OAuthStart> {

@@ -4,7 +4,7 @@ import { IconEditStroked, IconPlus } from "@douyinfe/semi-icons";
 import { Banner, Button, Form, Input, InputNumber, Modal, Table, Tag, Toast } from "@douyinfe/semi-ui";
 import type { ColumnProps } from "@douyinfe/semi-ui/lib/es/table/interface";
 import { useNavigate } from "react-router-dom";
-import type { AdminPersonUpdateInput, AdminPersonView, TeamInput, TeamUpdateInput, TeamView } from "@yfp/contracts";
+import { DEFAULT_SITE_NAME, type AdminPersonUpdateInput, type AdminPersonView, type TeamInput, type TeamUpdateInput, type TeamView } from "@yfp/contracts";
 
 import { api } from "@/lib/api";
 import { focusFirstInvalidField, modalBodyStyle } from "@/lib/form";
@@ -353,6 +353,38 @@ function WorkCalendarSettings() {
       </div>
     </header>
   </section>;
+}
+
+/** The site's name in its title, sign-in screen and sidebar, for everyone; cleared, the default comes back. */
+export function SiteSettings() {
+  const { session, refreshSession } = useWorkspace();
+  const [draft, setDraft] = useState<string | null>(null);
+  const save = useMutation({
+    mutationFn: (siteName: string | null) => api.updateSite(session.csrfToken, { siteName }),
+    onSuccess: async (saved) => {
+      setDraft(null);
+      await refreshSession();
+      Toast.success(saved.custom ? `系统名称已改为「${saved.name}」` : `已恢复默认名称「${saved.name}」`);
+    },
+    onError: (error) => Toast.error(errorMessage(error, "保存失败")),
+  });
+  const current = session.site.custom ? session.site.name : "";
+  const value = draft ?? current;
+  const trimmed = value.trim();
+  return <div className="administration-page__people">
+    <section className="administration-surface" aria-labelledby="administration-site-title">
+      <header className="administration-surface__header">
+        <div className="administration-surface__heading">
+          <h2 id="administration-site-title">系统名称</h2>
+          <p>显示在浏览器与飞书窗口标题、登录页和左上角；留空则使用默认名称「{DEFAULT_SITE_NAME}」。</p>
+        </div>
+        <div className="administration-surface__header-actions">
+          <Input aria-label="系统名称" maxLength={20} onChange={setDraft} placeholder={DEFAULT_SITE_NAME} showClear style={{ width: 220 }} value={value} />
+          <Button disabled={trimmed === current} loading={save.isPending} onClick={() => save.mutate(trimmed || null)} theme="solid">保存</Button>
+        </div>
+      </header>
+    </section>
+  </div>;
 }
 
 export function OrganizationPeopleSettings() {

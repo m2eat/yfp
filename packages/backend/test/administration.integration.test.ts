@@ -325,6 +325,27 @@ describe('真实隔离数据库中的管理闭环', () => {
     expect(capacity.find(row => row.person.id === f.manager.personId)?.defaultGrossHours).toBe(32);
   });
 
+  it('系统名称只能由组织管理员修改，登录前后都显示它，清空后恢复默认', async () => {
+    const f = await fixture();
+    const previousTenantKey = process.env.FEISHU_TENANT_KEY;
+    process.env.FEISHU_TENANT_KEY = `test_admin_${f.tenantId}`;
+    try {
+      expect(await auth.site()).toEqual({ name: '项目管理', custom: false });
+      await expect(administration.updateSite(f.member, { siteName: '交付中心' })).rejects.toMatchObject({ code: 'ORG_ADMIN_REQUIRED' });
+      await expect(administration.updateSite(f.admin, { siteName: '   ' })).rejects.toThrow();
+
+      expect(await administration.updateSite(f.admin, { siteName: '  交付中心 ' })).toEqual({ name: '交付中心', custom: true });
+      expect(await auth.site()).toEqual({ name: '交付中心', custom: true });
+      expect((await auth.session(f.member, 'csrf-for-site-check')).site).toEqual({ name: '交付中心', custom: true });
+
+      expect(await administration.updateSite(f.admin, { siteName: null })).toEqual({ name: '项目管理', custom: false });
+      expect((await auth.session(f.member, 'csrf-for-site-check')).site).toEqual({ name: '项目管理', custom: false });
+    } finally {
+      if (previousTenantKey === undefined) delete process.env.FEISHU_TENANT_KEY;
+      else process.env.FEISHU_TENANT_KEY = previousTenantKey;
+    }
+  });
+
   it('代码平台账号由本人或组织管理员绑定，同一账号只能属于一人', async () => {
     const f = await fixture();
     const own = await administration.addCodeAccount(f.member, f.member.personId, { platform: 'github', host: '', username: 'Octo-Dev' });

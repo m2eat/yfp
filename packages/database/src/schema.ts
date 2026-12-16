@@ -12,6 +12,8 @@ export const tenants = pgTable('tenants', {
   defaultWeeklyHours: doublePrecision('default_weekly_hours').notNull().default(40),
   /** Organization-wide Agent switch: off stops every Agent run, MCP call and Agent automation, whatever the policies say. */
   agentEnabled: boolean('agent_enabled').notNull().default(true),
+  /** The name the site shows in its title, sign-in screen and sidebar; null shows the default. */
+  siteName: text('site_name'),
 }, t => [check('tenants_default_weekly_hours', sql`${t.defaultWeeklyHours} between 0 and 168`)]);
 export const people = pgTable('people', {
   id: uuid().defaultRandom().primaryKey(), tenantId: uuid('tenant_id').notNull().references(() => tenants.id),

@@ -38,6 +38,7 @@ import {
   teamUpdateInputSchema,
   updateCodePlatformInstanceSchema,
   workCalendarInputSchema,
+  siteSettingsInputSchema,
 } from '@yfp/contracts';
 import type { Actor } from '@yfp/contracts';
 import { WorkService } from '@yfp/backend/work';
@@ -430,6 +431,11 @@ export class AdministrationController {
   @Get('work-calendar')
   getWorkCalendar(@Req() request: Request) {
     return this.administration.getWorkCalendar(this.auth.requireActor(request));
+  }
+
+  @Put('admin/site')
+  updateSite(@Req() request: Request, @Body() body: unknown) {
+    return this.administration.updateSite(this.auth.requireActor(request), siteSettingsInputSchema.parse(body));
   }
 
   @Put('admin/work-calendar')

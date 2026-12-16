@@ -3,7 +3,7 @@ import { createBrowserRouter, Link, Route, RouterProvider, Routes } from "react-
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { Banner, Button, Card, Typography } from "@douyinfe/semi-ui";
 import { IconApps, IconFeishuLogo, IconShield } from "@douyinfe/semi-icons";
-import type { SessionView } from "@yfp/contracts";
+import { DEFAULT_SITE_NAME, type SessionView } from "@yfp/contracts";
 
 import { api, isApiClientError } from "@/lib/api";
 import { claimRedirectSignIn, FeishuSignInRefused, insideFeishuClient, signInInsideFeishu } from "@/lib/feishu-client";
@@ -20,10 +20,17 @@ const queryClient = new QueryClient({
   },
 });
 
+/** The browser tab, and the Feishu window, carry the site's name. */
+function useSiteTitle(name: string | undefined) {
+  useEffect(() => { if (name) document.title = name; }, [name]);
+}
+
 /** Inside the Feishu client the person is already signed in to Feishu, so the screen signs them in on its own. */
 function LoginScreen({ onSignedIn }: { onSignedIn: () => Promise<unknown> }) {
   const [error, setError] = useState<string | null>(null);
   const [starting, setStarting] = useState(() => insideFeishuClient());
+  const site = useQuery({ queryKey: ["site"], queryFn: api.site, staleTime: 5 * 60_000 });
+  useSiteTitle(site.data?.name);
 
   async function beginLogin() {
     setError(null);
@@ -74,7 +81,7 @@ function LoginScreen({ onSignedIn }: { onSignedIn: () => Promise<unknown> }) {
         <div className="flex flex-col gap-5">
           <div className="flex items-center gap-3">
             <span className="flex size-11 items-center justify-center rounded-lg bg-primary text-primary-foreground"><IconApps size="extra-large" /></span>
-            <Typography.Title heading={3} style={{ margin: 0 }}>项目管理</Typography.Title>
+            <Typography.Title heading={3} style={{ margin: 0 }}>{site.data?.name ?? DEFAULT_SITE_NAME}</Typography.Title>
           </div>
           <Typography.Paragraph type="tertiary" style={{ margin: 0 }}>
             使用组织飞书账号登录，查看工作项、记录工作进展，与团队协作。
@@ -127,6 +134,7 @@ function renderRoute(route: UiRouteContribution) {
 
 
 function WorkspaceRoutes({ session, onRefreshSession }: { session: SessionView; onRefreshSession: () => Promise<void> }) {
+  useSiteTitle(session.site.name);
   const [workspaceCache] = useState(() => new QueryClient({ defaultOptions: { queries: { retry: false, refetchOnWindowFocus: true } } }));
   useEffect(() => () => workspaceCache.clear(), [workspaceCache]);
   return (

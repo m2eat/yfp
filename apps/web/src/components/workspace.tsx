@@ -445,8 +445,8 @@ function WorkspaceHeader() {
   </header>;
   return <header className="workspace-header">
     <div className="workspace-topbar">
-      <NavLink className="workspace-brand" to={workspaceLandingFor(session)} aria-label="项目管理首页">
-        <span className="workspace-brand-mark">项</span><span className="workspace-brand-name">项目管理</span>
+      <NavLink className="workspace-brand" to={workspaceLandingFor(session)} aria-label={`${session.site.name}首页`}>
+        <span className="workspace-brand-mark">{Array.from(session.site.name)[0]}</span><span className="workspace-brand-name">{session.site.name}</span>
       </NavLink>
       <WorkspaceNav />
       <WorkspaceMobileNav />

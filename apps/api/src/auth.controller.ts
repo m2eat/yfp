@@ -48,6 +48,12 @@ export class AuthController {
     response.redirect(302, completion.redirectUrl);
   }
 
+  /** The site's name, for the title and sign-in screen before anyone signs in. */
+  @Get('site')
+  site() {
+    return this.auth.site();
+  }
+
   /** Inside the Feishu client: the app ID the page's JSSDK asks for a sign-in code with. */
   @Get('auth/feishu/client')
   clientConfig() {

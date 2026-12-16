@@ -27,6 +27,13 @@ export const codeAccountInputSchema = z.object({
   username: z.string().trim().min(1).max(100).regex(/^[A-Za-z0-9._-]+$/, '用户名只能包含字母、数字、点、下划线和连字符'),
 }).strict();
 export const workCalendarInputSchema = z.object({ defaultWeeklyHours: weeklyHoursSchema }).strict();
+/** What the site is called when the organization has not named it. */
+export const DEFAULT_SITE_NAME = '项目管理';
+/** The site's name, shown in its title, sign-in screen and sidebar; null brings back the default. */
+export function siteView(siteName: string | null | undefined): SiteView {
+  return siteName ? { name: siteName, custom: true } : { name: DEFAULT_SITE_NAME, custom: false };
+}
+export const siteSettingsInputSchema = z.object({ siteName: z.string().trim().min(1, '请填写系统名称').max(20, '系统名称最多 20 个字').nullable() }).strict();
 
 /** Up to 10 distinct labels of up to 30 characters, trimmed. */
 export const issueLabelsSchema = z.array(z.string().trim().min(1).max(30)).max(10)
@@ -400,6 +407,9 @@ export type CodeAccountInput = z.input<typeof codeAccountInputSchema>;
 export type CodeAccountView = { id: string; platform: CodePlatform; host: string; username: string; createdAt: string };
 export type WorkCalendarView = { defaultWeeklyHours: number };
 export type WorkCalendarInput = z.input<typeof workCalendarInputSchema>;
+export type SiteSettingsInput = z.input<typeof siteSettingsInputSchema>;
+/** `custom` is false while the default name is shown. */
+export type SiteView = { name: string; custom: boolean };
 export type ProjectStatus = z.infer<typeof projectStatusSchema>;
 export const projectModuleInputSchema = z.object({
   name: text(60).min(1), description: text(500).default(''),
@@ -502,6 +512,7 @@ export type SessionView = {
     enabled: boolean; scopes: import('./access.js').AgentScopeKind[]; modelIds: string[]; blockedReason: string | null;
   };
   modules: TenantModuleAvailabilityView;
+  site: SiteView;
 };
 export type CapacityView = {
   person: PersonView; weekStart: string; grossHours: number | null; unavailableHours: number | null;

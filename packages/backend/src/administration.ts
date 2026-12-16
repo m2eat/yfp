@@ -13,6 +13,8 @@ import {
   teamInputSchema,
   teamUpdateInputSchema,
   workCalendarInputSchema,
+  siteSettingsInputSchema,
+  siteView,
   type Actor,
   type AdminPersonCreateInput,
   type AdminPersonUpdateInput,
@@ -26,6 +28,8 @@ import {
   type ReportingChainView,
   type WorkCalendarInput,
   type WorkCalendarView,
+  type SiteSettingsInput,
+  type SiteView,
   type GradeInput,
   type GradeUpdateInput,
   type GradeView,
@@ -1300,6 +1304,17 @@ export class AdministrationService {
       await tx.update(tenants).set({ defaultWeeklyHours: parsed.defaultWeeklyHours }).where(eq(tenants.id, actor.tenantId));
       await this.audit(tx, actor, 'work_calendar.updated', actor.tenantId, parsed);
       return parsed;
+    });
+  }
+
+  /** Renames the site for everyone, signed in or not; null brings back the default name. */
+  async updateSite(actor: Actor, input: SiteSettingsInput): Promise<SiteView> {
+    const parsed = siteSettingsInputSchema.parse(input);
+    return tenantTransaction(this.runtime, actor, 'identity', 'identity.update_site', async tx => {
+      await this.requireAdmin(actor, tx);
+      await tx.update(tenants).set({ siteName: parsed.siteName }).where(eq(tenants.id, actor.tenantId));
+      await this.audit(tx, actor, 'site.updated', actor.tenantId, parsed);
+      return siteView(parsed.siteName);
     });
   }
 

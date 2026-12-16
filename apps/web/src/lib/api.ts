@@ -70,6 +70,8 @@ import type {
   PositionView,
   WorkCalendarInput,
   WorkCalendarView,
+  SiteSettingsInput,
+  SiteView,
 } from "@yfp/contracts";
 
 const API_BASE = (import.meta.env.VITE_API_BASE ?? "/api/v1").replace(/\/$/, "");
@@ -316,6 +318,9 @@ export const api = {
   notificationPreferences: () => request<NotificationPreferencesView>("/settings/notifications"),
   updateNotificationPreferences: (csrfToken: string, input: NotificationPreferencesInput) =>
     write<NotificationPreferencesView>("PUT", "/settings/notifications", csrfToken, input),
+  /** The site's name; answers before anyone signs in. */
+  site: () => request<SiteView>("/site"),
+  updateSite: (csrfToken: string, input: SiteSettingsInput) => write<SiteView>("PUT", "/admin/site", csrfToken, input),
   workCalendar: () => request<WorkCalendarView>("/work-calendar"),
   updateWorkCalendar: (csrfToken: string, input: WorkCalendarInput) => write<WorkCalendarView>("PUT", "/admin/work-calendar", csrfToken, input),
   ownCodeAccounts: () => request<CodeAccountView[]>("/settings/code-accounts"),

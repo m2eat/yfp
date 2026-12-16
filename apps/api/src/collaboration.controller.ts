@@ -123,6 +123,12 @@ export class CollaborationController {
     return this.command(request, 'collaboration.startAttachment', actor => this.collaboration.startAttachment(actor, resourceFromParams(params), body));
   }
 
+  @Post('collaboration/attachments/adopt')
+  @HttpCode(200)
+  adoptContentAttachments(@Req() request: Request, @Body() body: unknown) {
+    return this.command(request, 'collaboration.adoptContentAttachments', actor => this.collaboration.adoptContentAttachments(actor, body));
+  }
+
   @Put('attachments/:attachmentId/content')
   uploadAttachment(@Req() request: Request, @Param('attachmentId') attachmentId: unknown) {
     return this.command(request, 'collaboration.uploadAttachment',

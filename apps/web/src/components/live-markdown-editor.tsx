@@ -272,7 +272,10 @@ export function LiveMarkdownEditor(props: Props) {
     },
     insertImage: (src, alt) => {
       if (!editor?.isEditable || !(parseMarkdownResourceUrl(src) || /^https:\/\//i.test(src))) return false;
-      editor.chain().focus().insertContent([{ type: 'image', attrs: { src, alt, title: null } }, { type: 'text', text: ' ' }]).run();
+      const image = { type: 'image', attrs: { src, alt, title: null } };
+      // Where the person is typing, at the cursor; chosen with the button before typing, as a paragraph at the end.
+      if (editor.isFocused) editor.chain().focus().insertContent([image, { type: 'text', text: ' ' }]).run();
+      else editor.chain().insertContentAt(editor.state.doc.content.size, { type: 'paragraph', content: [image] }).focus('end').run();
       return true;
     },
     setLink: url => {

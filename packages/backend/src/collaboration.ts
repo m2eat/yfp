@@ -45,6 +45,7 @@ import {
   type Runtime,
 } from '@yfp/database';
 import { and, asc, count, desc, eq, gt, inArray, isNull, lt, ne, or, sql } from 'drizzle-orm';
+import { z } from 'zod';
 import { ResourceOwnerRegistry, type ResourceView } from './resource-owners.js';
 import {
   attachmentPolicy,
@@ -469,6 +470,33 @@ export class CollaborationService {
         attachmentPolicy: policy,
       };
     });
+  }
+
+  /**
+   * Moves images the person pasted while the resource did not exist yet — held by its project — onto the resource
+   * once it is created, so they belong to it and stay readable wherever it goes. Only the person's own ready content
+   * images move; anything else named is left where it is.
+   */
+  async adoptContentAttachments(actor: Actor, rawInput: unknown): Promise<{ moved: string[] }> {
+    const input = contentAttachmentAdoptionSchema.parse(rawInput);
+    const moved = await tenantTransaction(this.runtime, actor, 'collaboration', 'thread.attachment.adopt', async tx => {
+      await this.resourceOwners.thread(actor, input.from, true, tx);
+      await this.resourceOwners.thread(actor, input.to, true, tx);
+      const [from] = await tx.select().from(threads).where(and(eq(threads.tenantId, actor.tenantId), threadResourcePredicate(input.from)));
+      if (!from) return [];
+      const target = await this.ensureThread(tx, actor, input.to);
+      const rows = await tx.update(threadAttachments).set({ threadId: target.id }).where(and(
+        eq(threadAttachments.tenantId, actor.tenantId),
+        eq(threadAttachments.threadId, from.id),
+        eq(threadAttachments.uploadedBy, actor.personId),
+        eq(threadAttachments.purpose, 'content'),
+        eq(threadAttachments.state, 'ready'),
+        inArray(threadAttachments.id, input.attachmentIds),
+      )).returning({ id: threadAttachments.id });
+      for (const row of rows) await this.audit(tx, actor, target.id, 'thread.attachment.adopted', 'thread_attachment', row.id, { fromThreadId: from.id });
+      return rows.map(row => row.id);
+    });
+    return { moved };
   }
 
   async uploadAttachment(actor: Actor, attachmentId: string, source: AsyncIterable<Buffer | Uint8Array>): Promise<AttachmentUploadView> {
@@ -1564,6 +1592,12 @@ export class CollaborationService {
 }
 
 const contentImageExtensions = ['.png', '.jpg', '.jpeg', '.gif', '.webp'];
+
+const contentAttachmentAdoptionSchema = z.object({
+  from: resourceRefSchema,
+  to: resourceRefSchema,
+  attachmentIds: z.array(z.uuid()).min(1).max(50),
+}).strict();
 
 function contentImageName(name: string): boolean {
   const lower = name.toLowerCase();

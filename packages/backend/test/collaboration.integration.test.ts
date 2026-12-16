@@ -382,6 +382,26 @@ describe('协作讨论权限、修订和上传绑定', () => {
     await expect(service.attachmentDownload(f.member, image.attachment.id, true)).resolves.toMatchObject({ contentType: 'image/png' });
   });
 
+  it('新建工作项时贴的图先放在项目下，创建后移到工作项上，只移本人的正文图片', async () => {
+    const f = await fixture();
+    const service = new CollaborationService(runtime, resourceOwners, cleanAttachmentAdapters());
+    const project = { owner: 'work', type: 'project', contractVersion: 1, id: f.projectId };
+    const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(32)]);
+    const image = await service.startAttachment(f.manager, project, { name: 'draft.png', size: png.length, mimeType: 'image/png', purpose: 'content' });
+    await service.uploadAttachment(f.manager, image.attachment.id, Readable.from([png]));
+    // Another person's image in the same project stays where it is.
+    const other = await service.startAttachment(f.member, project, { name: 'other.png', size: png.length, mimeType: 'image/png', purpose: 'content' });
+    await service.uploadAttachment(f.member, other.attachment.id, Readable.from([png]));
+
+    const result = await service.adoptContentAttachments(f.manager, { from: project, to: workIssueResource(f.issueId), attachmentIds: [image.attachment.id, other.attachment.id] });
+    expect(result.moved).toEqual([image.attachment.id]);
+    await expect(service.readAttachmentResource(f.member, { owner: 'collaboration', type: 'attachment', contractVersion: 1, id: image.attachment.id }))
+      .resolves.toMatchObject({ label: 'draft.png', previewable: 'image' });
+    const [moved] = await runtime.db.select().from(threadAttachments).where(eq(threadAttachments.id, image.attachment.id));
+    const timeline = await service.getThread(f.manager, workIssueResource(f.issueId), {});
+    expect(moved?.threadId).toBe(timeline.thread.id);
+  });
+
   it('preserves a committed ready attachment when the later management enqueue fails', async () => {
     const f = await fixture(), adapters = cleanAttachmentAdapters();
     const service = new CollaborationService(runtime, createResourceOwners({

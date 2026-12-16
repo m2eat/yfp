@@ -58,6 +58,9 @@ export const collaborationApi = {
     request<ThreadView>(`${threadPath(target)}/subscription`, { method: 'PUT', csrfToken, body: input }),
   startAttachment: (target: ThreadTarget, csrfToken: string, input: AttachmentCreateInput) =>
     request<AttachmentUploadView>(`${threadPath(target)}/attachments`, { method: 'POST', csrfToken, body: input }),
+  /** Moves images pasted before a resource existed (held by its project) onto the resource just created. */
+  adoptContentAttachments: (csrfToken: string, input: { from: ResourceRef; to: ResourceRef; attachmentIds: string[] }) =>
+    request<{ moved: string[] }>('/collaboration/attachments/adopt', { method: 'POST', csrfToken, body: input }),
   discardAttachment: (attachmentId: string, csrfToken: string) =>
     request<void>(`/attachments/${attachmentId}`, { method: 'DELETE', csrfToken }),
   createDocumentReference: (target: ThreadTarget, csrfToken: string, input: DocumentReferenceCreateInput) =>

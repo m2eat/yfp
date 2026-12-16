@@ -8,6 +8,7 @@ import { workProjectGrantPredicate } from './work-memberships.js';
 import type { WorkService } from './work.js';
 
 const WORK_ISSUE_RESOURCE = { owner: 'work', type: 'issue', contractVersion: 1 } as const;
+const WORK_PROJECT_RESOURCE = { owner: 'work', type: 'project', contractVersion: 1 } as const;
 
 type Executor = Runtime['db'] | ModuleTransaction;
 type IssueRecord = typeof issues.$inferSelect;
@@ -107,6 +108,30 @@ export class WorkResourceOwnerAdapter {
     });
   }
 
+  /**
+   * A project as the holder of images pasted into a work item being created, before the item exists; creating it
+   * moves them onto the item. It has no discussion of its own, so nobody is mentioned or notified through it.
+   */
+  async readProject(actor: Actor, resource: ResourceRef, tx?: ModuleTransaction): Promise<ResourceView> {
+    const authorization = await this.work.requireProject(actor, this.projectId(resource), false, tx);
+    return { resource, version: 1, label: authorization.project.name, href: null };
+  }
+
+  async authorizeProject(actor: Actor, resource: ResourceRef, write: boolean, tx?: ModuleTransaction): Promise<ThreadResourceAccess> {
+    const projectId = this.projectId(resource);
+    const authorization = write
+      ? await this.work.requireWritableProject(actor, projectId, false, tx)
+      : await this.work.requireProject(actor, projectId, false, tx);
+    return { resource, version: 1, canManage: authorization.membership.role === 'manager' };
+  }
+
+  private projectId(resource: ResourceRef): string {
+    if (resource.owner !== WORK_PROJECT_RESOURCE.owner || resource.type !== WORK_PROJECT_RESOURCE.type || resource.contractVersion !== WORK_PROJECT_RESOURCE.contractVersion) {
+      throw new DomainError(403, 'RESOURCE_OWNER_UNAVAILABLE', '资源类型、版本或读取资格不可用');
+    }
+    return resource.id;
+  }
+
   private async issue(actor: Actor, resource: ResourceRef, tx?: ModuleTransaction): Promise<IssueRecord> {
     if (
       resource.owner !== WORK_ISSUE_RESOURCE.owner
@@ -139,6 +164,14 @@ export function createWorkResourceContribution(adapter: WorkResourceOwnerAdapter
         changed: (actor, resource, eventKey) => adapter.changed(actor, resource, eventKey),
         watchers: (actor, resource, tx) => adapter.watchers(actor, resource, tx),
         participated: (actor, resource, people, tx) => adapter.participated(actor, resource, people, tx),
+      },
+    }, {
+      type: 'project',
+      contractVersion: 1,
+      read: (actor, resource, tx) => adapter.readProject(actor, resource, tx),
+      thread: {
+        authorize: (actor, resource, write, tx) => adapter.authorizeProject(actor, resource, write, tx),
+        recipients: async () => [],
       },
     }],
   };

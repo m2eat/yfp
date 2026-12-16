@@ -55,11 +55,16 @@ import { IssueActivityLog } from "@/components/issue-activity";
 import { formatStay, IssueStageBar } from "@/components/issue-stage-bar";
 import { IssueDeliverables } from "@/components/issue-deliverables";
 import { TransitionBlockersDialog } from "@/components/transition-blockers";
-import { collaboratorOptions, issueError, roleHint, roleOptions, toPeople, useProjectLabels, useProjectMilestones, useProjectModules, type RolePerson } from "@/components/work-detail/shared";
+import { collaboratorOptions, issueError, issueResource, roleHint, roleOptions, toPeople, useProjectLabels, useProjectMilestones, useProjectModules, type RolePerson } from "@/components/work-detail/shared";
 import { TaskDetailSurface } from "@/components/work-detail/work-detail";
 
 export { TaskDetailSurface };
 
+
+/** Where images pasted into a work item being created are held until it exists. */
+function projectContentResource(projectId: string): MarkdownViewSource {
+  return { owner: "work", type: "project", contractVersion: 1, id: projectId };
+}
 
 export type IssueFormValues = {
   title?: string;
@@ -302,7 +307,16 @@ export function CreateWorkSurface({ projectId, mode }: { projectId: string; mode
     }
     setError(null);
     createIssue.mutate({ ...input, scenarioVersion: capturedScenarioVersion }, {
-      onSuccess: issue => {
+      onSuccess: async issue => {
+        // Images pasted while creating were held by the project; they now belong to the new work item.
+        const images = [...new Set([...`${input.body}\n${input.acceptance}`.matchAll(/resource:collaboration:attachment:1:([0-9a-f-]{36})/gi)].map(match => match[1]!))];
+        if (images.length) {
+          try {
+            await collaborationApi.adoptContentAttachments(session.csrfToken, { from: projectContentResource(projectId), to: issueResource(issue.id), attachmentIds: images });
+          } catch {
+            Toast.warning("工作项已创建，但图片没能转到工作项下；项目成员仍可查看这些图片。");
+          }
+        }
         invalidateWorkData(queryClient, projectId, issue.id);
         setDirty(false);
         markClean();
@@ -364,7 +378,7 @@ export function CreateWorkSurface({ projectId, mode }: { projectId: string; mode
     {scenarioNotice}
     <Form<IssueFormValues> autoScrollToError onSubmitFail={focusFirstInvalidField} className="work-create-form" initValues={{ kind: "feature", priority: "medium", body: descriptionTemplates.feature }} key={`${mode}:${projectId}:${formEpoch}`} onValueChange={() => setDirty(true)} onSubmit={createOfficial}>
       <DescriptionTemplate />
-      <IssueFields disabled={scenarioChanged} includePeople={isManager} layout="create" mentionPeople={mentionable} projectId={projectId} labels={(projectLabels.data ?? []).map(item => item.label)} milestones={milestones.data ?? []} modules={modules.data ?? []} people={people} scenario={capturedScenario} />
+      <IssueFields contentResource={projectContentResource(projectId)} disabled={scenarioChanged} includePeople={isManager} layout="create" mentionPeople={mentionable} projectId={projectId} labels={(projectLabels.data ?? []).map(item => item.label)} milestones={milestones.data ?? []} modules={modules.data ?? []} people={people} scenario={capturedScenario} />
       {error ? <Banner bordered description={error} fullMode={false} title="无法创建工作项" type="danger" /> : null}
       <Button className="work-create-form__submit" disabled={scenarioChanged} theme="solid" htmlType="submit" loading={createIssue.isPending}>创建工作项</Button>
     </Form>

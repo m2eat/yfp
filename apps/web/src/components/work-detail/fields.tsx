@@ -1,7 +1,7 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Button, DatePicker, Dropdown, Input, Modal, Select, Toast } from "@douyinfe/semi-ui";
-import { IconEditStroked } from "@douyinfe/semi-icons";
+import { IconChevronDown, IconChevronRight, IconEditStroked } from "@douyinfe/semi-icons";
 
 import { MarkdownView, type MarkdownViewSource } from "@/components/markdown-view";
 import { MarkdownEditorInput } from "@/components/markdown-editor-field";
@@ -108,6 +108,8 @@ export function HoursEditor({ value, onSave, onClose }: { value: number | null; 
  * A Markdown section — description or acceptance criteria — read as formatted text and edited in place by whoever may
  * edit the item. Images pasted while editing become the item's own attachments.
  */
+const FOLD_HEIGHT = 360;
+
 export function MarkdownSection({ title, value, empty, canEdit, maxLength, source, onSave, draftKey }: {
   title: string; value: string; empty: string; canEdit: boolean; maxLength: number; source: MarkdownViewSource;
   onSave: (value: string) => Promise<boolean>; draftKey: string;
@@ -125,8 +127,30 @@ export function MarkdownSection({ title, value, empty, canEdit, maxLength, sourc
     setSaving(false);
     if (done) stop();
   };
-  return <section className={`wd-section${draft !== null ? " is-editing" : ""}`} aria-label={title}>
-    <h2 className="wd-section__title">{title}{canEdit && draft === null ? <button className="wd-section__edit" onClick={() => setDraft(value)} type="button"><IconEditStroked size="small" />编辑</button> : null}</h2>
+  // Long text (often with screenshots) folds to a readable height; the heading folds the whole section away.
+  const [hidden, setHidden] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const [tall, setTall] = useState(false);
+  const bodyRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const body = bodyRef.current;
+    if (!body) return;
+    const measure = () => setTall(body.scrollHeight > FOLD_HEIGHT + 80);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(body);
+    for (const child of [...body.children]) observer.observe(child);
+    return () => observer.disconnect();
+  }, [value, hidden, draft]);
+  const folded = tall && !expanded;
+  return <section className={`wd-section${draft !== null ? " is-editing" : ""}${hidden ? " is-hidden" : ""}`} aria-label={title}>
+    <h2 className="wd-section__title">
+      <button aria-expanded={!hidden} className="wd-section__toggle" onClick={() => setHidden(value => !value)} title={hidden ? `展开${title}` : `收起${title}`} type="button">
+        {hidden ? <IconChevronRight size="small" /> : <IconChevronDown size="small" />}{title}
+      </button>
+      {canEdit && draft === null && !hidden ? <button className="wd-section__edit" onClick={() => setDraft(value)} type="button"><IconEditStroked size="small" />编辑</button> : null}
+    </h2>
+    {hidden ? null : <>
     {draft !== null ? <>
       <MarkdownEditorInput editorLabel={title} maxLength={maxLength} onChange={setDraft} rows={6} uploadTarget={source} value={draft} />
       <div className="wd-section__actions">
@@ -134,7 +158,11 @@ export function MarkdownSection({ title, value, empty, canEdit, maxLength, sourc
         <Button loading={saving} onClick={() => void save()} size="small" theme="solid">保存</Button>
       </div>
     </> : value
-      ? <div className={canEdit ? "wd-section__body is-editable" : "wd-section__body"} onDoubleClick={canEdit ? () => setDraft(value) : undefined}><MarkdownView markdown={value} source={source} /></div>
+      ? <>
+        <div className={`wd-section__body${canEdit ? " is-editable" : ""}${folded ? " is-folded" : ""}`} onDoubleClick={canEdit ? () => setDraft(value) : undefined} ref={bodyRef} style={folded ? { maxHeight: FOLD_HEIGHT } : undefined}><MarkdownView markdown={value} source={source} /></div>
+        {tall ? <button className="wd-section__fold" onClick={() => setExpanded(value => !value)} type="button">{expanded ? "收起" : "展开全文"}</button> : null}
+      </>
       : canEdit ? <button className="wd-empty wd-empty--action" onClick={() => setDraft("")} type="button">{empty}，点击补充</button> : <p className="wd-empty">{empty}</p>}
+    </>}
   </section>;
 }

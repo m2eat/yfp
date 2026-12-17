@@ -674,8 +674,9 @@ export class ReportService {
       )).orderBy(desc(reportTeamPolicies.version));
       const latest = existing[0];
       if ((latest?.version ?? 0) !== parsed.version) throw new DomainError(409, 'REPORT_POLICY_VERSION_CONFLICT', '团队报告设置已被其他操作更新，请刷新后重试');
-      if (existing.some(policy => policy.effectiveFrom === parsed.effectiveFrom)) {
-        throw new DomainError(409, 'REPORT_POLICY_EFFECTIVE_CONFLICT', '该生效日期已有不可变报告策略');
+      // A version that has not taken effect yet can be superseded by a newer one for the same date; once in effect it is fixed.
+      if (parsed.effectiveFrom <= today && existing.some(policy => policy.effectiveFrom === parsed.effectiveFrom)) {
+        throw new DomainError(409, 'REPORT_POLICY_EFFECTIVE_CONFLICT', '该生效日期的报告策略已生效，请选择之后的日期');
       }
       const test = await this.feishuCheck(actor.tenantId, teamId, tx);
       if (parsed.rules.feishuEnabled && !test) throw new DomainError(409, 'REPORT_FEISHU_TEST_REQUIRED', '启用飞书通知前必须完成并确认测试发送');
@@ -732,9 +733,12 @@ export class ReportService {
     ]);
     const today = localDate(timezone);
     const currentByTeam = new Map<string, number>();
+    const winnerByDate = new Map<string, number>();
     for (let index = rows.length - 1; index >= 0; index -= 1) {
       const policy = rows[index]!.policy;
       if (policy.effectiveFrom <= today && !currentByTeam.has(policy.teamId)) currentByTeam.set(policy.teamId, policy.version);
+      const dateKey = `${policy.teamId}:${policy.effectiveFrom}`;
+      if (!winnerByDate.has(dateKey)) winnerByDate.set(dateKey, policy.version);
     }
     return rows.map(({ policy, teamName }) => ({
       teamId: policy.teamId,
@@ -742,9 +746,9 @@ export class ReportService {
       scopeVersion: policy.version,
       effectiveFrom: policy.effectiveFrom,
       label: `${teamName} · ${policy.effectiveFrom}`,
-      status: policy.effectiveFrom > today
-        ? 'scheduled'
-        : currentByTeam.get(policy.teamId) === policy.version ? 'current' : 'historical',
+      status: winnerByDate.get(`${policy.teamId}:${policy.effectiveFrom}`) !== policy.version ? 'historical'
+        : policy.effectiveFrom > today ? 'scheduled'
+          : currentByTeam.get(policy.teamId) === policy.version ? 'current' : 'historical',
     }));
   }
 
@@ -763,20 +767,28 @@ export class ReportService {
     const match = row[0];
     if (!match) return null;
     const today = localDate(timezone);
-    const [current] = await moduleReadDatabase(this.runtime).select({ version: reportTeamPolicies.version }).from(reportTeamPolicies).where(and(
-      eq(reportTeamPolicies.tenantId, tenantId),
-      eq(reportTeamPolicies.teamId, teamId),
-      lte(reportTeamPolicies.effectiveFrom, today),
-    )).orderBy(desc(reportTeamPolicies.effectiveFrom), desc(reportTeamPolicies.version)).limit(1);
+    const [[current], [winner]] = await Promise.all([
+      moduleReadDatabase(this.runtime).select({ version: reportTeamPolicies.version }).from(reportTeamPolicies).where(and(
+        eq(reportTeamPolicies.tenantId, tenantId),
+        eq(reportTeamPolicies.teamId, teamId),
+        lte(reportTeamPolicies.effectiveFrom, today),
+      )).orderBy(desc(reportTeamPolicies.effectiveFrom), desc(reportTeamPolicies.version)).limit(1),
+      moduleReadDatabase(this.runtime).select({ version: reportTeamPolicies.version }).from(reportTeamPolicies).where(and(
+        eq(reportTeamPolicies.tenantId, tenantId),
+        eq(reportTeamPolicies.teamId, teamId),
+        eq(reportTeamPolicies.effectiveFrom, match.policy.effectiveFrom),
+      )).orderBy(desc(reportTeamPolicies.version)).limit(1),
+    ]);
+    const superseded = winner?.version !== match.policy.version;
     return {
       teamId: match.policy.teamId,
       teamName: match.teamName,
       scopeVersion: match.policy.version,
       effectiveFrom: match.policy.effectiveFrom,
       label: `${match.teamName} · ${match.policy.effectiveFrom}`,
-      status: match.policy.effectiveFrom > today
-        ? 'scheduled'
-        : current?.version === match.policy.version ? 'current' : 'historical',
+      status: superseded ? 'historical'
+        : match.policy.effectiveFrom > today ? 'scheduled'
+          : current?.version === match.policy.version ? 'current' : 'historical',
     };
   }
 

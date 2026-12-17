@@ -187,6 +187,27 @@ describe('ReportService unified personal reports', () => {
     });
   });
 
+  it('lets a scheduled policy be superseded on the same date but keeps an effective one fixed', async () => {
+    const f = await fixture();
+    await configureCurrentPolicy(f);
+    await expect(service.saveSettings(f.admin, f.teamId, {
+      version: 1, effectiveFrom: chinaToday(), memberIds: [f.employee.personId], managerIds: [f.reportManager.personId], rules: rules(),
+    })).rejects.toMatchObject({ status: 409, code: 'REPORT_POLICY_EFFECTIVE_CONFLICT' });
+
+    const future = '2999-01-01';
+    await service.saveSettings(f.admin, f.teamId, {
+      version: 1, effectiveFrom: future, memberIds: [f.employee.personId], managerIds: [f.admin.personId], rules: rules(),
+    });
+    const replaced = await service.saveSettings(f.admin, f.teamId, {
+      version: 2, effectiveFrom: future, memberIds: [f.employee.personId], managerIds: [f.projectManager.personId], rules: rules(true),
+    });
+    expect(replaced).toMatchObject({ version: 3, effectiveFrom: future, managers: [{ id: f.projectManager.personId }] });
+
+    const scopes = (await service.listAuthorizationPolicies(f.tenantId)).filter(scope => scope.teamId === f.teamId);
+    expect(scopes.map(scope => [scope.scopeVersion, scope.status])).toEqual([[1, 'current'], [2, 'historical'], [3, 'scheduled']]);
+    expect(await service.authorizationPolicyReference(f.tenantId, f.teamId, 2)).toMatchObject({ status: 'historical' });
+  });
+
   it('uses explicit report-manager authority instead of project or organization administration', async () => {
     const f = await fixture();
     await configureCurrentPolicy(f);

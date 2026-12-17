@@ -66,7 +66,11 @@ export const reportRevisions = pgTable('report_revisions', {
   check('report_revisions_positive', sql`${table.revision} > 0`),
 ]);
 
-/** Immutable policy versions determine historical denominators; scoped role grants identify their managers. */
+/**
+ * Immutable policy versions determine historical denominators; scoped role grants identify their managers.
+ * A scheduled (not yet effective) version may be superseded by a newer version with the same effective date;
+ * the highest version for a date wins.
+ */
 export const reportTeamPolicies = pgTable('report_team_policies', {
   tenantId: uuid('tenant_id').notNull(),
   teamId: uuid('team_id').notNull(),
@@ -78,7 +82,6 @@ export const reportTeamPolicies = pgTable('report_team_policies', {
   createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' }).notNull().defaultNow(),
 }, table => [
   primaryKey({ columns: [table.tenantId, table.teamId, table.version] }),
-  unique().on(table.tenantId, table.teamId, table.effectiveFrom),
   foreignKey({ columns: [table.tenantId, table.teamId], foreignColumns: [teams.tenantId, teams.id] }),
   foreignKey({ columns: [table.tenantId, table.createdBy], foreignColumns: [people.tenantId, people.id] }),
   check('report_team_policies_version', sql`${table.version} > 0`),

@@ -1,0 +1,1 @@
+ALTER TABLE "report_team_policies" DROP CONSTRAINT "report_team_policies_tenant_id_team_id_effective_from_unique";

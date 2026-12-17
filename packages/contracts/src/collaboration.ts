@@ -69,6 +69,8 @@ export type AttachmentConfigurationView = {
   scanner: { configured: boolean };
 };
 
+/** How the browser shows an attachment in place: images and PDFs natively, Office files rendered from their bytes. */
+export type AttachmentPreviewKind = 'image' | 'pdf' | 'docx' | 'xlsx' | 'pptx';
 export type ThreadAttachmentState = 'pending' | 'scanning' | 'ready' | 'rejected' | 'failed';
 export type ThreadAttachmentPurpose = 'comment' | 'content';
 export type ThreadAttachmentView = {
@@ -78,7 +80,7 @@ export type ThreadAttachmentView = {
   size: number;
   state: ThreadAttachmentState;
   failureReason: string | null;
-  previewable: 'image' | 'pdf' | null;
+  previewable: AttachmentPreviewKind | null;
   createdAt: string;
 };
 

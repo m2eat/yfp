@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { Socket, connect } from 'node:net';
 import { PassThrough, Readable, type Writable } from 'node:stream';
 import { DeleteObjectCommand, GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
-import type { AttachmentPolicy, ThreadAttachmentState, ThreadAttachmentView } from '@yfp/contracts';
+import type { AttachmentPolicy, AttachmentPreviewKind, ThreadAttachmentState, ThreadAttachmentView } from '@yfp/contracts';
 import { DomainError } from './errors.js';
 
 const MEBIBYTE = 1024 * 1024;
@@ -66,9 +66,6 @@ export function attachmentPolicy(): AttachmentPolicy {
 }
 
 export function attachmentView(record: AttachmentRecord): ThreadAttachmentView {
-  let previewable: 'image' | 'pdf' | null = null;
-  if (record.detectedMimeType?.startsWith('image/')) previewable = 'image';
-  if (record.detectedMimeType === 'application/pdf') previewable = 'pdf';
   return {
     id: record.id,
     name: record.originalName,
@@ -76,9 +73,23 @@ export function attachmentView(record: AttachmentRecord): ThreadAttachmentView {
     size: record.byteSize,
     state: record.state,
     failureReason: record.failureReason,
-    previewable,
+    previewable: attachmentPreviewKind(record.detectedMimeType),
     createdAt: record.createdAt,
   };
+}
+
+const officePreviewKinds: Record<string, AttachmentPreviewKind> = {
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': 'docx',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': 'xlsx',
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation': 'pptx',
+};
+
+/** Only the type the server detected counts; a file claiming a type it was not found to have is not shown. */
+export function attachmentPreviewKind(mimeType: string | null): AttachmentPreviewKind | null {
+  if (!mimeType) return null;
+  if (mimeType.startsWith('image/')) return 'image';
+  if (mimeType === 'application/pdf') return 'pdf';
+  return officePreviewKinds[mimeType] ?? null;
 }
 
 export function safeAttachmentName(value: string): string {

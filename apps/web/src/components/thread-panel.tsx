@@ -36,6 +36,7 @@ import { useWorkspace } from '@/components/workspace';
 import { usePanelDraft } from '@/components/workspace-panel';
 import { ErrorPanel, LoadingPanel } from '@/components/states';
 import { FeishuDocumentCard, MarkdownView } from '@/components/markdown-view';
+import { OfficePreview, isOfficeKind, officeKindOfName, type OfficeKind } from '@/components/office-preview';
 import { EditorResourceRenderer, LiveMarkdownEditor, type LiveMarkdownEditorHandle, type MentionQuery } from '@/components/live-markdown-editor';
 import './thread-panel.css';
 
@@ -327,7 +328,7 @@ function ThreadContent({ projectId, resource, readOnly = false, openingPost, var
             size: file.size,
             state: 'failed',
             failureReason: message,
-            previewable: file.type.startsWith('image/') ? 'image' : null,
+            previewable: file.type.startsWith('image/') ? 'image' : officeKindOfName(file.name),
             createdAt: new Date().toISOString(),
             localOnly: true,
             file,
@@ -770,7 +771,7 @@ function ThreadContent({ projectId, resource, readOnly = false, openingPost, var
       <Modal bodyStyle={modalBodyStyle} footer={previewAttachment?.state === 'ready' ? <div className="thread-panel__preview-actions">
         <Typography.Text type="tertiary" size="small">{formatBytes(previewAttachment.size)}</Typography.Text>
         <a className="thread-panel__preview-download" download={previewAttachment.name} href={preview?.localUrl ?? collaborationApi.downloadUrl(previewAttachment.id)}>{isImageAttachment(previewAttachment) ? '下载原图' : '下载附件'}</a>
-      </div> : null} onCancel={() => setPreview(null)} title={previewAttachment?.name ?? '附件预览'} visible={Boolean(preview)} width="min(920px, calc(100vw - 32px))">
+      </div> : null} onCancel={() => setPreview(null)} title={previewAttachment?.name ?? '附件预览'} visible={Boolean(preview)} width={previewAttachment && officePreviewKind(previewAttachment) ? 'min(1100px, calc(100vw - 32px))' : 'min(920px, calc(100vw - 32px))'}>
         {previewAttachment ? <SafePreview attachment={previewAttachment} localUrl={preview?.localUrl} /> : null}
       </Modal>
       <Modal bodyStyle={modalBodyStyle} footer={null} onCancel={() => setRevisions(null)} title="评论修订记录" visible={Boolean(revisions)} width="min(760px, calc(100vw - 32px))">
@@ -835,6 +836,12 @@ function isImageAttachment(attachment: DraftAttachment): boolean {
   return attachment.previewable === 'image' || Boolean(attachment.previewUrl);
 }
 
+/** Office files open in the page once the server has checked them, or straight from the file while it is still a draft here. */
+function officePreviewKind(attachment: DraftAttachment): OfficeKind | null {
+  if (isOfficeKind(attachment.previewable)) return attachment.previewable;
+  return attachment.file ? officeKindOfName(attachment.name) : null;
+}
+
 
 function DraftAttachments({ attachments, onDiscard, onPreview, onRetry }: {
   attachments: DraftAttachment[];
@@ -845,7 +852,7 @@ function DraftAttachments({ attachments, onDiscard, onPreview, onRetry }: {
   if (attachments.length === 0) return null;
   return <div className="thread-panel__draft-attachments">{attachments.map(attachment => <div className="thread-panel__draft-attachment" key={attachment.id}>
     <div><strong>{attachment.name}</strong><Typography.Text size="small" type="tertiary">{formatBytes(attachment.size)} · {attachmentStateLabel(attachment.state)}</Typography.Text>{attachment.failureReason ? <Typography.Text size="small" type="danger">{attachment.failureReason}</Typography.Text> : null}</div>
-    {isImageAttachment(attachment) || attachment.previewable === 'pdf' ? <Button size="small" theme="borderless" onClick={() => onPreview(attachment)}>预览</Button> : null}
+    {isImageAttachment(attachment) || attachment.previewable === 'pdf' || officePreviewKind(attachment) ? <Button size="small" theme="borderless" onClick={() => onPreview(attachment)}>预览</Button> : null}
     {attachment.state === 'failed' ? <Button size="small" theme="borderless" onClick={() => void onRetry(attachment)}>重试</Button> : null}
     <Button size="small" theme="borderless" onClick={() => void onDiscard(attachment)}>移除</Button>
   </div>)}</div>;
@@ -876,8 +883,10 @@ function DocumentReferenceCard({ reference, removable, onRemove }: { reference: 
   </span>;
 }
 
-function SafePreview({ attachment, localUrl }: { attachment: ThreadAttachmentView; localUrl?: string }) {
+function SafePreview({ attachment, localUrl }: { attachment: DraftAttachment; localUrl?: string }) {
   const source = localUrl ?? collaborationApi.previewUrl(attachment.id);
+  const officeKind = officePreviewKind(attachment);
+  if (officeKind) return <OfficePreview kind={officeKind} source={attachment.file ?? collaborationApi.downloadUrl(attachment.id)} />;
   if (attachment.previewable === 'image' || localUrl) return <img alt={attachment.name} className="thread-panel__preview-image" src={source} />;
   if (attachment.previewable === 'pdf') return <iframe className="thread-panel__preview-pdf" sandbox="" src={source} title={attachment.name} />;
   return <Banner closeIcon={null} description="此附件只支持鉴权下载，不会以内联方式执行。" title="无法安全预览" type="info" />;

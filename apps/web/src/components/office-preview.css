@@ -1,0 +1,39 @@
+.office-preview {
+  position: relative;
+  min-height: 240px;
+}
+
+.office-preview__status {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  z-index: 1;
+}
+
+.office-preview__canvas {
+  overflow: auto;
+  height: min(72svh, 760px);
+  border: 1px solid var(--semi-color-border);
+  border-radius: var(--semi-border-radius-medium);
+  background: var(--semi-color-fill-0);
+}
+
+.office-preview__canvas[hidden] { display: none; }
+
+/* The spreadsheet viewer sizes its canvas from this box and scrolls itself. */
+.office-preview.is-xlsx .office-preview__canvas { overflow: hidden; background: var(--semi-color-bg-0); }
+
+/* The slides are sized to the box's width once; a scrollbar appearing afterwards must not narrow it. */
+.office-preview.is-pptx .office-preview__canvas { background: var(--semi-color-fill-1); scrollbar-gutter: stable; }
+
+/* pptx-preview draws a fixed, black, self-scrolling box; let it grow with its slides instead (gutter matches PPTX_GUTTER). */
+.office-preview.is-pptx .pptx-preview-wrapper {
+  box-sizing: content-box;
+  height: auto !important;
+  overflow: visible !important;
+  padding: 16px 16px 6px;
+  background: transparent !important;
+}
+
+.office-preview.is-pptx .pptx-preview-slide-wrapper { box-shadow: 0 1px 4px rgb(0 0 0 / 12%); }

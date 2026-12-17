@@ -341,6 +341,7 @@ export const workApi = {
   copyIssue: (issueId: string, input: IssueCopyInput, csrfToken: string) => request<IssueCopyResult & { issue: WorkItem }>(`/issues/${issueId}/copy`, { method: "POST", csrfToken, body: input }),
   issueWatch: (issueId: string) => request<IssueWatchView>(`/issues/${issueId}/watch`),
   setIssueWatch: (issueId: string, watching: boolean, csrfToken: string) => request<IssueWatchView>(`/issues/${issueId}/watch`, { method: "PUT", csrfToken, body: { watching } }),
+  setIssueFeishuMute: (issueId: string, muted: boolean, csrfToken: string) => request<IssueWatchView>(`/issues/${issueId}/feishu-mute`, { method: "PUT", csrfToken, body: { muted } }),
   nudgeStatus: (issueId: string) => request<IssueNudgeStatusView>(`/issues/${issueId}/nudge`),
   nudgeHandler: (issueId: string, input: IssueNudgeInput, csrfToken: string) => request<IssueNudgeResult>(`/issues/${issueId}/nudge`, { method: "POST", csrfToken, body: input }),
   issueDependencies: (issueId: string) => request<WorkDependencyReference[]>(`/issues/${issueId}/dependencies`),

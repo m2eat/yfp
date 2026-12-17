@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Banner, Button, Form, Modal, Select, Spin, Toast } from "@douyinfe/semi-ui";
-import { IconAlarm, IconBell, IconBellStroked } from "@douyinfe/semi-icons";
+import { IconAlarm, IconBell, IconBellStroked, IconMute, IconMuteStroked } from "@douyinfe/semi-icons";
 
 import {
   issueKindLabels, issueRoleLabels, issueStageLabels, issueWatchReasonLabels, issueWatchRoleLabels,
@@ -56,6 +56,27 @@ export function WatchButton({ item, compact = false }: { item: WorkItem; compact
     onClick={() => toggle.mutate(!watching)} size="small" theme={watching ? "light" : "borderless"} title={compact && roles ? `${title}（${roles}）` : title}>
     {watching ? roles && !compact ? `已关注（${roles}）` : "已关注" : "关注"}{view && view.watcherCount > 0 ? ` · ${view.watcherCount}` : ""}
   </Button>;
+}
+
+/** Silence the work item on Feishu: only mentions still reach you there, the inbox keeps everything. */
+export function FeishuMuteButton({ item }: { item: WorkItem }) {
+  const { session } = useWorkspace();
+  const queryClient = useQueryClient();
+  const key = ["issue-watch", item.id, item.rowVersion];
+  const watch = useQuery({ queryKey: key, queryFn: () => workApi.issueWatch(item.id), placeholderData: previous => previous });
+  const toggle = useMutation({
+    mutationFn: (muted: boolean) => workApi.setIssueFeishuMute(item.id, muted, session.csrfToken),
+    onSuccess: view => {
+      queryClient.setQueryData(key, view);
+      Toast.success(view.feishuMuted ? "已在飞书静音，除了提到你的消息都只在站内通知" : "已取消静音，飞书会照常通知你");
+    },
+    onError: error => Toast.error(errorText(error, "操作没有成功，请稍后重试")),
+  });
+  const view = watch.data?.issueId === item.id ? watch.data : undefined;
+  const muted = view?.feishuMuted ?? false;
+  const title = muted ? "已在飞书静音：只有提到你的消息会推到飞书，其余都在站内。点击取消静音" : "在飞书静音这个工作项：只有提到你的消息会推到飞书，其余只在站内通知";
+  return <Button aria-label={muted ? "取消飞书静音" : "飞书静音"} aria-pressed={muted} disabled={!view} icon={muted ? <IconMute /> : <IconMuteStroked />} loading={toggle.isPending}
+    onClick={() => toggle.mutate(!muted)} size="small" theme={muted ? "light" : "borderless"} title={title} />;
 }
 
 /** Nudge whoever handles the work item now, with a line of your own; once in 24 hours for each item. */

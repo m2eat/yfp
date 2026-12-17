@@ -50,6 +50,8 @@ export type NotificationSourceOwner = {
     action: NotificationAction,
     tx: ModuleTransaction,
   ): Promise<Array<{ id: string; name: string }>>;
+  /** Those of `personIds` who silenced what the source is about on Feishu; none when the owner has no such silencing. */
+  feishuMuted?(tenantId: string, source: NotificationSource, personIds: readonly string[], tx: ModuleTransaction): Promise<readonly string[]>;
   qualifyPreview?(
     actor: Actor,
     resource: ResourceRef,
@@ -60,6 +62,7 @@ export type NotificationSourceOwner = {
 
 type CollaborationNotificationSourceService = Pick<CollaborationService,
   'authorizeNotificationDispatch' | 'authorizeNotificationRecipients' | 'prepareNotificationSource' | 'readNotificationSource' | 'notificationParticipants'
+  | 'notificationFeishuMuted'
 >;
 
 export function createWorkNotificationSourceOwner(work: WorkService): NotificationSourceOwner {
@@ -69,6 +72,8 @@ export function createWorkNotificationSourceOwner(work: WorkService): Notificati
     qualifyDispatch: (actor, source, target, input, tx) => work.authorizeNotificationDispatch(actor, source, target, input, tx),
     qualifyEventRecipients: (actor, source, personIds, action, tx) => work.authorizeNotificationRecipients(actor, source, personIds, action, tx),
     qualifyPreview: (actor, resource, input, tx) => work.prepareNotificationPreview(actor, resource, input, tx),
+    feishuMuted: (tenantId, source, personIds, tx) => source.resource.type === 'issue'
+      ? work.feishuMutedAmong(tx, tenantId, source.resource.id, personIds) : Promise.resolve([]),
   };
 }
 
@@ -78,6 +83,7 @@ export function createCollaborationNotificationSourceOwner(
   return {
     owner: 'collaboration',
     participants: (tenantId, resource, tx) => collaboration.notificationParticipants(tenantId, resource, tx),
+    feishuMuted: (tenantId, source, personIds, tx) => collaboration.notificationFeishuMuted(tenantId, source, personIds, tx),
     qualifyRead: (actor, source, tx) => collaboration.readNotificationSource(actor, source, tx),
     async qualifyDispatch(actor, source, target, _input, tx) {
       if (!('personId' in actor)) throw new DomainError(403, 'NOTIFICATION_SOURCE_UNAVAILABLE', '协作通知需要有效的发起人。');

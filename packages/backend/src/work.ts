@@ -284,6 +284,7 @@ import {
   issueStatusChanges,
   issueNudges,
   issueWatchers,
+  issueFeishuMutes,
   issueMoves,
   codeCommitRefs,
   codePullLinks,
@@ -3295,6 +3296,32 @@ export class WorkService {
     });
   }
 
+  /**
+   * Silences (`true`) or unsilences (`false`) the issue on Feishu for the actor: nothing about it is sent there but
+   * mentions, while the inbox keeps everything. Independent of watching. Returns whether it was silenced before, for undo.
+   */
+  async setIssueFeishuMute(actor: Actor, issueId: string, muted: boolean): Promise<{ view: IssueWatchView; previous: boolean }> {
+    await this.getIssue(actor, issueId);
+    return tenantTransaction(this.runtime, actor, 'work', 'work.set_issue_feishu_mute', async tx => {
+      const [issue] = await tx.select().from(issues).where(and(eq(issues.tenantId, actor.tenantId), eq(issues.id, issueId))).for('share');
+      if (!issue) throw new DomainError(404, 'ISSUE_NOT_FOUND', '工作项不存在');
+      const where = and(eq(issueFeishuMutes.tenantId, actor.tenantId), eq(issueFeishuMutes.issueId, issueId), eq(issueFeishuMutes.personId, actor.personId));
+      const [current] = await tx.select({ personId: issueFeishuMutes.personId }).from(issueFeishuMutes).where(where).for('update');
+      if (muted) await tx.insert(issueFeishuMutes).values({ tenantId: actor.tenantId, issueId, personId: actor.personId }).onConflictDoNothing();
+      else await tx.delete(issueFeishuMutes).where(where);
+      return { view: await this.issueWatchView(tx, actor, issue), previous: Boolean(current) };
+    });
+  }
+
+  /** Those of `personIds` who silenced the issue on Feishu. */
+  async feishuMutedAmong(db: Executor, tenantId: string, issueId: string, personIds: readonly string[]): Promise<string[]> {
+    if (personIds.length === 0) return [];
+    const rows = await db.select({ personId: issueFeishuMutes.personId }).from(issueFeishuMutes).where(and(
+      eq(issueFeishuMutes.tenantId, tenantId), eq(issueFeishuMutes.issueId, issueId), inArray(issueFeishuMutes.personId, [...personIds]),
+    ));
+    return rows.map(row => row.personId);
+  }
+
   private async issueWatchView(tx: Transaction, actor: Actor, issue: IssueRecord): Promise<IssueWatchView> {
     const watchers = await this.issueWatcherIds(tx, issue);
     const implicit = issueWatchRoles.filter(role => issueRoleHolders(issue, role).includes(actor.personId));
@@ -3304,6 +3331,7 @@ export class WorkService {
     return {
       issueId: issue.id, watching: watchers.includes(actor.personId), implicit, choice: own && !own.reason ? own.watching : null,
       reason: own?.reason ?? null, watcherCount: watchers.length,
+      feishuMuted: (await this.feishuMutedAmong(tx, issue.tenantId, issue.id, [actor.personId])).length > 0,
     };
   }
 

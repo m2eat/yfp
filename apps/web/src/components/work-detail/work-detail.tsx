@@ -8,7 +8,7 @@ import {
 import { issueCancelReasonLabels, workScenarioDefaults, type IssueActivityView, type IssueRole, type IssueTimelineView, type WorkScenario } from "@yfp/contracts";
 
 import { formatStay, IssueStageBar } from "@/components/issue-stage-bar";
-import { CopyDialog, FreezeDialog, FrozenBanner, MoveDialog, NudgeButton, WatchButton } from "@/components/issue-lifecycle";
+import { CopyDialog, FeishuMuteButton, FreezeDialog, FrozenBanner, MoveDialog, NudgeButton, WatchButton } from "@/components/issue-lifecycle";
 import { IssueChildren } from "@/components/issue-children";
 import { IssueDeliverables } from "@/components/issue-deliverables";
 import { IssueActivityLog } from "@/components/issue-activity";
@@ -373,6 +373,7 @@ function WorkDetail({ item, initialIntent, embedded }: { item: WorkItem; initial
         <Button aria-label="下一条" disabled={!following} icon={<IconChevronRight />} onClick={() => following && panel.openDetail(following.id)} size="small" theme="borderless" title="下一条" />
       </span> : null}
       <WatchButton compact item={item} />
+      <FeishuMuteButton item={item} />
       {canMove ? <NudgeButton item={item} /> : null}
       {canManage ? <ReminderDialog projectId={item.projectId} source={{ resource: issueResource(item.id), label: item.title }} trigger={<Button aria-label="设置提醒" icon={<IconCalendarClock />} size="small" theme="borderless" title="设置提醒" />} /> : null}
       <Button aria-label="让助手帮忙" icon={<IconComment />} onClick={panel.openAgent} size="small" theme="borderless" title="让助手帮忙" />

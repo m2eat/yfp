@@ -89,6 +89,11 @@ export class WorkResourceOwnerAdapter {
     return (await this.recipients(actor, resource, watchers, tx)).map(person => person.id);
   }
 
+  /** Those of `personIds` who silenced the issue on Feishu. */
+  feishuMuted(tenantId: string, resource: ResourceRef, personIds: readonly string[], tx: ModuleTransaction): Promise<string[]> {
+    return this.work.feishuMutedAmong(tx, tenantId, resource.id, personIds);
+  }
+
   /** The people mentioned in the discussion, and its author, watch the issue unless they chose otherwise. */
   async participated(actor: Actor, resource: ResourceRef, people: { mentioned: readonly string[]; author: string }, tx: ModuleTransaction): Promise<void> {
     const issue = await this.issue(actor, resource, tx);
@@ -164,6 +169,7 @@ export function createWorkResourceContribution(adapter: WorkResourceOwnerAdapter
         changed: (actor, resource, eventKey) => adapter.changed(actor, resource, eventKey),
         watchers: (actor, resource, tx) => adapter.watchers(actor, resource, tx),
         participated: (actor, resource, people, tx) => adapter.participated(actor, resource, people, tx),
+        feishuMuted: (tenantId, resource, personIds, tx) => adapter.feishuMuted(tenantId, resource, personIds, tx),
       },
     }, {
       type: 'project',

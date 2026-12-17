@@ -524,6 +524,17 @@ export const issueWatchers = pgTable('issue_watchers', {
   foreignKey({ columns: [t.tenantId, t.personId], foreignColumns: [people.tenantId, people.id] }).onDelete('cascade'),
   index('issue_watchers_person_idx').on(t.tenantId, t.personId).where(sql`${t.watching}`),
 ]);
+/**
+ * Who silenced a work item on Feishu: nothing about it reaches them there except being mentioned; their in-app inbox
+ * still gets everything. Independent of watching.
+ */
+export const issueFeishuMutes = pgTable('issue_feishu_mutes', {
+  tenantId: uuid('tenant_id').notNull(), issueId: uuid('issue_id').notNull(), personId: uuid('person_id').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' }).notNull().defaultNow(),
+}, t => [primaryKey({ columns: [t.tenantId, t.issueId, t.personId] }),
+  foreignKey({ columns: [t.tenantId, t.issueId], foreignColumns: [issues.tenantId, issues.id] }).onDelete('cascade'),
+  foreignKey({ columns: [t.tenantId, t.personId], foreignColumns: [people.tenantId, people.id] }).onDelete('cascade'),
+]);
 /** A nudge sent to whoever handles a work item; one per person and item within 24 hours. */
 export const issueNudges = pgTable('issue_nudges', {
   id: uuid().defaultRandom().primaryKey(), tenantId: uuid('tenant_id').notNull(), issueId: uuid('issue_id').notNull(),

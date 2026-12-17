@@ -544,6 +544,27 @@ export function createWorkCommands(runtime: Runtime, work: WorkService, collabor
     },
   });
 
+  // Silencing on Feishu is the actor's own setting; undo puts back what they had before.
+  const feishuMuteCommand = (name: 'work.mute_issue_feishu' | 'work.unmute_issue_feishu', muted: boolean): CommandDefinition<z.output<typeof watchIssueCommandInput>, IssueWatchView> => ({
+    name,
+    owner: 'work',
+    risk: 'direct',
+    quiet: true,
+    input: watchIssueCommandInput,
+    async execute(actor, input) {
+      const issue = await work.getIssue(actor, input.issueId);
+      const { view, previous } = await work.setIssueFeishuMute(actor, input.issueId, muted);
+      return {
+        result: view, subject: issueRef(issue.id), summary: `${muted ? '在飞书静音' : '取消飞书静音'}工作项「${issue.title}」`,
+        undo: { issueId: issue.id, previous },
+      };
+    },
+    async undo(actor, data) {
+      const { issueId, previous } = z.object({ issueId: id, previous: z.boolean() }).parse(data);
+      await work.setIssueFeishuMute(actor, issueId, previous);
+    },
+  });
+
   // Not undoable: the message has gone out.
   const nudgeHandler: CommandDefinition<z.output<typeof nudgeHandlerCommandInput>, IssueNudgeResult> = {
     name: 'work.nudge_handler',
@@ -1038,7 +1059,7 @@ export function createWorkCommands(runtime: Runtime, work: WorkService, collabor
   };
 
   return [createDeliverableSlot, updateDeliverableSlot, reorderDeliverableSlots, deleteDeliverableSlot, createIssue, updateIssue, transitionIssue, reopenIssue, freezeIssue, unfreezeIssue, copyIssue, moveIssue, watchCommand('work.watch_issue', true),
-    watchCommand('work.unwatch_issue', false), nudgeHandler, setParent, splitIssue, moveIssueStatus, claimIssue, sendBackIssue, reorderIssue, publishComment, assignSimpleIssue, batchUpdateIssues, setDependencies, messagePeople];
+    watchCommand('work.unwatch_issue', false), feishuMuteCommand('work.mute_issue_feishu', true), feishuMuteCommand('work.unmute_issue_feishu', false), nudgeHandler, setParent, splitIssue, moveIssueStatus, claimIssue, sendBackIssue, reorderIssue, publishComment, assignSimpleIssue, batchUpdateIssues, setDependencies, messagePeople];
 }
 
 function cancellationText(cancellation: { reason: keyof typeof issueCancelReasonLabels; note?: string } | undefined): string {

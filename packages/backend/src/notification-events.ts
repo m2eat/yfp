@@ -53,6 +53,8 @@ export async function enqueueNotification(
     }
   }
   const participants = await notificationSourceParticipants(sourceOwner, input.actor.tenantId, input.source.resource, tx);
+  // Someone who silenced what this is about on Feishu hears of it only in the inbox, unless it mentions them.
+  const silenced = new Set(input.kind.trim() === 'mention' ? [] : await sourceOwner.feishuMuted?.(input.actor.tenantId, input.source, recipients.map(recipient => recipient.id), tx) ?? []);
 
   for (const recipient of recipients) {
     const [inbox] = await tx.insert(notifications).values({
@@ -68,7 +70,7 @@ export async function enqueueNotification(
 
     // Personal settings decide whether the Feishu copy goes out and when; the inbox entry above always stays.
     const plan = await deliveryPlan(tx, input.actor.tenantId, recipient.id, input.kind.trim());
-    if (!plan.send) continue;
+    if (!plan.send || silenced.has(recipient.id)) continue;
     const [delivery] = await tx.insert(notificationDeliveries).values({
       id: randomUUID(),
       tenantId: input.actor.tenantId,

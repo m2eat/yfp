@@ -19,7 +19,7 @@ let backend: BackendAssembly;
 const fixtureTenants = new Set<string>();
 const cleanupTables = [
   'command_activities', 'collaboration_audit_events', 'thread_comment_revisions', 'thread_subscriptions', 'thread_comments', 'threads',
-  'notification_deliveries', 'notifications', 'notification_preferences', 'issue_watchers', 'plan_changes', 'audit_events', 'issue_dependencies', 'issues', 'role_grants', 'memberships', 'projects', 'people', 'teams',
+  'notification_deliveries', 'notifications', 'notification_preferences', 'issue_feishu_mutes', 'issue_watchers', 'plan_changes', 'audit_events', 'issue_dependencies', 'issues', 'role_grants', 'memberships', 'projects', 'people', 'teams',
 ];
 
 beforeAll(async () => {
@@ -258,6 +258,42 @@ describe('watching', () => {
   });
 });
 
+describe('silencing on Feishu', () => {
+  const mention = (actor: Actor, name: string) => markdownResourceLink({ owner: 'identity', type: 'person', contractVersion: 1, id: actor.personId }, name);
+
+  it('keeps one work item off Feishu but for mentions, leaves the inbox and other items alone, and can be undone', async () => {
+    const f = await fixture();
+    const issue = await f.create('静音对象');
+    const other = await f.create('照常通知');
+    const resource = { owner: 'work', type: 'issue', id: issue.id, contractVersion: 1 };
+    await work().setIssueWatch(f.member, issue.id, true);
+    await work().setIssueWatch(f.member, other.id, true);
+    const { result: muted, activity } = await commands().execute<IssueWatchView>(f.member, 'work.mute_issue_feishu', { issueId: issue.id }, agent());
+    expect(muted).toMatchObject({ watching: true, feishuMuted: true });
+    expect(await work().getIssueWatch(f.member, other.id)).toMatchObject({ feishuMuted: false });
+
+    // Comments, replies and status changes on the silenced item stay in the inbox only.
+    const { result: comment } = await commands().execute<{ id: string }>(f.manager, 'collaboration.publish_comment', { resource, content: { version: 2, markdown: '我先看看' } }, ui);
+    await commands().execute(f.manager, 'collaboration.publish_comment', { resource, parentId: comment.id, content: { version: 2, markdown: '补充一下' } }, ui);
+    await work().transitionIssue(f.manager, issue.id, { version: issue.rowVersion, status: 'cancelled', cancellation: { reason: 'wont_do' } });
+    expect(await noticesFor(f.member, 'issue_watch_comment')).toHaveLength(2);
+    expect(await noticesFor(f.member, 'issue_watch_status')).toHaveLength(1);
+    expect(await feishuFor(f.member, 'issue_watch_comment')).toEqual([]);
+    expect(await feishuFor(f.member, 'issue_watch_status')).toEqual([]);
+
+    // Being mentioned still comes through, and the other item is not silenced.
+    await commands().execute(f.manager, 'collaboration.publish_comment', { resource, content: { version: 2, markdown: `${mention(f.member, '执行成员')} 请拍板` } }, ui);
+    expect(await feishuFor(f.member, 'mention')).toHaveLength(1);
+    await commands().execute(f.manager, 'collaboration.publish_comment', { resource: { ...resource, id: other.id }, content: { version: 2, markdown: '这边正常' } }, ui);
+    expect(await feishuFor(f.member, 'issue_watch_comment')).toHaveLength(1);
+
+    await commands().undo(f.member, activity.id);
+    expect(await work().getIssueWatch(f.member, issue.id)).toMatchObject({ feishuMuted: false });
+    await commands().execute(f.manager, 'collaboration.publish_comment', { resource, content: { version: 2, markdown: '恢复了吗' } }, ui);
+    expect(await feishuFor(f.member, 'issue_watch_comment')).toHaveLength(2);
+  });
+});
+
 describe('mentioning', () => {
   const mention = (actor: Actor, name: string) => markdownResourceLink({ owner: 'identity', type: 'person', contractVersion: 1, id: actor.personId }, name);
 
@@ -336,7 +372,7 @@ describe('watching by role', () => {
     const issue = await f.create('多角色工作项', {
       reviewerId: reviewer.personId, testerId: tester.personId, acceptorId: acceptor.personId, releaserId: releaser.personId,
     });
-    expect(await work().getIssueWatch(reviewer, issue.id)).toEqual({ issueId: issue.id, watching: true, implicit: ['reviewer'], choice: null, reason: null, watcherCount: 5 });
+    expect(await work().getIssueWatch(reviewer, issue.id)).toEqual({ issueId: issue.id, watching: true, implicit: ['reviewer'], choice: null, reason: null, watcherCount: 5, feishuMuted: false });
     expect(await work().getIssueWatch(acceptor, issue.id)).toMatchObject({ watching: true, implicit: ['acceptor'] });
     expect(await work().getIssueWatch(f.member, issue.id)).toMatchObject({ watching: false, implicit: [], choice: null });
 

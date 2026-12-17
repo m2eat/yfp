@@ -1513,6 +1513,16 @@ export class CollaborationService {
     return [resourceRefSchema.parse(row.resource).owner];
   }
 
+  /** Those of `personIds` who silenced, on Feishu, what the comment's discussion is about. */
+  async notificationFeishuMuted(tenantId: string, source: NotificationSource, personIds: readonly string[], tx: Transaction): Promise<string[]> {
+    if (!isCollaborationResource(source.resource, 'comment') || personIds.length === 0) return [];
+    const [row] = await tx.select({ resource: threads.resource }).from(threadComments)
+      .innerJoin(threads, and(eq(threads.tenantId, threadComments.tenantId), eq(threads.id, threadComments.threadId)))
+      .where(and(eq(threadComments.tenantId, tenantId), eq(threadComments.id, source.resource.id)));
+    if (!row) return [];
+    return this.resourceOwners.feishuMuted(tenantId, resourceRefSchema.parse(row.resource), personIds, tx);
+  }
+
   async prepareNotificationSource(actor: Actor, resource: ResourceRef, tx: Transaction): Promise<{ source: NotificationSource; objectPath: string }> {
     const current = await this.commentSource(actor, resource, tx);
     return {

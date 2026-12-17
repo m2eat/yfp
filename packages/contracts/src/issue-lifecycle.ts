@@ -113,6 +113,8 @@ export type IssueWatchView = {
   /** Why the viewer watches without having chosen to: mentioned, or took part in the discussion; null otherwise. */
   reason: IssueWatchReason | null;
   watcherCount: number;
+  /** Whether the viewer silenced the item on Feishu: only mentions reach them there; the inbox still gets everything. */
+  feishuMuted: boolean;
 };
 
 export const ISSUE_NUDGE_INTERVAL_HOURS = 24;

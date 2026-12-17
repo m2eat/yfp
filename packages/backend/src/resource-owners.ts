@@ -16,6 +16,8 @@ export type ThreadResourceOwner = {
   watchers?(actor: Actor, resource: ResourceRef, tx: ModuleTransaction): Promise<string[]>;
   /** People who took part in the discussion: those mentioned in it and the comment's author, who then follow the resource. */
   participated?(actor: Actor, resource: ResourceRef, people: { mentioned: readonly string[]; author: string }, tx: ModuleTransaction): Promise<void>;
+  /** Those of `personIds` who silenced the resource on Feishu; none when the owner has no such silencing. */
+  feishuMuted?(tenantId: string, resource: ResourceRef, personIds: readonly string[], tx: ModuleTransaction): Promise<string[]>;
 };
 export type ResourceReader = {
   type: string;
@@ -68,6 +70,10 @@ export class ResourceOwnerRegistry {
 
   async participated(actor: Actor, resource: ResourceRef, people: { mentioned: readonly string[]; author: string }, tx: ModuleTransaction): Promise<void> {
     await this.threadOwner(resourceRefSchema.parse(resource)).participated?.(actor, resource, people, tx);
+  }
+
+  async feishuMuted(tenantId: string, resource: ResourceRef, personIds: readonly string[], tx: ModuleTransaction): Promise<string[]> {
+    return await this.threadOwner(resourceRefSchema.parse(resource)).feishuMuted?.(tenantId, resource, personIds, tx) ?? [];
   }
 
   async changed(actor: Actor, resource: ResourceRef, eventKey: string): Promise<void> {

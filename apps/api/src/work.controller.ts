@@ -1090,6 +1090,12 @@ export class WorkController {
     return this.uiCommand(request, watching ? 'work.watch_issue' : 'work.unwatch_issue', { issueId: idSchema.parse(issueId) });
   }
 
+  @Put('issues/:issueId/feishu-mute')
+  setIssueFeishuMute(@Req() request: Request, @Param('issueId') issueId: unknown, @Body() body: unknown) {
+    const { muted } = z.object({ muted: z.boolean() }).strict().parse(body);
+    return this.uiCommand(request, muted ? 'work.mute_issue_feishu' : 'work.unmute_issue_feishu', { issueId: idSchema.parse(issueId) });
+  }
+
   @Get('issues/:issueId/nudge')
   nudgeStatus(@Req() request: Request, @Param('issueId') issueId: unknown) {
     return this.work.nudgeStatus(this.auth.requireActor(request), idSchema.parse(issueId));

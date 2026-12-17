@@ -563,6 +563,12 @@ function RemoveMemberDialog({ member, project }: { member: ProjectMemberView; pr
   );
 }
 
+type DirectoryCandidate = { id: string; name: string; jobTitle: string | null };
+
+function candidateLabel(person: DirectoryCandidate) {
+  return `${person.name}${person.jobTitle ? ` · ${person.jobTitle}` : ""}`;
+}
+
 function AddDirectoryMemberDialog({ project, members }: { project: ProjectRecordView; members: ProjectMemberView[] }) {
   const { session, refreshSession } = useWorkspace();
   const queryClient = useQueryClient();
@@ -570,55 +576,84 @@ function AddDirectoryMemberDialog({ project, members }: { project: ProjectRecord
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
-  const [personId, setPersonId] = useState<string | null>(null);
+  const [selected, setSelected] = useState<DirectoryCandidate[]>([]);
   const [role, setRole] = useState<"manager" | "member">("member");
   const [reason, setReason] = useState("");
+  const [failures, setFailures] = useState<string[]>([]);
   const selfRule = selfGrantRule(session, project);
-  const choosingSelf = personId === session.person.id && selfRule === "reason";
+  const choosingSelf = selfRule === "reason" && selected.some(person => person.id === session.person.id);
   const directory = useQuery({
     queryKey: ["adminPeople", session.tenant.id, session.person.id, page, search],
     queryFn: () => api.adminPeople(page, search), enabled: open,
   });
   const add = useMutation({
-    mutationFn: () => api.setProjectMember(project.id, session.csrfToken, {
-      personId: personId as string,
-      role,
-      expectedVersion: null,
-      includeDescendants: false,
-      duties: ["executor"],
-      responsibleModules: "",
-      acceptingWork: true,
-      validUntil: null,
-      ...(choosingSelf ? { selfGrantReason: reason.trim() } : {}),
-    }),
-    onSuccess: async () => {
-      queryClient.invalidateQueries({ queryKey: ["projectMembers", ...scope, project.id] });
-      queryClient.invalidateQueries({ queryKey: ["project", ...scope, project.id] });
-      queryClient.invalidateQueries({ queryKey: ["projects", ...scope] });
-      queryClient.invalidateQueries({ queryKey: ["authorization", ...scope] });
-      await refreshSession();
-      setOpen(false);
-      Toast.success("已添加项目成员");
+    mutationFn: async (people: DirectoryCandidate[]) => {
+      const added: string[] = [];
+      const failed: { person: DirectoryCandidate; error: unknown }[] = [];
+      for (const person of people) {
+        try {
+          await api.setProjectMember(project.id, session.csrfToken, {
+            personId: person.id,
+            role,
+            expectedVersion: null,
+            includeDescendants: false,
+            duties: ["executor"],
+            responsibleModules: "",
+            acceptingWork: true,
+            validUntil: null,
+            ...(choosingSelf && person.id === session.person.id ? { selfGrantReason: reason.trim() } : {}),
+          });
+          added.push(person.id);
+        } catch (error) {
+          failed.push({ person, error });
+        }
+      }
+      return { added, failed };
+    },
+    onSuccess: async ({ added, failed }) => {
+      if (added.length > 0) {
+        queryClient.invalidateQueries({ queryKey: ["projectMembers", ...scope, project.id] });
+        queryClient.invalidateQueries({ queryKey: ["project", ...scope, project.id] });
+        queryClient.invalidateQueries({ queryKey: ["projects", ...scope] });
+        queryClient.invalidateQueries({ queryKey: ["authorization", ...scope] });
+        await refreshSession();
+      }
+      if (failed.length === 0) {
+        setOpen(false);
+        Toast.success(`已添加 ${added.length} 位项目成员`);
+        return;
+      }
+      setSelected(failed.map(item => item.person));
+      setFailures(failed.map(item => `${item.person.name}：${errorMessage(item.error, "无法添加成员")}`));
+      if (added.length > 0) Toast.success(`已添加 ${added.length} 位项目成员`);
     },
   });
   const available = (directory.data?.items ?? []).filter(person => person.active && !members.some(member => member.id === person.id)
     && !(selfRule === "denied" && person.id === session.person.id));
+  const optionList = [
+    ...selected.filter(person => !available.some(candidate => candidate.id === person.id)),
+    ...available,
+  ].map(person => ({ label: candidateLabel(person), value: person.id }));
+  function choose(ids: string[]) {
+    const known = new Map<string, DirectoryCandidate>([...selected, ...available].map(person => [person.id, person]));
+    setSelected(ids.flatMap(id => known.has(id) ? [known.get(id) as DirectoryCandidate] : []));
+  }
   return <>
-    <Button icon={<IconUserAdd />} onClick={() => { add.reset(); setPersonId(null); setReason(""); setOpen(true); }}>添加组织成员</Button>
+    <Button icon={<IconUserAdd />} onClick={() => { add.reset(); setSearch(""); setPage(1); setSelected([]); setFailures([]); setReason(""); setOpen(true); }}>添加组织成员</Button>
     <Modal title="添加组织成员" visible={open} width={wideModalWidth} bodyStyle={modalBodyStyle} centered
       closable={!add.isPending} maskClosable={!add.isPending} footer={null} onCancel={() => { if (!add.isPending) setOpen(false); }}>
       <div className="project-dialog">
-        <p className="project-dialog__intro">选择已有的在职人员并授予项目角色。未预置人员请先到后台管理中添加；组织管理员本身不自动获得项目业务权限。</p>
+        <p className="project-dialog__intro">选择已有的在职人员并授予项目角色，可一次选择多人，翻页或搜索时已选人员会保留。未预置人员请先到后台管理中添加；组织管理员本身不自动获得项目业务权限。</p>
         {selfRule === "denied" ? <Banner bordered closeIcon={null} description={`${SELF_GRANT_DENIED_HINT}候选中已隐藏你自己。`} fullMode={false} type="info" /> : null}
-        <Input aria-label="搜索组织成员" placeholder="按姓名搜索" value={search} onChange={value => { setSearch(value); setPage(1); setPersonId(null); }} />
+        <Input aria-label="搜索组织成员" placeholder="按姓名搜索" value={search} onChange={value => { setSearch(value); setPage(1); }} />
         {directory.isError ? <ErrorPanel error={directory.error} onRetry={() => directory.refetch()} /> : <>
-          <Select aria-label="选择组织成员" placeholder="选择在职且未加入项目的成员" loading={directory.isFetching}
-            optionList={available.map(person => ({ label: `${person.name}${person.jobTitle ? ` · ${person.jobTitle}` : ""}`, value: person.id }))}
-            value={personId} onChange={value => setPersonId(typeof value === "string" ? value : null)} style={{ width: "100%" }} />
+          <Select aria-label="选择组织成员" placeholder="选择在职且未加入项目的成员（可多选）" loading={directory.isFetching} multiple
+            optionList={optionList} value={selected.map(person => person.id)}
+            onChange={value => choose(Array.isArray(value) ? value.filter((id): id is string => typeof id === "string") : [])} style={{ width: "100%" }} />
           <div className="project-dialog__pagination">
-            <Button theme="outline" disabled={page === 1 || directory.isFetching} onClick={() => { setPage(page - 1); setPersonId(null); }}>上一页</Button>
+            <Button theme="outline" disabled={page === 1 || directory.isFetching} onClick={() => setPage(page - 1)}>上一页</Button>
             <span>第 {page} 页 · 共 {directory.data?.total ?? 0} 位人员（隐藏已加入与停用人员）</span>
-            <Button theme="outline" disabled={page * 25 >= (directory.data?.total ?? 0) || directory.isFetching} onClick={() => { setPage(page + 1); setPersonId(null); }}>下一页</Button>
+            <Button theme="outline" disabled={page * 25 >= (directory.data?.total ?? 0) || directory.isFetching} onClick={() => setPage(page + 1)}>下一页</Button>
           </div>
         </>}
         <Select aria-label="授予项目角色" value={role} onChange={value => setRole(value as "manager" | "member")}
@@ -627,10 +662,11 @@ function AddDirectoryMemberDialog({ project, members }: { project: ProjectRecord
           <Banner bordered closeIcon={null} description="你是唯一的组织管理员，可以把自己加入项目，但需要填写理由，理由会记入审计记录。" fullMode={false} type="warning" />
           <TextArea aria-label="授权理由" maxLength={300} placeholder="例如：排查线上故障需要查看该项目工作项" rows={2} value={reason} onChange={setReason} />
         </> : null}
-        {add.isError ? <Banner type="danger" fullMode={false} title="添加失败" description={errorMessage(add.error, "无法添加成员")} /> : null}
+        {failures.length > 0 ? <Banner type="danger" fullMode={false} title={`${failures.length} 位成员未添加`} description={failures.join("；")} /> : null}
         <div className="project-dialog__actions">
           <Button theme="borderless" disabled={add.isPending} onClick={() => setOpen(false)}>取消</Button>
-          <Button disabled={!personId || directory.isFetching || add.isPending || (choosingSelf && !reason.trim())} loading={add.isPending} onClick={() => add.mutate()}>添加成员</Button>
+          <Button disabled={selected.length === 0 || directory.isFetching || add.isPending || (choosingSelf && !reason.trim())} loading={add.isPending}
+            onClick={() => { setFailures([]); add.mutate(selected); }}>{selected.length > 1 ? `添加 ${selected.length} 位成员` : "添加成员"}</Button>
         </div>
       </div>
     </Modal>

@@ -120,7 +120,7 @@ function RoleHoldersDialog({ role }: { role: AccessRoleView }) {
   const roleKey = useRoleKeys();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
-  const [candidate, setCandidate] = useState<string | null>(null);
+  const [candidates, setCandidates] = useState<{ id: string; name: string }[]>([]);
   const [holderQuery, setHolderQuery] = useState("");
   const [holderPage, setHolderPage] = useState(1);
   const holdersKey = ["accessRoleHolders", role.key];
@@ -130,9 +130,25 @@ function RoleHoldersDialog({ role }: { role: AccessRoleView }) {
     await Promise.all([queryClient.invalidateQueries({ queryKey: holdersKey }), queryClient.invalidateQueries({ queryKey: roleKey })]);
   };
   const add = useMutation({
-    mutationFn: (personId: string) => api.addAccessRoleMember(role.key, session.csrfToken, personId),
-    onSuccess: async () => { setCandidate(null); await refresh(); },
-    onError: (error) => Toast.error(errorText(error, "添加失败")),
+    mutationFn: async (people: { id: string; name: string }[]) => {
+      const failed: { person: { id: string; name: string }; error: unknown }[] = [];
+      for (const person of people) {
+        try {
+          await api.addAccessRoleMember(role.key, session.csrfToken, person.id);
+        } catch (error) {
+          failed.push({ person, error });
+        }
+      }
+      return { added: people.length - failed.length, failed };
+    },
+    onSuccess: async ({ added, failed }) => {
+      setCandidates(failed.map(item => item.person));
+      if (added > 0) {
+        await refresh();
+        Toast.success(`已添加 ${added} 位持有人`);
+      }
+      for (const item of failed) Toast.error(`${item.person.name}：${errorText(item.error, "添加失败")}`);
+    },
   });
   const remove = useMutation({
     mutationFn: (personId: string) => api.removeAccessRoleMember(role.key, personId, session.csrfToken),
@@ -140,6 +156,7 @@ function RoleHoldersDialog({ role }: { role: AccessRoleView }) {
     onError: (error) => Toast.error(errorText(error, "移除失败")),
   });
   const holderIds = new Set((holders.data ?? []).map((holder) => holder.personId));
+  const searchable = (people.data?.items ?? []).filter((person) => person.active && !holderIds.has(person.id)).map((person) => ({ id: person.id, name: person.name }));
   const holderNeedle = holderQuery.trim().toLowerCase();
   const filteredHolders = (holders.data ?? []).filter(holder => !holderNeedle || holder.name.toLowerCase().includes(holderNeedle) || holder.scopes.join(" ").toLowerCase().includes(holderNeedle));
   const holderCurrentPage = Math.min(holderPage, Math.max(1, Math.ceil(filteredHolders.length / HOLDERS_PER_PAGE)));
@@ -150,21 +167,27 @@ function RoleHoldersDialog({ role }: { role: AccessRoleView }) {
       ? "该角色随授权获得，请在下方授权记录对应的项目、报告设置或组织管理员入口调整。"
       : role.source === "baseline" ? "所有在职人员都拥有该角色。" : "可直接添加或移除成员。";
   return <>
-    <Button onClick={() => setOpen(true)} size="small" theme="borderless">{role.holderCount} 人</Button>
+    <Button onClick={() => { setCandidates([]); setOpen(true); }} size="small" theme="borderless">{role.holderCount} 人</Button>
     <Modal bodyStyle={modalBodyStyle} centered footer={null} onCancel={() => setOpen(false)} title={`${role.name} · 持有人`} visible={open} width={dialogWidth}>
       <div className="access-holders">
         <p className="administration-dialog__intro">{how}</p>
         {role.source === "custom" && !role.archived ? <div className="access-holders__add">
           <Select
             filter
-            onChange={(value) => setCandidate(typeof value === "string" ? value : null)}
+            multiple
+            maxTagCount={3}
+            onChange={(value) => {
+              const ids = Array.isArray(value) ? value.filter((id): id is string => typeof id === "string") : [];
+              const known = new Map([...candidates, ...searchable].map((person) => [person.id, person]));
+              setCandidates(ids.flatMap((id) => known.has(id) ? [known.get(id) as { id: string; name: string }] : []));
+            }}
             onSearch={setQuery}
-            optionList={(people.data?.items ?? []).filter((person) => person.active && !holderIds.has(person.id)).map((person) => ({ label: person.name, value: person.id }))}
-            placeholder="搜索并选择人员"
+            optionList={[...candidates.filter((person) => !searchable.some((item) => item.id === person.id)), ...searchable].map((person) => ({ label: person.name, value: person.id }))}
+            placeholder="搜索并选择人员（可多选）"
             style={{ flex: 1 }}
-            value={candidate ?? undefined}
+            value={candidates.map((person) => person.id)}
           />
-          <Button disabled={!candidate} loading={add.isPending} onClick={() => candidate && add.mutate(candidate)} theme="solid">添加</Button>
+          <Button disabled={candidates.length === 0 || add.isPending} loading={add.isPending} onClick={() => add.mutate(candidates)} theme="solid">{candidates.length > 1 ? `添加 ${candidates.length} 人` : "添加"}</Button>
         </div> : null}
         {(holders.data ?? []).length > HOLDERS_PER_PAGE ? <Input aria-label="搜索持有人" onChange={value => { setHolderQuery(value); setHolderPage(1); }} placeholder="搜索持有人或范围" prefix={<IconSearch />} showClear value={holderQuery} /> : null}
         {holders.isPending ? <LoadingPanel rows={2} /> : (holders.data ?? []).length === 0 ? <p className="access-holders__empty">暂无持有人</p> : filteredHolders.length === 0 ? <p className="access-holders__empty">没有匹配的持有人</p> : <ul className="access-holders__list">

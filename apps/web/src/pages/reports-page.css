@@ -162,7 +162,7 @@
 .report-cycle-settings__heading > label { min-width: 130px; flex: 0 1 180px; }
 .report-cycle-settings__fields { display: grid; grid-template-columns: repeat(2, minmax(180px, 1fr)); gap: 10px; }
 .report-cycle-settings__fields label { gap: 5px; }
-.report-exemptions > article { display: grid; grid-template-columns: minmax(130px, 1fr) minmax(150px, 1fr) minmax(150px, 1fr) auto; align-items: end; gap: 8px; }
+.report-exemptions > article, .report-exemptions__adder { display: grid; grid-template-columns: minmax(130px, 1fr) minmax(150px, 1fr) minmax(150px, 1fr) auto; align-items: end; gap: 8px; }
 .report-channels { align-items: flex-start; }
 .report-people-selector .semi-select { width: 100%; }
 .report-people-selector__pager { justify-content: space-between; color: var(--semi-color-text-2); font-size: 12px; line-height: 20px; }
@@ -179,7 +179,7 @@
   .report-team-summary dl { gap: 20px; }
   .report-reference-editor__row { grid-template-columns: minmax(120px, .65fr) minmax(150px, 1fr) auto; }
   .report-reference-editor__row .semi-input-wrapper { grid-column: 2 / 3; }
-  .report-exemptions > article { grid-template-columns: repeat(2, minmax(150px, 1fr)); }
+  .report-exemptions > article, .report-exemptions__adder { grid-template-columns: repeat(2, minmax(150px, 1fr)); }
 }
 @media (max-width: 800px) {
   .report-personal-layout { grid-template-columns: minmax(0, 1fr); }
@@ -223,8 +223,8 @@
   .report-detail__header { align-items: stretch; }
   .report-detail__header > .semi-button { align-self: flex-start; }
   .report-reference-editor__actions, .report-reference-editor__actions .semi-select { min-width: 0; width: 100%; }
-  .report-reference-editor__row, .report-exemptions > article { grid-template-columns: 1fr; }
+  .report-reference-editor__row, .report-exemptions > article, .report-exemptions__adder { grid-template-columns: 1fr; }
   .report-reference-editor__row .semi-input-wrapper { grid-column: auto; }
-  .report-reference-editor__row > .semi-button, .report-exemptions > article > .semi-button { justify-self: start; }
+  .report-reference-editor__row > .semi-button, .report-exemptions > article > .semi-button, .report-exemptions__adder > .semi-button { justify-self: start; }
   .report-pagination { justify-content: flex-start; }
 }

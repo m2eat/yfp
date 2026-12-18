@@ -597,7 +597,8 @@ export class NotificationService {
   private async cardContext(tx: Transaction, record: DeliveryRecord): Promise<CardContext> {
     const [notification] = record.notificationId ? await tx.select({ kind: notifications.kind }).from(notifications)
       .where(and(eq(notifications.id, record.notificationId), eq(notifications.tenantId, record.tenantId))) : [];
-    const [initiator] = record.initiatedBy && record.initiatedBy !== record.targetPersonId
+    // A merged notice gathers several people's doings; naming the last of them as its cause would mislead.
+    const [initiator] = record.mergedCount === 1 && record.initiatedBy && record.initiatedBy !== record.targetPersonId
       ? await tx.select({ name: people.name }).from(people).where(and(eq(people.id, record.initiatedBy), eq(people.tenantId, record.tenantId))) : [];
     return { kind: notification?.kind ?? null, initiatorName: initiator?.name ?? null };
   }

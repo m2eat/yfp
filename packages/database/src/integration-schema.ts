@@ -145,10 +145,20 @@ export const notificationDeliveries = pgTable('notification_deliveries', {
   acceptedAt: timestamp('accepted_at', { withTimezone: true, mode: 'string' }),
   externalId: text('external_id'),
   error: text(),
+  /**
+   * What later notices about the same thing may be folded into while this delivery waits to go out (per person and
+   * work item); null when nothing merges into it.
+   */
+  mergeKey: text('merge_key'),
+  /** How many notices this delivery carries, and the latest few of their lines. */
+  mergedCount: integer('merged_count').notNull().default(1),
+  mergedMessages: text('merged_messages').array().notNull().default(sql`'{}'::text[]`),
   createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true, mode: 'string' }).notNull().defaultNow(),
 }, table => [
   unique().on(table.tenantId, table.eventKey, table.targetType, table.targetKey, table.deliveryPart),
+  index('notification_deliveries_merge_idx').on(table.tenantId, table.targetPersonId, table.mergeKey).where(sql`${table.mergeKey} is not null`),
+  check('notification_delivery_merged', sql`${table.mergedCount} >= 1 and cardinality(${table.mergedMessages}) <= 5`),
   foreignKey({ columns: [table.notificationId], foreignColumns: [notifications.id] }),
   foreignKey({ columns: [table.tenantId, table.initiatedBy], foreignColumns: [people.tenantId, people.id] }),
   foreignKey({ columns: [table.tenantId, table.targetPersonId], foreignColumns: [people.tenantId, people.id] }),

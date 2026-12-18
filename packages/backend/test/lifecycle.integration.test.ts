@@ -7,7 +7,7 @@ import {
 import { and, eq } from 'drizzle-orm';
 import {
   markdownResourceLink, transitionInputSchema, workScenarioDefaults,
-  type Actor, type IssueBatchResult, type IssueCopyResult, type IssueNudgeResult, type IssueView, type IssueWatchView,
+  type Actor, type IssueBatchResult, type IssueCopyResult, type IssueNudgeResult, type IssueView, type IssueWatchView, type ThreadCommentView,
 } from '@yfp/contracts';
 import { createBackend, type BackendAssembly } from '../src/modules.js';
 import { NotificationPreferenceService } from '../src/notification-preferences.js';
@@ -291,6 +291,87 @@ describe('silencing on Feishu', () => {
     expect(await work().getIssueWatch(f.member, issue.id)).toMatchObject({ feishuMuted: false });
     await commands().execute(f.manager, 'collaboration.publish_comment', { resource, content: { version: 2, markdown: '恢复了吗' } }, ui);
     expect(await feishuFor(f.member, 'issue_watch_comment')).toHaveLength(2);
+  });
+});
+
+describe('merging on Feishu', () => {
+  /** The person's Feishu deliveries about anything, oldest first, with when each may go out. */
+  async function deliveriesFor(actor: Actor) {
+    return runtime.db.select({ id: notificationDeliveries.id, status: notificationDeliveries.status, content: notificationDeliveries.content, count: notificationDeliveries.mergedCount, availableAt: moduleJobs.availableAt })
+      .from(notificationDeliveries).leftJoin(moduleJobs, eq(moduleJobs.id, notificationDeliveries.jobId))
+      .where(and(eq(notificationDeliveries.tenantId, actor.tenantId), eq(notificationDeliveries.targetPersonId, actor.personId)))
+      .orderBy(notificationDeliveries.createdAt);
+  }
+
+  it('folds what goes on around a work item into one waiting push, and holds the next one to the end of the window', async () => {
+    const f = await fixture();
+    const issue = await f.create('合并推送');
+    const other = await f.create('另一个');
+    const resource = { owner: 'work', type: 'issue', id: issue.id, contractVersion: 1 };
+    const say = (markdown: string, on = resource) => commands().execute(f.member, 'collaboration.publish_comment', { resource: on, content: { version: 2, markdown } }, ui);
+
+    await say('第一条');
+    await say('第二条');
+    await work().transitionIssue(f.manager, issue.id, { version: issue.rowVersion, status: 'cancelled', cancellation: { reason: 'wont_do' } });
+    await say('第三条');
+    await say('别的工作项', { ...resource, id: other.id });
+    // Every notice stays in the inbox; on Feishu one push carries those about the item, the other item has its own.
+    expect(await noticesFor(f.manager, 'issue_watch_comment')).toHaveLength(4);
+    const waiting = (await deliveriesFor(f.manager)).filter(row => row.status === 'queued');
+    expect(waiting).toHaveLength(2);
+    expect(waiting[0]).toMatchObject({ count: 3 });
+    expect(waiting[0]!.content.split('\n')[0]).toBe('共 3 条新动态：');
+    expect(waiting[0]!.content).toContain('第三条');
+    expect(waiting[1]).toMatchObject({ count: 1 });
+    expect(waiting[1]!.content).toContain('别的工作项');
+    expect((await deliveriesFor(f.manager)).filter(row => row.status === 'cancelled')).toHaveLength(2);
+
+    // Once it has gone out, the next push about the item waits out the window and gathers what comes meanwhile.
+    const sentAt = new Date();
+    await runtime.db.update(notificationDeliveries).set({ status: 'accepted', attemptedAt: sentAt.toISOString() }).where(eq(notificationDeliveries.id, waiting[0]!.id));
+    await say('第四条');
+    await say('第五条');
+    const held = (await deliveriesFor(f.manager)).filter(row => row.status === 'queued' && row.id !== waiting[1]!.id);
+    expect(held).toHaveLength(1);
+    expect(held[0]).toMatchObject({ count: 2 });
+    expect(new Date(held[0]!.availableAt!).getTime()).toBeGreaterThanOrEqual(sentAt.getTime() + 10 * 60_000 - 1_000);
+  });
+
+  it('never merges a mention', async () => {
+    const f = await fixture();
+    const issue = await f.create('提及不合并');
+    const resource = { owner: 'work', type: 'issue', id: issue.id, contractVersion: 1 };
+    const mention = markdownResourceLink({ owner: 'identity', type: 'person', contractVersion: 1, id: f.manager.personId }, '项目管理员');
+    await commands().execute(f.member, 'collaboration.publish_comment', { resource, content: { version: 2, markdown: '先说一句' } }, ui);
+    await commands().execute(f.member, 'collaboration.publish_comment', { resource, content: { version: 2, markdown: `${mention} 请看` } }, ui);
+    await commands().execute(f.member, 'collaboration.publish_comment', { resource, content: { version: 2, markdown: `${mention} 再看` } }, ui);
+    expect(await feishuFor(f.manager, 'mention')).toHaveLength(2);
+  });
+});
+
+describe('replying', () => {
+  it('lets a reply be answered, in the same topic, telling whoever wrote it', async () => {
+    const f = await fixture();
+    const qa: Actor = { tenantId: f.tenantId, personId: randomUUID() };
+    await runtime.db.insert(people).values({ id: qa.personId, tenantId: f.tenantId, name: '测试同学' });
+    await runtime.db.insert(memberships).values({ tenantId: f.tenantId, projectId: f.projectId, personId: qa.personId, duties: ['tester'] });
+    await runtime.db.insert(roleGrants).values(projectGrant(f.tenantId, qa.personId, f.projectId, 'member'));
+    const issue = await f.create('回复的回复');
+    const resource = { owner: 'work', type: 'issue', id: issue.id, contractVersion: 1 };
+    const post = async (actor: Actor, markdown: string, parentId: string | null = null) => (await commands().execute<ThreadCommentView>(actor, 'collaboration.publish_comment', { resource, parentId, content: { version: 2, markdown } }, ui)).result;
+
+    const topic = await post(f.member, '这个方案行吗');
+    const first = await post(qa, '我觉得可以', topic.id);
+    const second = await post(f.manager, '同意测试同学', first.id);
+    const third = await post(qa, '那就这么定', second.id);
+    expect(first).toMatchObject({ parentId: topic.id, replyToId: null });
+    expect(second).toMatchObject({ parentId: topic.id, replyToId: first.id });
+    expect(third).toMatchObject({ parentId: topic.id, replyToId: second.id });
+    // The one answered hears of it as a reply, though not otherwise following the discussion.
+    expect(await noticesFor(qa, 'thread_reply')).toHaveLength(1);
+    expect(await noticesFor(f.manager, 'thread_reply')).toHaveLength(1);
+    const replies = await backend.get('collaboration').getThreadReplies(f.member, resource, topic.id, {});
+    expect(replies.replies.map(reply => reply.id)).toEqual([first.id, second.id, third.id]);
   });
 });
 

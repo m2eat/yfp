@@ -62,7 +62,7 @@ export type ThreadPanelProps = {
 
 type DraftAttachment = ThreadAttachmentView & { existing?: boolean; file?: File; localOnly?: boolean; previewUrl?: string };
 type PreviewTarget = { attachment: ThreadAttachmentView; localUrl?: string } | null;
-type EditingState = { id: string; revision: number } | null;
+type EditingState = { id: string; revision: number; parentId: string | null } | null;
 type ReplyPagesByTopic = Record<string, ThreadRepliesView[]>;
 
 const fileAccept = '.png,.jpg,.jpeg,.gif,.webp,.pdf,.docx,.xlsx,.pptx,.zip,.log,.txt,.csv,.json';
@@ -117,6 +117,8 @@ function ThreadContent({ projectId, resource, readOnly = false, openingPost, var
   const [draftAttachments, setDraftAttachments] = useState<DraftAttachment[]>([]);
   const [draftReferences, setDraftReferences] = useState<DocumentReferenceView[]>([]);
   const [replyTo, setReplyTo] = useState<ThreadCommentView | null>(null);
+  // The topic to show open again once its replies are reloaded, after one was published or edited in it.
+  const [reopenTopic, setReopenTopic] = useState<string | null>(null);
   const [editing, setEditing] = useState<EditingState>(null);
   const [uploadsInProgress, setUploadsInProgress] = useState(0);
   const [markdown, setMarkdown] = useState('');
@@ -232,15 +234,17 @@ function ThreadContent({ projectId, resource, readOnly = false, openingPost, var
     onSuccess: async () => {
       if (targetKeyRef.current !== targetKey) return;
       const updatedComment = Boolean(editing);
+      const topicId = editing ? editing.parentId : replyTo ? replyTo.parentId ?? replyTo.id : null;
       clearComposer();
       replyGenerationRef.current += 1;
       replyRequestsRef.current.clear();
       setLoadingReplyTopics(new Set());
       setAdditionalPages([]);
       setReplyPages({});
-      setExpandedTopics(new Set());
+      setExpandedTopics(topicId ? new Set([topicId]) : new Set());
+      setReopenTopic(topicId);
       await invalidate();
-      Toast.success(updatedComment ? '评论已更新并保留修订记录' : '评论已发布');
+      Toast.success(updatedComment ? '评论已更新并保留修订记录' : topicId ? '回复已发布' : '评论已发布');
     },
     onError: error => {
       if (targetKeyRef.current === targetKey) setComposerError(error instanceof Error ? error.message : '评论发布失败');
@@ -441,7 +445,7 @@ function ThreadContent({ projectId, resource, readOnly = false, openingPost, var
       return reference ? [reference] : [];
     }));
     setReplyTo(null);
-    setEditing({ id: comment.id, revision: comment.revision });
+    setEditing({ id: comment.id, revision: comment.revision, parentId: comment.parentId });
     setComposerError(null);
     setMarkdown(comment.content.markdown);
     setMention(null);
@@ -524,6 +528,12 @@ function ThreadContent({ projectId, resource, readOnly = false, openingPost, var
   }, [replyPages, target, targetKey]);
 
   useEffect(() => {
+    if (!reopenTopic || replyPages[reopenTopic]) return;
+    setReopenTopic(null);
+    void loadReplies(reopenTopic);
+  }, [loadReplies, reopenTopic, replyPages]);
+
+  useEffect(() => {
     const focused = threadQuery.data?.focusedComment;
     if (!commentId || !focused) return;
     const topicId = focused.parentId ?? focused.id;
@@ -598,6 +608,7 @@ function ThreadContent({ projectId, resource, readOnly = false, openingPost, var
           id: `${revision.commentId}-${revision.revision}`,
           threadId: candidate.threadId,
           parentId: null,
+          replyToId: null,
           author: revision.editedBy,
           content: revision.content,
           revision: revision.revision,
@@ -629,6 +640,7 @@ function ThreadContent({ projectId, resource, readOnly = false, openingPost, var
           const expanded = expandedTopics.has(comment.id);
           const replyCursor = topicPages.at(-1)?.nextCursor ?? null;
           const loadingReplies = loadingReplyTopics.has(comment.id);
+          const authorById = new Map([comment, ...topicReplies].map(entry => [entry.id, entry.author.name]));
           return <div className="thread-panel__topic" key={comment.id}>
             <CommentCard {...commentCardProps} comment={comment} />
             {comment.replyCount > 0 ? <section className="thread-panel__topic-replies" aria-label={`${comment.replyCount} 条回复`}>
@@ -645,7 +657,7 @@ function ThreadContent({ projectId, resource, readOnly = false, openingPost, var
                   return next;
                 })} size="small" theme="borderless">收起 {comment.replyCount} 条回复</Button>
                 {loadingReplies && topicReplies.length === 0 ? <Typography.Text size="small" type="tertiary">正在加载回复…</Typography.Text> : null}
-                {topicReplies.map(reply => <CommentCard {...commentCardProps} comment={reply} key={reply.id} />)}
+                {topicReplies.map(reply => <CommentCard {...commentCardProps} comment={reply} key={reply.id} replyToName={reply.replyToId ? authorById.get(reply.replyToId) ?? null : null} />)}
                 {replyErrors[comment.id] ? <div role="alert" className="thread-panel__reply-error"><Typography.Text size="small" type="danger">{replyErrors[comment.id]}</Typography.Text><Button size="small" theme="borderless" onClick={() => void loadReplies(comment.id, thread.focusedComment?.parentId === comment.id ? commentId : undefined)}>重试</Button></div> : null}
                 {replyCursor ? <Button loading={loadingReplies} onClick={() => void loadReplies(comment.id)} size="small" theme="borderless">加载更多回复</Button> : null}
               </div>}
@@ -792,6 +804,7 @@ function CommentCard({
   onRevisions,
   onPreviewAttachment,
   readOnly,
+  replyToName = null,
 }: {
   source: ThreadTarget;
   canManage: boolean;
@@ -803,15 +816,17 @@ function CommentCard({
   onRevisions: (comment: ThreadCommentView) => void;
   onPreviewAttachment: (id: string) => boolean;
   readOnly: boolean;
+  /** Whose reply this one answers, when it answers a reply in the same topic and that reply is loaded. */
+  replyToName?: string | null;
 }) {
   const canEdit = !readOnly && comment.author.id === currentPersonId && !comment.deleted;
   const canDelete = !readOnly && (comment.author.id === currentPersonId || canManage) && !comment.deleted;
-  const canReply = !readOnly && comment.parentId === null;
+  const canReply = !readOnly;
   const canReadRevisions = comment.revision > 1 && (comment.author.id === currentPersonId || canManage);
   return <article className="thread-panel__comment" id={`thread-comment-${comment.id}`}>
     <Avatar size="small" color="blue">{comment.author.name.slice(0, 2).toUpperCase()}</Avatar>
     <div className="thread-panel__comment-body">
-      <div className="thread-panel__comment-meta"><strong>{comment.author.name}</strong><Typography.Text size="small" type="tertiary">{formatDateTime(comment.createdAt)}</Typography.Text>{comment.revision > 1 ? <Tag color="grey" size="small">已编辑</Tag> : null}
+      <div className="thread-panel__comment-meta"><strong>{comment.author.name}</strong>{replyToName ? <Typography.Text size="small" type="tertiary">回复 {replyToName}</Typography.Text> : null}<Typography.Text size="small" type="tertiary">{formatDateTime(comment.createdAt)}</Typography.Text>{comment.revision > 1 ? <Tag color="grey" size="small">已编辑</Tag> : null}
         {!comment.deleted && (canReply || canEdit || canDelete || canReadRevisions) ? <Dropdown trigger="click" position="bottomRight" render={<Dropdown.Menu>
           {canReply ? <Dropdown.Item onClick={() => onReply(comment)}>回复</Dropdown.Item> : null}
           {canEdit ? <Dropdown.Item onClick={() => onEdit(comment)}>编辑</Dropdown.Item> : null}

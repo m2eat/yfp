@@ -232,7 +232,7 @@ export class CollaborationService {
         return this.commentView(existing);
       }
 
-      const parent = await this.parentForPublication(tx, actor, thread, input.parentId);
+      const { parent, replyTo } = await this.parentForPublication(tx, actor, thread, input.parentId);
       const author = await this.activePerson(tx, actor);
       const resources = await this.validatePublishResources(tx, actor, thread, input.content, null);
       const content = this.withMentionLabels(input.content, resources.mentions);
@@ -241,6 +241,7 @@ export class CollaborationService {
         tenantId: actor.tenantId,
         threadId: thread.id,
         parentId: parent?.id ?? null,
+        replyToId: replyTo?.id ?? null,
         authorId: actor.personId,
         content,
         contentHash,
@@ -267,6 +268,7 @@ export class CollaborationService {
         .where(and(eq(threadSubscriptions.tenantId, actor.tenantId), eq(threadSubscriptions.threadId, thread.id)));
       const recipientIds = new Set<string>(subscriptions.map(subscription => subscription.personId));
       if (parent) recipientIds.add(parent.authorId);
+      if (replyTo) recipientIds.add(replyTo.authorId);
       for (const personId of mentioned) recipientIds.delete(personId);
       const recipients = await this.resourceOwners.recipients(actor, thread.resource, [...recipientIds], tx);
       if (recipients.length > 0) {
@@ -1086,6 +1088,7 @@ export class CollaborationService {
       id: row.comment.id,
       threadId: row.comment.threadId,
       parentId: row.comment.parentId,
+      replyToId: row.comment.replyToId,
       author: row.author,
       content: row.comment.deletedAt ? null : row.comment.content,
       revision: row.comment.rowVersion,
@@ -1216,15 +1219,23 @@ export class CollaborationService {
     return { ...content, markdown };
   }
 
-  private async parentForPublication(tx: Transaction, actor: Actor, thread: ThreadRow, parentId: string | null): Promise<CommentRow | null> {
-    if (!parentId) return null;
-    const [parent] = await tx.select().from(threadComments).where(and(
+  /**
+   * The topic a reply goes under, and the reply it answers when it answers one: topics stay one level deep, so a reply
+   * to a reply joins the same topic and remembers whom it answers.
+   */
+  private async parentForPublication(tx: Transaction, actor: Actor, thread: ThreadRow, parentId: string | null): Promise<{ parent: CommentRow | null; replyTo: CommentRow | null }> {
+    if (!parentId) return { parent: null, replyTo: null };
+    const load = async (id: string) => (await tx.select().from(threadComments).where(and(
       eq(threadComments.tenantId, actor.tenantId),
-      eq(threadComments.id, parentId),
+      eq(threadComments.id, id),
       eq(threadComments.threadId, thread.id),
-    )).for('update');
-    if (!parent || parent.deletedAt || parent.parentId) throw new DomainError(400, 'REPLY_TARGET_INVALID', '回复目标不存在、已删除或不是一级评论');
-    return parent;
+    )).for('update'))[0];
+    const target = await load(parentId);
+    if (!target || target.deletedAt) throw new DomainError(400, 'REPLY_TARGET_INVALID', '回复目标不存在或已删除');
+    if (!target.parentId) return { parent: target, replyTo: null };
+    const root = await load(target.parentId);
+    if (!root || root.deletedAt) throw new DomainError(400, 'REPLY_TARGET_INVALID', '回复所在的评论不存在或已删除');
+    return { parent: root, replyTo: target };
   }
 
   private async activePerson(db: Executor, actor: Actor): Promise<{ id: string; name: string }> {
@@ -1515,12 +1526,18 @@ export class CollaborationService {
 
   /** Those of `personIds` who silenced, on Feishu, what the comment's discussion is about. */
   async notificationFeishuMuted(tenantId: string, source: NotificationSource, personIds: readonly string[], tx: Transaction): Promise<string[]> {
-    if (!isCollaborationResource(source.resource, 'comment') || personIds.length === 0) return [];
+    if (personIds.length === 0) return [];
+    const subject = await this.notificationSubject(tenantId, source, tx);
+    return subject ? this.resourceOwners.feishuMuted(tenantId, subject, personIds, tx) : [];
+  }
+
+  /** What the comment's discussion is about. */
+  async notificationSubject(tenantId: string, source: NotificationSource, tx: Transaction): Promise<ResourceRef | null> {
+    if (!isCollaborationResource(source.resource, 'comment')) return null;
     const [row] = await tx.select({ resource: threads.resource }).from(threadComments)
       .innerJoin(threads, and(eq(threads.tenantId, threadComments.tenantId), eq(threads.id, threadComments.threadId)))
       .where(and(eq(threadComments.tenantId, tenantId), eq(threadComments.id, source.resource.id)));
-    if (!row) return [];
-    return this.resourceOwners.feishuMuted(tenantId, resourceRefSchema.parse(row.resource), personIds, tx);
+    return row ? resourceRefSchema.parse(row.resource) : null;
   }
 
   async prepareNotificationSource(actor: Actor, resource: ResourceRef, tx: Transaction): Promise<{ source: NotificationSource; objectPath: string }> {

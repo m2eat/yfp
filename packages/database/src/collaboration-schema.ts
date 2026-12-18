@@ -24,6 +24,8 @@ export const threadComments = pgTable('thread_comments', {
   tenantId: uuid('tenant_id').notNull(),
   threadId: uuid('thread_id').notNull(),
   parentId: uuid('parent_id'),
+  /** The reply within the same topic this one answers; null when it answers the topic itself. */
+  replyToId: uuid('reply_to_id'),
   authorId: uuid('author_id').notNull(),
   content: jsonb().$type<MarkdownContent>().notNull(),
   contentHash: text('content_hash').notNull(),
@@ -39,6 +41,8 @@ export const threadComments = pgTable('thread_comments', {
   foreignKey({ columns: [table.tenantId, table.threadId], foreignColumns: [threads.tenantId, threads.id] }),
   foreignKey({ columns: [table.tenantId, table.authorId], foreignColumns: [people.tenantId, people.id] }),
   foreignKey({ columns: [table.tenantId, table.deletedBy], foreignColumns: [people.tenantId, people.id] }),
+  foreignKey({ columns: [table.tenantId, table.replyToId], foreignColumns: [table.tenantId, table.id] }),
+  check('thread_comment_reply_to', sql`${table.replyToId} is null or ${table.parentId} is not null`),
   index('thread_comments_timeline_idx').on(table.tenantId, table.threadId, table.createdAt, table.id),
   index('thread_comments_parent_idx').on(table.tenantId, table.threadId, table.parentId, table.createdAt),
 ]);

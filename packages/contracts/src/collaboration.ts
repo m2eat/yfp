@@ -101,6 +101,8 @@ export type ThreadCommentView = {
   id: string;
   threadId: string;
   parentId: string | null;
+  /** The reply in the same topic this one answers; null when it answers the topic's comment. */
+  replyToId: string | null;
   author: ThreadAuthorView;
   content: MarkdownContent | null;
   revision: number;

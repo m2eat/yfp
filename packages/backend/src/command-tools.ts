@@ -153,6 +153,7 @@ export function commandAgentTool(commands: CommandBus, entry: CommandToolEntry):
     scopes: entry.scopes,
     description: entry.description,
     inputSchema: entry.inputSchema,
+    ...(entry.tool.policyScope ? { policyScope: entry.tool.policyScope } : {}),
     available: (actor, scope) => commandToolAvailable(entry, { actor, scope }),
     execute: (context, input) => invokeCommandTool(commands, entry, agentToolCall(context), input),
   };

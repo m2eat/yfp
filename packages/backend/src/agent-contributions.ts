@@ -25,7 +25,7 @@ import { zodPiTool } from './agent-context.js';
 import { commandAgentTools, commandToolEntries } from './command-tools.js';
 import type { CommandBus, CommandDefinition } from './commands.js';
 import { DomainError } from './errors.js';
-import type { AgentRiskLevel } from '@yfp/contracts';
+import type { AgentRiskLevel, AgentScopeKind } from '@yfp/contracts';
 import type { OrganizationDirectoryService } from './org-directory.js';
 import { isModuleEnabled, moduleReadDatabase, readModuleAvailability, type ModuleTransaction } from './tenant-transaction.js';
 
@@ -86,6 +86,8 @@ export type AgentToolDefinition = {
   scopes: readonly string[];
   description: string;
   inputSchema: z.ZodType;
+  /** The Agent policy scope kind the tool needs besides the scope it runs in (see `CommandTool.policyScope`). */
+  policyScope?: AgentScopeKind;
   available(actor: Actor, scope: AssistantScope): Promise<boolean>;
   execute(context: AgentToolContext, input: unknown): Promise<unknown>;
 };

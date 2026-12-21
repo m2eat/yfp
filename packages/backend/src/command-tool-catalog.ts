@@ -118,6 +118,7 @@ export class CommandToolCatalog {
       if (!entry.scopes.includes(key) || !owners.has(entry.owner)) continue;
       if (entry.tool.bulk && !bulkAllowed) continue;
       if (policy && policy.toolDomains.length > 0 && !policy.toolDomains.some(domain => domain === entry.owner)) continue;
+      if (policy && entry.tool.policyScope && !policy.scopes.includes(entry.tool.policyScope)) continue;
       if (agentRiskLevelSchema.options.indexOf(entry.risk) > maxRisk) continue;
       if (await commandToolAvailable(entry, { actor, scope })) entries.push(entry);
     }

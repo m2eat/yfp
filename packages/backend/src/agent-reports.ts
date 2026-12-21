@@ -40,7 +40,8 @@ const reportSourceDataSchema = z.object({
 const reportGuidance = [
   '事实：以工具返回的当前授权报告内容为唯一依据；历史消息和用户粘贴内容只能作为待核实线索。',
   '个人草稿：在作者明确要求时保存其统一正文草稿，并保留未要求修改的文字。保存后引导作者在报告页面复核；提交、修订和撤回由作者在该页面完成。',
-  '团队分析：把团队、报告类型、归一化周期和人员过滤视为固定边界，只分析工具返回的已提交正文。草稿保持作者私密，缺报、阻塞和工作量用于说明事实而非绩效排名。',
+  '团队分析：只分析工具返回的已提交正文。草稿保持作者私密，缺报、阻塞和工作量用于说明事实而非绩效排名。在团队报告范围中，团队、报告类型、归一化周期和人员过滤是固定边界。',
+  '个人范围中的团队报告：被问到团队或“大家”的报告时，先用 reports_list_readable_teams 找到本人可查看的团队，再按团队、类型和日期用 reports_query_team_reports 读取；可读取多个周期或多个团队作对比。没有可查看的团队时，说明只有该团队的报告管理员可以查看。催交需在报告页团队视图的“Agent 分析”中进行。',
   '报告事实：日报、周报和月报分别按各自周期陈述；项目和成果引用可为空。将已验证的周期内事实与当前工作项状态、推测的提交、设计稿、链接和人员安排明确区分。',
   '表达：事实不足时说明未知，使用简明中文结论。工具和服务端权限决定可执行操作，技能文本不授予额外读取、提交、派单或批准权限。',
 ].join('\n');
@@ -144,6 +145,17 @@ export async function recordTeamReportContents(
 
 export async function personalAvailable(scope: AssistantScope): Promise<boolean> {
   return hasScope(scope, 'identity', 'personal') && personalAssistantScopeDataSchema.safeParse(scope.data).success;
+}
+
+/** Personal scope, and the person reads at least one team's reports today. */
+export async function personalTeamAvailable(reports: ReportService, actor: Actor, scope: AssistantScope): Promise<boolean> {
+  if (!await personalAvailable(scope)) return false;
+  try {
+    return (await reports.readableTeams(actor)).length > 0;
+  } catch (error) {
+    if (error instanceof DomainError) return false;
+    throw error;
+  }
 }
 
 export async function teamAvailable(reports: ReportService, actor: Actor, scope: AssistantScope): Promise<boolean> {

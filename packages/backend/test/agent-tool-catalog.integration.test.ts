@@ -142,6 +142,33 @@ describe('Agent tool catalogue', () => {
       teamReportManager: await scenario(f.manager, team(f.teamId)),
     }).toMatchSnapshot();
   });
+
+  it('reads the teams a person manages from the personal scope only when their policy allows the team scope', async () => {
+    const f = await fixture();
+    const catalog = backend.get('commandTools');
+    const via = { kind: 'agent' as const, run: { id: randomUUID(), token: 'external' } };
+    const teamTools = ['reports_get_team_report', 'reports_list_readable_teams', 'reports_query_team_reports'];
+    const names = async (actor: Actor) => (await backend.agentRegistry.snapshot(actor, personal)).tools.map(tool => tool.name);
+
+    expect(await names(f.manager)).toEqual(expect.arrayContaining(teamTools));
+    expect(await names(f.member)).not.toEqual(expect.arrayContaining([teamTools[0]]));
+    await expect(catalog.callTool(f.manager, 'web', personal, 'reports_list_readable_teams', {}, { via }))
+      .resolves.toEqual({ teams: [{ id: f.teamId, name: '团队' }] });
+    // Two periods in one conversation: the period is tool input here, not fixed by the scope.
+    for (const date of ['2026-12-07', '2026-12-14']) {
+      await expect(catalog.callTool(f.manager, 'web', personal, 'reports_query_team_reports', { teamId: f.teamId, kind: 'weekly', date }, { via }))
+        .resolves.toMatchObject({ teamId: f.teamId, kind: 'weekly', total: 2 });
+    }
+    await expect(catalog.callTool(f.member, 'web', personal, 'reports_query_team_reports', { teamId: f.teamId, kind: 'weekly', date: '2026-12-07' }, { via }))
+      .rejects.toMatchObject({ code: 'ASSISTANT_CAPABILITY_UNAVAILABLE' });
+
+    await runtime.db.insert(agentPolicies).values({
+      tenantId: f.tenantId, subjectType: 'person', subjectKey: f.manager.personId, enabled: true,
+      scopes: ['personal'], maxRisk: 'confirm', channels: ['web', 'feishu', 'mcp'],
+    });
+    expect(await names(f.manager)).not.toContain('reports_query_team_reports');
+    expect(await names(f.manager)).toContain('reports_list_my_reports');
+  });
 });
 
 /** Commands that exist only in this test: each declares a tool and nothing else is written for it. */

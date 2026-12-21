@@ -320,6 +320,7 @@ export function createBackend(runtime: Runtime, options: BackendOptions = {}): B
     const maxRisk = agentRiskLevelSchema.options.indexOf(policy.maxRisk);
     return (owner, definition) => policy.enabled
       && (policy.toolDomains.length === 0 || policy.toolDomains.some(domain => domain === owner))
+      && (!definition.policyScope || policy.scopes.includes(definition.policyScope))
       && agentRiskLevelSchema.options.indexOf(definition.risk ?? 'read') <= maxRisk;
   });
   const organizationDirectory = new OrganizationDirectoryService(runtime, work, access);

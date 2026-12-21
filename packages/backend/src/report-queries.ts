@@ -8,6 +8,7 @@ import {
   MAX_TEAM_REPORTS,
   PERSONAL_SCOPE,
   personalAvailable,
+  personalTeamAvailable,
   recordReportContent,
   recordTeamReportContents,
   reportIdInputSchema,
@@ -22,13 +23,27 @@ import type { ReportService } from './reports.js';
 
 /**
  * Reading reports as read commands (F1.4), each offered as a tool: the author's own reports in the personal scope, and
- * the submitted reports of a fixed team, kind, period and person filter in the team scope.
+ * the submitted reports of a fixed team, kind, period and person filter in the team scope. The personal scope also reads
+ * the submitted reports of any team the person may read, with team, kind and period as tool input (only for people
+ * whose Agent policy allows the team scope): the scope fixes the conversation, the team reader check guards the data.
  */
 
 const teamScopeInput = z.object({
   teamId: idSchema, kind: reportKindSchema, date: z.iso.date(), personId: idSchema.nullable(),
 }).strict();
 type TeamScopeInput = z.output<typeof teamScopeInput>;
+
+const personalTeamListInput = z.object({
+  teamId: idSchema.describe('团队 ID，来自 reports_list_readable_teams'),
+  kind: reportKindSchema.describe('daily 日报、weekly 周报、monthly 月报'),
+  date: z.iso.date().describe('周期内任意一天（YYYY-MM-DD），会归一化到所在的日/周/月'),
+  personId: idSchema.optional().describe('只看这个人'),
+  page: z.number().int().positive().default(1),
+}).strict();
+const personalTeamReadInput = z.object({
+  teamId: idSchema.describe('团队 ID'),
+  reportId: idSchema.describe('报告 ID，来自 reports_query_team_reports'),
+}).strict();
 
 function teamScopeOf(scope: ReturnType<typeof requireTeamScope>): TeamScopeInput {
   return { teamId: scope.teamId, kind: scope.reportKind, date: scope.date, personId: scope.personId ?? null };
@@ -123,6 +138,22 @@ export function createReportQueries(reports: ReportService): CommandDefinition[]
     },
   };
 
+  const readableTeams: CommandDefinition<Record<string, never>, { teams: Array<{ id: string; name: string }> }> = {
+    name: 'reports.list_readable_teams',
+    owner: 'reports',
+    risk: 'read',
+    input: emptyInputSchema,
+    execute: async actor => ({ teams: await reports.readableTeams(actor) }),
+    tool: {
+      name: 'reports_list_readable_teams',
+      action: 'list_readable_teams',
+      scopes: [PERSONAL_SCOPE],
+      policyScope: 'team',
+      description: '列出当前用户作为报告管理员可以查看团队报告的团队。',
+      available: (actor, scope) => personalTeamAvailable(reports, actor, scope),
+    },
+  };
+
   const teamContext: CommandDefinition<TeamScopeInput, { timezone: string; today: string }> = {
     name: 'reports.get_team_context',
     owner: 'reports',
@@ -177,7 +208,7 @@ export function createReportQueries(reports: ReportService): CommandDefinition[]
       page: input.page,
       pageSize: MAX_TEAM_REPORTS,
     }),
-    tool: {
+    tool: [{
       name: 'reports_list_team_reports',
       bulk: true,
       action: 'list_team_reports',
@@ -197,7 +228,28 @@ export function createReportQueries(reports: ReportService): CommandDefinition[]
           },
         };
       },
-    },
+    }, {
+      name: 'reports_query_team_reports',
+      bulk: true,
+      action: 'query_team_reports',
+      scopes: [PERSONAL_SCOPE],
+      policyScope: 'team',
+      description: '分页读取本人可查看团队在某个日/周/月周期的已提交报告正文与每位成员的提交状态（已提交、待提交、已逾期、无需提交）；不读取任何草稿。比较多个周期或团队时分别调用。',
+      input: personalTeamListInput,
+      available: (actor, scope) => personalTeamAvailable(reports, actor, scope),
+      async bind(call, { teamId, kind, date, personId, page }: z.output<typeof personalTeamListInput>) {
+        requirePersonalScope(call.scope);
+        await call.checkpoint();
+        return {
+          input: { teamId, kind, date, personId: personId ?? null, page },
+          finish: async result => {
+            await recordTeamReportContents(call, result.rows);
+            await call.checkpoint();
+            return result;
+          },
+        };
+      },
+    }],
   };
 
   const readTeamInput = teamScopeInput.extend({ reportId: idSchema }).strict();
@@ -227,7 +279,7 @@ export function createReportQueries(reports: ReportService): CommandDefinition[]
       }
       return { row: row as TeamRow & { report: NonNullable<TeamRow['report']> } };
     },
-    tool: {
+    tool: [{
       name: 'reports_read_team_report',
       action: 'read_team_report',
       scopes: [TEAM_SCOPE],
@@ -246,8 +298,29 @@ export function createReportQueries(reports: ReportService): CommandDefinition[]
           },
         };
       },
-    },
+    }, {
+      name: 'reports_get_team_report',
+      action: 'get_team_report',
+      scopes: [PERSONAL_SCOPE],
+      policyScope: 'team',
+      description: '读取本人可查看团队中的一份已提交报告；不能读取草稿或该团队以外的人员。',
+      input: personalTeamReadInput,
+      available: (actor, scope) => personalTeamAvailable(reports, actor, scope),
+      async bind(call, { teamId, reportId }: z.output<typeof personalTeamReadInput>) {
+        requirePersonalScope(call.scope);
+        await call.checkpoint();
+        const report = await reports.getReport(call.actor, reportId);
+        return {
+          input: { teamId, kind: report.kind, date: report.periodStart, personId: null, reportId },
+          finish: async ({ row }) => {
+            await recordTeamReportContents(call, [row]);
+            await call.checkpoint();
+            return row.report;
+          },
+        };
+      },
+    }],
   };
 
-  return [context, listMine, readMine, teamContext, listTeam, readTeam];
+  return [context, listMine, readMine, readableTeams, teamContext, listTeam, readTeam];
 }

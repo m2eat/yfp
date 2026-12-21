@@ -1,5 +1,5 @@
 import type {
-  ActivityChange, Actor, AgentRiskLevel, AssistantScope, AssistantSourceRef, ChangeSetUndoEntry, ChangeSetUndoResult, ChangeSetView, CommandActivityView, ResourceRef,
+  ActivityChange, Actor, AgentRiskLevel, AgentScopeKind, AssistantScope, AssistantSourceRef, ChangeSetUndoEntry, ChangeSetUndoResult, ChangeSetView, CommandActivityView, ResourceRef,
 } from '@yfp/contracts';
 import { commandActivities, commandChangeSetUndos, type Runtime } from '@yfp/database';
 import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
@@ -122,6 +122,11 @@ export type CommandTool<O = any, T = any> = {
   input?: z.ZodType<T>;
   /** Whether the person may use the tool in this scope now; defaults to always. */
   available?(actor: Actor, scope: AssistantScope): Promise<boolean>;
+  /**
+   * The Agent policy scope kind the tool needs besides the scope it runs in: a personal-scope tool that reads a team's
+   * reports is offered only to people whose policy also allows the team scope.
+   */
+  policyScope?: AgentScopeKind;
   /** Checks the call against its scope and maps the tool input onto the command's; defaults to passing it through. */
   bind?(call: CommandToolCall, input: T): Promise<CommandToolBinding<O>>;
   /** A transition: unmet gates come back as `status: 'blocked'` with every blocker instead of an error. */

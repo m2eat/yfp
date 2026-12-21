@@ -711,6 +711,19 @@ export class ReportService {
     }, { authorization: 'write' });
   }
 
+  /** The teams whose reports the person may read today: those whose current report policy lists them as a manager. */
+  async readableTeams(actor: Actor, db: Executor = moduleReadDatabase(this.runtime)): Promise<Array<{ id: string; name: string }>> {
+    const [timezone] = await Promise.all([this.tenantTimezone(actor.tenantId, db), this.activePerson(actor, db)]);
+    const today = localDate(timezone);
+    const teamRows = await db.select().from(teams).where(eq(teams.tenantId, actor.tenantId)).orderBy(asc(teams.name), asc(teams.id));
+    const readable: Array<{ id: string; name: string }> = [];
+    for (const team of teamRows) {
+      const policy = await this.policyAt(actor.tenantId, team.id, today, db);
+      if (policy?.managerIds.includes(actor.personId)) readable.push({ id: team.id, name: team.name });
+    }
+    return readable;
+  }
+
   async requireTeamReader(actor: Actor, teamId: string, db: Executor = moduleReadDatabase(this.runtime)): Promise<void> {
     teamId = idSchema.parse(teamId);
     const timezone = await this.tenantTimezone(actor.tenantId, db);

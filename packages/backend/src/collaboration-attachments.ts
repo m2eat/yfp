@@ -10,7 +10,14 @@ const defaultAttachmentBytes = 25 * MEBIBYTE;
 const defaultAttachmentCount = 10;
 const defaultTotalAttachmentBytes = 100 * MEBIBYTE;
 const defaultUploadExpiryHours = 24;
-const allowedExtensions = ['.png', '.jpg', '.jpeg', '.gif', '.webp', '.pdf', '.docx', '.xlsx', '.pptx', '.zip', '.log', '.txt', '.csv', '.json'];
+/** Scripts, source and config files are plain text: they pass only the text check and are always downloaded, never run or previewed. */
+const textExtensions = [
+  '.log', '.txt', '.csv', '.tsv', '.json', '.md',
+  '.sh', '.bash', '.zsh', '.ps1', '.bat', '.cmd',
+  '.py', '.js', '.mjs', '.cjs', '.ts', '.tsx', '.jsx', '.go', '.rs', '.java', '.kt', '.rb', '.php', '.lua', '.c', '.h', '.cpp', '.cs', '.swift',
+  '.sql', '.yaml', '.yml', '.toml', '.ini', '.conf', '.env', '.properties', '.xml', '.diff', '.patch',
+];
+const allowedExtensions = ['.png', '.jpg', '.jpeg', '.gif', '.webp', '.pdf', '.docx', '.xlsx', '.pptx', '.zip', ...textExtensions];
 
 type AttachmentRecord = {
   id: string;
@@ -108,7 +115,7 @@ function extensionOf(name: string): string {
 export function requireAllowedAttachmentName(name: string): string {
   const sanitized = safeAttachmentName(name);
   if (!allowedExtensions.includes(extensionOf(sanitized))) {
-    throw new DomainError(400, 'ATTACHMENT_TYPE_REJECTED', '仅支持图片、PDF、Office 文档、压缩包和日志附件');
+    throw new DomainError(400, 'ATTACHMENT_TYPE_REJECTED', '仅支持图片、PDF、Office 文档、压缩包、日志和脚本等文本附件');
   }
   return sanitized;
 }
@@ -130,7 +137,7 @@ export function detectAttachmentMime(signature: Buffer, name: string): string | 
     };
     return officeTypes[extension] ?? null;
   }
-  if (['.log', '.txt', '.csv', '.json'].includes(extension) && isSafeText(signature)) return 'text/plain';
+  if (textExtensions.includes(extension) && isSafeText(signature)) return 'text/plain';
   return null;
 }
 

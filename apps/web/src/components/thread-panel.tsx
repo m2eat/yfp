@@ -65,7 +65,6 @@ type PreviewTarget = { attachment: ThreadAttachmentView; localUrl?: string } | n
 type EditingState = { id: string; revision: number; parentId: string | null } | null;
 type ReplyPagesByTopic = Record<string, ThreadRepliesView[]>;
 
-const fileAccept = '.png,.jpg,.jpeg,.gif,.webp,.pdf,.docx,.xlsx,.pptx,.zip,.log,.txt,.csv,.json';
 const attachmentResource = { owner: 'collaboration', type: 'attachment', contractVersion: 1 } as const;
 const documentResource = { owner: 'collaboration', type: 'document', contractVersion: 1 } as const;
 const personResource = { owner: 'identity', type: 'person', contractVersion: 1 } as const;
@@ -90,6 +89,7 @@ function ThreadContent({ projectId, resource, readOnly = false, openingPost, var
   });
   const attachmentConfig = useQuery({ queryKey: ['attachment-policy'], queryFn: collaborationApi.attachmentConfiguration, staleTime: 5 * 60_000 });
   // Files are offered only where the store and the scanner are configured; otherwise every upload would fail.
+  const fileAccept = attachmentConfig.data?.policy.allowedExtensions.join(',');
   const uploadsAvailable = Boolean(attachmentConfig.data?.storage.configured && attachmentConfig.data.scanner.configured);
   const [composerOpen, setComposerOpen] = useState(false);
   const composerRef = useRef<HTMLElement>(null);

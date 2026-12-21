@@ -46,6 +46,9 @@ import { organizationAdminGrant, projectGrant } from '../../../test/authorizatio
 import { enqueueJobForTest, runModuleJobForTest } from './module-job-fixtures.js';
 import { clearTestModuleState } from './module-fixtures.js';
 
+/** These tests exercise strict arrangement; new projects default to simple collaboration. */
+const strictScenario = { ...workScenarioDefaults('strict'), version: 1 };
+
 let runtime: Runtime;
 let work: WorkService;
 let inbox: NotificationService;
@@ -84,8 +87,8 @@ async function fixture(withCapacity = true): Promise<Fixture> {
   await runtime.db.insert(teams).values({ id: teamId, tenantId, name: '研发团队' });
   await runtime.db.insert(projects).values([
     // Most tests here pin the duty rules; the open scope has its own describe block.
-    { id: projectId, tenantId, teamId, name: '当前项目', handlerScope: 'duty' },
-    { id: privateProjectId, tenantId, teamId, name: '无资格项目' },
+    { scenario: strictScenario, id: projectId, tenantId, teamId, name: '当前项目', handlerScope: 'duty' },
+    { scenario: strictScenario, id: privateProjectId, tenantId, teamId, name: '无资格项目' },
   ]);
   await runtime.db.insert(people).values([
     { id: manager.personId, tenantId, name: '管理者' },
@@ -387,6 +390,7 @@ describe('真实数据库中的派单和员工反馈', () => {
       eq(roleGrants.resourceId, f.projectId),
     ));
     await runtime.db.insert(projects).values({
+      scenario: strictScenario,
       id: childProjectId,
       tenantId: f.tenantId,
       teamId: project!.teamId,
@@ -430,8 +434,8 @@ describe('真实数据库中的派单和员工反馈', () => {
     const childExecutor: Actor = { tenantId: f.tenantId, personId: randomUUID() };
     const [project] = await runtime.db.select({ teamId: projects.teamId }).from(projects).where(eq(projects.id, f.projectId));
     await runtime.db.insert(projects).values([
-      { id: childId, tenantId: f.tenantId, teamId: project!.teamId, parentId: f.projectId, name: '后端执行' },
-      { id: siblingId, tenantId: f.tenantId, teamId: project!.teamId, parentId: f.projectId, name: '前端执行' },
+      { scenario: strictScenario, id: childId, tenantId: f.tenantId, teamId: project!.teamId, parentId: f.projectId, name: '后端执行' },
+      { scenario: strictScenario, id: siblingId, tenantId: f.tenantId, teamId: project!.teamId, parentId: f.projectId, name: '前端执行' },
     ]);
     await runtime.db.insert(people).values({ id: childExecutor.personId, tenantId: f.tenantId, name: '子项目执行者' });
     await runtime.db.insert(memberships).values({ tenantId: f.tenantId, projectId: childId, personId: childExecutor.personId });
@@ -664,8 +668,8 @@ describe('真实数据库中的派单和员工反馈', () => {
     const archivedProjectId = randomUUID();
     const [project] = await runtime.db.select({ teamId: projects.teamId }).from(projects).where(eq(projects.id, f.projectId));
     await runtime.db.insert(projects).values([
-      { id: secondProjectId, tenantId: f.tenantId, teamId: project!.teamId, name: '第二个可访问项目' },
-      { id: archivedProjectId, tenantId: f.tenantId, teamId: project!.teamId, name: '已归档项目', archived: true },
+      { scenario: strictScenario, id: secondProjectId, tenantId: f.tenantId, teamId: project!.teamId, name: '第二个可访问项目' },
+      { scenario: strictScenario, id: archivedProjectId, tenantId: f.tenantId, teamId: project!.teamId, name: '已归档项目', archived: true },
     ]);
     await runtime.db.insert(memberships).values([
       { tenantId: f.tenantId, projectId: secondProjectId, personId: f.manager.personId },

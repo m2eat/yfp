@@ -44,6 +44,10 @@ import { RetentionService } from '../src/retention.js';
 import { createWorkNotificationSourceOwner } from '../src/notification-source-owners.js';
 import { clearTestModuleState } from './module-fixtures.js';
 import { organizationAdminGrant, projectGrant } from '../../../test/authorization-fixtures.js';
+import { workScenarioDefaults } from '@yfp/contracts';
+
+/** These tests exercise strict arrangement; new projects default to simple collaboration. */
+const strictScenario = { ...workScenarioDefaults('strict'), version: 1 };
 
 const shaA = 'a'.repeat(40);
 const shaB = 'b'.repeat(40);
@@ -296,7 +300,7 @@ async function fixture(): Promise<Fixture> {
   tenantIds.add(tenantId);
   await runtime.db.insert(tenants).values({ id: tenantId, name: 'D04 核心测试', feishuTenantKey: `d04_${tenantId}` });
   await runtime.db.insert(teams).values({ id: teamId, tenantId, name: '研发' });
-  await runtime.db.insert(projects).values({ id: projectId, tenantId, teamId, name: '代码评审项目', handlerScope: 'duty' });
+  await runtime.db.insert(projects).values({ scenario: strictScenario, id: projectId, tenantId, teamId, name: '代码评审项目', handlerScope: 'duty' });
   await runtime.db.insert(people).values([
     { id: manager.personId, tenantId, name: '项目管理员' },
     { id: reviewer.personId, tenantId, name: '技术审核人' },

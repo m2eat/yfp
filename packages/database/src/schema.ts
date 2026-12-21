@@ -151,7 +151,7 @@ export const projects = pgTable('projects', {
   cardFields: text('card_fields').array().$type<CardField[]>(),
   /** Who may hold a work item's roles: `open` lets any current member; `duty` needs the role's duty on the membership. */
   handlerScope: text('handler_scope').$type<'open' | 'duty'>().notNull().default('open'),
-  scenario: jsonb().$type<WorkScenario>().notNull().default(sql`'{"version":1,"preset":"strict","defaultView":"table","visibleFields":["priority","targetDate","acceptance"],"enabledChecks":["overdue","blocked","unassigned","intake","review","capacity","dependency","report","handoff","wip"]}'::jsonb`),
+  scenario: jsonb().$type<WorkScenario>().notNull().default(sql`'{"version":1,"preset":"simple","defaultView":"board","visibleFields":["priority","targetDate"],"enabledChecks":["overdue","blocked","unassigned","intake","dependency","report","handoff","wip"]}'::jsonb`),
 }, (t): PgTableExtraConfigValue[] => [unique().on(t.tenantId, t.id), unique().on(t.tenantId, t.id, t.teamId),
   foreignKey({ columns: [t.tenantId, t.teamId], foreignColumns: [teams.tenantId, teams.id] }),
   foreignKey({ columns: [t.tenantId, t.parentId], foreignColumns: [projects.tenantId, projects.id] }),
@@ -409,7 +409,7 @@ export const issues = pgTable('issues', {
   actualStartedAt: timestamp('actual_started_at', { withTimezone: true, mode: 'string' }), actualCompletedAt: timestamp('actual_completed_at', { withTimezone: true, mode: 'string' }),
   rowVersion: integer('row_version').notNull().default(1), createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true, mode: 'string' }).notNull().defaultNow(),
-  workflow: jsonb().$type<IssueWorkflow>().notNull().default(sql`'{"preset":"strict","contractVersion":1,"scenarioVersion":1}'::jsonb`),
+  workflow: jsonb().$type<IssueWorkflow>().notNull().default(sql`'{"preset":"simple","contractVersion":1,"scenarioVersion":1}'::jsonb`),
   /** Number within the project and the display key (`PAY-12`); both are set by the insert trigger. */
   number: integer().notNull().default(0), key: text().notNull().default(''),
   moduleId: uuid('module_id'), milestoneId: uuid('milestone_id'),

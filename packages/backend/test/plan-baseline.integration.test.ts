@@ -15,6 +15,9 @@ import { createWorkNotificationSourceOwner } from '../src/notification-source-ow
 import { organizationAdminGrant, projectGrant } from '../../../test/authorization-fixtures.js';
 import { clearTestModuleState } from './module-fixtures.js';
 
+/** These tests exercise strict arrangement; new projects default to simple collaboration. */
+const strictScenario = { ...workScenarioDefaults('strict'), version: 1 };
+
 let runtime: Runtime;
 let work: WorkService;
 const fixtureTenants = new Set<string>();
@@ -67,10 +70,10 @@ async function fixture(): Promise<Fixture> {
   await runtime.db.insert(people).values([
     { id: manager.personId, tenantId, name: '管理者' }, { id: member.personId, tenantId, name: '执行者' }, { id: administrator.personId, tenantId, name: '组织管理员' },
   ]);
-  await runtime.db.insert(projects).values({ id: rootId, tenantId, teamId, name: '原始范围' });
+  await runtime.db.insert(projects).values({ scenario: strictScenario, id: rootId, tenantId, teamId, name: '原始范围' });
   await runtime.db.insert(projects).values([
-    { id: childId, tenantId, teamId, parentId: rootId, name: '独立获准子项目' },
-    { id: hiddenId, tenantId, teamId, parentId: rootId, name: '隐藏项目不可泄露' },
+    { scenario: strictScenario, id: childId, tenantId, teamId, parentId: rootId, name: '独立获准子项目' },
+    { scenario: strictScenario, id: hiddenId, tenantId, teamId, parentId: rootId, name: '隐藏项目不可泄露' },
   ]);
   await runtime.db.insert(memberships).values([rootId, childId].flatMap(projectId => [manager, member].map(actor => ({ tenantId, projectId, personId: actor.personId, duties: ['executor', 'reviewer', 'acceptor'] as Array<'executor' | 'reviewer' | 'acceptor'> }))));
   await runtime.db.insert(roleGrants).values([

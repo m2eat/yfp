@@ -45,6 +45,11 @@ import { encryptedFeishuCallback } from './feishu-callback-fixtures.js';
 import { FeishuProtocolServer } from './feishu-protocol-server.js';
 import { clearTestModuleState } from './module-fixtures.js';
 import { enqueueJobForTest, runModuleJobForTest } from './module-job-fixtures.js';
+import { workScenarioDefaults } from '@yfp/contracts';
+
+/** These tests exercise strict arrangement; new projects default to simple collaboration. */
+const strictScenario = { ...workScenarioDefaults('strict'), version: 1 };
+const strictWorkflow = { preset: 'strict', contractVersion: 1, scenarioVersion: 1 } as const;
 
 const appId = 'cli_notification_regression';
 const appSecret = 'notification-regression-secret';
@@ -137,7 +142,7 @@ async function fixture(): Promise<Fixture> {
 
   await runtime.db.insert(tenants).values({ id: tenantId, name: '通知集成测试租户', feishuTenantKey: tenantKey });
   await runtime.db.insert(teams).values({ id: teamId, tenantId, name: '通知集成团队' });
-  await runtime.db.insert(projects).values({ id: projectId, tenantId, teamId, name: '受控通知项目' });
+  await runtime.db.insert(projects).values({ scenario: strictScenario, id: projectId, tenantId, teamId, name: '受控通知项目' });
   await runtime.db.insert(people).values([
     { id: manager.personId, tenantId, name: '项目经理' },
     { id: recipient.personId, tenantId, name: '指定收件人' },
@@ -167,6 +172,7 @@ async function fixture(): Promise<Fixture> {
     id: issueId,
     tenantId,
     projectId,
+    workflow: strictWorkflow,
     teamId,
     title: '通知边界任务',
     body: '用于验证受控提醒和回调边界。',

@@ -14,6 +14,9 @@ import { NotificationPreferenceService } from '../src/notification-preferences.j
 import { projectGrant } from '../../../test/authorization-fixtures.js';
 import { clearTestModuleState } from './module-fixtures.js';
 
+/** These tests exercise strict arrangement; new projects default to simple collaboration. */
+const strictScenario = { ...workScenarioDefaults('strict'), version: 1 };
+
 let runtime: Runtime;
 let backend: BackendAssembly;
 const fixtureTenants = new Set<string>();
@@ -51,7 +54,7 @@ async function fixture() {
   await runtime.db.insert(tenants).values({ id: tenantId, name: '生命周期测试', feishuTenantKey: `lifecycle_${tenantId}`, timezone: 'Asia/Shanghai' });
   await runtime.db.insert(teams).values({ id: teamId, tenantId, name: '生命周期团队' });
   await runtime.db.insert(people).values([{ id: manager.personId, tenantId, name: '项目管理员' }, { id: member.personId, tenantId, name: '执行成员' }]);
-  await runtime.db.insert(projects).values({ id: projectId, tenantId, teamId, name: '生命周期项目' });
+  await runtime.db.insert(projects).values({ scenario: strictScenario, id: projectId, tenantId, teamId, name: '生命周期项目' });
   await runtime.db.insert(memberships).values([
     { tenantId, projectId, personId: manager.personId, duties: ['executor', 'reviewer', 'acceptor'] },
     { tenantId, projectId, personId: member.personId, duties: ['executor'] },

@@ -39,6 +39,10 @@ import { csvCell, DataExportService } from '../src/data-export.js';
 import { deliveryPlan, NotificationPreferenceService } from '../src/notification-preferences.js';
 import { organizationAdminGrant, projectGrant } from '../../../test/authorization-fixtures.js';
 import { createBackend } from '../src/modules.js';
+import { workScenarioDefaults } from '@yfp/contracts';
+
+/** These tests exercise strict arrangement; new projects default to simple collaboration. */
+const strictScenario = { ...workScenarioDefaults('strict'), version: 1 };
 
 let runtime: Runtime;
 let administration: AdministrationService;
@@ -117,7 +121,7 @@ async function fixture(): Promise<Fixture> {
     { id: otherTenantId, name: '隔离租户', feishuTenantKey: `test_admin_${otherTenantId}` },
   ]);
   await runtime.db.insert(teams).values({ id: teamId, tenantId, name: '交付团队' });
-  await runtime.db.insert(projects).values({ id: projectId, tenantId, teamId, name: '受限项目' });
+  await runtime.db.insert(projects).values({ scenario: strictScenario, id: projectId, tenantId, teamId, name: '受限项目' });
   await runtime.db.insert(people).values([
     { id: admin.personId, tenantId, name: '组织管理员' },
     { id: coAdmin.personId, tenantId, name: '备用管理员' },
@@ -714,6 +718,7 @@ describe('真实隔离数据库中的管理闭环', () => {
     const f = await fixture();
     const parentId = randomUUID();
     await runtime.db.insert(projects).values({
+      scenario: strictScenario,
       id: parentId,
       tenantId: f.tenantId,
       teamId: f.teamId,
@@ -794,6 +799,11 @@ describe('真实隔离数据库中的管理闭环', () => {
     expect((await work.getWorkflow(f.admin, created.id)).stages.filter(stage => stage.gates).map(stage => [stage.stage, stage.gates])).toEqual([
       ['review', { childrenClosed: true, linkedBugsClosed: true }], ['done', { childrenClosed: true, linkedBugsClosed: true }],
     ]);
+    // They start in simple collaboration, without triage or review; work created there is simple too.
+    expect(await work.getScenario(f.admin, created.id)).toMatchObject({ ...workScenarioDefaults('simple'), version: 1 });
+    expect((await work.getWorkflow(f.admin, created.id)).stages.filter(stage => !stage.enabled).map(stage => stage.stage)).toEqual(['triage', 'review']);
+    expect(await work.createIssue(f.admin, created.id, { title: '新项目里的第一项', scenarioVersion: 1 }))
+      .toMatchObject({ status: 'backlog', workflow: { preset: 'simple', scenarioVersion: 1 } });
 
     const updated = await administration.updateProject(f.admin, created.id, {
       version: created.rowVersion,

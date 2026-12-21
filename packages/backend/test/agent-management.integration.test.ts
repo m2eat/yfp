@@ -48,6 +48,9 @@ import { organizationAdminGrant, projectGrant } from '../../../test/authorizatio
 import { enqueueJobForTest, runModuleJobForTest } from './module-job-fixtures.js';
 import { clearTestModuleState } from './module-fixtures.js';
 
+/** These tests exercise strict arrangement; new projects default to simple collaboration. */
+const strictScenario = { ...workScenarioDefaults('strict'), version: 1 };
+
 let runtime: Runtime;
 let work: WorkService;
 let management: AgentManagementService;
@@ -101,7 +104,7 @@ async function fixture(): Promise<Fixture> {
   fixtureTenants.add(tenantId);
   await runtime.db.insert(tenants).values({ id: tenantId, name: '项目管理测试租户', feishuTenantKey: `management_${tenantId}` });
   await runtime.db.insert(teams).values({ id: teamId, tenantId, name: '项目管理团队' });
-  await runtime.db.insert(projects).values({ id: projectId, tenantId, teamId, name: '全量事实项目' });
+  await runtime.db.insert(projects).values({ scenario: strictScenario, id: projectId, tenantId, teamId, name: '全量事实项目' });
   await runtime.db.insert(people).values([
     { id: manager.personId, tenantId, name: '项目管理员' },
     { id: member.personId, tenantId, name: '项目成员' },
@@ -251,6 +254,7 @@ describe('项目管理风险工作流', () => {
     const f = await fixture();
     const issueRows = Array.from({ length: 101 }, (_, index) => ({
       id: randomUUID(),
+      workflow: { preset: 'strict', contractVersion: 1, scenarioVersion: 1 } as const,
       tenantId: f.tenantId,
       projectId: f.projectId,
       teamId: f.teamId,

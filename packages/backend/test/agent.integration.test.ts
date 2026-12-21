@@ -35,6 +35,9 @@ import { LocalCompletionProvider, exposedToolNames, latestToolResult } from './l
 import { runModuleJobForTest } from './module-job-fixtures.js';
 
 import { organizationAdminGrant, projectGrant, reportTeamManagerGrant } from '../../../test/authorization-fixtures.js';
+
+/** These tests exercise strict arrangement; new projects default to simple collaboration. */
+const strictScenario = { ...workScenarioDefaults('strict'), version: 1 };
 let runtime: Runtime;
 let provider: LocalCompletionProvider;
 let originalEncryptionKey: string | undefined;
@@ -152,8 +155,8 @@ async function fixture(): Promise<Fixture> {
   fixtureTenants.add(tenantId);
   await runtime.db.insert(teams).values({ id: teamId, tenantId, name: '协作团队' });
   await runtime.db.insert(projects).values([
-    { id: projectId, tenantId, teamId, name: '项目 A' },
-    { id: inaccessibleProjectId, tenantId, teamId, name: '项目 B' },
+    { scenario: strictScenario, id: projectId, tenantId, teamId, name: '项目 A' },
+    { scenario: strictScenario, id: inaccessibleProjectId, tenantId, teamId, name: '项目 B' },
   ]);
   await runtime.db.insert(people).values([
     { id: manager.personId, tenantId, name: '管理者' },

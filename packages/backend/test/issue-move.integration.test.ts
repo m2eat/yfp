@@ -9,6 +9,10 @@ import type { Actor, IssueMovePreview, IssueMoveResult, IssueView } from '@yfp/c
 import { createBackend, type BackendAssembly } from '../src/modules.js';
 import { projectGrant } from '../../../test/authorization-fixtures.js';
 import { clearTestModuleState } from './module-fixtures.js';
+import { workScenarioDefaults } from '@yfp/contracts';
+
+/** These tests exercise strict arrangement; new projects default to simple collaboration. */
+const strictScenario = { ...workScenarioDefaults('strict'), version: 1 };
 
 let runtime: Runtime;
 let backend: BackendAssembly;
@@ -55,8 +59,8 @@ async function fixture() {
     { id: dev.personId, tenantId, name: '池成员' }, { id: both.personId, tenantId, name: '两边成员' },
   ]);
   await runtime.db.insert(projects).values([
-    { id: poolId, tenantId, teamId, name: '缺陷池', key: 'POOL' },
-    { id: groupId, tenantId, teamId, name: '支付组', key: 'GRP', freeLabels: false },
+    { scenario: strictScenario, id: poolId, tenantId, teamId, name: '缺陷池', key: 'POOL' },
+    { scenario: strictScenario, id: groupId, tenantId, teamId, name: '支付组', key: 'GRP', freeLabels: false },
   ]);
   const duties = ['executor', 'reviewer', 'tester', 'acceptor', 'releaser'];
   await runtime.db.insert(memberships).values([

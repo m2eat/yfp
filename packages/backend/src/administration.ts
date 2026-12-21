@@ -375,10 +375,14 @@ export class AdministrationService {
         endDate: parsed.endDate ?? null,
         goal: parsed.goal ?? '',
       }).returning();
-      // New projects start with the review and done gates on; projects from before the gates keep them off.
-      await tx.insert(projectStageSettings).values((['review', 'done'] as const).map(stage => ({
-        tenantId: actor.tenantId, projectId: project!.id, stage, gates: { childrenClosed: true, linkedBugsClosed: true },
-      })));
+      // New projects start with the review and done gates on; projects from before the gates keep them off. They also start
+      // in simple collaboration, which skips triage and review until a manager switches to strict arrangement.
+      await tx.insert(projectStageSettings).values([
+        { tenantId: actor.tenantId, projectId: project!.id, stage: 'triage', enabled: false },
+        ...(['review', 'done'] as const).map(stage => ({
+          tenantId: actor.tenantId, projectId: project!.id, stage, enabled: stage !== 'review', gates: { childrenClosed: true, linkedBugsClosed: true },
+        })),
+      ]);
       const [membership] = await tx.insert(memberships).values({
         tenantId: actor.tenantId,
         projectId: project.id,

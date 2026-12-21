@@ -48,6 +48,12 @@ function chinaToday() {
   return `${part('year')}-${part('month')}-${part('day')}`;
 }
 
+function shiftDate(date: string, days: number) {
+  const value = new Date(`${date}T00:00:00Z`);
+  value.setUTCDate(value.getUTCDate() + days);
+  return value.toISOString().slice(0, 10);
+}
+
 function rules(dailyEnabled = false): ReportPolicyRules {
   return {
     workdays: [1, 2, 3, 4, 5], skipDates: [], extraDates: [],
@@ -284,6 +290,51 @@ describe('ReportService unified personal reports', () => {
     expect(text).toContain('=SUM(1)');
     expect(text).toContain('| 报告作者 | 链接 | 设计稿 | https://example.com/design |');
     expect(text).not.toContain('未提交的修订草稿');
+  });
+
+  it('moves a never-submitted draft to another period as it is, but never into the future or onto an existing report', async () => {
+    const f = await fixture();
+    const today = chinaToday(), yesterday = shiftDate(today, -1);
+    const draft = await service.prepareDraft(f.employee, { kind: 'daily', date: today });
+    const saved = await service.updateDraft(f.employee, draft.id, { version: draft.rowVersion, sections: { ...emptySections, progress: '写错日期的日报' }, projectIds: [], references: [] });
+
+    await expect(service.moveReport(f.employee, saved.id, { version: saved.rowVersion, date: shiftDate(today, 1) })).rejects.toMatchObject({ code: 'REPORT_PERIOD_FUTURE' });
+    await expect(service.moveReport(f.employee, saved.id, { version: saved.rowVersion, date: today })).rejects.toMatchObject({ code: 'REPORT_PERIOD_UNCHANGED' });
+    await expect(service.moveReport(f.reportManager, saved.id, { version: saved.rowVersion, date: yesterday })).rejects.toMatchObject({ status: 403 });
+    const moved = await service.moveReport(f.employee, saved.id, { version: saved.rowVersion, date: yesterday });
+    expect(moved).toMatchObject({ id: saved.id, periodStart: yesterday, periodEnd: today, status: 'draft' });
+    expect(moved.draft!.sections.progress).toBe('写错日期的日报');
+
+    const other = await service.prepareDraft(f.employee, { kind: 'daily', date: today });
+    await expect(service.moveReport(f.employee, other.id, { version: other.rowVersion, date: yesterday })).rejects.toMatchObject({ code: 'REPORT_PERIOD_TAKEN', status: 409 });
+  });
+
+  it('moves a submitted report by withdrawing it and copying its content as a draft of the right period', async () => {
+    const f = await fixture();
+    await configureCurrentPolicy(f, true);
+    const today = chinaToday(), yesterday = shiftDate(today, -1);
+    const submitted = await submitToday(f);
+
+    const moved = await service.moveReport(f.employee, submitted.id, { version: submitted.rowVersion, date: yesterday });
+    expect(moved.id).not.toBe(submitted.id);
+    expect(moved).toMatchObject({ periodStart: yesterday, status: 'draft', currentRevision: 0 });
+    expect(moved.draft!.sections.progress).toBe('跨项目周报正文');
+    const left = await service.getReport(f.employee, submitted.id);
+    expect(left).toMatchObject({ status: 'withdrawn', withdrawalReason: `填错周期，已移到 ${yesterday}`, draft: null });
+    expect(left.revisions).toHaveLength(1);
+    const team = await service.listTeam(f.reportManager, { teamId: f.teamId, kind: 'daily', date: today, page: 1, pageSize: 20 });
+    expect(team.rows[0]!.report).toBeNull();
+    // The withdrawn original still holds its period, so nothing else moves onto it.
+    await expect(service.moveReport(f.employee, moved.id, { version: moved.rowVersion, date: today })).rejects.toMatchObject({ code: 'REPORT_PERIOD_TAKEN' });
+  });
+
+  it('shows a future period in the calendar when asked to end there', async () => {
+    const f = await fixture();
+    const today = chinaToday();
+    const weekly = await service.calendar(f.employee, { view: 'mine', kind: 'weekly', date: shiftDate(today, 7) });
+    expect(weekly.cells).toHaveLength(12);
+    const current = weekly.cells.at(-2)!;
+    expect(today >= current.periodStart && today < current.periodEnd).toBe(true);
   });
 
   it('uses historical policy roster and calendar exceptions without retroactively changing denominators', async () => {

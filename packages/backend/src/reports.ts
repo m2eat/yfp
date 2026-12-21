@@ -4,6 +4,7 @@ import {
   amendReportSchema,
   confirmReportSchema,
   idSchema,
+  moveReportSchema,
   prepareReportSchema,
   reportCalendarQuerySchema,
   reportListQuerySchema,
@@ -13,6 +14,7 @@ import {
   updateReportSchema,
   type Actor,
   type AmendReportInput,
+  type MoveReportInput,
   type ConfirmReportInput,
   type PrepareReportInput,
   type ReportCalendarCell,
@@ -207,6 +209,13 @@ function periodFor(kind: ReportKind, date: string, timezone: string): Period {
   dateParts(date);
   const start = kind === 'daily' ? date : kind === 'weekly' ? mondayOf(date) : firstOfMonth(date);
   return { start, end: kind === 'daily' ? addDays(start, 1) : kind === 'weekly' ? addDays(start, 7) : nextMonth(start), timezone };
+}
+
+const kindName: Record<ReportKind, string> = { daily: '日报', weekly: '周报', monthly: '月报' };
+
+/** How a period is named in messages: `2026-12-21`, or `2026-12-15 至 2026-12-21` (its end is exclusive). */
+function periodName(kind: ReportKind, period: Period): string {
+  return kind === 'daily' ? period.start : `${period.start} 至 ${addDays(period.end, -1)}`;
 }
 
 function cloneContent(content: ReportContent): ReportContent {
@@ -533,6 +542,64 @@ export class ReportService {
       if (!updated) throw new DomainError(409, 'REPORT_VERSION_CONFLICT', '报告已被其他操作修改，请刷新后重试');
       await this.audit(tx, actor, 'report.withdrawn', id, { version: parsed.version, reasonLength: parsed.reason.length });
       return this.detailForActor(actor, updated, tx);
+    });
+  }
+
+  /**
+   * Fixes a report written under the wrong period. A report never submitted moves as it is.
+   * A submitted one keeps its record: it is withdrawn (reason names the new period) and its
+   * latest content (the pending draft, else the current revision) becomes a draft in the
+   * target period, to be submitted there. Returns the report now in the target period.
+   */
+  async moveReport(actor: Actor, id: string, input: MoveReportInput): Promise<ReportDetailView> {
+    const parsed = moveReportSchema.parse(input);
+    id = idSchema.parse(id);
+    const initial = await this.reportById(actor.tenantId, id, moduleReadDatabase(this.runtime));
+    this.requireNewFormatOwner(actor, initial);
+    const needsWork = this.contentUsesWorkSources((await this.currentContent(initial, moduleReadDatabase(this.runtime))).content);
+    if (needsWork) this.requireWorkService();
+    return tenantTransaction(this.runtime, actor, 'reports', 'reports.move', async tx => {
+      await this.activePerson(actor, tx);
+      const report = await this.lockReport(actor.tenantId, id, tx);
+      this.requireNewFormatOwner(actor, report);
+      if (report.rowVersion !== parsed.version) throw new DomainError(409, 'REPORT_VERSION_CONFLICT', '报告已被其他操作修改，请刷新后重试');
+      const target = periodFor(report.kind, parsed.date, report.timezone);
+      if (target.start === report.periodStart) throw new DomainError(400, 'REPORT_PERIOD_UNCHANGED', '报告已经在这个周期');
+      if (target.start > periodFor(report.kind, localDate(report.timezone), report.timezone).start) {
+        throw new DomainError(400, 'REPORT_PERIOD_FUTURE', '不能移到未来周期');
+      }
+      const [taken] = await tx.select({ id: reports.id }).from(reports).where(and(
+        eq(reports.tenantId, actor.tenantId), eq(reports.authorId, actor.personId), eq(reports.kind, report.kind),
+        eq(reports.periodStart, target.start), eq(reports.legacy, false),
+      )).limit(1);
+      if (taken) throw new DomainError(409, 'REPORT_PERIOD_TAKEN', `${periodName(report.kind, target)}已有你的${kindName[report.kind]}，请直接在那份报告里修改`);
+      const now = new Date().toISOString();
+      const from = { periodStart: report.periodStart, revision: report.currentRevision };
+      if (!report.currentRevision) {
+        const [moved] = await tx.update(reports).set({
+          periodStart: target.start, periodEnd: target.end, rowVersion: report.rowVersion + 1, updatedAt: now,
+        }).where(and(eq(reports.tenantId, actor.tenantId), eq(reports.id, id), eq(reports.rowVersion, report.rowVersion))).returning();
+        if (!moved) throw new DomainError(409, 'REPORT_VERSION_CONFLICT', '报告已被其他操作修改，请刷新后重试');
+        await this.audit(tx, actor, 'report.period_moved', id, { ...from, toPeriodStart: target.start });
+        return this.detailForActor(actor, moved, tx);
+      }
+      const { content: source } = await this.currentContent(report, tx);
+      if (this.contentUsesWorkSources(source) && !needsWork) throw new DomainError(409, 'REPORT_SOURCES_CHANGED', '报告引用已变化，请刷新后重试');
+      const draft = { ...await this.validateStoredSources(actor, source, tx), asOf: now };
+      const withdrawing = report.status === 'submitted';
+      const [left] = await tx.update(reports).set({
+        draft: null, draftReason: null, rowVersion: report.rowVersion + 1, updatedAt: now,
+        ...withdrawing ? { status: 'withdrawn' as const, withdrawalReason: `填错周期，已移到 ${periodName(report.kind, target)}`, withdrawnAt: now } : {},
+      }).where(and(eq(reports.tenantId, actor.tenantId), eq(reports.id, id), eq(reports.rowVersion, report.rowVersion))).returning();
+      if (!left) throw new DomainError(409, 'REPORT_VERSION_CONFLICT', '报告已被其他操作修改，请刷新后重试');
+      const [created] = await tx.insert(reports).values({
+        tenantId: actor.tenantId, legacy: false, legacyProjectId: null, authorId: actor.personId,
+        kind: report.kind, periodStart: target.start, periodEnd: target.end, timezone: report.timezone, status: 'draft', draft,
+      }).onConflictDoNothing().returning();
+      if (!created) throw new DomainError(409, 'REPORT_PERIOD_TAKEN', `${periodName(report.kind, target)}已有你的${kindName[report.kind]}，请刷新后重试`);
+      if (withdrawing) await this.audit(tx, actor, 'report.withdrawn', id, { version: parsed.version, movedTo: created.id });
+      await this.audit(tx, actor, 'report.period_moved', created.id, { ...from, fromReportId: id, toPeriodStart: target.start });
+      return this.detailForActor(actor, created, tx);
     });
   }
 
@@ -1242,6 +1309,7 @@ export class ReportService {
     return rules.exemptions.some(exemption => exemption.personId === personId && exemption.startDate < period.end && exemption.endDate >= period.start);
   }
 
+  /** Daily and weekly calendars end at the period containing `date`; the monthly one shows its year. */
   private calendarPeriods(kind: ReportKind, date: string, timezone: string): Period[] {
     const anchor = periodFor(kind, date, timezone);
     if (kind === 'daily') return Array.from({ length: 30 }, (_, index) => periodFor(kind, addDays(anchor.start, index - 29), timezone));

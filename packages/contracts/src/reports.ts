@@ -25,6 +25,8 @@ export const updateReportSchema = reportVersionSchema.extend({
 }).strict();
 export const confirmReportSchema = reportVersionSchema.extend({ contentHash: z.string().regex(/^[a-f0-9]{64}$/), confirmed: z.literal(true) }).strict();
 export const amendReportSchema = reportVersionSchema.extend({ reason: z.string().trim().min(1).max(1000) }).strict();
+/** Moves a report to the period containing `date`, which may not be later than the current one. */
+export const moveReportSchema = reportVersionSchema.extend({ date: z.iso.date() }).strict();
 export const reportListQuerySchema = z.object({
   kind: reportKindSchema.optional(), date: z.iso.date().optional(),
   page: z.coerce.number().int().min(1).default(1), pageSize: z.coerce.number().int().min(1).max(50).default(20),
@@ -62,6 +64,7 @@ export type PrepareReportInput = z.infer<typeof prepareReportSchema>;
 export type UpdateReportInput = z.infer<typeof updateReportSchema>;
 export type ConfirmReportInput = z.infer<typeof confirmReportSchema>;
 export type AmendReportInput = z.infer<typeof amendReportSchema>;
+export type MoveReportInput = z.infer<typeof moveReportSchema>;
 export type ReportListQuery = z.infer<typeof reportListQuerySchema>;
 export type TeamReportQuery = z.infer<typeof teamReportQuerySchema>;
 export type ReportCalendarQuery = z.infer<typeof reportCalendarQuerySchema>;

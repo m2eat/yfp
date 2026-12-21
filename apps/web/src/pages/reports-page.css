@@ -47,14 +47,17 @@
 .report-calendar__grid--daily { grid-template-columns: repeat(10, minmax(0, 1fr)); }
 .report-calendar--personal .report-calendar__grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .report-calendar--personal .report-calendar__grid--daily { grid-template-columns: repeat(5, minmax(0, 1fr)); }
-.report-calendar__cell.semi-button { width: 100%; height: 50px; padding: 4px; border: 1px solid transparent; border-radius: 6px; background: var(--semi-color-fill-0); color: var(--semi-color-text-1); font-weight: 400; }
-.report-calendar__cell .semi-button-content { display: flex; width: 100%; flex-direction: column; align-items: center; gap: 4px; }
+.report-calendar__cell.semi-button { width: 100%; height: auto; min-height: 50px; padding: 4px; border: 1px solid transparent; border-radius: 6px; background: var(--semi-color-fill-0); color: var(--semi-color-text-1); font-weight: 400; }
+.report-calendar__cell .semi-button-content { display: flex; width: 100%; flex-direction: column; align-items: center; gap: 3px; }
 .report-calendar__cell--submitted.semi-button { background: var(--semi-color-success-light-default); }
 .report-calendar__cell--pending.semi-button { background: var(--semi-color-warning-light-default); }
 .report-calendar__cell--draft.semi-button { background: var(--semi-color-primary-light-default); }
 .report-calendar__cell.semi-button:hover { background: var(--semi-color-fill-1); }
 .report-calendar__cell.semi-button[aria-pressed="true"] { border-color: var(--semi-color-primary); box-shadow: 0 0 0 1px var(--semi-color-primary); color: var(--semi-color-primary); font-weight: 600; }
 .report-calendar__cell.semi-button:focus-visible { outline: 2px solid var(--semi-color-primary); outline-offset: 2px; }
+.report-calendar__cell--upcoming.semi-button { border: 1px dashed var(--semi-color-border); background: transparent; color: var(--semi-color-text-2); }
+.report-calendar__relative { color: var(--semi-color-text-0); font-size: 12px; font-weight: 600; line-height: 16px; }
+.report-calendar__cell[aria-pressed="true"] .report-calendar__relative { color: var(--semi-color-primary); }
 .report-calendar__date { font-size: 12px; line-height: 18px; font-variant-numeric: tabular-nums; }
 .report-calendar__count { color: var(--semi-color-text-2); font-size: 11px; line-height: 12px; font-variant-numeric: tabular-nums; }
 .report-status-dot { display: inline-block; width: 5px; height: 5px; flex: 0 0 auto; border-radius: 50%; background: var(--semi-color-fill-2); }
@@ -62,6 +65,7 @@
 .report-status-dot--draft { background: var(--semi-color-primary); }
 .report-status-dot--pending { background: var(--semi-color-warning); }
 .report-status-dot--overdue { background: var(--semi-color-danger); }
+.report-status-dot--upcoming { border: 1px dashed var(--semi-color-text-3); background: transparent; }
 .report-calendar__legend { display: flex; flex-wrap: wrap; gap: 8px 14px; margin-top: 16px; color: var(--semi-color-text-2); font-size: 11px; line-height: 16px; }
 .report-calendar__legend > span { display: inline-flex; align-items: center; gap: 5px; }
 .report-archive { display: flex; flex-direction: column; gap: 12px; }
@@ -228,3 +232,8 @@
   .report-reference-editor__row > .semi-button, .report-exemptions > article > .semi-button, .report-exemptions__adder > .semi-button { justify-self: start; }
   .report-pagination { justify-content: flex-start; }
 }
+.report-detail__header-actions { display: flex; flex: 0 0 auto; align-items: flex-start; gap: 4px; }
+.report-move { display: flex; flex-direction: column; gap: 12px; }
+.report-move p { margin: 0; }
+.report-calendar__pager { display: flex; align-items: center; gap: 2px; }
+.report-calendar__pager > span { margin-right: 6px; color: var(--semi-color-text-2); font-size: 12px; }

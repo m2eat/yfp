@@ -19,9 +19,10 @@ import {
   Toast,
   Typography,
 } from "@douyinfe/semi-ui";
-import { IconEditStroked, IconRefresh } from "@douyinfe/semi-icons";
+import { IconChevronLeft, IconChevronRight, IconEditStroked, IconRefresh } from "@douyinfe/semi-icons";
 import type {
   AmendReportInput,
+  MoveReportInput,
   ReportCalendarCell,
   ReportCalendarView,
   ReportContent,
@@ -186,10 +187,91 @@ function reportTitle(report: Pick<ReportListItem, "authorName" | "kind" | "perio
   return `${report.authorName} · ${kindLabel(report.kind)} · ${range}`;
 }
 
-function PeriodLabel({ period, showTimezone = true }: { period: Pick<ReportListItem, "kind" | "periodEnd" | "periodStart" | "timezone">; showTimezone?: boolean }) {
-  const end = new Date(`${period.periodEnd}T00:00:00Z`);
-  end.setUTCDate(end.getUTCDate() - 1);
-  return <span>{period.kind === "daily" ? formatDate(period.periodStart) : `${formatDate(period.periodStart)} 至 ${formatDate(end.toISOString().slice(0, 10))}`}{showTimezone ? ` · ${period.timezone}` : ""}</span>;
+function shiftDate(date: string, days: number): string {
+  const value = new Date(`${date}T00:00:00Z`);
+  value.setUTCDate(value.getUTCDate() + days);
+  return value.toISOString().slice(0, 10);
+}
+
+/** First day of the period containing `date`: the day, its week's Monday, or the 1st of its month. */
+function periodStartOf(kind: ReportKind, date: string): string {
+  if (kind === "daily") return date;
+  if (kind === "monthly") return `${date.slice(0, 7)}-01`;
+  const weekday = new Date(`${date}T00:00:00Z`).getUTCDay() || 7;
+  return shiftDate(date, 1 - weekday);
+}
+
+/** 昨天/今天/明天, 上周/本周/下周 or 上月/本月/下月 for a period next to today's; otherwise null. */
+function relativePeriodName(kind: ReportKind, periodStart: string, today: string | undefined): string | null {
+  if (!today) return null;
+  const current = periodStartOf(kind, today);
+  const names = kind === "daily" ? ["昨天", "今天", "明天"] : kind === "weekly" ? ["上周", "本周", "下周"] : ["上月", "本月", "下月"];
+  const previous = kind === "monthly" ? periodStartOf(kind, shiftDate(current, -1)) : shiftDate(current, kind === "daily" ? -1 : -7);
+  const next = kind === "monthly" ? periodStartOf(kind, shiftDate(current, 31)) : shiftDate(current, kind === "daily" ? 1 : 7);
+  return periodStart === previous ? names[0]! : periodStart === current ? names[1]! : periodStart === next ? names[2]! : null;
+}
+
+const calendarLength: Record<ReportKind, number> = { daily: 30, weekly: 12, monthly: 12 };
+
+/** The start of the period `count` periods after the one starting at `start`. */
+function stepPeriod(kind: ReportKind, start: string, count: number): string {
+  if (kind === "daily") return shiftDate(start, count);
+  if (kind === "weekly") return shiftDate(start, 7 * count);
+  const month = new Date(Date.UTC(Number(start.slice(0, 4)), Number(start.slice(5, 7)) - 1 + count, 1));
+  return month.toISOString().slice(0, 10);
+}
+
+/** First and last period starts shown by a calendar that ends at `end` (the monthly one shows end's year). */
+function calendarSpan(kind: ReportKind, end: string): [string, string] {
+  if (kind === "monthly") return [`${end.slice(0, 4)}-01-01`, `${end.slice(0, 4)}-12-01`];
+  const last = periodStartOf(kind, end);
+  return [stepPeriod(kind, last, 1 - calendarLength[kind]), last];
+}
+
+function calendarShows(kind: ReportKind, end: string, date: string): boolean {
+  const [first, last] = calendarSpan(kind, end);
+  const start = periodStartOf(kind, date);
+  return start >= first && start <= last;
+}
+
+/** By default the calendar ends at tomorrow, next week, or (monthly) this year. */
+function latestCalendarEnd(kind: ReportKind, today: string): string {
+  return kind === "monthly" ? today : stepPeriod(kind, periodStartOf(kind, today), 1);
+}
+
+/** Where the calendar moves to show a date outside it: with the date's next period still in view. */
+function calendarEndShowing(kind: ReportKind, date: string, today: string): string | null {
+  if (calendarShows(kind, latestCalendarEnd(kind, today), date)) return null;
+  return kind === "monthly" ? date : stepPeriod(kind, periodStartOf(kind, date), 1);
+}
+
+/** The stretch the calendar shows. It stays put when a date inside it is picked, and pages on request. */
+type CalendarWindow = { end: string; latest: boolean; onPage: (direction: -1 | 0 | 1) => void };
+
+/** The period containing `date`, its end exclusive as the server keeps it. */
+function periodOf(kind: ReportKind, date: string): Pick<ReportListItem, "kind" | "periodEnd" | "periodStart"> {
+  const periodStart = periodStartOf(kind, date);
+  const periodEnd = kind === "daily" ? shiftDate(periodStart, 1) : kind === "weekly" ? shiftDate(periodStart, 7) : periodStartOf(kind, shiftDate(periodStart, 31));
+  return { kind, periodStart, periodEnd };
+}
+
+/** A period later than today's: shown, but not yet written. */
+function isUpcoming(kind: ReportKind, periodStart: string, today: string | undefined): boolean {
+  return Boolean(today && periodStart > periodStartOf(kind, today));
+}
+
+function periodRange(period: Pick<ReportListItem, "kind" | "periodEnd" | "periodStart">): string {
+  return period.kind === "daily" ? formatDate(period.periodStart) : `${formatDate(period.periodStart)} 至 ${formatDate(shiftDate(period.periodEnd, -1))}`;
+}
+
+/** The period's dates, led by 本周/上周… when `today` is given and the period is next to it. */
+function periodText(period: Pick<ReportListItem, "kind" | "periodEnd" | "periodStart">, today?: string): string {
+  const relative = relativePeriodName(period.kind, period.periodStart, today);
+  return relative ? `${relative} · ${periodRange(period)}` : periodRange(period);
+}
+
+function PeriodLabel({ period, showTimezone = true, today }: { period: Pick<ReportListItem, "kind" | "periodEnd" | "periodStart" | "timezone">; showTimezone?: boolean; today?: string }) {
+  return <span>{periodText(period, today)}{showTimezone ? ` · ${period.timezone}` : ""}</span>;
 }
 
 function ReportStatus({ report }: { report: Pick<ReportListItem, "currentRevision" | "hasDraft" | "late" | "legacy" | "status"> }) {
@@ -222,11 +304,11 @@ function ReferenceList({ references }: { references: Array<ReportReferenceInput 
   </article>)}</div>;
 }
 
-function MineList({ items, onOpen }: { items: ReportListItem[]; onOpen: (id: string) => void }) {
+function MineList({ items, today, onOpen }: { items: ReportListItem[]; today?: string; onOpen: (id: string) => void }) {
   return <div className="report-list" aria-label="历史报告列表">{items.map(item => <article className="report-list-item" key={item.id}>
     <div className="report-list-item__body">
       <Button className="report-list-item__open" onClick={() => onOpen(item.id)} theme="borderless">
-        <span className="report-list-item__title"><PeriodLabel period={item} showTimezone={false} /></span>
+        <span className="report-list-item__title"><PeriodLabel period={item} showTimezone={false} today={today} /></span>
         <span className="report-list-item__scope">{item.projects.length ? item.projects.map(project => project.name).join("、") : kindLabel(item.kind)}</span>
       </Button>
       <ReportStatus report={item} />
@@ -235,32 +317,51 @@ function MineList({ items, onOpen }: { items: ReportListItem[]; onOpen: (id: str
   </article>)}</div>;
 }
 
-function CalendarGrid({ calendar, date, personal = false, onSelect }: { calendar: ReportCalendarView; date: string; personal?: boolean; onSelect: (date: string) => void }) {
-  const title = calendar.kind === "daily" ? "近 30 天" : calendar.kind === "weekly" ? "近 12 周" : `${date.slice(0, 4)} 年`;
+/** `12/15` for a date. */
+function shortDay(date: string): string {
+  return `${Number(date.slice(5, 7))}/${Number(date.slice(8, 10))}`;
+}
+
+function CalendarGrid({ calendar, date, personal = false, today, window: calendarWindow, onSelect }: { calendar: ReportCalendarView; date: string; personal?: boolean; today?: string; window: CalendarWindow; onSelect: (date: string) => void }) {
+  const first = calendar.cells[0], last = calendar.cells.at(-1);
+  const unit = calendar.kind === "daily" ? "天" : calendar.kind === "weekly" ? "周" : "年";
+  const title = calendar.kind === "monthly" ? `${(first?.periodStart ?? date).slice(0, 4)} 年`
+    : calendarWindow.latest ? calendar.kind === "daily" ? "近 30 天（含明天）" : "近 12 周（含下周）"
+      : first && last ? `${formatDate(first.periodStart)} 至 ${formatDate(shiftDate(last.periodEnd, -1))}` : "";
   return <section className={`report-calendar${personal ? " report-calendar--personal" : ""}`} aria-label="填报日历">
-    <div className="report-calendar__heading"><h2>填报日历</h2><span>{title}</span></div>
+    <div className="report-calendar__heading"><h2>填报日历</h2><div className="report-calendar__pager">
+      <span>{title}</span>
+      <Button aria-label={`更早的${calendar.kind === "monthly" ? "一年" : `${calendarLength[calendar.kind]} ${unit}`}`} icon={<IconChevronLeft />} onClick={() => calendarWindow.onPage(-1)} size="small" theme="borderless" />
+      <Button aria-label="更晚" disabled={calendarWindow.latest} icon={<IconChevronRight />} onClick={() => calendarWindow.onPage(1)} size="small" theme="borderless" />
+      {calendarWindow.latest ? null : <Button onClick={() => calendarWindow.onPage(0)} size="small" theme="borderless">回到{calendar.kind === "daily" ? "今天" : calendar.kind === "weekly" ? "本周" : "今年"}</Button>}
+    </div></div>
     <div className={`report-calendar__grid report-calendar__grid--${calendar.kind}`}>
       {calendar.cells.map(cell => {
         const active = date >= cell.periodStart && date < cell.periodEnd;
-        const description = `${formatDate(cell.periodStart)} ${calendarStatusLabels[cell.status]}${cell.required ? `，${cell.submitted}/${cell.required} 已提交` : ""}${cell.overdue ? `，${cell.overdue} 人逾期` : ""}`;
+        const upcoming = isUpcoming(calendar.kind, cell.periodStart, today);
+        const relative = relativePeriodName(calendar.kind, cell.periodStart, today);
+        const description = `${periodText(cell, today)} ${upcoming ? "未开始" : `${calendarStatusLabels[cell.status]}${cell.required ? `，${cell.submitted}/${cell.required} 已提交` : ""}${cell.overdue ? `，${cell.overdue} 人逾期` : ""}`}`;
+        const shortDate = cell.kind === "daily" ? `${Number(cell.periodStart.slice(5, 7))}/${Number(cell.periodStart.slice(8, 10))}`
+          : cell.kind === "weekly" ? `${shortDay(cell.periodStart)}–${shortDay(shiftDate(cell.periodEnd, -1))}` : `${Number(cell.periodStart.slice(5, 7))} 月`;
         return <Button
           aria-label={description}
           aria-pressed={active}
-          className={`report-calendar__cell report-calendar__cell--${cell.status}`}
+          className={`report-calendar__cell report-calendar__cell--${upcoming ? "upcoming" : cell.status}`}
           key={`${cell.kind}:${cell.periodStart}`}
           onClick={() => onSelect(cell.periodStart)}
           style={cell.overdue ? { backgroundColor: `color-mix(in srgb, var(--semi-color-danger) ${Math.round(8 + cell.overdue / Math.max(1, cell.required) * 22)}%, var(--semi-color-bg-1))` } : undefined}
           theme="borderless"
           title={description}
         >
-          <span className="report-calendar__date">{cell.kind === "daily" ? `${Number(cell.periodStart.slice(5, 7))}/${Number(cell.periodStart.slice(8, 10))}` : cell.kind === "weekly" ? `${cell.periodStart.slice(5)} 周` : `${Number(cell.periodStart.slice(5, 7))} 月`}</span>
-          {!personal && cell.required ? <span className="report-calendar__count">{cell.submitted}/{cell.required}</span> : <i className={`report-status-dot report-status-dot--${cell.status}`} aria-hidden="true" />}
+          {relative ? <span className="report-calendar__relative">{relative}</span> : null}
+          <span className="report-calendar__date">{shortDate}</span>
+          {upcoming ? <span className="report-calendar__count">未开始</span> : !personal && cell.required ? <span className="report-calendar__count">{cell.submitted}/{cell.required}</span> : <i className={`report-status-dot report-status-dot--${cell.status}`} aria-hidden="true" />}
         </Button>;
       })}
     </div>
     <div className="report-calendar__legend">{(["submitted", "draft", "pending", "overdue", "not_required"] as const).map(status =>
       <span key={status}><i className={`report-status-dot report-status-dot--${status}`} aria-hidden="true" />{calendarStatusLabels[status]}</span>
-    )}</div>
+    )}{today ? <span><i className="report-status-dot report-status-dot--upcoming" aria-hidden="true" />未开始（仅查看）</span> : null}</div>
   </section>;
 }
 
@@ -362,7 +463,7 @@ function ReportHistory({ kind, revisions }: { kind: ReportKind; revisions: Repor
   return <Collapse className="report-history"><Collapse.Panel header={`版本历史（${revisions.length}）`} itemKey="history"><div className="report-history__list">{revisions.map(revision => <article className="report-history__item" key={revision.revision}><div className="report-history__heading"><strong>版本 {revision.revision}</strong><span>{formatDateTime(revision.submittedAt)}</span>{revision.late ? <Tag color="orange" size="small">迟交</Tag> : null}</div>{revision.reason ? <p className="report-history__reason">修订原因：{revision.reason}</p> : null}<ContentView compact content={revision} kind={kind} /></article>)}</div></Collapse.Panel></Collapse>;
 }
 
-function ReportDetailPanel({ context, reportId, onClose }: { context?: ReportContextView; reportId: string; onClose: () => void }) {
+function ReportDetailPanel({ context, reportId, onClose, onMoved }: { context?: ReportContextView; reportId: string; onClose: () => void; onMoved: (report: ReportDetailView) => void }) {
   const { refreshSession, session, workAuthorizationEpoch } = useWorkspace();
   const queryClient = useQueryClient();
   const detailQuery = useQuery({ queryKey: ["reports", "detail", reportId], queryFn: () => reportsApi.report(reportId) });
@@ -373,6 +474,7 @@ function ReportDetailPanel({ context, reportId, onClose }: { context?: ReportCon
   const [reasonAction, setReasonAction] = useState<ReasonAction>(null);
   const [reasonText, setReasonText] = useState("");
   const [closeRequested, setCloseRequested] = useState(false);
+  const [moveDate, setMoveDate] = useState<string | null>(null);
   const initializedId = useRef<string | null>(null);
   const epoch = useRef(0);
   const dirty = Boolean(reasonText.trim() || editor && saved && !sameEditor(editor, saved));
@@ -400,6 +502,7 @@ function ReportDetailPanel({ context, reportId, onClose }: { context?: ReportCon
   const submit = useMutation({ mutationFn: ({ input }: { input: { contentHash: string; version: number } }) => reportsApi.confirm(reportId, { ...input, confirmed: true }, session.csrfToken) });
   const amend = useMutation({ mutationFn: ({ input }: { input: AmendReportInput }) => reportsApi.amend(reportId, input, session.csrfToken) });
   const withdraw = useMutation({ mutationFn: ({ input }: { input: AmendReportInput }) => reportsApi.withdraw(reportId, input, session.csrfToken) });
+  const move = useMutation({ mutationFn: ({ input }: { input: MoveReportInput }) => reportsApi.move(reportId, input, session.csrfToken) });
 
   function recordFailure(error: unknown, fallback: string) {
     setOperationError(error instanceof Error ? error.message : fallback);
@@ -452,7 +555,30 @@ function ReportDetailPanel({ context, reportId, onClose }: { context?: ReportCon
     }
     if (!editor || editorStale || dirty) return;
     setOperationError(null);
-    submit.mutate({ input: { contentHash: editor.contentHash, version: editor.version } }, { onSuccess: next => accept(next, "报告已提交。", editor), onError: error => recordFailure(error, "无法提交报告。") });
+    const input = { contentHash: editor.contentHash, version: editor.version };
+    Modal.confirm({
+      title: `提交为「${periodText(detail, context?.today)}」的${kindLabel(detail.kind)}？`,
+      content: "请确认周期无误。提交后报告管理员即可查看；周期不对的话，取消后用“更换周期”移到正确的周期。",
+      okText: "确认提交", cancelText: "取消",
+      onOk: () => submit.mutate({ input }, { onSuccess: next => accept(next, "报告已提交。", editor), onError: error => recordFailure(error, "无法提交报告。") }),
+    });
+  }
+
+  function moveReport() {
+    if (!moveDate || !reportsEnabled) return;
+    const target = periodOf(detail.kind, moveDate);
+    move.mutate({ input: { version: detail.rowVersion, date: moveDate } }, {
+      onSuccess: next => {
+        setMoveDate(null);
+        if (next.id === reportId) accept(next, `已移到「${periodText(target, context?.today)}」。`);
+        else {
+          void queryClient.invalidateQueries({ queryKey: ["reports"] });
+          Toast.success(`原报告已撤回，内容已复制为「${periodText(target, context?.today)}」的草稿，确认后请提交。`);
+        }
+        onMoved(next);
+      },
+      onError: error => { setMoveDate(null); recordFailure(error, "无法更换周期。"); },
+    });
   }
 
   function discardDraft() {
@@ -489,7 +615,7 @@ function ReportDetailPanel({ context, reportId, onClose }: { context?: ReportCon
 
   return <>
     <SideSheet bodyStyle={{ padding: 0 }} className="report-detail-sheet" closeOnEsc onCancel={requestClose} placement="right" title={<div className="report-detail-sheet__title"><span>报告详情</span><ReportStatus report={detail} /></div>} visible width={detailWidth}>
-      <div className="report-sheet"><section className="report-detail" aria-label="报告详情"><Card><div className="report-detail__header"><div><Typography.Title heading={4} style={{ margin: 0 }}>{reportTitle(detail)}</Typography.Title><p className="report-muted"><PeriodLabel period={detail} /></p><p className="report-muted">{detail.projects.length ? `关联项目：${detail.projects.map(project => project.name).join("、")}` : "不关联项目"}</p></div><Button onClick={requestClose} theme="borderless">关闭</Button></div>
+      <div className="report-sheet"><section className="report-detail" aria-label="报告详情"><Card><div className="report-detail__header"><div><Typography.Title heading={4} style={{ margin: 0 }}>{reportTitle(detail)}</Typography.Title><p className="report-muted"><PeriodLabel period={detail} today={context?.today} /></p><p className="report-muted">{detail.projects.length ? `关联项目：${detail.projects.map(project => project.name).join("、")}` : "不关联项目"}</p></div><div className="report-detail__header-actions">{isAuthor && reportsEnabled && !detail.legacy ? <Button disabled={dirty} onClick={() => { setOperationError(null); setMoveDate(detail.periodStart); }} theme="borderless" title={dirty ? "请先保存或放弃当前修改" : "填错了周期时，移到正确的周期"}>更换周期</Button> : null}<Button onClick={requestClose} theme="borderless">关闭</Button></div></div>
         {detail.legacy ? <Banner closeIcon={null} description="这是旧模型的归档报告。原始确认内容和哈希没有被改写；新团队管理员不会因此取得旧内容权限。" fullMode={false} title="历史归档（只读）" type="warning" /> : null}
         {context && !reportsEnabled ? <Banner closeIcon={null} description="工作报告已停用。可继续查看已获授权的历史内容；本地未保存正文不会提交，也不会在重新启用后自动重放。" fullMode={false} title="报告当前只读" type="warning" /> : null}
         {isAuthor && detail.withdrawalReason ? <Banner closeIcon={null} description={`撤回原因：${detail.withdrawalReason}`} fullMode={false} title="该报告已撤回" type="warning" /> : null}
@@ -504,18 +630,26 @@ function ReportDetailPanel({ context, reportId, onClose }: { context?: ReportCon
     <Modal bodyStyle={{ padding: "var(--yfp-modal-body-padding)" }} centered closable={!amend.isPending && !withdraw.isPending} footer={null} maskClosable={!amend.isPending && !withdraw.isPending} onCancel={() => { if (!amend.isPending && !withdraw.isPending) { setReasonAction(null); setReasonText(""); } }} title={reasonAction?.kind === "withdraw" ? "撤回已提交报告" : "创建修订草稿"} visible={reasonAction !== null} width={modalWidth}>
       <Form autoScrollToError className="report-reason-form" initValues={{ reason: reasonText }} key={reasonAction?.kind ?? "closed"} onSubmit={() => submitReason()} onValueChange={values => setReasonText(String(values.reason ?? ""))}><p>{reasonAction?.kind === "withdraw" ? "撤回会从后续团队视图中移除该报告；历史修订不会被篡改。" : "修订会创建只属于你的新草稿；上一个提交版本保持可审计。"}</p>{!reportsEnabled ? <Banner closeIcon={null} description="工作报告已停用。原因仍保留，但不能提交或自动重放。" fullMode={false} title="此操作当前只读" type="warning" /> : null}<Form.TextArea disabled={!reportsEnabled || amend.isPending || withdraw.isPending} field="reason" label="原因" maxLength={1000} rows={4} rules={[{ message: "请说明原因。", required: true }]} /><div className="report-modal-actions"><Button disabled={amend.isPending || withdraw.isPending} onClick={() => { setReasonAction(null); setReasonText(""); }} theme="borderless">取消并放弃原因</Button><Button disabled={!reportsEnabled} htmlType="submit" loading={amend.isPending || withdraw.isPending} type={reasonAction?.kind === "withdraw" ? "danger" : "primary"}>{reasonAction?.kind === "withdraw" ? "确认撤回" : "创建草稿"}</Button></div></Form>
     </Modal>
+    <Modal centered confirmLoading={move.isPending} okButtonProps={{ disabled: !moveDate || periodStartOf(detail.kind, moveDate) === detail.periodStart }} okText={detail.status === "submitted" ? "撤回并复制到该周期" : "移到该周期"} onCancel={() => { if (!move.isPending) setMoveDate(null); }} onOk={moveReport} title="更换报告周期" visible={moveDate !== null} width={modalWidth}>
+      <div className="report-move">
+        <p>当前：{periodText(detail, context?.today)}</p>
+        <DatePicker aria-label="目标周期中的任一日期" disabledDate={value => { const day = selectedDate(value); return !day || !context?.today || isUpcoming(detail.kind, periodStartOf(detail.kind, day), context.today); }} format="yyyy-MM-dd" onChange={(_, value) => setMoveDate(selectedDate(value))} value={moveDate ? new Date(`${moveDate}T12:00:00`) : undefined} weekStartsOn={1} />
+        {moveDate ? <p>移到：<strong>{periodText(periodOf(detail.kind, moveDate), context?.today)}</strong></p> : null}
+        <p className="report-muted">{detail.currentRevision === 0 ? "草稿会整份移到所选周期，内容不变。" : detail.status === "submitted" ? "这份报告已提交：会先撤回它（原因记为“填错周期”，历史版本保留），再把内容复制为所选周期的草稿，由你确认后提交。" : "内容会复制为所选周期的草稿，由你确认后提交。"}所选周期已有你的报告时不能移入，未来周期也不行。</p>
+      </div>
+    </Modal>
     <Modal centered footer={null} maskClosable title="放弃未保存的报告编辑？" visible={closeRequested} width={modalWidth} onCancel={() => setCloseRequested(false)}><div className="report-close-confirm"><p>关闭会丢弃当前未保存的正文、项目、引用或修订/撤回原因。你可以继续编辑，或明确放弃这些本地修改。</p><div className="report-modal-actions"><Button onClick={() => setCloseRequested(false)} theme="borderless">继续编辑</Button><Button onClick={() => { clearUnsaved(); onClose(); }} type="danger">放弃修改并关闭</Button></div></div></Modal>
   </>;
 }
 
-function PersonalPanel({ context, date, kind, onDateChange, onOpen }: { context?: ReportContextView; date: string; kind: ReportKind; onDateChange: (date: string) => void; onOpen: (id: string) => void }) {
+function PersonalPanel({ calendarWindow, context, date, kind, onDateChange, onOpen }: { calendarWindow: CalendarWindow; context?: ReportContextView; date: string; kind: ReportKind; onDateChange: (date: string) => void; onOpen: (id: string) => void }) {
   const { session } = useWorkspace();
   const [page, setPage] = useState(1);
   const reportsEnabled = context?.enabled === true;
   const mine = useQuery({ queryKey: ["reports", "mine", kind, date, page], queryFn: () => reportsApi.listMine({ date, kind, page, pageSize }) });
   const calendar = useQuery({
-    queryKey: ["reports", "calendar", "mine", kind, date],
-    queryFn: () => reportsApi.calendar({ view: "mine", kind, date }),
+    queryKey: ["reports", "calendar", "mine", kind, calendarWindow.end],
+    queryFn: () => reportsApi.calendar({ view: "mine", kind, date: calendarWindow.end }),
     enabled: reportsEnabled,
   });
   const prepare = useMutation({ mutationFn: () => reportsApi.prepare({ kind, date }, session.csrfToken) });
@@ -529,7 +663,9 @@ function PersonalPanel({ context, date, kind, onDateChange, onOpen }: { context?
   const hasContent = content && (sectionKeys.some(key => content.sections[key].trim()) || content.references.length > 0);
   const archived = (reportsEnabled ? mine.data?.items.filter(item => item.id !== existing?.id) : mine.data?.items.filter(item => item.id !== existing?.id && item.status === "submitted")) ?? [];
   const selectedPeriod = calendar.data?.cells.find(cell => date >= cell.periodStart && date < cell.periodEnd);
-  const actionLabel = existing ? !reportsEnabled || (existing.status === "submitted" && !existing.hasDraft) ? "查看报告" : "继续填写" : `写${kindLabel(kind)}`;
+  const upcoming = !existing && isUpcoming(kind, periodStartOf(kind, date), context?.today);
+  const actionLabel = existing ? !reportsEnabled || (existing.status === "submitted" && !existing.hasDraft) ? "查看报告" : "继续填写"
+    : upcoming ? `${relativePeriodName(kind, periodStartOf(kind, date), context?.today) ?? "该周期"}开始后可填写` : `写${kindLabel(kind)}`;
   useEffect(() => setPage(1), [date, kind]);
   function prepareDraft() {
     if (existing) { onOpen(existing.id); return; }
@@ -542,9 +678,9 @@ function PersonalPanel({ context, date, kind, onDateChange, onOpen }: { context?
       <section className="report-paper" aria-label="当前报告">
         <header className="report-paper__header">
           <div><div className="report-paper__eyebrow">我的{kindLabel(kind)}{existing ? <ReportStatus report={existing} /> : null}</div>
-            <h2>{existing ? <PeriodLabel period={existing} showTimezone={false} /> : selectedPeriod ? <PeriodLabel period={selectedPeriod} showTimezone={false} /> : formatDate(date)}</h2>
+            <h2>{existing ? <PeriodLabel period={existing} showTimezone={false} today={context?.today} /> : selectedPeriod ? <PeriodLabel period={selectedPeriod} showTimezone={false} today={context?.today} /> : formatDate(date)}</h2>
           </div>
-          <Button disabled={mine.isPending || mine.isError || (!existing && !reportsEnabled)} icon={<IconEditStroked />} loading={prepare.isPending} onClick={prepareDraft} theme="solid">{actionLabel}</Button>
+          <Button disabled={mine.isPending || mine.isError || upcoming || (!existing && !reportsEnabled)} icon={<IconEditStroked />} loading={prepare.isPending} onClick={prepareDraft} theme="solid">{actionLabel}</Button>
         </header>
         {mine.isPending || (existing && detail.isPending) ? <LoadingPanel rows={5} /> : mine.isError ? <ErrorPanel error={mine.error} onRetry={() => void mine.refetch()} title="无法加载报告" /> : detail.isError && existing ? <ErrorPanel error={detail.error} onRetry={() => void detail.refetch()} title="无法加载报告内容" /> : hasContent ? <div className="report-paper__content"><ContentView content={content} kind={kind} /></div> : <div className="report-paper__empty">
           <span className="report-paper__empty-icon"><IconEditStroked size="extra-large" /></span>
@@ -558,11 +694,11 @@ function PersonalPanel({ context, date, kind, onDateChange, onOpen }: { context?
         </footer>
       </section>
       <aside className="report-personal-sidebar">
-        {reportsEnabled ? calendar.isPending ? <LoadingPanel rows={4} /> : calendar.isError ? <ErrorPanel error={calendar.error} onRetry={() => void calendar.refetch()} title="无法加载填报日历" /> : calendar.data ? <CalendarGrid calendar={calendar.data} date={date} personal onSelect={onDateChange} /> : null : <Banner closeIcon={null} description="报告停用期间不显示待提交日历；下方仍可打开已获授权的历史报告。" fullMode={false} title="仅显示历史报告" type="info" />}
+        {reportsEnabled ? calendar.isPending ? <LoadingPanel rows={4} /> : calendar.isError ? <ErrorPanel error={calendar.error} onRetry={() => void calendar.refetch()} title="无法加载填报日历" /> : calendar.data ? <CalendarGrid calendar={calendar.data} date={date} personal today={context?.today} window={calendarWindow} onSelect={onDateChange} /> : null : <Banner closeIcon={null} description="报告停用期间不显示待提交日历；下方仍可打开已获授权的历史报告。" fullMode={false} title="仅显示历史报告" type="info" />}
         <div className="report-sidebar-note"><strong>每个周期，只写一份</strong><p>草稿仅自己可见。提交后，已授权的报告管理员才能查看。</p><span>{context?.timezone ?? session.tenant.timezone}</span></div>
       </aside>
     </div>
-    {archived.length ? <section className="report-archive"><h2>此周期的历史记录</h2><MineList items={archived} onOpen={onOpen} /></section> : null}
+    {archived.length ? <section className="report-archive"><h2>此周期的历史记录</h2><MineList items={archived} onOpen={onOpen} today={context?.today} /></section> : null}
     {(mine.data?.total ?? 0) > pageSize ? <div className="report-pagination"><Pagination currentPage={page} onPageChange={setPage} pageSize={pageSize} showQuickJumper showTotal total={mine.data?.total ?? 0} /></div> : null}
   </div>;
 }
@@ -761,7 +897,8 @@ function ReportSettingsPanel({ canRead, date, feishuAvailable, kind, reportsEnab
   </div>;
 }
 
-function TeamPanel({ context, date, initialTeamId, kind, onDateChange, onOpen, onSettingsClose, onTeamChange, settingsRequested }: {
+function TeamPanel({ calendarWindow, context, date, initialTeamId, kind, onDateChange, onOpen, onSettingsClose, onTeamChange, settingsRequested }: {
+  calendarWindow: CalendarWindow;
   context: ReportContextView;
   date: string;
   initialTeamId: string | null;
@@ -800,8 +937,8 @@ function TeamPanel({ context, date, initialTeamId, kind, onDateChange, onOpen, o
     enabled: Boolean(team?.canRead && teamId),
   });
   const calendar = useQuery({
-    queryKey: ["reports", "calendar", "team", teamId, kind, date],
-    queryFn: () => reportsApi.calendar({ view: "team", teamId, kind, date }),
+    queryKey: ["reports", "calendar", "team", teamId, kind, calendarWindow.end],
+    queryFn: () => reportsApi.calendar({ view: "team", teamId, kind, date: calendarWindow.end }),
     enabled: reportsEnabled && Boolean(team?.canRead && teamId),
   });
   const teamSettings = useQuery({
@@ -849,9 +986,9 @@ function TeamPanel({ context, date, initialTeamId, kind, onDateChange, onOpen, o
     </div>
     {(canConfigure || team.canRead) && settingsOpen ? <SideSheet bodyStyle={{ padding: 20 }} onCancel={() => { setSettingsOpen(false); onSettingsClose(); }} placement="right" title="报告设置" visible width={detailWidth}><ReportSettingsPanel canRead={team.canRead} date={date} feishuAvailable={context.feishuAvailable} kind={kind} reportsEnabled={reportsEnabled} teamId={teamId} timezone={context.timezone} /></SideSheet> : null}
     {!team.canRead ? <Banner closeIcon={null} description={canConfigure ? "你可配置成员、报告管理员和提醒，但尚未获授团队报告阅读权限，因此不会加载任何人员状态或报告内容。" : "你没有该团队的报告阅读权限。"} fullMode={false} title="团队报告不可读" type="warning" /> : <>
-      {reportsEnabled ? calendar.isPending ? <LoadingPanel rows={3} /> : calendar.isError ? <ErrorPanel error={calendar.error} onRetry={() => void calendar.refetch()} title="无法加载团队填报日历" /> : calendar.data ? <CalendarGrid calendar={calendar.data} date={date} onSelect={onDateChange} /> : null : <Banner closeIcon={null} description="报告停用期间不显示待提交日历；下方仍显示你有权查看的已提交历史。" fullMode={false} title="仅显示历史报告" type="info" />}
+      {reportsEnabled ? calendar.isPending ? <LoadingPanel rows={3} /> : calendar.isError ? <ErrorPanel error={calendar.error} onRetry={() => void calendar.refetch()} title="无法加载团队填报日历" /> : calendar.data ? <CalendarGrid calendar={calendar.data} date={date} today={context.today} window={calendarWindow} onSelect={onDateChange} /> : null : <Banner closeIcon={null} description="报告停用期间不显示待提交日历；下方仍显示你有权查看的已提交历史。" fullMode={false} title="仅显示历史报告" type="info" />}
       {reports.isPending ? <LoadingPanel rows={6} /> : reports.isError ? <ErrorPanel error={reports.error} onRetry={() => void reports.refetch()} title="无法加载团队报告" /> : historyReports ? <>
-        {reportsEnabled ? <div className="report-team-summary"><div><h2><PeriodLabel period={historyReports} showTimezone={false} /></h2><span>{kindLabel(kind)} · {historyReports.total} 位成员</span></div><dl><div><dt>应提交</dt><dd>{historyReports.required}</dd></div><div className="report-metric--submitted"><dt>已提交</dt><dd>{historyReports.submitted}</dd></div><div><dt>待提交</dt><dd>{historyReports.pending}</dd></div><div className="report-metric--overdue"><dt>逾期</dt><dd>{historyReports.overdue}</dd></div></dl></div> : <div className="report-team-summary"><div><h2><PeriodLabel period={historyReports} showTimezone={false} /></h2><span>{kindLabel(kind)} · 停用期间的已提交历史</span></div></div>}
+        {reportsEnabled ? <div className="report-team-summary"><div><h2><PeriodLabel period={historyReports} showTimezone={false} today={context.today} /></h2><span>{kindLabel(kind)} · {historyReports.total} 位成员</span></div><dl><div><dt>应提交</dt><dd>{historyReports.required}</dd></div><div className="report-metric--submitted"><dt>已提交</dt><dd>{historyReports.submitted}</dd></div><div><dt>待提交</dt><dd>{historyReports.pending}</dd></div><div className="report-metric--overdue"><dt>逾期</dt><dd>{historyReports.overdue}</dd></div></dl></div> : <div className="report-team-summary"><div><h2><PeriodLabel period={historyReports} showTimezone={false} today={context.today} /></h2><span>{kindLabel(kind)} · 停用期间的已提交历史</span></div></div>}
         <TeamReportList reportsEnabled={reportsEnabled} onNudge={person => {
           if (!reportsEnabled) return;
           nudge.mutate({ person }, {
@@ -877,6 +1014,25 @@ export function ReportsPage() {
   const [date, setDate] = useState(() => searchParams.get("date") ?? dateForTimezone(session.tenant.timezone));
   const [mode, setMode] = useState<ReportMode>(() => searchParams.get("view") === "team" || searchParams.get("mode") === "team" ? "team" : "mine");
   const context = useQuery({ queryKey: ["reports", "context"], queryFn: reportsApi.context });
+  const today = context.data?.today ?? dateForTimezone(session.tenant.timezone);
+  // `end: null` follows the latest stretch. Picking a date the calendar already shows leaves it where it is.
+  const [calendarState, setCalendarState] = useState(() => ({ kind, date, end: calendarEndShowing(kind, date, today) }));
+  let calendarEnd = calendarState.end;
+  if (calendarState.kind !== kind || calendarState.date !== date) {
+    const current = calendarState.kind === kind ? calendarState.end ?? latestCalendarEnd(kind, today) : latestCalendarEnd(kind, today);
+    calendarEnd = calendarShows(kind, current, date) ? calendarState.kind === kind ? calendarState.end : null : calendarEndShowing(kind, date, today);
+    setCalendarState({ kind, date, end: calendarEnd });
+  }
+  const calendarWindow: CalendarWindow = {
+    end: calendarEnd ?? latestCalendarEnd(kind, today),
+    latest: calendarEnd === null,
+    onPage: direction => setCalendarState(state => {
+      if (direction === 0) return { ...state, end: null };
+      const latest = latestCalendarEnd(kind, today);
+      const next = stepPeriod(kind, calendarSpan(kind, state.end ?? latest)[1], direction * calendarLength[kind]);
+      return { ...state, end: direction > 0 && next >= calendarSpan(kind, latest)[1] ? null : next };
+    }),
+  };
   const selectedReportId = searchParams.get("report");
   const modeStorageKey = `yfp:reports-mode:${session.tenant.id}:${session.person.id}`;
   useEffect(() => {
@@ -935,7 +1091,7 @@ export function ReportsPage() {
     {context.data?.enabled === false ? <Banner closeIcon={null} description="服务端已停止工作报告写入。你可以查看仍获授权的历史和投递记录；所有保存、提交、提醒、设置、飞书测试与报告 Agent 执行都会保持停止。未提交的本地内容不会自动重放。" fullMode={false} title="工作报告已停用" type="warning" /> : null}
     {context.data && !context.data.workReferencesAvailable ? <Banner closeIcon={null} description="当前部署没有 Work 模块。报告正文、团队策略、历史和通知投递记录仍可使用，但不会显示项目/工作项选择器，也不会查询工作项候选项或刷新工作项引用。" fullMode={false} title="没有 Work 证据覆盖" type="info" /> : null}
     {context.isError ? <Banner closeIcon={null} description={<span>团队范围和可选上下文暂不可用；已有报告历史仍可读取。服务端确认状态前不会启用任何写入。<Button onClick={() => void context.refetch()} size="small" theme="borderless">重试加载上下文</Button></span>} fullMode={false} title="部分报告上下文不可用" type="warning" /> : null}
-    {mode === "mine" ? <PersonalPanel context={context.data} date={date} kind={kind} onDateChange={changeDate} onOpen={report => updateSearch({ report })} /> : context.isPending ? <LoadingPanel rows={6} /> : context.data ? <TeamPanel context={context.data} date={date} initialTeamId={searchParams.get("team")} kind={kind} onDateChange={changeDate} onOpen={report => updateSearch({ report })} onSettingsClose={() => updateSearch({ settings: false })} onTeamChange={team => updateSearch({ team })} settingsRequested={searchParams.get("settings") === "1"} /> : null}
-    {selectedReportId ? <ReportDetailPanel context={context.data} key={selectedReportId} onClose={() => updateSearch({ report: null })} reportId={selectedReportId} /> : null}
+    {mode === "mine" ? <PersonalPanel calendarWindow={calendarWindow} context={context.data} date={date} kind={kind} onDateChange={changeDate} onOpen={report => updateSearch({ report })} /> : context.isPending ? <LoadingPanel rows={6} /> : context.data ? <TeamPanel calendarWindow={calendarWindow} context={context.data} date={date} initialTeamId={searchParams.get("team")} kind={kind} onDateChange={changeDate} onOpen={report => updateSearch({ report })} onSettingsClose={() => updateSearch({ settings: false })} onTeamChange={team => updateSearch({ team })} settingsRequested={searchParams.get("settings") === "1"} /> : null}
+    {selectedReportId ? <ReportDetailPanel context={context.data} key={selectedReportId} onClose={() => updateSearch({ report: null })} onMoved={report => { setDate(report.periodStart); updateSearch({ date: report.periodStart, report: report.id }); }} reportId={selectedReportId} /> : null}
   </div>;
 }

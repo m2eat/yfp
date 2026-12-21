@@ -2,6 +2,7 @@ import type {
   AmendReportInput,
   ConfirmReportInput,
   FeishuSelfMessageResult,
+  MoveReportInput,
   PrepareReportInput,
   ReportCalendarQuery,
   ReportCalendarView,
@@ -52,6 +53,8 @@ export const reportApi = {
     request<ReportDetailView>(`/reports/${encodeURIComponent(reportId)}/amend`, { method: "POST", csrfToken, body: input }),
   discard: (reportId: string, version: number, csrfToken: string) =>
     request<{ deleted: boolean }>(`/reports/${encodeURIComponent(reportId)}/discard`, { method: "POST", csrfToken, body: { version } }),
+  move: (reportId: string, input: MoveReportInput, csrfToken: string) =>
+    request<ReportDetailView>(`/reports/${encodeURIComponent(reportId)}/move`, { method: "POST", csrfToken, body: input }),
   withdraw: (reportId: string, input: AmendReportInput, csrfToken: string) =>
     request<ReportDetailView>(`/reports/${encodeURIComponent(reportId)}/withdraw`, { method: "POST", csrfToken, body: input }),
   settings: (teamId: string) => request<ReportSettingsView>(`/reports/settings/${encodeURIComponent(teamId)}`),

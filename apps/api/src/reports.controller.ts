@@ -16,6 +16,7 @@ import {
   type Actor,
   confirmReportSchema,
   idSchema,
+  moveReportSchema,
   prepareReportSchema,
   reportCalendarQuerySchema,
   reportListQuerySchema,
@@ -155,6 +156,11 @@ export class ReportsController {
   @Post('reports/:reportId/discard')
   discardDraft(@Req() request: Request, @Param('reportId') reportId: unknown, @Body() body: unknown) {
     return this.command(request, 'reports.discard-draft', actor => this.reports.discardDraft(actor, idSchema.parse(reportId), reportVersionSchema.parse(body)));
+  }
+
+  @Post('reports/:reportId/move')
+  moveReport(@Req() request: Request, @Param('reportId') reportId: unknown, @Body() body: unknown) {
+    return this.command(request, 'reports.move', actor => this.reports.moveReport(actor, idSchema.parse(reportId), moveReportSchema.parse(body)));
   }
 
   @Post('reports/:reportId/withdraw')

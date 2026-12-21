@@ -44,7 +44,7 @@ import type {
 import { useWorkspace } from "@/components/workspace";
 import { usePanelDraft } from "@/components/workspace-panel";
 import { EmptyPanel, ErrorPanel, LoadingPanel, PageHeader } from "@/components/states";
-import { api, isApiClientError } from "@/lib/api";
+import { api, endpoint, isApiClientError } from "@/lib/api";
 import { formatDate, formatDateTime } from "@/lib/format";
 import { reportApi as reportsApi } from "@/lib/report-api";
 import { workApi } from "@/lib/work-api";
@@ -817,6 +817,11 @@ function TeamPanel({ context, date, initialTeamId, kind, onDateChange, onOpen, o
   if (!team) return null;
   const canConfigure = team.canConfigure || context.canConfigure;
   const people = [...new Map([...(teamSettings.data?.members ?? []), ...(reports.data?.rows.map(row => row.person) ?? [])].map(person => [person.id, person])).values()];
+  // While reports are switched off the team view lists only submitted history, so the export does too.
+  const exportStatus = reportsEnabled ? historyStatus : "submitted";
+  const exportParameters = new URLSearchParams({ teamId, kind, date });
+  if (personId) exportParameters.set("personId", personId);
+  if (exportStatus) exportParameters.set("status", exportStatus);
   const historyReports = reports.data && !reportsEnabled ? { ...reports.data, rows: reports.data.rows.filter(row => row.report?.status === "submitted") } : reports.data;
 
   return <div className="report-mode-panel">
@@ -838,6 +843,7 @@ function TeamPanel({ context, date, initialTeamId, kind, onDateChange, onOpen, o
           if (personId) parameters.set("reportPerson", personId);
           navigate(`/agent?${parameters.toString()}`);
         }} theme="light">Agent 分析</Button> : null}
+        {team.canRead && session.capabilities.includes("data.export") ? reports.data ? <a className="semi-button semi-button-tertiary semi-button-borderless" download href={endpoint(`/reports/team/export.xlsx?${exportParameters.toString()}`)} title="导出当前周期（含人员、状态筛选）的团队报告">导出 Excel</a> : <Button disabled theme="borderless">导出 Excel</Button> : null}
         {team.canRead ? <Button icon={<IconRefresh />} onClick={() => { void reports.refetch(); if (reportsEnabled) void calendar.refetch(); }} size="small" theme="borderless">刷新</Button> : null}
       </div>
     </div>

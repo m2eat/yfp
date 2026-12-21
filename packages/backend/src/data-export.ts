@@ -1,8 +1,10 @@
-import type { Actor, IssueKind, IssuePriority, IssueSeverity, IssueView } from '@yfp/contracts';
+import type { Actor, IssueKind, IssuePriority, IssueSeverity, IssueView, ReportKind, ReportReference, ReportSections, TeamReportQuery, TeamReportRow } from '@yfp/contracts';
 import type { Runtime } from '@yfp/database';
 import { z } from 'zod';
 import type { AccessService } from './access.js';
 import { DomainError } from './errors.js';
+import { buildXlsx } from './office-write.js';
+import type { ReportService } from './reports.js';
 import { tenantTransaction } from './tenant-transaction.js';
 import type { WorkService } from './work.js';
 
@@ -43,6 +45,84 @@ export class DataExportService {
     ]);
     const csv = '﻿' + [header, ...rows].map(row => row.map(csvCell).join(',')).join('\r\n') + '\r\n';
     return { filename: `${authorization.project.name}-工作项-${new Date().toISOString().slice(0, 10)}.csv`, csv };
+  }
+}
+
+const reportKindLabels: Record<ReportKind, string> = { daily: '日报', weekly: '周报', monthly: '月报' };
+/** Section headings as the report page shows them for each kind. */
+const reportSectionLabels: Array<[keyof ReportSections, Record<ReportKind, string>]> = [
+  ['progress', { daily: '今日推进', weekly: '本周目标与进展', monthly: '阶段目标与进展' }],
+  ['outcomes', { daily: '今日产出', weekly: '关键交付与结果', monthly: '关键交付与里程碑' }],
+  ['blockers', { daily: '阻塞与需要协助', weekly: '阻塞与需要协助', monthly: '持续风险与协作诉求' }],
+  ['next', { daily: '下一步', weekly: '下周计划', monthly: '下月计划' }],
+  ['changes', { daily: '变更与风险', weekly: '目标偏差与原因', monthly: '偏差与改进结果' }],
+];
+const submissionStatusLabels: Record<TeamReportRow['status'], string> = { submitted: '已提交', pending: '待提交', overdue: '已逾期', not_required: '无需提交' };
+const referenceKindLabels: Record<ReportReference['kind'], string> = {
+  task: '工作项', commit: '代码提交', design: '设计', prototype: '原型', document: '文档', link: '链接', attachment: '附件',
+};
+const TEAM_EXPORT_PAGE_SIZE = 50;
+const TEAM_EXPORT_MAX_PAGES = 20;
+
+/** `YYYY-MM-DD HH:mm` in the tenant's timezone. */
+function localDateTime(value: string | null, timezone: string): string {
+  if (!value) return '';
+  const parts = Object.fromEntries(new Intl.DateTimeFormat('en-CA', {
+    timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+  }).formatToParts(new Date(value)).map(part => [part.type, part.value]));
+  return `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute}`;
+}
+
+export type TeamReportExportQuery = Omit<TeamReportQuery, 'page' | 'pageSize'>;
+
+/** Exports of a team's reports: what the team view shows the person, for holders of `data.export`. */
+export class ReportExportService {
+  constructor(private readonly reports: ReportService, private readonly access: AccessService) {}
+
+  /**
+   * One period of a team as an Excel workbook: a row per member (status and the submitted text),
+   * and a sheet of the cited outcomes. Drafts never appear, as in the team view.
+   */
+  async teamReportsXlsx(actor: Actor, query: TeamReportExportQuery): Promise<{ filename: string; content: Buffer }> {
+    if (!await this.access.hasCapability(actor, 'data.export')) {
+      throw new DomainError(403, 'CAPABILITY_REQUIRED', '需要“导出数据”能力，请联系管理员');
+    }
+    const first = await this.reports.listTeam(actor, { ...query, page: 1, pageSize: TEAM_EXPORT_PAGE_SIZE });
+    const rows = [...first.rows];
+    for (let page = 2; rows.length < first.total && page <= TEAM_EXPORT_MAX_PAGES; page += 1) {
+      const next = await this.reports.listTeam(actor, { ...query, page, pageSize: TEAM_EXPORT_PAGE_SIZE });
+      if (next.rows.length === 0) break;
+      rows.push(...next.rows);
+    }
+    const { kind, timezone } = first;
+    const sections = reportSectionLabels.map(([key, labels]) => [key, labels[kind]] as const);
+    const reportRows = rows.map(row => {
+      const report = row.report;
+      return [
+        row.person.name, submissionStatusLabels[row.status], localDateTime(row.deadlineAt, timezone),
+        localDateTime(report?.submittedAt ?? null, timezone), report ? report.late ? '是' : '否' : '', report?.currentRevision ?? null,
+        report?.projects.map(project => project.name).join('、') ?? '',
+        ...sections.map(([key]) => report?.content.sections[key] ?? ''),
+        report?.content.references.map(reference => reference.url ? `${reference.title}（${reference.url}）` : reference.title).join('\n') ?? '',
+      ];
+    });
+    const referenceRows = rows.flatMap(row => (row.report?.content.references ?? []).map(reference => [
+      row.person.name, referenceKindLabels[reference.kind], reference.title, reference.url ?? '', reference.summary ?? '',
+    ]));
+    // The period's end is exclusive; name the last day it covers, as the report page does.
+    const lastDay = new Date(`${first.periodEnd}T00:00:00Z`);
+    lastDay.setUTCDate(lastDay.getUTCDate() - 1);
+    const period = kind === 'daily' ? first.periodStart : `${first.periodStart}至${lastDay.toISOString().slice(0, 10)}`;
+    const title = `${first.teamName}-${reportKindLabels[kind]}-${period}`;
+    const content = buildXlsx(title, [
+      {
+        name: reportKindLabels[kind],
+        columns: ['成员', '状态', '截止时间', '提交时间', '逾期提交', '修订版本', '关联项目', ...sections.map(([, label]) => label), '成果引用'],
+        rows: reportRows,
+      },
+      { name: '成果引用', columns: ['成员', '类型', '标题', '链接', '摘要'], rows: referenceRows },
+    ]);
+    return { filename: `${title.replace(/[\\/:*?"<>|]/g, '_')}.xlsx`, content };
   }
 }
 

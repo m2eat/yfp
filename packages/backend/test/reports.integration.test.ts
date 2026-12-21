@@ -19,6 +19,9 @@ import {
 } from '@yfp/database';
 import type { Actor, ReportPolicyRules, ReportSections } from '@yfp/contracts';
 import { ReportService } from '../src/reports.js';
+import { AccessService } from '../src/access.js';
+import { ReportExportService } from '../src/data-export.js';
+import { extractDocumentText } from '../src/office-text.js';
 import { WorkService } from '../src/work.js';
 import { clearTestModuleState } from './module-fixtures.js';
 import { organizationAdminGrant, projectGrant, reportTeamManagerGrant } from '../../../test/authorization-fixtures.js';
@@ -252,6 +255,35 @@ describe('ReportService unified personal reports', () => {
     expect(team.rows).toHaveLength(1);
     expect(team.rows[0]!.report).toBeNull();
     expect(JSON.stringify(team)).not.toContain('不应在团队列表泄露的草稿内容');
+  });
+
+  it('exports the team period as Excel for report managers, with submitted text only and never drafts', async () => {
+    const f = await fixture();
+    await configureCurrentPolicy(f, true);
+    const draft = await service.prepareDraft(f.employee, { kind: 'daily', date: chinaToday() });
+    const saved = await service.updateDraft(f.employee, draft.id, {
+      version: draft.rowVersion,
+      sections: { ...emptySections, progress: '完成登录改版\n联调支付', blockers: '=SUM(1)' },
+      projectIds: [],
+      references: [{ id: randomUUID(), kind: 'link', title: '设计稿', url: 'https://example.com/design', issueId: null }],
+    });
+    const confirmed = await service.confirmRevision(f.employee, saved.id, { version: saved.rowVersion, contentHash: saved.draft!.contentHash, confirmed: true });
+    const amendment = await service.startAmendment(f.employee, confirmed.id, { version: confirmed.rowVersion, reason: '补充' });
+    await service.updateDraft(f.employee, amendment.id, {
+      version: amendment.rowVersion, sections: { ...emptySections, progress: '未提交的修订草稿' }, projectIds: [], references: [],
+    });
+    const exporter = new ReportExportService(service, new AccessService(runtime, () => service));
+
+    await expect(exporter.teamReportsXlsx(f.employee, { teamId: f.teamId, kind: 'daily', date: chinaToday() })).rejects.toMatchObject({ status: 403 });
+    const { filename, content } = await exporter.teamReportsXlsx(f.reportManager, { teamId: f.teamId, kind: 'daily', date: chinaToday() });
+    expect(filename).toBe(`报告团队-日报-${chinaToday()}.xlsx`);
+    const text = (await extractDocumentText('out.xlsx', content)).text;
+    expect(text).toContain('| 成员 | 状态 | 截止时间 | 提交时间 | 逾期提交 | 修订版本 | 关联项目 | 今日推进 | 今日产出 | 阻塞与需要协助 | 下一步 | 变更与风险 | 成果引用 |');
+    expect(text).toContain('报告作者');
+    expect(text).toContain('完成登录改版');
+    expect(text).toContain('=SUM(1)');
+    expect(text).toContain('| 报告作者 | 链接 | 设计稿 | https://example.com/design |');
+    expect(text).not.toContain('未提交的修订草稿');
   });
 
   it('uses historical policy roster and calendar exceptions without retroactively changing denominators', async () => {

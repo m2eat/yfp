@@ -9,6 +9,7 @@ import {
   Put,
   Query,
   Req,
+  Res,
 } from '@nestjs/common';
 import {
   amendReportSchema,
@@ -23,12 +24,16 @@ import {
   teamReportQuerySchema,
   updateReportSchema,
 } from '@yfp/contracts';
+import { AccessService } from '@yfp/backend/access';
 import { AuthService } from '@yfp/backend/auth';
+import { ReportExportService } from '@yfp/backend/data-export';
 import { ReportService } from '@yfp/backend/reports';
-import type { Request } from 'express';
+import type { Request, Response } from 'express';
 
 const MINE_QUERY_KEYS: Record<string, true> = { kind: true, date: true, page: true, pageSize: true };
 const TEAM_QUERY_KEYS: Record<string, true> = { teamId: true, kind: true, date: true, personId: true, status: true, page: true, pageSize: true };
+const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+const TEAM_EXPORT_QUERY_KEYS: Record<string, true> = { teamId: true, kind: true, date: true, personId: true, status: true };
 const CALENDAR_QUERY_KEYS: Record<string, true> = { view: true, teamId: true, kind: true, date: true };
 
 function scalarQueryValue(query: Record<string, unknown>, key: string): string | undefined {
@@ -49,6 +54,7 @@ export class ReportsController {
   constructor(
     private readonly auth: AuthService,
     private readonly reports: ReportService,
+    private readonly access: AccessService,
   ) {}
 
   private command<T>(request: Request, action: string, command: (actor: Actor) => Promise<T>): Promise<T> {
@@ -90,6 +96,20 @@ export class ReportsController {
       personId: scalarQueryValue(query, 'personId'), status: scalarQueryValue(query, 'status'),
       page: page === undefined ? undefined : Number(page), pageSize: pageSize === undefined ? undefined : Number(pageSize),
     }));
+  }
+
+  /** The team view's period (and its person/status filters, without paging) as an Excel workbook. */
+  @Get('reports/team/export.xlsx')
+  async exportTeam(@Req() request: Request, @Res() response: Response, @Query() query: Record<string, unknown>) {
+    requireAllowedQueryKeys(query, TEAM_EXPORT_QUERY_KEYS);
+    const { page: _page, pageSize: _pageSize, ...parsed } = teamReportQuerySchema.parse({
+      teamId: scalarQueryValue(query, 'teamId'), kind: scalarQueryValue(query, 'kind'), date: scalarQueryValue(query, 'date'),
+      personId: scalarQueryValue(query, 'personId'), status: scalarQueryValue(query, 'status'),
+    });
+    const { filename, content } = await new ReportExportService(this.reports, this.access).teamReportsXlsx(this.auth.requireActor(request), parsed);
+    response.setHeader('Content-Type', XLSX_MIME);
+    response.setHeader('Content-Disposition', `attachment; filename="reports.xlsx"; filename*=UTF-8''${encodeURIComponent(filename)}`);
+    response.send(content);
   }
 
   @Get('reports/settings/:teamId')

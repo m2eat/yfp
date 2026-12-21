@@ -54,6 +54,14 @@ describe('buildXlsx', () => {
     expect((await extractDocumentText('out.xlsx', xlsx)).text).toContain('## 工作表：任务 清单\n| 标题 | 工时 | 完成 |');
   });
 
+  it('wraps text that has line breaks', () => {
+    const xlsx = buildXlsx('t', [{ name: 'S', columns: ['正文'], rows: [['第一行\n第二行'], ['单行']] }]);
+    const sheet = entry(xlsx, 'xl/worksheets/sheet1.xml');
+    expect(sheet).toContain('<c r="A2" s="2" t="inlineStr">');
+    expect(sheet).toContain('<c r="A3" t="inlineStr">');
+    expect(entry(xlsx, 'xl/styles.xml')).toContain('<alignment vertical="top" wrapText="1"/>');
+  });
+
   it('refuses workbooks past the cell limit', async () => {
     const rows = Array.from({ length: 100_001 }, () => ['a', 'b']);
     expect(() => buildXlsx('big', [{ name: 'S', columns: ['x', 'y'], rows }])).toThrow('单元格');

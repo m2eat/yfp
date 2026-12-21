@@ -77,9 +77,9 @@ export const builtinRoles: readonly BuiltinRole[] = [
   },
   {
     key: 'reports.team-manager', name: '报告管理员', source: 'grant',
-    description: '按当前生效的报告策略读取指定团队报告；不自动获得其他业务正文。',
+    description: '按当前生效的报告策略读取指定团队报告，并可导出为 Excel；不自动获得其他业务正文。',
     grant: { owner: 'reports', resourceType: 'reports.team-policy', actions: ['query', 'single', 'reference', 'history'] },
-    capabilities: [], editable: true, agentPolicy: { ...managing, scopes: ['personal', 'team'] },
+    capabilities: ['data.export'], editable: true, agentPolicy: { ...managing, scopes: ['personal', 'team'] },
   },
   {
     key: EVERYONE_ROLE, name: '全员', source: 'baseline',

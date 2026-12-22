@@ -1,5 +1,5 @@
 import { createContext, useContext, useMemo, useState, type AnchorHTMLAttributes, type ComponentProps, type ReactNode } from "react";
-import { IconFile } from "@douyinfe/semi-icons";
+import { IconDownload, IconFile } from "@douyinfe/semi-icons";
 import { MarkdownRender } from "@douyinfe/semi-ui";
 import { useQuery } from "@tanstack/react-query";
 import { extractLinkUrls, parseMarkdownResourceUrl, sameResource, type CodeLinkPreview, type DocumentReferencePreview, type ResourceRef } from "@yfp/contracts";
@@ -171,6 +171,20 @@ export function MarkdownResourceReference({ resource, label, onPreviewAttachment
   const href = attachment ? collaborationApi.downloadUrl(resource.id)
     : preview.data.href.startsWith("/") && !preview.data.href.startsWith("//") ? preview.data.href : safeHttpUrl(preview.data.href);
   if (!href) return <ResourceFallback />;
+  if (attachment) {
+    const previewable = Boolean(preview.data.previewable);
+    const extension = /\.([a-z0-9]{1,8})$/i.exec(preview.data.label)?.[1]?.toUpperCase();
+    return <a className="markdown-view__attachment" href={href} title={previewable ? `预览 ${preview.data.label}` : `下载 ${preview.data.label}`}
+      download={previewable ? undefined : preview.data.label}
+      onClick={previewable && onPreviewAttachment ? event => { if (onPreviewAttachment(resource.id)) event.preventDefault(); } : undefined}>
+      <span className="markdown-view__attachment-icon"><IconFile /></span>
+      <span className="markdown-view__attachment-text">
+        <span className="markdown-view__attachment-name">{preview.data.label}</span>
+        <small>{extension ? `${extension} 文件 · ` : "附件 · "}{previewable ? "点击预览" : "点击下载"}</small>
+      </span>
+      <span aria-hidden className="markdown-view__attachment-action"><IconDownload /></span>
+    </a>;
+  }
   return <a href={href} rel={href.startsWith("https:") ? "noreferrer noopener" : undefined} target={href.startsWith("https:") ? "_blank" : undefined}
     onClick={attachment && onPreviewAttachment ? event => { if (onPreviewAttachment(resource.id)) event.preventDefault(); } : undefined}>{preview.data.label}</a>;
 }

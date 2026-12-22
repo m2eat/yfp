@@ -65,6 +65,40 @@
 }
 .markdown-view__image-link:hover .markdown-view__image { border-color: var(--semi-color-primary-light-active); }
 
+/* A file attachment that is not shown inline: a card with its name and type, so it reads as something to open. */
+.markdown-view a.markdown-view__attachment,
+.markdown-view__attachment {
+  display: inline-flex;
+  max-width: min(100%, 360px);
+  align-items: center;
+  gap: 8px;
+  margin: 2px 0;
+  padding: 6px 10px;
+  border: 1px solid var(--semi-color-border);
+  border-radius: var(--semi-border-radius-medium);
+  background: var(--semi-color-bg-1);
+  color: var(--semi-color-text-0);
+  line-height: 1.5;
+  text-decoration: none;
+  vertical-align: middle;
+}
+.markdown-view__attachment:hover { border-color: var(--semi-color-primary-light-active); background: var(--semi-color-fill-0); }
+.markdown-view__attachment-icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--semi-border-radius-small);
+  background: var(--semi-color-primary-light-default);
+  color: var(--semi-color-primary);
+}
+.markdown-view__attachment-text { display: grid; min-width: 0; }
+.markdown-view__attachment-name { overflow: hidden; color: var(--semi-color-text-0); font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.markdown-view__attachment-text > small { color: var(--semi-color-text-2); font-size: 12px; white-space: nowrap; }
+.markdown-view__attachment-action { flex: none; color: var(--semi-color-text-2); }
+.markdown-view__attachment:hover .markdown-view__attachment-action { color: var(--semi-color-primary); }
+
 /* Feishu documents. Inline in a sentence; a full-width card when the link stands on its own line. */
 .markdown-view a.markdown-view__document-card,
 .markdown-view__document-card {
